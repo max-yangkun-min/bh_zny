@@ -1,0 +1,46 @@
+import logging
+
+import numpy as np
+
+from ..embeddings.base import EmbeddingProvider
+from ..models import SkillInfo
+
+logger = logging.getLogger(__name__)
+
+
+class EmbeddingSearch:
+    def __init__(self, provider: EmbeddingProvider) -> None:
+        self._provider = provider
+        self._skill_ids: list[str] = []
+        self._embeddings: np.ndarray | None = None
+
+    def rebuild(self, skills: list[SkillInfo]) -> None:
+        self._skill_ids = [s.id for s in skills]
+        if not skills:
+            self._embeddings = None
+            return
+        texts = [f"{s.name} {s.description}" for s in skills]
+        self._embeddings = self._provider.encode(texts)
+        logger.info("Embedding index rebuilt with %d skills", len(skills))
+
+    def search(self, query: str, top_k: int = 10) -> dict[str, float]:
+        if self._embeddings is None or not self._skill_ids:
+            return {}
+
+        query_vec = self._provider.encode([query])
+        # Cosine similarity (embeddings assumed normalized for local, need norm for openai)
+        norms = np.linalg.norm(self._embeddings, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1, norms)
+        normed = self._embeddings / norms
+
+        q_norm = np.linalg.norm(query_vec)
+        if q_norm > 0:
+            query_vec = query_vec / q_norm
+
+        scores = (normed @ query_vec.T).flatten()
+
+        results: dict[str, float] = {}
+        for i, skill_id in enumerate(self._skill_ids):
+            results[skill_id] = float(scores[i])
+
+        return results

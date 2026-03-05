@@ -1,0 +1,11 @@
+{"bands": [
+  {"band": "HF", "range_mhz": [3, 30], "military_allocated": [[5, 15]], "civilian_allocated": [[3, 5], [15, 30]], "available_channels": 200},
+  {"band": "VHF", "range_mhz": [30, 300], "military_allocated": [[138, 174], [225, 300]], "civilian_allocated": [[30, 138], [174, 225]], "available_channels": 500},
+  {"band": "UHF", "range_mhz": [300, 3000], "military_allocated": [[320, 500], [960, 1215]], "civilian_allocated": [[300, 320], [500, 960]], "available_channels": 800},
+  {"band": "SHF", "range_mhz": [3000, 30000], "military_allocated": [[8000, 12000], [14000, 15000]], "civilian_allocated": [[3000, 8000]], "available_channels": 300}
+],
+"hopping_sets": [
+  {"set_id": "HS-001", "band": "VHF", "channels": [140.0, 142.5, 145.0, 147.5, 150.0, 152.5, 155.0, 157.5, 160.0, 162.5, 165.0, 167.5, 170.0], "hop_rate_per_sec": 100, "assigned_to": "CN-002"},
+  {"set_id": "HS-002", "band": "UHF", "channels": [325.0, 330.0, 335.0, 340.0, 345.0, 350.0, 355.0, 360.0, 365.0, 370.0, 375.0, 380.0], "hop_rate_per_sec": 200, "assigned_to": "CN-005"},
+  {"set_id": "HS-003", "band": "UHF", "channels": [420.0, 423.0, 426.0, 429.0, 432.0, 435.0, 438.0, 441.0, 444.0, 447.0, 450.0], "hop_rate_per_sec": 150, "assigned_to": "CN-004"}
+]}

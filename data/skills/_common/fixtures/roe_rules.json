@@ -1,0 +1,12 @@
+{"records": [
+  {"rule_id": "ROE-001", "category": "武器使用", "description": "禁止对已确认的民用设施使用致命武力", "authority_level": "战区指挥官", "conditions": "任何情况", "restrictions": ["医院", "学校", "宗教场所"]},
+  {"rule_id": "ROE-002", "category": "武器使用", "description": "使用远程精确打击武器须经师级以上批准", "authority_level": "师级", "conditions": "远程打击", "restrictions": ["需目标确认", "需附带损害评估"]},
+  {"rule_id": "ROE-003", "category": "交战规则", "description": "遭敌攻击时可自卫还击", "authority_level": "分队指挥员", "conditions": "遭受攻击", "restrictions": ["使用对等武力"]},
+  {"rule_id": "ROE-004", "category": "环境保护", "description": "禁止攻击水库大坝等可能造成大规模环境灾难的目标", "authority_level": "战区指挥官", "conditions": "任何情况", "restrictions": ["水库", "大坝", "核设施", "化工厂"]},
+  {"rule_id": "ROE-005", "category": "电子战", "description": "电子干扰需避免影响民用通信频段", "authority_level": "旅级", "conditions": "电子战行动", "restrictions": ["民用移动通信", "民用广播", "航空管制频率"]},
+  {"rule_id": "ROE-006", "category": "情报收集", "description": "侦察行动优先使用无人平台", "authority_level": "营级", "conditions": "侦察任务", "restrictions": ["减少人员暴露风险"]},
+  {"rule_id": "ROE-007", "category": "火力协调", "description": "友军部队500米范围内禁止使用面杀伤武器", "authority_level": "旅级", "conditions": "近距离火力支援", "restrictions": ["最小安全距离500m"]},
+  {"rule_id": "ROE-008", "category": "武器使用", "description": "集束弹药和地雷使用须经战区级批准", "authority_level": "战区指挥官", "conditions": "特殊弹药使用", "restrictions": ["集束弹药", "反人员地雷"]},
+  {"rule_id": "ROE-009", "category": "人员处置", "description": "对俘虏和伤员按日内瓦公约处置", "authority_level": "全级别", "conditions": "任何情况", "restrictions": ["禁止虐待", "提供医疗救治"]},
+  {"rule_id": "ROE-010", "category": "网络战", "description": "网络攻击行动须经联合指挥部批准", "authority_level": "联合指挥部", "conditions": "网络作战", "restrictions": ["禁止攻击民用基础设施网络"]}
+]}

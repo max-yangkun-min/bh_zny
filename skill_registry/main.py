@@ -1,0 +1,67 @@
+import argparse
+import logging
+from contextlib import asynccontextmanager
+
+import uvicorn
+from fastapi import FastAPI
+
+from .config import settings
+from .registry import registry
+from .routers.skills import router as skills_router
+from .search.engine import search_engine
+from .watcher import SkillWatcher
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    search_engine.init_embedding()
+    registry.on_change(lambda: search_engine.rebuild(registry.skills))
+    registry.scan_all()
+
+    watcher = SkillWatcher()
+    watcher.start()
+
+    yield
+
+    # Shutdown
+    watcher.stop()
+
+
+app = FastAPI(title="Skill Registry", lifespan=lifespan)
+app.include_router(skills_router)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "skill_count": len(registry.skills)}
+
+
+def cli():
+    parser = argparse.ArgumentParser(description="Skill Registry Service")
+    parser.add_argument("--paths", nargs="+", help="Skill directory paths")
+    parser.add_argument("--port", type=int, help="Server port")
+    parser.add_argument("--host", type=str, help="Server host")
+    parser.add_argument("--embedding", choices=["none", "local", "openai"], help="Embedding provider")
+    parser.add_argument("--polling", action="store_true", help="Use polling observer for file watching")
+    args = parser.parse_args()
+
+    if args.paths:
+        settings.skill_paths = args.paths
+    if args.port:
+        settings.port = args.port
+    if args.host:
+        settings.host = args.host
+    if args.embedding:
+        settings.embedding_provider = args.embedding
+    if args.polling:
+        settings.use_polling = True
+
+    uvicorn.run(app, host=settings.host, port=settings.port)
+
+
+if __name__ == "__main__":
+    cli()

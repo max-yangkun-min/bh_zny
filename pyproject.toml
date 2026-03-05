@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "skill-registry"
+version = "0.1.0"
+description = "Skill registry service with search, get, and download APIs"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.104",
+    "uvicorn[standard]>=0.24",
+    "pyyaml>=6.0",
+    "jieba>=0.42",
+    "rank-bm25>=0.2",
+    "watchdog>=3.0",
+    "pydantic-settings>=2.0",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+local-embedding = [
+    "sentence-transformers>=2.2",
+    "torch>=2.0",
+]
+openai = [
+    "openai>=1.0",
+]
+
+[project.scripts]
+skill-registry = "skill_registry.main:cli"

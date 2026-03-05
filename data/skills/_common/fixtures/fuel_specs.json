@@ -1,0 +1,16 @@
+{"records": [
+  {"vehicle_type": "tank", "fuel_type": "diesel", "tank_capacity_liters": 1200, "consumption_rate_lph": 180, "consumption_rate_lpkm": 4.5, "max_range_km": 450, "refuel_time_min": 30},
+  {"vehicle_type": "ifv", "fuel_type": "diesel", "tank_capacity_liters": 500, "consumption_rate_lph": 80, "consumption_rate_lpkm": 2.2, "max_range_km": 600, "refuel_time_min": 15},
+  {"vehicle_type": "apc", "fuel_type": "diesel", "tank_capacity_liters": 400, "consumption_rate_lph": 60, "consumption_rate_lpkm": 1.8, "max_range_km": 500, "refuel_time_min": 12},
+  {"vehicle_type": "truck", "fuel_type": "diesel", "tank_capacity_liters": 300, "consumption_rate_lph": 25, "consumption_rate_lpkm": 0.35, "max_range_km": 800, "refuel_time_min": 10},
+  {"vehicle_type": "jeep", "fuel_type": "diesel", "tank_capacity_liters": 80, "consumption_rate_lph": 12, "consumption_rate_lpkm": 0.15, "max_range_km": 600, "refuel_time_min": 5},
+  {"vehicle_type": "artillery_sp", "fuel_type": "diesel", "tank_capacity_liters": 800, "consumption_rate_lph": 120, "consumption_rate_lpkm": 3.0, "max_range_km": 350, "refuel_time_min": 20},
+  {"vehicle_type": "helicopter", "fuel_type": "aviation_kerosene", "tank_capacity_liters": 1600, "consumption_rate_lph": 250, "consumption_rate_lpkm": 0, "max_range_km": 800, "refuel_time_min": 25},
+  {"vehicle_type": "bridge_layer", "fuel_type": "diesel", "tank_capacity_liters": 600, "consumption_rate_lph": 100, "consumption_rate_lpkm": 3.5, "max_range_km": 300, "refuel_time_min": 18}
+],
+"depots": [
+  {"depot_id": "FD-001", "name": "后方主油库", "position": {"lat": 40.00, "lon": 116.75}, "capacity_liters": 500000, "current_stock_liters": 380000, "fuel_types": ["diesel", "aviation_kerosene"]},
+  {"depot_id": "FD-002", "name": "前沿油料点A", "position": {"lat": 40.15, "lon": 117.00}, "capacity_liters": 50000, "current_stock_liters": 35000, "fuel_types": ["diesel"]},
+  {"depot_id": "FD-003", "name": "前沿油料点B", "position": {"lat": 40.10, "lon": 116.90}, "capacity_liters": 50000, "current_stock_liters": 42000, "fuel_types": ["diesel"]},
+  {"depot_id": "FD-004", "name": "航空油料站", "position": {"lat": 40.08, "lon": 116.85}, "capacity_liters": 100000, "current_stock_liters": 78000, "fuel_types": ["aviation_kerosene"]}
+]}

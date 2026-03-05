@@ -1,0 +1,105 @@
+import logging
+
+from ..config import settings
+from ..models import SearchResult, SkillInfo
+from .bm25 import BM25Search
+from .embedding import EmbeddingSearch
+
+logger = logging.getLogger(__name__)
+
+
+def _normalize(scores: dict[str, float]) -> dict[str, float]:
+    if not scores:
+        return {}
+    max_s = max(scores.values())
+    min_s = min(scores.values())
+    rng = max_s - min_s
+    if rng == 0:
+        return {k: 1.0 for k in scores}
+    return {k: (v - min_s) / rng for k, v in scores.items()}
+
+
+class SearchEngine:
+    def __init__(self) -> None:
+        self._bm25 = BM25Search()
+        self._embedding: EmbeddingSearch | None = None
+        self._skills: dict[str, SkillInfo] = {}
+
+    def init_embedding(self) -> None:
+        provider_type = settings.embedding_provider
+        if provider_type == "none":
+            return
+
+        try:
+            if provider_type == "local":
+                from ..embeddings.local import LocalEmbeddingProvider
+                provider = LocalEmbeddingProvider(settings.embedding_model)
+            elif provider_type == "openai":
+                from ..embeddings.openai import OpenAIEmbeddingProvider
+                provider = OpenAIEmbeddingProvider(
+                    api_key=settings.openai_api_key,
+                    model=settings.openai_embedding_model,
+                    base_url=settings.openai_base_url,
+                )
+            else:
+                logger.warning("Unknown embedding provider: %s", provider_type)
+                return
+            self._embedding = EmbeddingSearch(provider)
+            logger.info("Embedding search enabled: %s", provider_type)
+        except Exception:
+            logger.warning("Failed to init embedding provider, falling back to BM25 only", exc_info=True)
+
+    def rebuild(self, skills: dict[str, SkillInfo] | None = None) -> None:
+        if skills is not None:
+            self._skills = skills
+        skill_list = list(self._skills.values())
+        self._bm25.rebuild(skill_list)
+        if self._embedding:
+            try:
+                self._embedding.rebuild(skill_list)
+            except Exception:
+                logger.warning("Embedding rebuild failed", exc_info=True)
+
+    def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
+        bm25_scores = self._bm25.search(query, top_k=top_k * 2)
+        bm25_norm = _normalize(bm25_scores)
+
+        if self._embedding:
+            try:
+                emb_scores = self._embedding.search(query, top_k=top_k * 2)
+                emb_norm = _normalize(emb_scores)
+            except Exception:
+                logger.warning("Embedding search failed", exc_info=True)
+                emb_norm = {}
+        else:
+            emb_norm = {}
+
+        # Merge scores
+        all_ids = set(bm25_norm) | set(emb_norm)
+        merged: dict[str, float] = {}
+
+        if emb_norm:
+            bw = settings.bm25_weight
+            ew = settings.embedding_weight
+        else:
+            bw, ew = 1.0, 0.0
+
+        for sid in all_ids:
+            merged[sid] = bw * bm25_norm.get(sid, 0.0) + ew * emb_norm.get(sid, 0.0)
+
+        sorted_ids = sorted(merged, key=lambda x: merged[x], reverse=True)[:top_k]
+
+        results = []
+        for sid in sorted_ids:
+            skill = self._skills.get(sid)
+            if skill:
+                results.append(SearchResult(
+                    id=skill.id,
+                    name=skill.name,
+                    description=skill.description,
+                    score=round(merged[sid], 4),
+                ))
+        return results
+
+
+search_engine = SearchEngine()
