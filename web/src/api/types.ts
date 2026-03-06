@@ -9,6 +9,18 @@ export interface SkillListResponse {
   total: number;
 }
 
+export interface SearchResult {
+  id: string;
+  name: string;
+  description: string;
+  score: number;
+}
+
+export interface SearchResponse {
+  results: SearchResult[];
+  total: number;
+}
+
 export interface SkillDetail {
   id: string;
   name: string;

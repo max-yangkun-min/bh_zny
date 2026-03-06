@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { FileCode } from "lucide-react";
+import { FileCode, Copy, Check } from "lucide-react";
 
 interface Props {
   path: string;
@@ -8,12 +9,39 @@ interface Props {
   language: string;
 }
 
+// #24: Copy button
 export default function FileViewer({ path, content, language }: Props) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
     <div className="h-full flex flex-col">
-      <div className="flex items-center gap-2 px-4 py-2 bg-gray-800 border-b border-gray-700 text-sm text-gray-300 shrink-0">
-        <FileCode className="w-4 h-4" />
-        <span className="font-mono">{path}</span>
+      <div className="flex items-center justify-between px-4 py-2 bg-gray-800 border-b border-gray-700 text-sm text-gray-300 shrink-0">
+        <div className="flex items-center gap-2">
+          <FileCode className="w-4 h-4" />
+          <span className="font-mono">{path}</span>
+        </div>
+        <button
+          onClick={handleCopy}
+          className="flex items-center gap-1 px-2 py-1 text-xs rounded hover:bg-gray-700 transition-colors"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-green-400" />
+              <span className="text-green-400">Copied!</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
       </div>
       <div className="flex-1 overflow-auto">
         <SyntaxHighlighter

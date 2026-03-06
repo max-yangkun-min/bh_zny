@@ -1,8 +1,28 @@
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { Copy, Check } from "lucide-react";
 import type { Components } from "react-markdown";
+
+// #24: Code copy button in markdown
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+  return (
+    <button
+      onClick={handleCopy}
+      className="absolute top-2 right-2 p-1.5 rounded bg-gray-700/80 hover:bg-gray-600 text-gray-300 transition-colors opacity-0 group-hover:opacity-100"
+    >
+      {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
+    </button>
+  );
+}
 
 const components: Components = {
   code({ className, children, ...props }) {
@@ -11,14 +31,17 @@ const components: Components = {
 
     if (match) {
       return (
-        <SyntaxHighlighter
-          style={oneDark}
-          language={match[1]}
-          PreTag="div"
-          customStyle={{ borderRadius: "0.5rem", fontSize: "0.875rem" }}
-        >
-          {code}
-        </SyntaxHighlighter>
+        <div className="relative group">
+          <CopyButton text={code} />
+          <SyntaxHighlighter
+            style={oneDark}
+            language={match[1]}
+            PreTag="div"
+            customStyle={{ borderRadius: "0.5rem", fontSize: "0.875rem" }}
+          >
+            {code}
+          </SyntaxHighlighter>
+        </div>
       );
     }
 

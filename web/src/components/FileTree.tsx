@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronRight, File, Folder, FolderOpen } from "lucide-react";
 import type { FileEntry } from "../api/types";
 
@@ -31,6 +31,15 @@ function buildTree(files: FileEntry[]): TreeNode {
   return root;
 }
 
+function sortChildren(node: TreeNode) {
+  return [...node.children.values()].sort((a, b) => {
+    const aIsFolder = !a.path;
+    const bIsFolder = !b.path;
+    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 function TreeItem({
   node,
   selectedPath,
@@ -46,12 +55,7 @@ function TreeItem({
   const isFolder = node.children.size > 0 && !node.path;
   const isSelected = node.path === selectedPath;
 
-  const sorted = [...node.children.values()].sort((a, b) => {
-    const aIsFolder = !a.path;
-    const bIsFolder = !b.path;
-    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
+  const sorted = sortChildren(node);
 
   if (isFolder) {
     return (
@@ -84,6 +88,7 @@ function TreeItem({
     );
   }
 
+  // #23: Binary file tooltip
   return (
     <button
       onClick={() => node.path && !node.is_binary && onSelect(node.path)}
@@ -92,6 +97,7 @@ function TreeItem({
       } ${node.is_binary ? "opacity-50 cursor-not-allowed" : ""}`}
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
       disabled={node.is_binary}
+      title={node.is_binary ? "Binary file — cannot preview" : undefined}
     >
       <span className="w-3.5 shrink-0" />
       <File className="w-4 h-4 shrink-0" />
@@ -109,13 +115,9 @@ export default function FileTree({
   selectedPath: string | null;
   onSelect: (path: string) => void;
 }) {
-  const tree = buildTree(files);
-  const sorted = [...tree.children.values()].sort((a, b) => {
-    const aIsFolder = !a.path;
-    const bIsFolder = !b.path;
-    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
+  // #20: useMemo for buildTree
+  const tree = useMemo(() => buildTree(files), [files]);
+  const sorted = sortChildren(tree);
 
   return (
     <div className="py-2 overflow-y-auto h-full">
