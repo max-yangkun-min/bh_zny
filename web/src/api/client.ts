@@ -86,14 +86,20 @@ export function fetchSkillVersion(org: string, name: string, version: string): P
   );
 }
 
+export function fetchOrgs(): Promise<{ orgs: string[] }> {
+  return fetchJSON(`${BASE}/skills/orgs`, true);
+}
+
 export async function uploadSkillVersion(
   org: string,
   name: string,
   version: string,
-  file: File
+  file: File,
+  changelog?: string
 ): Promise<UploadResponse> {
   const form = new FormData();
   form.append("file", file);
+  form.append("changelog", changelog || "");
   const res = await fetch(
     `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`,
     { method: "POST", body: form }
@@ -120,7 +126,13 @@ export async function setRelease(
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Set release failed: ${res.status}`);
+    const detail = err.detail;
+    if (typeof detail === "object" && detail !== null) {
+      const skills = detail.similar_skills as { id: string; score: number }[];
+      const list = skills?.map((s) => `${s.id} (${s.score})`).join(", ");
+      throw new Error(`${detail.message}: ${list}`);
+    }
+    throw new Error(detail || `Set release failed: ${res.status}`);
   }
   return res.json();
 }

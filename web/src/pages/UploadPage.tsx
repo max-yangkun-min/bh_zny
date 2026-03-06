@@ -1,8 +1,8 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Upload, FolderOpen } from "lucide-react";
 import JSZip from "jszip";
-import { uploadSkillVersion, setRelease } from "../api/client";
+import { uploadSkillVersion, setRelease, fetchOrgs } from "../api/client";
 import type { UploadResponse } from "../api/types";
 
 interface FileEntry {
@@ -62,8 +62,16 @@ function formatSize(bytes: number): string {
 }
 
 export default function UploadPage() {
+  const [orgs, setOrgs] = useState<string[]>([]);
   const [org, setOrg] = useState("");
   const [slug, setSlug] = useState("");
+
+  useEffect(() => {
+    fetchOrgs().then((res) => {
+      setOrgs(res.orgs);
+      if (res.orgs.length === 1) setOrg(res.orgs[0]);
+    });
+  }, []);
   const [version, setVersion] = useState("1.0.0");
   const [markRelease, setMarkRelease] = useState(true);
   const [changelog, setChangelog] = useState("");
@@ -72,6 +80,7 @@ export default function UploadPage() {
   const [dragging, setDragging] = useState(false);
 
   const [publishing, setPublishing] = useState(false);
+  const [publishStage, setPublishStage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<UploadResponse | null>(null);
 
@@ -142,6 +151,7 @@ export default function UploadPage() {
     setSuccess(null);
 
     try {
+      setPublishStage("Packaging files...");
       const zip = new JSZip();
       for (const entry of fileEntries) {
         zip.file(entry.path, entry.file);
@@ -151,14 +161,17 @@ export default function UploadPage() {
         type: "application/zip",
       });
 
+      setPublishStage("Uploading...");
       const result = await uploadSkillVersion(
         org.trim(),
         slug.trim(),
         version.trim(),
-        zipFile
+        zipFile,
+        changelog.trim()
       );
 
       if (markRelease) {
+        setPublishStage("Setting release...");
         await setRelease(org.trim(), slug.trim(), version.trim());
       }
 
@@ -167,6 +180,7 @@ export default function UploadPage() {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setPublishing(false);
+      setPublishStage("");
     }
   };
 
@@ -199,13 +213,16 @@ export default function UploadPage() {
             <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
               Organization
             </label>
-            <input
-              type="text"
+            <select
               value={org}
               onChange={(e) => setOrg(e.target.value)}
-              placeholder="my-org"
-              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-            />
+              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            >
+              {orgs.length !== 1 && <option value="">Select organization...</option>}
+              {orgs.map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -319,7 +336,13 @@ export default function UploadPage() {
           disabled={!canPublish}
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {publishing ? "Publishing..." : "Publish skill"}
+          {publishing && (
+            <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+            </svg>
+          )}
+          {publishing ? publishStage : "Publish skill"}
         </button>
       </div>
     </div>

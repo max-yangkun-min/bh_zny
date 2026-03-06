@@ -76,6 +76,7 @@ class FileContentResponse(BaseModel):
 class VersionInfo(BaseModel):
     version: str
     created_at: str
+    changelog: str | None = None
 
 
 class SkillMetadata(BaseModel):

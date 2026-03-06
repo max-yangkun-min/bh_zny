@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     bm25_weight: float = 0.4
     embedding_weight: float = 0.6
 
+    # Similarity threshold for release check (0 to disable)
+    similarity_threshold: float = 0.9
+
     # Watcher
     use_polling: bool = False
     debounce_ms: int = 500

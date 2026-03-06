@@ -23,6 +23,34 @@ class EmbeddingSearch:
         self._embeddings = self._provider.encode(texts)
         logger.info("Embedding index rebuilt with %d skills", len(skills))
 
+    def find_similar(
+        self, text: str, exclude_id: str | None = None, threshold: float = 0.9
+    ) -> list[tuple[str, float]]:
+        """Return [(skill_id, score), ...] for skills above the similarity threshold."""
+        if self._embeddings is None or not self._skill_ids:
+            return []
+
+        query_vec = self._provider.encode([text])
+        norms = np.linalg.norm(self._embeddings, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1, norms)
+        normed = self._embeddings / norms
+
+        q_norm = np.linalg.norm(query_vec)
+        if q_norm > 0:
+            query_vec = query_vec / q_norm
+
+        scores = (normed @ query_vec.T).flatten()
+
+        results: list[tuple[str, float]] = []
+        for i, skill_id in enumerate(self._skill_ids):
+            if skill_id == exclude_id:
+                continue
+            if scores[i] >= threshold:
+                results.append((skill_id, float(scores[i])))
+
+        results.sort(key=lambda x: x[1], reverse=True)
+        return results
+
     def search(self, query: str, top_k: int = 10) -> dict[str, float]:
         if self._embeddings is None or not self._skill_ids:
             return {}

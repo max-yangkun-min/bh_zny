@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
 from ..metadata import (
@@ -25,6 +25,7 @@ from ..models import (
     VersionInfo,
     VersionListResponse,
 )
+from ..config import settings
 from ..parser import parse_skill_md
 from ..registry import registry
 from ..search.engine import search_engine
@@ -62,6 +63,11 @@ def _get_skill_dir(org: str, skill_name: str) -> Path:
     if not skills_path:
         raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
     return skills_path / skill_name
+
+
+@router.get("/orgs")
+async def list_orgs():
+    return {"orgs": sorted(registry._org_map.keys())}
 
 
 @router.get("", response_model=SkillListResponse)
@@ -138,7 +144,7 @@ async def get_skill_version(org: str, skill_name: str, version: str):
 
 
 @router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
-async def upload_version(org: str, skill_name: str, version: str, file: UploadFile):
+async def upload_version(org: str, skill_name: str, version: str, file: UploadFile, changelog: str = Form("")):
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
     version_dir = skill_dir / "versions" / version
@@ -198,7 +204,7 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     # Update metadata
     meta = load_metadata(skill_dir)
     now = datetime.now(timezone.utc).isoformat()
-    meta.versions.append(VersionInfo(version=version, created_at=now))
+    meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
     meta.latest = version
     save_metadata(skill_dir, meta)
 
@@ -220,6 +226,23 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     version_set = {v.version for v in meta.versions}
     if body.version not in version_set:
         raise HTTPException(status_code=404, detail=f"Version {body.version} does not exist")
+
+    # Similarity check before releasing
+    if settings.similarity_threshold > 0:
+        info = parse_skill_md(skill_dir, org, version=body.version)
+        if info:
+            text = f"{info.name} {info.description}"
+            similar = search_engine.check_similarity(text, exclude_id=skill_id)
+            if similar:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "message": "Similar skills already exist",
+                        "similar_skills": [
+                            {"id": sid, "score": round(score, 4)} for sid, score in similar
+                        ],
+                    },
+                )
 
     meta.release = body.version
     save_metadata(skill_dir, meta)

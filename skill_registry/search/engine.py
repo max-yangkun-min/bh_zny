@@ -60,6 +60,19 @@ class SearchEngine:
             except Exception:
                 logger.warning("Embedding rebuild failed", exc_info=True)
 
+    def check_similarity(
+        self, text: str, exclude_id: str | None = None
+    ) -> list[tuple[str, float]]:
+        """Return similar skills above the configured threshold. Empty list if no embedding."""
+        threshold = settings.similarity_threshold
+        if threshold <= 0 or not self._embedding:
+            return []
+        try:
+            return self._embedding.find_similar(text, exclude_id=exclude_id, threshold=threshold)
+        except Exception:
+            logger.warning("Similarity check failed", exc_info=True)
+            return []
+
     def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
         bm25_scores = self._bm25.search(query, top_k=top_k * 2)
         bm25_norm = _normalize(bm25_scores)
