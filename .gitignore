@@ -1,9 +1,25 @@
+# Python
 __pycache__/
 *.pyc
+*.pyo
 *.egg-info/
 dist/
 build/
+.venv/
+.tox/
+
+# Environment
 .env
+.env.*
+
+# OS
 .DS_Store
+
+# Project
 models/
 data/
+
+# Frontend
+node_modules/
+web/dist/
+web/node_modules/
