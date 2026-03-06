@@ -33,7 +33,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
     return (
       <Link
         to={`/skills/${org}/${name}`}
-        className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-colors group"
+        className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group"
       >
         {rank != null && (
           <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
