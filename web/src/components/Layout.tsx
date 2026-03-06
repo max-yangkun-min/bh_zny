@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, Github, Moon, Sun } from "lucide-react";
+import { BookOpen, Moon, Sun } from "lucide-react";
 import { useTheme } from "../ThemeContext";
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -32,14 +32,6 @@ export default function Layout({ children }: { children: ReactNode }) {
             >
               {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
-            <a
-              href="https://github.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-            >
-              <Github className="w-5 h-5" />
-            </a>
           </div>
         </div>
       </header>
@@ -51,12 +43,12 @@ export default function Layout({ children }: { children: ReactNode }) {
           <span>&copy; {new Date().getFullYear()} Skill Registry</span>
           <div className="flex items-center gap-4">
             <a
-              href="https://github.com"
+              href="http://www.bladeai.com.cn/"
               target="_blank"
               rel="noopener noreferrer"
               className="hover:text-gray-300 transition-colors"
             >
-              GitHub
+              BladeAI
             </a>
           </div>
         </div>

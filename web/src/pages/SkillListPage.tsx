@@ -3,9 +3,8 @@ import { fetchSkills, searchSkills } from "../api/client";
 import type { SkillSummary } from "../api/types";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, ArrowUpDown, Search, PackageOpen } from "lucide-react";
+import { Sparkles, List, LayoutGrid, Search, PackageOpen } from "lucide-react";
 
-type SortMode = "name" | "newest";
 type ViewMode = "grid" | "list";
 
 export default function SkillListPage() {
@@ -14,7 +13,7 @@ export default function SkillListPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [sortMode, setSortMode] = useState<SortMode>("name");
+  const [orgFilter, setOrgFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   useEffect(() => {
@@ -48,12 +47,11 @@ export default function SkillListPage() {
       });
   }, [skills]);
 
+  const orgs = [...new Set(skills.map((s) => s.id.split("/")[0]))].sort();
   const displaySkills = searchResults ?? skills;
-  const sorted = [...displaySkills].sort((a, b) => {
-    if (searchResults) return 0;
-    if (sortMode === "name") return a.name.localeCompare(b.name);
-    return 0;
-  });
+  const sorted = orgFilter === "all"
+    ? displaySkills
+    : displaySkills.filter((s) => s.id.startsWith(orgFilter + "/"));
 
   return (
     <div>
@@ -77,22 +75,24 @@ export default function SkillListPage() {
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setSortMode("name")}
-              className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                sortMode === "name" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+              onClick={() => setOrgFilter("all")}
+              className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
-              <ArrowUpDown className="w-3.5 h-3.5" />
-              A-Z
+              All
             </button>
-            <button
-              onClick={() => setSortMode("newest")}
-              className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                sortMode === "newest" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
-              }`}
-            >
-              Latest
-            </button>
+            {orgs.map((o) => (
+              <button
+                key={o}
+                onClick={() => setOrgFilter(o)}
+                className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                  orgFilter === o ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                }`}
+              >
+                {o}
+              </button>
+            ))}
           </div>
           <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
             <button
