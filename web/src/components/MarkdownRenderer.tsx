@@ -5,8 +5,8 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { Copy, Check } from "lucide-react";
 import type { Components } from "react-markdown";
+import { useTheme } from "../ThemeContext";
 
-// #24: Code copy button in markdown
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = async () => {
@@ -54,8 +54,13 @@ const components: Components = {
 };
 
 export default function MarkdownRenderer({ content }: { content: string }) {
+  const { theme } = useTheme();
+  const proseClass = theme === "dark"
+    ? "prose prose-invert prose-sm max-w-none prose-headings:text-gray-100 prose-a:text-indigo-400 prose-code:text-indigo-300 prose-pre:bg-transparent prose-pre:p-0"
+    : "prose prose-sm max-w-none prose-headings:text-gray-800 prose-a:text-indigo-600 prose-code:text-indigo-600 prose-pre:bg-transparent prose-pre:p-0";
+
   return (
-    <div className="prose prose-invert prose-sm max-w-none prose-headings:text-gray-100 prose-a:text-indigo-400 prose-code:text-indigo-300 prose-pre:bg-transparent prose-pre:p-0">
+    <div className={proseClass}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>

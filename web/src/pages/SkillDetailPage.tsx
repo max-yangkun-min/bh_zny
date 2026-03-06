@@ -20,7 +20,6 @@ export default function SkillDetailPage() {
   const [fileLoading, setFileLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("readme");
 
-  // #15: Error handling
   useEffect(() => {
     if (!org || !name) return;
     setLoading(true);
@@ -44,11 +43,9 @@ export default function SkillDetailPage() {
       .finally(() => setFileLoading(false));
   };
 
-  // #25: Better skeleton
   if (loading) {
     return (
       <div className="space-y-4">
-        {/* Breadcrumb skeleton */}
         <div className="flex items-center gap-2">
           <div className="h-4 w-12 bg-gray-800 rounded animate-pulse" />
           <div className="h-4 w-4 bg-gray-800 rounded animate-pulse" />
@@ -56,7 +53,6 @@ export default function SkillDetailPage() {
           <div className="h-4 w-4 bg-gray-800 rounded animate-pulse" />
           <div className="h-4 w-24 bg-gray-800 rounded animate-pulse" />
         </div>
-        {/* Title skeleton */}
         <div className="flex items-center justify-between">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -67,7 +63,6 @@ export default function SkillDetailPage() {
           </div>
           <div className="h-10 w-28 bg-gray-800 rounded-lg animate-pulse" />
         </div>
-        {/* Content skeleton */}
         <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-3">
           <div className="h-5 w-1/3 bg-gray-800 rounded animate-pulse" />
           <div className="h-4 w-full bg-gray-800 rounded animate-pulse" />
@@ -78,7 +73,6 @@ export default function SkillDetailPage() {
     );
   }
 
-  // #15: Error state
   if (error && !skill) {
     return (
       <div className="text-center py-16">
@@ -123,13 +117,13 @@ export default function SkillDetailPage() {
 
   return (
     <div>
-      {/* #6: Breadcrumb navigation */}
+      {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-4">
-        <Link to="/" className="hover:text-white transition-colors">Skills</Link>
+        <Link to="/" className="hover:text-gray-50 transition-colors">Skills</Link>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-500">{org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-white">{name}</span>
+        <span className="text-gray-50">{name}</span>
       </nav>
 
       {/* Header */}
@@ -139,7 +133,7 @@ export default function SkillDetailPage() {
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
               {org}
             </span>
-            <h1 className="text-2xl font-bold text-white">{skill.name}</h1>
+            <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
@@ -152,14 +146,14 @@ export default function SkillDetailPage() {
         </a>
       </div>
 
-      {/* #8: Tab layout for README / Files */}
+      {/* Tabs */}
       {files.length > 0 && (
         <div className="flex items-center gap-1 mb-4 border-b border-gray-800">
           <button
             onClick={() => setActiveTab("readme")}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
               activeTab === "readme"
-                ? "border-indigo-500 text-white"
+                ? "border-indigo-500 text-gray-50"
                 : "border-transparent text-gray-400 hover:text-gray-200"
             }`}
           >
@@ -170,7 +164,7 @@ export default function SkillDetailPage() {
             onClick={() => setActiveTab("files")}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
               activeTab === "files"
-                ? "border-indigo-500 text-white"
+                ? "border-indigo-500 text-gray-50"
                 : "border-transparent text-gray-400 hover:text-gray-200"
             }`}
           >
@@ -188,11 +182,10 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {/* Files tab — #9: responsive height */}
+      {/* Files tab */}
       {activeTab === "files" && files.length > 0 && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
           <div className="flex" style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}>
-            {/* File tree */}
             <div className="w-64 shrink-0 border-r border-gray-800 overflow-y-auto">
               <FileTree
                 files={files}
@@ -200,7 +193,6 @@ export default function SkillDetailPage() {
                 onSelect={handleSelectFile}
               />
             </div>
-            {/* File content */}
             <div className="flex-1 overflow-hidden">
               {fileLoading ? (
                 <div className="flex items-center justify-center h-full">
@@ -222,7 +214,7 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {/* Inline error toast */}
+      {/* Inline error */}
       {error && skill && (
         <div className="mt-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
           {error}

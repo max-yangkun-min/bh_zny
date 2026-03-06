@@ -1,7 +1,6 @@
 import { Link } from "react-router-dom";
 import type { SkillSummary } from "../api/types";
 
-// #14: Highlight matching keywords
 function HighlightText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;
   const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"));
@@ -34,7 +33,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
     return (
       <Link
         to={`/skills/${org}/${name}`}
-        className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 rounded-lg transition-colors group"
+        className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-colors group"
       >
         {rank != null && (
           <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
@@ -44,7 +43,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
               {org}
             </span>
-            <span className="text-white font-medium truncate">
+            <span className="text-gray-50 font-medium truncate">
               <HighlightText text={skill.name} query={query} />
             </span>
           </div>
@@ -66,7 +65,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           {org}
         </span>
       </div>
-      <h3 className="text-lg font-semibold text-white mb-2 truncate">
+      <h3 className="text-lg font-semibold text-gray-50 mb-2 truncate">
         <HighlightText text={skill.name} query={query} />
       </h3>
       <p className="text-sm text-gray-400 line-clamp-3">

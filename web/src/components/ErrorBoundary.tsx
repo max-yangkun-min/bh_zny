@@ -10,7 +10,6 @@ interface State {
   error: Error | null;
 }
 
-// #15: Global Error Boundary
 export default class ErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
     super(props);
@@ -35,7 +34,7 @@ export default class ErrorBoundary extends Component<Props, State> {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
-            <h2 className="text-xl font-bold text-white mb-2">Something went wrong</h2>
+            <h2 className="text-xl font-bold text-gray-50 mb-2">Something went wrong</h2>
             <p className="text-gray-400 text-sm mb-6">
               {this.state.error?.message || "An unexpected error occurred"}
             </p>

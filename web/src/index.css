@@ -1,10 +1,25 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* Light theme: swap the gray palette so all bg-gray-*, text-gray-*, border-gray-* adapt */
+[data-theme="light"] {
+  --color-gray-950: #ffffff;
+  --color-gray-900: #f9fafb;
+  --color-gray-800: #e5e7eb;
+  --color-gray-700: #d1d5db;
+  --color-gray-600: #9ca3af;
+  --color-gray-500: #6b7280;
+  --color-gray-400: #4b5563;
+  --color-gray-300: #374151;
+  --color-gray-200: #1f2937;
+  --color-gray-100: #111827;
+  --color-gray-50: #030712;
+}
+
 body {
   margin: 0;
-  background-color: #030712;
-  color: #f9fafb;
+  background-color: var(--color-gray-950);
+  color: var(--color-gray-50);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -13,19 +28,19 @@ body {
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #111827;
+  background: var(--color-gray-900);
 }
 ::-webkit-scrollbar-thumb {
-  background: #374151;
+  background: var(--color-gray-700);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4b5563;
+  background: var(--color-gray-600);
 }
 
 .card-gradient-border {
   position: relative;
-  background: #111827;
+  background: var(--color-gray-900);
   border-radius: 0.75rem;
   overflow: hidden;
 }
@@ -44,4 +59,9 @@ body {
 }
 .card-gradient-border:hover::before {
   opacity: 1;
+}
+
+/* Light mode: card gets a subtle shadow instead of relying on dark bg contrast */
+[data-theme="light"] .card-gradient-border {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }

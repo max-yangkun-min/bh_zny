@@ -17,7 +17,6 @@ export default function SkillListPage() {
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
-  // #15: Error handling
   useEffect(() => {
     setLoading(true);
     setError(null);
@@ -27,7 +26,6 @@ export default function SkillListPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  // #12: Use backend search API
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
     if (!q.trim()) {
@@ -41,7 +39,6 @@ export default function SkillListPage() {
         )
       )
       .catch(() => {
-        // Fallback to client-side filtering if search API fails
         setSearchResults(
           skills.filter((s) => {
             const lq = q.toLowerCase();
@@ -51,23 +48,22 @@ export default function SkillListPage() {
       });
   }, [skills]);
 
-  // #3: Sort
   const displaySkills = searchResults ?? skills;
   const sorted = [...displaySkills].sort((a, b) => {
-    if (searchResults) return 0; // Keep search relevance order
+    if (searchResults) return 0;
     if (sortMode === "name") return a.name.localeCompare(b.name);
-    return 0; // "newest" - keep original order (server order)
+    return 0;
   });
 
   return (
     <div>
-      {/* #1: Hero Section */}
+      {/* Hero Section */}
       <div className="text-center mb-12 pt-8">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-sm mb-6">
           <Sparkles className="w-4 h-4" />
           <span>The Open Agent Skills Ecosystem</span>
         </div>
-        <h1 className="text-5xl sm:text-6xl font-extrabold text-white mb-4 tracking-tight">
+        <h1 className="text-5xl sm:text-6xl font-extrabold text-gray-50 mb-4 tracking-tight">
           Skill Registry
         </h1>
         <p className="text-gray-400 text-lg mb-8 max-w-2xl mx-auto">
@@ -76,14 +72,14 @@ export default function SkillListPage() {
         <SearchBar value={query} onChange={handleSearch} />
       </div>
 
-      {/* #3: Sort/filter bar + #2: View toggle */}
+      {/* Sort/filter bar + View toggle */}
       {!loading && !error && (
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2">
             <button
               onClick={() => setSortMode("name")}
               className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                sortMode === "name" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-white hover:bg-gray-800"
+                sortMode === "name" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               <ArrowUpDown className="w-3.5 h-3.5" />
@@ -92,7 +88,7 @@ export default function SkillListPage() {
             <button
               onClick={() => setSortMode("newest")}
               className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                sortMode === "newest" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-white hover:bg-gray-800"
+                sortMode === "newest" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               Latest
@@ -101,14 +97,14 @@ export default function SkillListPage() {
           <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
             <button
               onClick={() => setViewMode("grid")}
-              className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`}
+              className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
               title="Grid view"
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
             <button
               onClick={() => setViewMode("list")}
-              className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`}
+              className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
               title="List view"
             >
               <List className="w-4 h-4" />
@@ -117,7 +113,7 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {/* #15: Error state */}
+      {/* Error state */}
       {error && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-500/10 mb-4">
@@ -133,7 +129,7 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {/* #25: Better skeletons */}
+      {/* Skeletons */}
       {loading && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {Array.from({ length: 8 }).map((_, i) => (
@@ -151,9 +147,8 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {/* Content */}
+      {/* Empty state */}
       {!loading && !error && sorted.length === 0 && (
-        // #13: No results guidance + #25: Better empty state
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
@@ -185,8 +180,7 @@ export default function SkillListPage() {
             ))}
           </div>
         ) : (
-          // #2: List/leaderboard view
-          <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800">
+          <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
             {sorted.map((skill, i) => (
               <SkillCard key={skill.id} skill={skill} query={query} rank={i + 1} listView />
             ))}
