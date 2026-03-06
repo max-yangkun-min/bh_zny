@@ -1,9 +1,12 @@
 import argparse
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .registry import registry
@@ -32,12 +35,26 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 app.include_router(skills_router)
 
 
 @app.get("/health")
 async def health():
     return {"status": "ok", "skill_count": len(registry.skills)}
+
+
+# Serve frontend static files (production build) — must be last
+_web_dist = Path(__file__).parent.parent / "web" / "dist"
+if _web_dist.is_dir():
+    app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="frontend")
 
 
 def cli():

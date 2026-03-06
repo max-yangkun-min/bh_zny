@@ -35,3 +35,30 @@ class SearchResult(BaseModel):
 class SearchResponse(BaseModel):
     results: list[SearchResult]
     total: int
+
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
+class SkillListResponse(BaseModel):
+    skills: list[SkillSummary]
+    total: int
+
+
+class FileEntry(BaseModel):
+    path: str
+    size: int
+    is_binary: bool
+
+
+class FileListResponse(BaseModel):
+    files: list[FileEntry]
+
+
+class FileContentResponse(BaseModel):
+    path: str
+    content: str
+    language: str
