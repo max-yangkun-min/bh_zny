@@ -60,7 +60,7 @@ class SkillEventHandler(FileSystemEventHandler):
             _read_with_retry(skill_dir / SKILL_FILENAME)
             registry.add_or_update(skill_dir)
         else:
-            registry.remove(skill_dir.name)
+            registry.remove(skill_dir)
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         path = Path(event.src_path)

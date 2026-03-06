@@ -14,6 +14,8 @@ class SkillRegistry:
     def __init__(self) -> None:
         self._skills: dict[str, SkillInfo] = {}
         self._on_change_callbacks: list = []
+        # {skills_dir_path: org_name}
+        self._org_map: dict[Path, str] = {}
 
     @property
     def skills(self) -> dict[str, SkillInfo]:
@@ -29,28 +31,40 @@ class SkillRegistry:
             except Exception:
                 logger.exception("Error in registry change callback")
 
+    def org_for_path(self, skill_dir: Path) -> str | None:
+        """Find the org name for a skill directory by matching its parent against known skills dirs."""
+        for skills_path, org_name in self._org_map.items():
+            if skill_dir.parent == skills_path:
+                return org_name
+        return None
+
     def scan_all(self) -> None:
         self._skills.clear()
-        for base_path in settings.resolved_skill_paths():
-            if not base_path.exists():
-                logger.warning("Skill path does not exist: %s", base_path)
-                continue
-            for child in sorted(base_path.iterdir()):
+        self._org_map = settings.validate_skill_paths()
+        for org_name, skills_dir in self._org_map.items():
+            for child in sorted(skills_dir.iterdir()):
                 if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
-                    info = parse_skill_md(child)
+                    info = parse_skill_md(child, org_name)
                     if info:
                         self._skills[info.id] = info
-        logger.info("Loaded %d skills", len(self._skills))
+        logger.info("Loaded %d skills from %d orgs", len(self._skills), len(self._org_map))
         self._notify()
 
     def add_or_update(self, skill_dir: Path) -> None:
-        info = parse_skill_md(skill_dir)
+        org_name = self.org_for_path(skill_dir)
+        if not org_name:
+            return
+        info = parse_skill_md(skill_dir, org_name)
         if info:
             self._skills[info.id] = info
             logger.info("Updated skill: %s", info.id)
             self._notify()
 
-    def remove(self, skill_id: str) -> None:
+    def remove(self, skill_dir: Path) -> None:
+        org_name = self.org_for_path(skill_dir)
+        if not org_name:
+            return
+        skill_id = f"{org_name}/{skill_dir.name}"
         if skill_id in self._skills:
             del self._skills[skill_id]
             logger.info("Removed skill: %s", skill_id)

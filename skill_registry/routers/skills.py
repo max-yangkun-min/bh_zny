@@ -19,8 +19,9 @@ async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10
     return SearchResponse(results=results, total=len(results))
 
 
-@router.get("/{skill_id}", response_model=SkillDetail)
-async def get_skill(skill_id: str):
+@router.get("/{org}/{skill_name}", response_model=SkillDetail)
+async def get_skill(org: str, skill_name: str):
+    skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -32,8 +33,9 @@ async def get_skill(skill_id: str):
     )
 
 
-@router.get("/{skill_id}/download")
-async def download_skill(skill_id: str):
+@router.get("/{org}/{skill_name}/download")
+async def download_skill(org: str, skill_name: str):
+    skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")

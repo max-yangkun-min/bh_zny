@@ -5,13 +5,13 @@ import yaml
 from .models import SkillInfo
 
 
-def parse_skill_md(skill_dir: Path) -> SkillInfo | None:
+def parse_skill_md(skill_dir: Path, org_name: str) -> SkillInfo | None:
     skill_file = skill_dir / "SKILL.md"
     if not skill_file.exists():
         return None
 
     text = skill_file.read_text(encoding="utf-8")
-    skill_id = skill_dir.name
+    skill_id = f"{org_name}/{skill_dir.name}"
 
     # Parse frontmatter
     name = skill_id

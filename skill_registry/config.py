@@ -28,5 +28,25 @@ class Settings(BaseSettings):
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
 
+    def validate_skill_paths(self) -> dict[str, Path]:
+        """Validate paths and return {org_name: skills_dir} mapping.
+
+        Each path must end with a 'skills' directory.
+        The parent directory name is the org name, which must be unique.
+        """
+        result: dict[str, Path] = {}
+        for p in self.resolved_skill_paths():
+            if not p.exists():
+                raise ValueError(f"Path does not exist: {p}")
+            if p.name != "skills":
+                raise ValueError(f"Path must point to a 'skills' directory, got: {p}")
+            org_name = p.parent.name
+            if org_name in result:
+                raise ValueError(
+                    f"Duplicate organization name '{org_name}': {result[org_name]} and {p}"
+                )
+            result[org_name] = p
+        return result
+
 
 settings = Settings()
