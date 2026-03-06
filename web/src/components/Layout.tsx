@@ -19,6 +19,9 @@ export default function Layout({ children }: { children: ReactNode }) {
               <Link to="/" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
                 Skills
               </Link>
+              <Link to="/upload" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
+                Publish
+              </Link>
             </nav>
           </div>
           <div className="flex items-center gap-2">

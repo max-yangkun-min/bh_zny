@@ -1,26 +1,38 @@
 import io
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 
+from ..metadata import (
+    load_metadata,
+    resolve_active_version,
+    save_metadata,
+)
 from ..models import (
     FileContentResponse,
     FileEntry,
     FileListResponse,
     SearchResponse,
+    SetReleaseRequest,
     SkillDetail,
     SkillListResponse,
     SkillSummary,
+    UploadResponse,
+    VersionInfo,
+    VersionListResponse,
 )
+from ..parser import parse_skill_md
 from ..registry import registry
 from ..search.engine import search_engine
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
 IGNORE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox"}
+UPLOAD_FILTER = {"metadata.json", ".git"}
 
 BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
@@ -43,11 +55,20 @@ EXTENSION_LANGUAGE_MAP = {
 }
 
 
+def _get_skill_dir(org: str, skill_name: str) -> Path:
+    """Resolve the skill root directory from org and skill_name."""
+    skill_id = f"{org}/{skill_name}"
+    skills_path = registry._org_map.get(org)
+    if not skills_path:
+        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
+    return skills_path / skill_name
+
+
 @router.get("", response_model=SkillListResponse)
 async def list_skills():
     skills = registry.all_skills()
     summaries = [
-        SkillSummary(id=s.id, name=s.name, description=s.description)
+        SkillSummary(id=s.id, name=s.name, description=s.description, created_at=s.created_at)
         for s in skills
     ]
     return SkillListResponse(skills=summaries, total=len(summaries))
@@ -65,12 +86,148 @@ async def get_skill(org: str, skill_name: str):
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+    skill_dir = _get_skill_dir(org, skill_name)
+    meta = load_metadata(skill_dir)
+
     return SkillDetail(
         id=skill.id,
         name=skill.name,
         description=skill.description,
         content=skill.content,
+        version=skill.version,
+        release=meta.release,
+        latest=meta.latest,
     )
+
+
+@router.get("/{org}/{skill_name}/versions", response_model=VersionListResponse)
+async def list_versions(org: str, skill_name: str):
+    skill_dir = _get_skill_dir(org, skill_name)
+    if not skill_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    meta = load_metadata(skill_dir)
+    return VersionListResponse(
+        versions=meta.versions,
+        latest=meta.latest,
+        release=meta.release,
+    )
+
+
+@router.get("/{org}/{skill_name}/versions/{version}", response_model=SkillDetail)
+async def get_skill_version(org: str, skill_name: str, version: str):
+    skill_dir = _get_skill_dir(org, skill_name)
+    version_dir = skill_dir / "versions" / version
+    if not version_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Version not found: {version}")
+
+    info = parse_skill_md(skill_dir, org, version=version)
+    if not info:
+        raise HTTPException(status_code=404, detail=f"SKILL.md not found in version {version}")
+
+    meta = load_metadata(skill_dir)
+    return SkillDetail(
+        id=info.id,
+        name=info.name,
+        description=info.description,
+        content=info.content,
+        version=version,
+        release=meta.release,
+        latest=meta.latest,
+    )
+
+
+@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
+async def upload_version(org: str, skill_name: str, version: str, file: UploadFile):
+    skill_dir = _get_skill_dir(org, skill_name)
+    skill_id = f"{org}/{skill_name}"
+    version_dir = skill_dir / "versions" / version
+
+    if version_dir.exists():
+        raise HTTPException(status_code=409, detail=f"Version {version} already exists")
+
+    # Read and extract zip
+    content = await file.read()
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Invalid zip file")
+
+    # Find SKILL.md in the zip (may be at root or inside a single top-level dir)
+    names = zf.namelist()
+    has_skill_md = any(
+        n == "SKILL.md" or n.endswith("/SKILL.md")
+        for n in names
+    )
+    if not has_skill_md:
+        raise HTTPException(status_code=400, detail="Zip must contain a SKILL.md file")
+
+    # Determine if all files share a common top-level directory prefix
+    prefix = ""
+    top_dirs = {n.split("/")[0] for n in names if "/" in n}
+    top_files = {n for n in names if "/" not in n and n}
+    if len(top_dirs) == 1 and not top_files:
+        prefix = top_dirs.pop() + "/"
+
+    # Extract files
+    version_dir.mkdir(parents=True, exist_ok=True)
+    for member in zf.infolist():
+        if member.is_dir():
+            continue
+        name = member.filename
+        # Strip common prefix if exists
+        if prefix and name.startswith(prefix):
+            name = name[len(prefix):]
+        if not name:
+            continue
+        # Filter out metadata.json and .git
+        parts = Path(name).parts
+        if any(p in UPLOAD_FILTER for p in parts):
+            continue
+        target = version_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zf.read(member.filename))
+
+    # Verify SKILL.md was extracted
+    if not (version_dir / "SKILL.md").exists():
+        # Clean up
+        import shutil
+        shutil.rmtree(version_dir)
+        raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
+
+    # Update metadata
+    meta = load_metadata(skill_dir)
+    now = datetime.now(timezone.utc).isoformat()
+    meta.versions.append(VersionInfo(version=version, created_at=now))
+    meta.latest = version
+    save_metadata(skill_dir, meta)
+
+    # Reload skill if this version is the new active version
+    registry.reload_skill(skill_id)
+
+    return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
+
+
+@router.put("/{org}/{skill_name}/release")
+async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
+    skill_dir = _get_skill_dir(org, skill_name)
+    skill_id = f"{org}/{skill_name}"
+
+    if not skill_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+    meta = load_metadata(skill_dir)
+    version_set = {v.version for v in meta.versions}
+    if body.version not in version_set:
+        raise HTTPException(status_code=404, detail=f"Version {body.version} does not exist")
+
+    meta.release = body.version
+    save_metadata(skill_dir, meta)
+
+    # Reload skill to pick up the new release version
+    registry.reload_skill(skill_id)
+
+    return {"message": f"Release set to {body.version}", "release": body.version}
 
 
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
-import { Download, ChevronRight, FileText, FolderTree, PackageOpen } from "lucide-react";
-import { fetchSkillDetail, fetchSkillFiles, fetchFileContent } from "../api/client";
-import type { SkillDetail, FileEntry, FileContentResponse } from "../api/types";
+import { Download, ChevronRight, FileText, FolderTree, PackageOpen, Tag, GitBranch } from "lucide-react";
+import { fetchSkillDetail, fetchSkillFiles, fetchFileContent, fetchVersions, fetchSkillVersion } from "../api/client";
+import type { SkillDetail, FileEntry, FileContentResponse, VersionInfo } from "../api/types";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
@@ -19,19 +19,48 @@ export default function SkillDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<Tab>("readme");
+  const [versions, setVersions] = useState<VersionInfo[]>([]);
+  const [releaseVersion, setReleaseVersion] = useState<string | null>(null);
+  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
 
   useEffect(() => {
     if (!org || !name) return;
     setLoading(true);
     setError(null);
-    Promise.all([fetchSkillDetail(org, name), fetchSkillFiles(org, name)])
-      .then(([detail, fileList]) => {
+    Promise.all([
+      fetchSkillDetail(org, name),
+      fetchSkillFiles(org, name),
+      fetchVersions(org, name).catch(() => ({ versions: [], latest: null, release: null })),
+    ])
+      .then(([detail, fileList, versionData]) => {
         setSkill(detail);
         setFiles(fileList.files);
+        setVersions(versionData.versions);
+        setReleaseVersion(versionData.release);
+        setLatestVersion(versionData.latest);
+        setSelectedVersion(detail.version ?? null);
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [org, name]);
+
+  const handleVersionChange = (version: string) => {
+    if (!org || !name || version === selectedVersion) return;
+    setSelectedVersion(version);
+    setLoading(true);
+    setSelectedFile(null);
+    setSelectedPath(null);
+    fetchSkillVersion(org, name, version)
+      .then((detail) => {
+        setSkill(detail);
+        // Refresh files for the selected version
+        return fetchSkillFiles(org, name);
+      })
+      .then((fileList) => setFiles(fileList.files))
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  };
 
   const handleSelectFile = (path: string) => {
     if (!org || !name || path === selectedPath) return;
@@ -134,16 +163,50 @@ export default function SkillDetailPage() {
               {org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
+            {selectedVersion && (
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-300">
+                <GitBranch className="w-3 h-3" />
+                {selectedVersion}
+              </span>
+            )}
+            {selectedVersion && releaseVersion === selectedVersion && (
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
+                <Tag className="w-3 h-3" />
+                release
+              </span>
+            )}
+            {selectedVersion && latestVersion === selectedVersion && selectedVersion !== releaseVersion && (
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
+                latest
+              </span>
+            )}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
-        <a
-          href={`/skills/${org}/${name}/download`}
-          className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors shrink-0"
-        >
-          <Download className="w-4 h-4" />
-          Download
-        </a>
+        <div className="flex items-center gap-2 shrink-0">
+          {versions.length > 1 && (
+            <select
+              value={selectedVersion ?? ""}
+              onChange={(e) => handleVersionChange(e.target.value)}
+              className="px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {[...versions].reverse().map((v) => (
+                <option key={v.version} value={v.version}>
+                  {v.version}
+                  {v.version === releaseVersion ? " (release)" : ""}
+                  {v.version === latestVersion && v.version !== releaseVersion ? " (latest)" : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          <a
+            href={`/skills/${org}/${name}/download`}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            Download
+          </a>
+        </div>
       </div>
 
       {/* Tabs */}

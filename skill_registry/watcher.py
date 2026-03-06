@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".tox"}
 SKILL_FILENAME = "SKILL.md"
+METADATA_FILENAME = "metadata.json"
+VERSIONS_DIR = "versions"
 MAX_READ_RETRIES = 3
 RETRY_DELAYS = [0.1, 0.2, 0.5]
 
@@ -38,6 +40,16 @@ def _read_with_retry(path: Path) -> str | None:
     return None
 
 
+def _find_skill_root(path: Path) -> Path | None:
+    """Walk up from path to find the skill root directory (child of a 'skills' dir)."""
+    current = path
+    while current.parent != current:
+        if current.parent.name == "skills":
+            return current
+        current = current.parent
+    return None
+
+
 class SkillEventHandler(FileSystemEventHandler):
     def __init__(self) -> None:
         super().__init__()
@@ -54,7 +66,16 @@ class SkillEventHandler(FileSystemEventHandler):
             self._debounce_timers[key] = timer
             timer.start()
 
-    def _handle_change(self, path: Path) -> None:
+    def _handle_skill_change(self, skill_dir: Path) -> None:
+        """Reload a skill from its root directory."""
+        org_name = registry.org_for_path(skill_dir)
+        if not org_name:
+            return
+        skill_id = f"{org_name}/{skill_dir.name}"
+        registry.reload_skill(skill_id)
+
+    def _handle_legacy_change(self, path: Path) -> None:
+        """Handle SKILL.md change at skill root (legacy or fallback)."""
         skill_dir = path.parent
         if (skill_dir / SKILL_FILENAME).exists():
             _read_with_retry(skill_dir / SKILL_FILENAME)
@@ -66,10 +87,29 @@ class SkillEventHandler(FileSystemEventHandler):
         path = Path(event.src_path)
         if _should_ignore(path):
             return
-        if path.name != SKILL_FILENAME:
+
+        # metadata.json changed -> reload skill
+        if path.name == METADATA_FILENAME:
+            skill_dir = path.parent
+            # Verify this is a skill root (parent should be a 'skills' dir)
+            if skill_dir.parent.name == "skills":
+                logger.debug("Metadata event: %s %s", event.event_type, path)
+                self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
             return
-        logger.debug("File event: %s %s", event.event_type, path)
-        self._debounce(str(path.parent), self._handle_change, path)
+
+        # SKILL.md changed
+        if path.name == SKILL_FILENAME:
+            # Check if it's inside a versions/ directory
+            if VERSIONS_DIR in path.parts:
+                skill_dir = _find_skill_root(path)
+                if skill_dir:
+                    logger.debug("Versioned SKILL.md event: %s %s", event.event_type, path)
+                    self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
+            else:
+                # Legacy: SKILL.md at skill root
+                logger.debug("Legacy SKILL.md event: %s %s", event.event_type, path)
+                self._debounce(str(path.parent), self._handle_legacy_change, path)
+            return
 
 
 class SkillWatcher:

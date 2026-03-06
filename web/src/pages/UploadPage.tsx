@@ -1,0 +1,327 @@
+import { useState, useRef, useCallback } from "react";
+import { Link } from "react-router-dom";
+import { Upload, FolderOpen } from "lucide-react";
+import JSZip from "jszip";
+import { uploadSkillVersion, setRelease } from "../api/client";
+import type { UploadResponse } from "../api/types";
+
+interface FileEntry {
+  file: File;
+  path: string;
+  size: number;
+}
+
+// Recursively read all files from a FileSystemDirectoryEntry
+function readAllEntries(
+  dirReader: FileSystemDirectoryReader
+): Promise<FileSystemEntry[]> {
+  return new Promise((resolve, reject) => {
+    const all: FileSystemEntry[] = [];
+    const readBatch = () => {
+      dirReader.readEntries((entries) => {
+        if (entries.length === 0) {
+          resolve(all);
+        } else {
+          all.push(...entries);
+          readBatch();
+        }
+      }, reject);
+    };
+    readBatch();
+  });
+}
+
+async function traverseEntry(
+  entry: FileSystemEntry,
+  basePath: string
+): Promise<FileEntry[]> {
+  if (entry.isFile) {
+    const fileEntry = entry as FileSystemFileEntry;
+    const file = await new Promise<File>((resolve, reject) =>
+      fileEntry.file(resolve, reject)
+    );
+    return [{ file, path: basePath + entry.name, size: file.size }];
+  }
+  if (entry.isDirectory) {
+    const dirEntry = entry as FileSystemDirectoryEntry;
+    const reader = dirEntry.createReader();
+    const children = await readAllEntries(reader);
+    const results: FileEntry[] = [];
+    for (const child of children) {
+      results.push(...(await traverseEntry(child, basePath + entry.name + "/")));
+    }
+    return results;
+  }
+  return [];
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export default function UploadPage() {
+  const [org, setOrg] = useState("");
+  const [slug, setSlug] = useState("");
+  const [version, setVersion] = useState("1.0.0");
+  const [markRelease, setMarkRelease] = useState(true);
+  const [changelog, setChangelog] = useState("");
+
+  const [fileEntries, setFileEntries] = useState<FileEntry[]>([]);
+  const [dragging, setDragging] = useState(false);
+
+  const [publishing, setPublishing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<UploadResponse | null>(null);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const canPublish =
+    org.trim() !== "" &&
+    slug.trim() !== "" &&
+    version.trim() !== "" &&
+    fileEntries.length > 0 &&
+    !publishing;
+
+  const totalSize = fileEntries.reduce((sum, f) => sum + f.size, 0);
+
+  const handleDrop = useCallback(async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    setError(null);
+    setSuccess(null);
+
+    const items = e.dataTransfer.items;
+    const entries: FileEntry[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const entry = items[i].webkitGetAsEntry?.();
+      if (entry) {
+        const files = await traverseEntry(entry, "");
+        // Strip the top-level folder prefix
+        const topDir = entry.name + "/";
+        for (const f of files) {
+          entries.push({
+            ...f,
+            path: f.path.startsWith(topDir)
+              ? f.path.slice(topDir.length)
+              : f.path,
+          });
+        }
+      }
+    }
+
+    setFileEntries(entries);
+  }, []);
+
+  const handleBrowse = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setError(null);
+      setSuccess(null);
+      const files = e.target.files;
+      if (!files || files.length === 0) return;
+
+      const entries: FileEntry[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        // webkitRelativePath includes the top-level folder
+        const parts = file.webkitRelativePath.split("/");
+        const relativePath = parts.slice(1).join("/");
+        entries.push({ file, path: relativePath, size: file.size });
+      }
+      setFileEntries(entries);
+    },
+    []
+  );
+
+  const handlePublish = async () => {
+    if (!canPublish) return;
+    setPublishing(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const zip = new JSZip();
+      for (const entry of fileEntries) {
+        zip.file(entry.path, entry.file);
+      }
+      const blob = await zip.generateAsync({ type: "blob" });
+      const zipFile = new File([blob], "skill.zip", {
+        type: "application/zip",
+      });
+
+      const result = await uploadSkillVersion(
+        org.trim(),
+        slug.trim(),
+        version.trim(),
+        zipFile
+      );
+
+      if (markRelease) {
+        await setRelease(org.trim(), slug.trim(), version.trim());
+      }
+
+      setSuccess(result);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  return (
+    <div>
+      <h1 className="text-2xl font-bold text-gray-50 mb-6">Publish a Skill</h1>
+
+      {error && (
+        <div className="mb-6 rounded-lg bg-red-900/50 border border-red-700 px-4 py-3 text-red-200 text-sm">
+          {error}
+        </div>
+      )}
+
+      {success && (
+        <div className="mb-6 rounded-lg bg-green-900/50 border border-green-700 px-4 py-3 text-green-200 text-sm">
+          <p>{success.message}</p>
+          <Link
+            to={`/skills/${encodeURIComponent(org.trim())}/${encodeURIComponent(slug.trim())}`}
+            className="underline text-green-300 hover:text-green-100"
+          >
+            View skill
+          </Link>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Left column - Form */}
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
+              Organization
+            </label>
+            <input
+              type="text"
+              value={org}
+              onChange={(e) => setOrg(e.target.value)}
+              placeholder="my-org"
+              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
+              Slug
+            </label>
+            <input
+              type="text"
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              placeholder="my-skill"
+              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
+              Version
+            </label>
+            <input
+              type="text"
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              placeholder="1.0.0"
+              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="markRelease"
+              checked={markRelease}
+              onChange={(e) => setMarkRelease(e.target.checked)}
+              className="rounded bg-gray-800 border-gray-700 text-indigo-600 focus:ring-indigo-500"
+            />
+            <label
+              htmlFor="markRelease"
+              className="text-xs font-medium text-gray-400 uppercase tracking-wide"
+            >
+              Mark as Release
+            </label>
+          </div>
+        </div>
+
+        {/* Right column - Drop zone */}
+        <div
+          onDrop={handleDrop}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          className={`rounded-lg border-2 border-dashed p-8 flex flex-col items-center justify-center gap-3 transition-colors cursor-pointer min-h-[220px] ${
+            dragging
+              ? "border-indigo-500 bg-indigo-500/10"
+              : "border-gray-700 bg-gray-900 hover:border-gray-600"
+          }`}
+          onClick={() => inputRef.current?.click()}
+        >
+          {fileEntries.length === 0 ? (
+            <>
+              <Upload className="w-8 h-8 text-gray-500" />
+              <p className="text-sm text-gray-400">
+                Drop a folder here or{" "}
+                <span className="text-indigo-400 underline">browse</span>
+              </p>
+            </>
+          ) : (
+            <>
+              <FolderOpen className="w-8 h-8 text-indigo-400" />
+              <p className="text-sm text-gray-300">
+                {fileEntries.length} file{fileEntries.length !== 1 && "s"}{" "}
+                &middot; {formatSize(totalSize)}
+              </p>
+              <p className="text-xs text-gray-500">
+                Drop again to replace
+              </p>
+            </>
+          )}
+          <input
+            ref={inputRef}
+            type="file"
+            // @ts-expect-error webkitdirectory is non-standard but widely supported
+            webkitdirectory=""
+            multiple
+            className="hidden"
+            onChange={handleBrowse}
+          />
+        </div>
+      </div>
+
+      {/* Changelog - full width */}
+      <div className="mt-6">
+        <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
+          Changelog
+        </label>
+        <textarea
+          value={changelog}
+          onChange={(e) => setChangelog(e.target.value)}
+          rows={3}
+          placeholder="What changed in this version..."
+          className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent resize-y"
+        />
+      </div>
+
+      {/* Publish button */}
+      <div className="mt-6 flex justify-end">
+        <button
+          onClick={handlePublish}
+          disabled={!canPublish}
+          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        >
+          {publishing ? "Publishing..." : "Publish skill"}
+        </button>
+      </div>
+    </div>
+  );
+}

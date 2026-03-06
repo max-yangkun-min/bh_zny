@@ -4,6 +4,8 @@ import type {
   FileListResponse,
   FileContentResponse,
   SearchResponse,
+  VersionListResponse,
+  UploadResponse,
 } from "./types";
 
 const BASE = "";
@@ -68,4 +70,57 @@ export function fetchFileContent(
   return fetchJSON(
     `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files/${encodedPath}`
   );
+}
+
+// --- Version management APIs ---
+
+export function fetchVersions(org: string, name: string): Promise<VersionListResponse> {
+  return fetchJSON(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions`
+  );
+}
+
+export function fetchSkillVersion(org: string, name: string, version: string): Promise<SkillDetail> {
+  return fetchJSON(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`
+  );
+}
+
+export async function uploadSkillVersion(
+  org: string,
+  name: string,
+  version: string,
+  file: File
+): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`,
+    { method: "POST", body: form }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Upload failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function setRelease(
+  org: string,
+  name: string,
+  version: string
+): Promise<{ message: string; release: string }> {
+  const res = await fetch(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Set release failed: ${res.status}`);
+  }
+  return res.json();
 }

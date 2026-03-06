@@ -13,6 +13,9 @@ class SkillDetail(BaseModel):
     name: str
     description: str
     content: str
+    version: str | None = None
+    release: str | None = None
+    latest: str | None = None
 
 
 class SkillInfo(BaseModel):
@@ -21,6 +24,8 @@ class SkillInfo(BaseModel):
     description: str
     content: str
     path: Path
+    version: str | None = None
+    created_at: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -41,6 +46,7 @@ class SkillSummary(BaseModel):
     id: str
     name: str
     description: str
+    created_at: str | None = None
 
 
 class SkillListResponse(BaseModel):
@@ -62,3 +68,33 @@ class FileContentResponse(BaseModel):
     path: str
     content: str
     language: str
+
+
+# --- Version management models ---
+
+
+class VersionInfo(BaseModel):
+    version: str
+    created_at: str
+
+
+class SkillMetadata(BaseModel):
+    latest: str | None = None
+    release: str | None = None
+    versions: list[VersionInfo] = []
+
+
+class UploadResponse(BaseModel):
+    id: str
+    version: str
+    message: str
+
+
+class SetReleaseRequest(BaseModel):
+    version: str
+
+
+class VersionListResponse(BaseModel):
+    versions: list[VersionInfo]
+    latest: str | None
+    release: str | None
