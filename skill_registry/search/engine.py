@@ -8,6 +8,7 @@ from .embedding import EmbeddingSearch
 logger = logging.getLogger(__name__)
 
 
+# #58: Better normalization — don't collapse single results to 1.0
 def _normalize(scores: dict[str, float]) -> dict[str, float]:
     if not scores:
         return {}
@@ -15,7 +16,11 @@ def _normalize(scores: dict[str, float]) -> dict[str, float]:
     min_s = min(scores.values())
     rng = max_s - min_s
     if rng == 0:
-        return {k: 1.0 for k in scores}
+        # All same score: use a moderate fixed value instead of 1.0
+        # This prevents a single result from always getting score 1.0
+        if max_s > 0:
+            return {k: 0.5 for k in scores}
+        return {k: 0.0 for k in scores}
     return {k: (v - min_s) / rng for k, v in scores.items()}
 
 
@@ -51,7 +56,8 @@ class SearchEngine:
 
     def rebuild(self, skills: dict[str, SkillInfo] | None = None) -> None:
         if skills is not None:
-            self._skills = skills
+            # #38: Store our own copy
+            self._skills = dict(skills)
         skill_list = list(self._skills.values())
         self._bm25.rebuild(skill_list)
         if self._embedding:
@@ -70,7 +76,10 @@ class SearchEngine:
         try:
             return self._embedding.find_similar(text, exclude_id=exclude_id, threshold=threshold)
         except Exception:
+            # #63: Configurable failure policy
             logger.warning("Similarity check failed", exc_info=True)
+            if settings.similarity_check_strict:
+                raise
             return []
 
     def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
@@ -87,13 +96,12 @@ class SearchEngine:
         else:
             emb_norm = {}
 
-        # Merge scores
+        # Merge scores — #57: Use normalized weights
         all_ids = set(bm25_norm) | set(emb_norm)
         merged: dict[str, float] = {}
 
         if emb_norm:
-            bw = settings.bm25_weight
-            ew = settings.embedding_weight
+            bw, ew = settings.normalized_weights()
         else:
             bw, ew = 1.0, 0.0
 
@@ -113,6 +121,10 @@ class SearchEngine:
                     score=round(merged[sid], 4),
                 ))
         return results
+
+    @property
+    def embedding_ready(self) -> bool:
+        return self._embedding is not None
 
 
 search_engine = SearchEngine()

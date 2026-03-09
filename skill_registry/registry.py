@@ -1,4 +1,5 @@
 import logging
+import threading
 from pathlib import Path
 
 from .config import settings
@@ -17,10 +18,14 @@ class SkillRegistry:
         self._on_change_callbacks: list = []
         # {org_name: skills_dir_path}
         self._org_map: dict[str, Path] = {}
+        # #37: Thread-safe access
+        self._lock = threading.Lock()
 
     @property
     def skills(self) -> dict[str, SkillInfo]:
-        return self._skills
+        # #38: Return a snapshot copy, not a mutable reference
+        with self._lock:
+            return dict(self._skills)
 
     def on_change(self, callback) -> None:
         self._on_change_callbacks.append(callback)
@@ -52,14 +57,16 @@ class SkillRegistry:
         return skill_dir if skill_dir.is_dir() else None
 
     def scan_all(self) -> None:
-        self._skills.clear()
+        with self._lock:
+            self._skills.clear()
         self._org_map = settings.validate_skill_paths()
         for org_name, skills_dir in self._org_map.items():
             for child in sorted(skills_dir.iterdir()):
                 if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
                     info = parse_skill_md(child, org_name)
                     if info:
-                        self._skills[info.id] = info
+                        with self._lock:
+                            self._skills[info.id] = info
         logger.info("Loaded %d skills from %d orgs", len(self._skills), len(self._org_map))
         self._notify()
 
@@ -69,7 +76,8 @@ class SkillRegistry:
             return
         info = parse_skill_md(skill_dir, org_name)
         if info:
-            self._skills[info.id] = info
+            with self._lock:
+                self._skills[info.id] = info
             logger.info("Updated skill: %s", info.id)
             self._notify()
 
@@ -78,8 +86,9 @@ class SkillRegistry:
         if not org_name:
             return
         skill_id = f"{org_name}/{skill_dir.name}"
-        if skill_id in self._skills:
-            del self._skills[skill_id]
+        with self._lock:
+            removed = self._skills.pop(skill_id, None)
+        if removed:
             logger.info("Removed skill: %s", skill_id)
             self._notify()
 
@@ -93,9 +102,9 @@ class SkillRegistry:
             return
         meta = ensure_versioned(skill_dir)
         if meta is None:
-            # No valid versions, remove from registry
-            if skill_id in self._skills:
-                del self._skills[skill_id]
+            with self._lock:
+                removed = self._skills.pop(skill_id, None)
+            if removed:
                 self._notify()
             return
         active = resolve_active_version(meta)
@@ -103,15 +112,18 @@ class SkillRegistry:
             return
         info = parse_skill_md(skill_dir, org_name, version=active)
         if info:
-            self._skills[info.id] = info
+            with self._lock:
+                self._skills[info.id] = info
             logger.info("Reloaded skill: %s (version %s)", info.id, active)
             self._notify()
 
     def get(self, skill_id: str) -> SkillInfo | None:
-        return self._skills.get(skill_id)
+        with self._lock:
+            return self._skills.get(skill_id)
 
     def all_skills(self) -> list[SkillInfo]:
-        return list(self._skills.values())
+        with self._lock:
+            return list(self._skills.values())
 
 
 registry = SkillRegistry()

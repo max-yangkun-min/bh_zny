@@ -19,7 +19,8 @@ class EmbeddingSearch:
         if not skills:
             self._embeddings = None
             return
-        texts = [f"{s.name} {s.description}" for s in skills]
+        # #62: Include content snippet for better semantic matching
+        texts = [f"{s.name} {s.description} {s.content[:200]}" for s in skills]
         self._embeddings = self._provider.encode(texts)
         logger.info("Embedding index rebuilt with %d skills", len(skills))
 
@@ -51,12 +52,12 @@ class EmbeddingSearch:
         results.sort(key=lambda x: x[1], reverse=True)
         return results
 
+    # #60: Return only top_k instead of all
     def search(self, query: str, top_k: int = 10) -> dict[str, float]:
         if self._embeddings is None or not self._skill_ids:
             return {}
 
         query_vec = self._provider.encode([query])
-        # Cosine similarity (embeddings assumed normalized for local, need norm for openai)
         norms = np.linalg.norm(self._embeddings, axis=1, keepdims=True)
         norms = np.where(norms == 0, 1, norms)
         normed = self._embeddings / norms
@@ -67,8 +68,15 @@ class EmbeddingSearch:
 
         scores = (normed @ query_vec.T).flatten()
 
-        results: dict[str, float] = {}
-        for i, skill_id in enumerate(self._skill_ids):
-            results[skill_id] = float(scores[i])
+        # Only return top_k results instead of all
+        if len(scores) > top_k:
+            top_indices = np.argpartition(scores, -top_k)[-top_k:]
+            return {
+                self._skill_ids[i]: float(scores[i])
+                for i in top_indices
+            }
 
-        return results
+        return {
+            self._skill_ids[i]: float(scores[i])
+            for i in range(len(self._skill_ids))
+        }

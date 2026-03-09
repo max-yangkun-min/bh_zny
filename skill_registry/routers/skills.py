@@ -1,10 +1,12 @@
 import io
+import re
+import shutil
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from ..metadata import (
@@ -34,6 +36,9 @@ router = APIRouter(prefix="/skills", tags=["skills"])
 
 IGNORE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox"}
 UPLOAD_FILTER = {"metadata.json", ".git"}
+# #47: Sensitive files to exclude from download
+DOWNLOAD_EXCLUDE_NAMES = {".env", ".env.local", "credentials.json", ".secrets", ".htpasswd"}
+DOWNLOAD_EXCLUDE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox"}
 
 BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
@@ -55,10 +60,33 @@ EXTENSION_LANGUAGE_MAP = {
     ".cpp": "cpp", ".h": "c", ".hpp": "cpp", ".txt": "text",
 }
 
+# #28/#29: Validate path components — reject traversal and dangerous chars
+_SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+
+
+def _validate_path_component(value: str, param_name: str) -> str:
+    """Validate that a URL path parameter is safe (no traversal, no special chars)."""
+    if not value or ".." in value or "/" in value or "\\" in value:
+        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
+    if not _SAFE_NAME_RE.match(value):
+        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
+    return value
+
+
+# #33: API key authentication for write operations
+async def _require_api_key(request: Request) -> None:
+    if not settings.api_key:
+        return  # No auth configured
+    auth = request.headers.get("Authorization", "")
+    if auth == f"Bearer {settings.api_key}" or auth == settings.api_key:
+        return
+    raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing API key")
+
 
 def _get_skill_dir(org: str, skill_name: str) -> Path:
     """Resolve the skill root directory from org and skill_name."""
-    skill_id = f"{org}/{skill_name}"
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
     skills_path = registry._org_map.get(org)
     if not skills_path:
         raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
@@ -70,14 +98,23 @@ async def list_orgs():
     return {"orgs": sorted(registry._org_map.keys())}
 
 
+# #54: Pagination support
 @router.get("", response_model=SkillListResponse)
-async def list_skills():
+async def list_skills(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
+    org: str | None = Query(None),
+):
     skills = registry.all_skills()
+    if org:
+        skills = [s for s in skills if s.id.startswith(org + "/")]
+    total = len(skills)
+    page = skills[offset:offset + limit]
     summaries = [
         SkillSummary(id=s.id, name=s.name, description=s.description, created_at=s.created_at)
-        for s in skills
+        for s in page
     ]
-    return SkillListResponse(skills=summaries, total=len(summaries))
+    return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
 @router.get("/search", response_model=SearchResponse)
@@ -88,6 +125,8 @@ async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10
 
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)
 async def get_skill(org: str, skill_name: str):
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
@@ -122,6 +161,7 @@ async def list_versions(org: str, skill_name: str):
 
 @router.get("/{org}/{skill_name}/versions/{version}", response_model=SkillDetail)
 async def get_skill_version(org: str, skill_name: str, version: str):
+    _validate_path_component(version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     version_dir = skill_dir / "versions" / version
     if not version_dir.is_dir():
@@ -143,24 +183,49 @@ async def get_skill_version(org: str, skill_name: str, version: str):
     )
 
 
-@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
+# #33: Write operations require API key
+@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse,
+             dependencies=[Depends(_require_api_key)])
 async def upload_version(org: str, skill_name: str, version: str, file: UploadFile, changelog: str = Form("")):
+    _validate_path_component(version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+
+    # #34: Validate skill root directory exists
+    if not skill_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}. Create the skill directory first.")
+
     version_dir = skill_dir / "versions" / version
 
     if version_dir.exists():
         raise HTTPException(status_code=409, detail=f"Version {version} already exists")
 
-    # Read and extract zip
-    content = await file.read()
+    # #31: Read with size limit
+    content = await file.read(settings.max_upload_bytes + 1)
+    if len(content) > settings.max_upload_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload too large. Maximum size: {settings.max_upload_bytes // (1024*1024)} MB",
+        )
+
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Invalid zip file")
 
-    # Find SKILL.md in the zip (may be at root or inside a single top-level dir)
+    # #46: Zip bomb protection
     names = zf.namelist()
+    if len(names) > settings.max_zip_files:
+        raise HTTPException(status_code=400, detail=f"Too many files in zip (max {settings.max_zip_files})")
+
+    total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
+    if total_uncompressed > settings.max_zip_uncompressed_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Uncompressed size too large (max {settings.max_zip_uncompressed_bytes // (1024*1024)} MB)",
+        )
+
+    # Find SKILL.md in the zip
     has_skill_md = any(
         n == "SKILL.md" or n.endswith("/SKILL.md")
         for n in names
@@ -175,31 +240,42 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     if len(top_dirs) == 1 and not top_files:
         prefix = top_dirs.pop() + "/"
 
-    # Extract files
+    # #36: Extract with rollback on failure
     version_dir.mkdir(parents=True, exist_ok=True)
-    for member in zf.infolist():
-        if member.is_dir():
-            continue
-        name = member.filename
-        # Strip common prefix if exists
-        if prefix and name.startswith(prefix):
-            name = name[len(prefix):]
-        if not name:
-            continue
-        # Filter out metadata.json and .git
-        parts = Path(name).parts
-        if any(p in UPLOAD_FILTER for p in parts):
-            continue
-        target = version_dir / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(zf.read(member.filename))
+    try:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            name = member.filename
+            # Strip common prefix if exists
+            if prefix and name.startswith(prefix):
+                name = name[len(prefix):]
+            if not name:
+                continue
+            # Filter out metadata.json and .git
+            parts = Path(name).parts
+            if any(p in UPLOAD_FILTER for p in parts):
+                continue
+            # #27: Path traversal protection
+            clean_path = Path(name)
+            if clean_path.is_absolute() or ".." in clean_path.parts:
+                continue  # Skip dangerous paths
+            target = (version_dir / clean_path).resolve()
+            if not target.is_relative_to(version_dir.resolve()):
+                continue  # Skip paths that escape version_dir
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(zf.read(member.filename))
 
-    # Verify SKILL.md was extracted
-    if not (version_dir / "SKILL.md").exists():
-        # Clean up
-        import shutil
-        shutil.rmtree(version_dir)
-        raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
+        # Verify SKILL.md was extracted
+        if not (version_dir / "SKILL.md").exists():
+            raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
+    except HTTPException:
+        shutil.rmtree(version_dir, ignore_errors=True)
+        raise
+    except Exception:
+        # #36: Rollback on unexpected failure
+        shutil.rmtree(version_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="Failed to extract zip file")
 
     # Update metadata
     meta = load_metadata(skill_dir)
@@ -214,8 +290,9 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
 
 
-@router.put("/{org}/{skill_name}/release")
+@router.put("/{org}/{skill_name}/release", dependencies=[Depends(_require_api_key)])
 async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
+    _validate_path_component(body.version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
 
@@ -253,8 +330,11 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
+# #48: File listing (read-only, no auth needed but validates paths)
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
 async def list_skill_files(org: str, skill_name: str):
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
@@ -274,14 +354,16 @@ async def list_skill_files(org: str, skill_name: str):
 
 @router.get("/{org}/{skill_name}/files/{file_path:path}", response_model=FileContentResponse)
 async def get_file_content(org: str, skill_name: str, file_path: str):
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
     target = (skill.path / file_path).resolve()
-    # Path traversal check
-    if not str(target).startswith(str(skill.path.resolve())):
+    # #30: Fix path traversal check — use is_relative_to instead of startswith
+    if not target.is_relative_to(skill.path.resolve()):
         raise HTTPException(status_code=403, detail="Access denied")
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
@@ -289,6 +371,14 @@ async def get_file_content(org: str, skill_name: str, file_path: str):
     suffix = target.suffix.lower()
     if suffix in BINARY_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Binary file cannot be displayed")
+
+    # #49: File size limit
+    file_size = target.stat().st_size
+    if file_size > settings.max_file_read_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large ({file_size} bytes). Max: {settings.max_file_read_bytes} bytes",
+        )
 
     try:
         content = target.read_text(encoding="utf-8")
@@ -299,24 +389,35 @@ async def get_file_content(org: str, skill_name: str, file_path: str):
     return FileContentResponse(path=file_path, content=content, language=language)
 
 
+# #32: Streaming zip download
 @router.get("/{org}/{skill_name}/download")
 async def download_skill(org: str, skill_name: str):
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        skill_dir = skill.path
-        for file_path in sorted(skill_dir.rglob("*")):
-            if file_path.is_file() and "__pycache__" not in file_path.parts:
+    def generate_zip():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            skill_dir = skill.path
+            for file_path in sorted(skill_dir.rglob("*")):
+                if not file_path.is_file():
+                    continue
+                # #47: Exclude sensitive files and directories
+                if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
+                    continue
+                if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
+                    continue
                 arcname = str(file_path.relative_to(skill_dir.parent))
                 zf.write(file_path, arcname)
-    buf.seek(0)
+        buf.seek(0)
+        yield from iter(lambda: buf.read(8192), b"")
 
     return StreamingResponse(
-        buf,
+        generate_zip(),
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(skill_id)}.zip"},
     )

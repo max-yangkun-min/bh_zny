@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -17,16 +18,56 @@ class Settings(BaseSettings):
     openai_base_url: str = ""
     openai_embedding_model: str = "text-embedding-3-small"
 
-    # Search weights
+    # Search weights (#57: validated + normalized)
     bm25_weight: float = 0.4
     embedding_weight: float = 0.6
 
     # Similarity threshold for release check (0 to disable)
     similarity_threshold: float = 0.9
 
+    # #63: Whether to block release when similarity check fails
+    similarity_check_strict: bool = False
+
     # Watcher
     use_polling: bool = False
     debounce_ms: int = 500
+
+    # #65: CORS origins (configurable)
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    # #33: API key for write operations (empty = no auth)
+    api_key: str = ""
+
+    # #31/#46: Upload limits
+    max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB
+    max_zip_files: int = 500
+    max_zip_uncompressed_bytes: int = 200 * 1024 * 1024  # 200 MB
+
+    # #49/#50: Read limits
+    max_file_read_bytes: int = 2 * 1024 * 1024  # 2 MB
+    max_skill_md_bytes: int = 1 * 1024 * 1024  # 1 MB
+
+    # #70: Field validation
+    @field_validator("bm25_weight", "embedding_weight")
+    @classmethod
+    def _validate_weights(cls, v: float) -> float:
+        if v < 0:
+            raise ValueError("Weight must be non-negative")
+        return v
+
+    @field_validator("similarity_threshold")
+    @classmethod
+    def _validate_threshold(cls, v: float) -> float:
+        if v < 0 or v > 1:
+            raise ValueError("Similarity threshold must be between 0 and 1")
+        return v
+
+    @field_validator("debounce_ms")
+    @classmethod
+    def _validate_debounce(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("debounce_ms must be non-negative")
+        return v
 
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
@@ -50,6 +91,13 @@ class Settings(BaseSettings):
                 )
             result[org_name] = p
         return result
+
+    def normalized_weights(self) -> tuple[float, float]:
+        """Return (bm25_weight, embedding_weight) normalized to sum to 1."""
+        total = self.bm25_weight + self.embedding_weight
+        if total <= 0:
+            return 0.5, 0.5
+        return self.bm25_weight / total, self.embedding_weight / total
 
 
 settings = Settings()

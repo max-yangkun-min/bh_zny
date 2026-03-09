@@ -1,12 +1,20 @@
+import logging
+import re
 from pathlib import Path
 
 import yaml
 
+from .config import settings
 from .metadata import ensure_versioned, load_metadata, resolve_active_version
 from .models import SkillInfo
 
+logger = logging.getLogger(__name__)
+
 VERSIONS_DIR = "versions"
 SKILL_FILENAME = "SKILL.md"
+
+# #51: Regex-based frontmatter extraction (handles --- in content correctly)
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)
 
 
 def parse_skill_md(
@@ -49,26 +57,47 @@ def parse_skill_md(
     if not skill_file.exists():
         return None
 
-    text = skill_file.read_text(encoding="utf-8")
+    # #50: File size check
+    try:
+        file_size = skill_file.stat().st_size
+        if file_size > settings.max_skill_md_bytes:
+            logger.warning(
+                "SKILL.md too large (%d bytes) in %s, skipping",
+                file_size, skill_file,
+            )
+            return None
+    except OSError:
+        return None
+
+    try:
+        text = skill_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        logger.warning("SKILL.md is not valid UTF-8 in %s", skill_file)
+        return None
 
     # Parse frontmatter
-    name = skill_id
-    description = ""
-    content = text
+    name: str = skill_id
+    description: str = ""
+    content: str = text
 
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            try:
-                fm = yaml.safe_load(parts[1])
-                if isinstance(fm, dict):
-                    name = fm.get("name", skill_id)
-                    description = fm.get("description", "")
-                    if isinstance(description, str):
-                        description = description.strip()
-            except yaml.YAMLError:
-                pass
-            content = parts[2].strip()
+    # #51: Use regex for robust frontmatter extraction
+    match = _FRONTMATTER_RE.match(text)
+    if match:
+        try:
+            fm = yaml.safe_load(match.group(1))
+            if isinstance(fm, dict):
+                raw_name = fm.get("name", skill_id)
+                # #52: Explicit type coercion for name
+                name = str(raw_name) if raw_name is not None else skill_id
+                raw_desc = fm.get("description", "")
+                # #53: Explicit type coercion + strip for description
+                if isinstance(raw_desc, str):
+                    description = raw_desc.strip()
+                elif raw_desc is not None:
+                    description = str(raw_desc).strip()
+        except yaml.YAMLError:
+            pass
+        content = match.group(2).strip()
 
     return SkillInfo(
         id=skill_id,

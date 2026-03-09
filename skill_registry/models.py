@@ -49,9 +49,12 @@ class SkillSummary(BaseModel):
     created_at: str | None = None
 
 
+# #54: Pagination support
 class SkillListResponse(BaseModel):
     skills: list[SkillSummary]
     total: int
+    offset: int = 0
+    limit: int | None = None
 
 
 class FileEntry(BaseModel):

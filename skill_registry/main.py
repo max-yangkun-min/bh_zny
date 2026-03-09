@@ -36,9 +36,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
 
+# #65: CORS origins from config
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=settings.cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -46,9 +47,15 @@ app.add_middleware(
 app.include_router(skills_router)
 
 
+# #64: Enhanced health check
 @app.get("/health")
 async def health():
-    return {"status": "ok", "skill_count": len(registry.skills)}
+    return {
+        "status": "ok",
+        "skill_count": len(registry.skills),
+        "embedding_ready": search_engine.embedding_ready,
+        "embedding_provider": settings.embedding_provider,
+    }
 
 
 # Serve frontend static files (production build) — must be last

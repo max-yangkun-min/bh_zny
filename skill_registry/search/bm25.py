@@ -24,6 +24,7 @@ class BM25Search:
         self._bm25 = BM25Okapi(tokenized)
         logger.info("BM25 index rebuilt with %d skills", len(skills))
 
+    # #59: Actually respect top_k to avoid scanning full result set
     def search(self, query: str, top_k: int = 10) -> dict[str, float]:
         if not self._bm25 or not self._skill_ids:
             return {}
@@ -40,4 +41,8 @@ class BM25Search:
             if score > 0:
                 results[skill_id] = score
 
+        # Return only top_k results
+        if len(results) > top_k:
+            sorted_items = sorted(results.items(), key=lambda x: x[1], reverse=True)[:top_k]
+            return dict(sorted_items)
         return results

@@ -1,6 +1,8 @@
 import json
 import logging
+import os
 import shutil
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,16 +26,57 @@ def load_metadata(skill_dir: Path) -> SkillMetadata:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
         return SkillMetadata(**data)
     except (json.JSONDecodeError, ValueError):
-        logger.warning("Corrupted metadata.json in %s, resetting", skill_dir)
+        # #43: Don't silently discard — try to recover from disk
+        logger.warning("Corrupted metadata.json in %s, attempting reconcile from disk", skill_dir)
+        versions_dir = skill_dir / VERSIONS_DIR
+        if versions_dir.is_dir():
+            return _reconcile_from_disk(skill_dir)
         return SkillMetadata()
 
 
+# #35: Atomic write — write to temp then rename
 def save_metadata(skill_dir: Path, meta: SkillMetadata) -> None:
     meta_path = skill_dir / METADATA_FILE
-    meta_path.write_text(
-        json.dumps(meta.model_dump(), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    content = json.dumps(meta.model_dump(), indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_path = tempfile.mkstemp(dir=skill_dir, suffix=".tmp")
+    closed = False
+    try:
+        os.write(fd, content.encode("utf-8"))
+        os.close(fd)
+        closed = True
+        os.replace(tmp_path, meta_path)
+    except Exception:
+        if not closed:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _reconcile_from_disk(skill_dir: Path) -> SkillMetadata:
+    """Build metadata purely from what's on disk (versions/ directory)."""
+    versions_dir = skill_dir / VERSIONS_DIR
+    meta = SkillMetadata()
+    if not versions_dir.is_dir():
+        return meta
+    for child in sorted(versions_dir.iterdir()):
+        if child.is_dir() and (child / SKILL_FILENAME).exists():
+            # #56: Use directory mtime instead of current time for backfilled versions
+            try:
+                mtime = (child / SKILL_FILENAME).stat().st_mtime
+                created = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+            except OSError:
+                created = datetime.now(timezone.utc).isoformat()
+            meta.versions.append(VersionInfo(version=child.name, created_at=created))
+    if meta.versions:
+        meta.versions.sort(key=lambda v: v.created_at)
+        meta.latest = meta.versions[-1].version
+    return meta
 
 
 def reconcile(skill_dir: Path) -> SkillMetadata | None:
@@ -64,12 +107,18 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
     meta.versions = [v for v in meta.versions if v.version in actual_versions]
 
     # Add versions that exist on disk but not in metadata
-    now = datetime.now(timezone.utc).isoformat()
+    # #56: Use file mtime instead of current time
     for ver in sorted(actual_versions):
         if ver not in existing:
-            meta.versions.append(VersionInfo(version=ver, created_at=now))
+            ver_dir = versions_dir / ver
+            try:
+                mtime = (ver_dir / SKILL_FILENAME).stat().st_mtime
+                created = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+            except OSError:
+                created = datetime.now(timezone.utc).isoformat()
+            meta.versions.append(VersionInfo(version=ver, created_at=created))
 
-    # Sort versions by created_at
+    # #55: Sort by created_at (ISO string sort is correct for ISO format)
     meta.versions.sort(key=lambda v: v.created_at)
 
     # Fix latest pointer
@@ -86,6 +135,7 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
     return meta
 
 
+# #44: Extracted as standalone operation, NOT called from read path
 def migrate_legacy(skill_dir: Path) -> SkillMetadata:
     """Migrate a legacy (versionless) skill directory to the new versioned structure.
 
@@ -96,14 +146,36 @@ def migrate_legacy(skill_dir: Path) -> SkillMetadata:
     versions_dir = skill_dir / VERSIONS_DIR
     target_dir = versions_dir / version
 
+    # #45: Collect items first, then move atomically (best-effort)
+    items_to_move = [
+        item for item in skill_dir.iterdir()
+        if item.name not in MIGRATION_EXCLUDE
+    ]
+
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Move all files/dirs except metadata.json, versions/, .git
-    for item in list(skill_dir.iterdir()):
-        if item.name in MIGRATION_EXCLUDE:
-            continue
-        dest = target_dir / item.name
-        shutil.move(str(item), str(dest))
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for item in items_to_move:
+            dest = target_dir / item.name
+            shutil.move(str(item), str(dest))
+            moved.append((dest, item))
+    except Exception:
+        # #45: Rollback on failure
+        logger.error("Migration failed for %s, rolling back", skill_dir)
+        for dest, orig in reversed(moved):
+            try:
+                shutil.move(str(dest), str(orig))
+            except Exception:
+                logger.error("Rollback failed for %s", dest)
+        try:
+            if target_dir.exists() and not any(target_dir.iterdir()):
+                target_dir.rmdir()
+            if versions_dir.exists() and not any(versions_dir.iterdir()):
+                versions_dir.rmdir()
+        except OSError:
+            pass
+        raise
 
     now = datetime.now(timezone.utc).isoformat()
     meta = SkillMetadata(

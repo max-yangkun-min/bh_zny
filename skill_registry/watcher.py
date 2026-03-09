@@ -27,15 +27,16 @@ def _should_ignore(path: Path) -> bool:
     return False
 
 
+# #40: Expanded retry — catch FileNotFoundError and OSError too
 def _read_with_retry(path: Path) -> str | None:
     for i in range(MAX_READ_RETRIES):
         try:
             return path.read_text(encoding="utf-8")
-        except PermissionError:
+        except (PermissionError, FileNotFoundError, OSError) as e:
             if i < MAX_READ_RETRIES - 1:
                 time.sleep(RETRY_DELAYS[i])
             else:
-                logger.error("Failed to read %s after retries", path)
+                logger.error("Failed to read %s after retries: %s", path, e)
                 return None
     return None
 
@@ -58,13 +59,23 @@ class SkillEventHandler(FileSystemEventHandler):
 
     def _debounce(self, key: str, callback, *args) -> None:
         with self._lock:
-            if key in self._debounce_timers:
-                self._debounce_timers[key].cancel()
+            old = self._debounce_timers.get(key)
+            if old is not None:
+                old.cancel()
             timer = threading.Timer(
-                settings.debounce_ms / 1000.0, callback, args=args
+                settings.debounce_ms / 1000.0, self._run_and_cleanup, args=(key, callback, args)
             )
             self._debounce_timers[key] = timer
             timer.start()
+
+    # #39: Clean up fired timers
+    def _run_and_cleanup(self, key: str, callback, args: tuple) -> None:
+        with self._lock:
+            self._debounce_timers.pop(key, None)
+        try:
+            callback(*args)
+        except Exception:
+            logger.exception("Error in debounced callback for %s", key)
 
     def _handle_skill_change(self, skill_dir: Path) -> None:
         """Reload a skill from its root directory."""
@@ -83,6 +94,7 @@ class SkillEventHandler(FileSystemEventHandler):
         else:
             registry.remove(skill_dir)
 
+    # #41: Also watch for version directory additions/removals
     def on_any_event(self, event: FileSystemEvent) -> None:
         path = Path(event.src_path)
         if _should_ignore(path):
@@ -110,6 +122,13 @@ class SkillEventHandler(FileSystemEventHandler):
                 logger.debug("Legacy SKILL.md event: %s %s", event.event_type, path)
                 self._debounce(str(path.parent), self._handle_legacy_change, path)
             return
+
+        # #41: Directory created/deleted inside versions/ → reload skill
+        if event.event_type in ("created", "deleted", "moved") and VERSIONS_DIR in path.parts:
+            skill_dir = _find_skill_root(path)
+            if skill_dir:
+                logger.debug("Version dir event: %s %s", event.event_type, path)
+                self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
 
 
 class SkillWatcher:
