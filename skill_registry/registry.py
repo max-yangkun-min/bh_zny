@@ -37,11 +37,18 @@ class SkillRegistry:
             except Exception:
                 logger.exception("Error in registry change callback")
 
+    @property
+    def org_map(self) -> dict[str, Path]:
+        """Get a snapshot of the org to skills path mapping."""
+        with self._lock:
+            return dict(self._org_map)
+
     def org_for_path(self, skill_dir: Path) -> str | None:
         """Find the org name for a skill directory by matching its parent against known skills dirs."""
-        for org_name, skills_path in self._org_map.items():
-            if skill_dir.parent == skills_path:
-                return org_name
+        with self._lock:
+            for org_name, skills_path in self._org_map.items():
+                if skill_dir.parent == skills_path:
+                    return org_name
         return None
 
     def skill_dir_for_id(self, skill_id: str) -> Path | None:
@@ -50,17 +57,19 @@ class SkillRegistry:
         if len(parts) != 2:
             return None
         org_name, skill_name = parts
-        skills_path = self._org_map.get(org_name)
+        with self._lock:
+            skills_path = self._org_map.get(org_name)
         if not skills_path:
             return None
         skill_dir = skills_path / skill_name
         return skill_dir if skill_dir.is_dir() else None
 
     def scan_all(self) -> None:
+        org_map = settings.validate_skill_paths()
         with self._lock:
             self._skills.clear()
-        self._org_map = settings.validate_skill_paths()
-        for org_name, skills_dir in self._org_map.items():
+            self._org_map = org_map
+        for org_name, skills_dir in org_map.items():
             for child in sorted(skills_dir.iterdir()):
                 if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
                     info = parse_skill_md(child, org_name)

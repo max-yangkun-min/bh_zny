@@ -33,7 +33,7 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
 }
 
 export function fetchSkills(): Promise<SkillListResponse> {
-  return fetchJSON(`${BASE}/skills`, true);
+  return fetchJSON(`${BASE}/skills?limit=1000`, true);
 }
 
 // #12: Use backend search API

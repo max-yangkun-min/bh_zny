@@ -87,7 +87,7 @@ def _get_skill_dir(org: str, skill_name: str) -> Path:
     """Resolve the skill root directory from org and skill_name."""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skills_path = registry._org_map.get(org)
+    skills_path = registry.org_map.get(org)
     if not skills_path:
         raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
     return skills_path / skill_name
@@ -95,7 +95,7 @@ def _get_skill_dir(org: str, skill_name: str) -> Path:
 
 @router.get("/orgs")
 async def list_orgs():
-    return {"orgs": sorted(registry._org_map.keys())}
+    return {"orgs": sorted(registry.org_map.keys())}
 
 
 # #54: Pagination support
@@ -191,9 +191,20 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
 
-    # #34: Validate skill root directory exists
-    if not skill_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}. Create the skill directory first.")
+    # Auto-create skill directory if it doesn't exist
+    created_skill_dir = not skill_dir.is_dir()
+    if created_skill_dir:
+        skill_dir.mkdir(parents=True, exist_ok=True)
+
+    def _cleanup_on_error() -> None:
+        """Remove auto-created skill directory if it's empty (no versions yet)."""
+        if created_skill_dir:
+            try:
+                versions_dir = skill_dir / "versions"
+                if not versions_dir.exists() or not any(versions_dir.iterdir()):
+                    shutil.rmtree(skill_dir, ignore_errors=True)
+            except OSError:
+                pass
 
     version_dir = skill_dir / "versions" / version
 
@@ -203,6 +214,7 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     # #31: Read with size limit
     content = await file.read(settings.max_upload_bytes + 1)
     if len(content) > settings.max_upload_bytes:
+        _cleanup_on_error()
         raise HTTPException(
             status_code=413,
             detail=f"Upload too large. Maximum size: {settings.max_upload_bytes // (1024*1024)} MB",
@@ -211,15 +223,18 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile:
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Invalid zip file")
 
     # #46: Zip bomb protection
     names = zf.namelist()
     if len(names) > settings.max_zip_files:
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail=f"Too many files in zip (max {settings.max_zip_files})")
 
     total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
     if total_uncompressed > settings.max_zip_uncompressed_bytes:
+        _cleanup_on_error()
         raise HTTPException(
             status_code=400,
             detail=f"Uncompressed size too large (max {settings.max_zip_uncompressed_bytes // (1024*1024)} MB)",
@@ -231,6 +246,7 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
         for n in names
     )
     if not has_skill_md:
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Zip must contain a SKILL.md file")
 
     # Determine if all files share a common top-level directory prefix
@@ -271,10 +287,12 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
             raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
     except HTTPException:
         shutil.rmtree(version_dir, ignore_errors=True)
+        _cleanup_on_error()
         raise
     except Exception:
         # #36: Rollback on unexpected failure
         shutil.rmtree(version_dir, ignore_errors=True)
+        _cleanup_on_error()
         raise HTTPException(status_code=500, detail="Failed to extract zip file")
 
     # Update metadata
