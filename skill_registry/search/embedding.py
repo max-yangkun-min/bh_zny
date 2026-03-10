@@ -53,7 +53,7 @@ class EmbeddingSearch:
         return results
 
     # #60: Return only top_k instead of all
-    def search(self, query: str, top_k: int = 10) -> dict[str, float]:
+    def search(self, query: str, top_k: int | None = 10) -> dict[str, float]:
         if self._embeddings is None or not self._skill_ids:
             return {}
 
@@ -69,7 +69,7 @@ class EmbeddingSearch:
         scores = (normed @ query_vec.T).flatten()
 
         # Only return top_k results instead of all
-        if len(scores) > top_k:
+        if top_k is not None and len(scores) > top_k:
             top_indices = np.argpartition(scores, -top_k)[-top_k:]
             return {
                 self._skill_ids[i]: float(scores[i])

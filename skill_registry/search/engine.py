@@ -82,13 +82,18 @@ class SearchEngine:
                 raise
             return []
 
-    def search(self, query: str, top_k: int = 10) -> list[SearchResult]:
-        bm25_scores = self._bm25.search(query, top_k=top_k * 2)
+    def search(self, query: str, top_k: int = 10, candidates: set[str] | None = None) -> list[SearchResult]:
+        # Always fetch all scores to avoid truncation inaccuracy, then filter by candidates if specified
+        bm25_scores = self._bm25.search(query, top_k=None)
+        if candidates is not None:
+            bm25_scores = {k: v for k, v in bm25_scores.items() if k in candidates}
         bm25_norm = _normalize(bm25_scores)
 
         if self._embedding:
             try:
-                emb_scores = self._embedding.search(query, top_k=top_k * 2)
+                emb_scores = self._embedding.search(query, top_k=None)
+                if candidates is not None:
+                    emb_scores = {k: v for k, v in emb_scores.items() if k in candidates}
                 emb_norm = _normalize(emb_scores)
             except Exception:
                 logger.warning("Embedding search failed", exc_info=True)
