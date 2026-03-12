@@ -12,15 +12,15 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2 text-gray-50 hover:text-indigo-400 transition-colors">
-              <img src="/logo.png" className="w-6 h-6" alt="BladeHub" />
-              <span className="text-lg font-semibold">BladeHub</span>
+              <img src="/logo.png" className="w-8 h-8" alt="BladeHub" />
+              <span className="text-xl font-semibold">BladeHub</span>
             </Link>
             <nav className="hidden sm:flex items-center gap-4">
-              <Link to="/" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
+              <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 Skill 列表
               </Link>
-              <Link to="/upload" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
-                发布
+              <Link to="/upload" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                Skill 发布
               </Link>
             </nav>
           </div>
@@ -30,7 +30,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
               title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
             >
-              {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+              {theme === "dark" ? <Sun className="w-6 h-6" /> : <Moon className="w-6 h-6" />}
             </button>
           </div>
         </div>
