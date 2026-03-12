@@ -8,12 +8,12 @@ export default function NotFoundPage() {
         <FileQuestion className="w-10 h-10 text-gray-500" />
       </div>
       <h1 className="text-4xl font-bold text-gray-50 mb-3">404</h1>
-      <p className="text-gray-400 mb-8 text-lg">Page not found</p>
+      <p className="text-gray-400 mb-8 text-lg">页面未找到</p>
       <Link
         to="/"
         className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors"
       >
-        Back to home
+        返回首页
       </Link>
     </div>
   );

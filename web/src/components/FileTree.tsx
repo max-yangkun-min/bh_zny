@@ -97,7 +97,7 @@ function TreeItem({
       } ${node.is_binary ? "opacity-50 cursor-not-allowed" : ""}`}
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
       disabled={node.is_binary}
-      title={node.is_binary ? "Binary file — cannot preview" : undefined}
+      title={node.is_binary ? "二进制文件 - 无法预览" : undefined}
     >
       <span className="w-3.5 shrink-0" />
       <File className="w-4 h-4 shrink-0" />

@@ -151,7 +151,7 @@ export default function UploadPage() {
     setSuccess(null);
 
     try {
-      setPublishStage("Packaging files...");
+      setPublishStage("打包文件中...");
       const zip = new JSZip();
       for (const entry of fileEntries) {
         zip.file(entry.path, entry.file);
@@ -161,7 +161,7 @@ export default function UploadPage() {
         type: "application/zip",
       });
 
-      setPublishStage("Uploading...");
+      setPublishStage("上传中...");
       const result = await uploadSkillVersion(
         org.trim(),
         slug.trim(),
@@ -171,13 +171,13 @@ export default function UploadPage() {
       );
 
       if (markRelease) {
-        setPublishStage("Setting release...");
+        setPublishStage("设置正式版...");
         await setRelease(org.trim(), slug.trim(), version.trim());
       }
 
       setSuccess(result);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Upload failed");
+      setError(err instanceof Error ? err.message : "上传失败");
     } finally {
       setPublishing(false);
       setPublishStage("");
@@ -186,7 +186,7 @@ export default function UploadPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-gray-50 mb-6">Publish a Skill</h1>
+      <h1 className="text-2xl font-bold text-gray-50 mb-6">发布 Skill</h1>
 
       {error && (
         <div className="mb-6 rounded-lg bg-red-900/50 border border-red-700 px-4 py-3 text-red-200 text-sm">
@@ -201,7 +201,7 @@ export default function UploadPage() {
             to={`/skills/${encodeURIComponent(org.trim())}/${encodeURIComponent(slug.trim())}`}
             className="underline text-green-300 hover:text-green-100"
           >
-            View skill
+            查看 Skill
           </Link>
         </div>
       )}
@@ -211,14 +211,14 @@ export default function UploadPage() {
         <div className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
-              Organization
+              组织
             </label>
             <select
               value={org}
               onChange={(e) => setOrg(e.target.value)}
               className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
             >
-              {orgs.length !== 1 && <option value="">Select organization...</option>}
+              {orgs.length !== 1 && <option value="">选择组织...</option>}
               {orgs.map((o) => (
                 <option key={o} value={o}>{o}</option>
               ))}
@@ -227,7 +227,7 @@ export default function UploadPage() {
 
           <div>
             <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
-              Slug
+              标识符
             </label>
             <input
               type="text"
@@ -240,7 +240,7 @@ export default function UploadPage() {
 
           <div>
             <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
-              Version
+              版本
             </label>
             <input
               type="text"
@@ -263,7 +263,7 @@ export default function UploadPage() {
               htmlFor="markRelease"
               className="text-xs font-medium text-gray-400 uppercase tracking-wide"
             >
-              Mark as Release
+              标记为正式版
             </label>
           </div>
         </div>
@@ -287,19 +287,19 @@ export default function UploadPage() {
             <>
               <Upload className="w-8 h-8 text-gray-500" />
               <p className="text-sm text-gray-400">
-                Drop a folder here or{" "}
-                <span className="text-indigo-400 underline">browse</span>
+                拖放文件夹到此处或{" "}
+                <span className="text-indigo-400 underline">浏览</span>
               </p>
             </>
           ) : (
             <>
               <FolderOpen className="w-8 h-8 text-indigo-400" />
               <p className="text-sm text-gray-300">
-                {fileEntries.length} file{fileEntries.length !== 1 && "s"}{" "}
+                {fileEntries.length} 个文件{" "}
                 &middot; {formatSize(totalSize)}
               </p>
               <p className="text-xs text-gray-500">
-                Drop again to replace
+                再次拖放以替换
               </p>
             </>
           )}
@@ -318,13 +318,13 @@ export default function UploadPage() {
       {/* Changelog - full width */}
       <div className="mt-6">
         <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
-          Changelog
+          更新日志
         </label>
         <textarea
           value={changelog}
           onChange={(e) => setChangelog(e.target.value)}
           rows={3}
-          placeholder="What changed in this version..."
+          placeholder="此版本有哪些变更..."
           className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent resize-y"
         />
       </div>
@@ -342,7 +342,7 @@ export default function UploadPage() {
               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
             </svg>
           )}
-          {publishing ? publishStage : "Publish skill"}
+          {publishing ? publishStage : "发布 Skill"}
         </button>
       </div>
     </div>

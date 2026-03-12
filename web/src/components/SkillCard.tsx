@@ -8,7 +8,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
     <>
       {parts.map((part, i) =>
         part.toLowerCase() === query.toLowerCase() ? (
-          <mark key={i} className="bg-indigo-500/30 text-indigo-200 rounded px-0.5">
+          <mark key={i} className="bg-yellow-300/40 text-gray-50 font-semibold rounded px-0.5">
             {part}
           </mark>
         ) : (
@@ -39,12 +39,12 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
         )}
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
-              {org}
-            </span>
-            <span className="text-gray-50 font-medium truncate">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-gray-50 font-medium truncate flex-1 min-w-0">
               <HighlightText text={skill.name} query={query} />
+            </span>
+            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
+              {org}
             </span>
           </div>
           <p className="text-sm text-gray-400 truncate mt-0.5">
@@ -60,14 +60,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
       to={`/skills/${org}/${name}`}
       className="card-gradient-border block p-5 hover:scale-[1.02] transition-transform duration-200"
     >
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
+      <div className="flex items-center gap-2 mb-2 min-w-0">
+        <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
+          <HighlightText text={skill.name} query={query} />
+        </h3>
+        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
           {org}
         </span>
       </div>
-      <h3 className="text-lg font-semibold text-gray-50 mb-2 truncate">
-        <HighlightText text={skill.name} query={query} />
-      </h3>
       <p className="text-sm text-gray-400 line-clamp-3">
         <HighlightText text={skill.description} query={query} />
       </p>

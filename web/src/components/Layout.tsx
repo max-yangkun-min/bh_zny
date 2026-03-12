@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, Moon, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
 import { useTheme } from "../ThemeContext";
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -12,15 +12,15 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2 text-gray-50 hover:text-indigo-400 transition-colors">
-              <BookOpen className="w-6 h-6 text-indigo-500" />
-              <span className="text-lg font-semibold">Skill Registry</span>
+              <img src="/logo.png" className="w-6 h-6" alt="BladeHub" />
+              <span className="text-lg font-semibold">BladeHub</span>
             </Link>
             <nav className="hidden sm:flex items-center gap-4">
               <Link to="/" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
-                Skills
+                Skill 列表
               </Link>
               <Link to="/upload" className="text-sm text-gray-400 hover:text-gray-50 transition-colors">
-                Publish
+                发布
               </Link>
             </nav>
           </div>
@@ -28,7 +28,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             <button
               onClick={toggle}
               className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-              title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
             >
               {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
@@ -40,7 +40,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       </main>
       <footer className="border-t border-gray-800 py-6 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
-          <span>&copy; {new Date().getFullYear()} Skill Registry</span>
+          <span>&copy; {new Date().getFullYear()} BladeHub</span>
           <div className="flex items-center gap-4">
             <a
               href="http://www.bladeai.com.cn/"

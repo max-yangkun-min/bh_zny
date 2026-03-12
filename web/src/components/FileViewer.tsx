@@ -33,12 +33,12 @@ export default function FileViewer({ path, content, language }: Props) {
           {copied ? (
             <>
               <Check className="w-3.5 h-3.5 text-green-400" />
-              <span className="text-green-400">Copied!</span>
+              <span className="text-green-400">已复制！</span>
             </>
           ) : (
             <>
               <Copy className="w-3.5 h-3.5" />
-              <span>Copy</span>
+              <span>复制</span>
             </>
           )}
         </button>

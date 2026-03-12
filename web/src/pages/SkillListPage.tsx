@@ -12,6 +12,7 @@ export default function SkillListPage() {
   const [searchResults, setSearchResults] = useState<SkillSummary[] | null>(null);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
@@ -29,8 +30,10 @@ export default function SkillListPage() {
     setQuery(q);
     if (!q.trim()) {
       setSearchResults(null);
+      setSearching(false);
       return;
     }
+    setSearching(true);
     searchSkills(q)
       .then((res) =>
         setSearchResults(
@@ -44,7 +47,8 @@ export default function SkillListPage() {
             return s.name.toLowerCase().includes(lq) || s.description.toLowerCase().includes(lq) || s.id.toLowerCase().includes(lq);
           })
         );
-      });
+      })
+      .finally(() => setSearching(false));
   }, [skills]);
 
   const orgs = [...new Set(skills.map((s) => s.id.split("/")[0]))].sort();
@@ -59,15 +63,21 @@ export default function SkillListPage() {
       <div className="text-center mb-12 pt-8">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-sm mb-6">
           <Sparkles className="w-4 h-4" />
-          <span>The Open Agent Skills Ecosystem</span>
+          <span>开放的 Agent Skill 生态</span>
         </div>
         <h1 className="text-5xl sm:text-6xl font-extrabold text-gray-50 mb-4 tracking-tight">
-          Skill Registry
+          BladeHub
         </h1>
         <p className="text-gray-400 text-lg mb-8 max-w-2xl mx-auto">
-          Discover, explore and install skills for your AI agents
+          发现、探索并安装适用于你 AI Agent 的 Skill
         </p>
         <SearchBar value={query} onChange={handleSearch} />
+        {searching && (
+          <div className="flex items-center justify-center gap-2 mt-4 text-gray-400 text-sm">
+            <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+            <span>搜索中...</span>
+          </div>
+        )}
       </div>
 
       {/* Sort/filter bar + View toggle */}
@@ -80,7 +90,7 @@ export default function SkillListPage() {
                 orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
-              All
+              全部
             </button>
             {orgs.map((o) => (
               <button
@@ -98,14 +108,14 @@ export default function SkillListPage() {
             <button
               onClick={() => setViewMode("grid")}
               className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="Grid view"
+              title="网格视图"
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
             <button
               onClick={() => setViewMode("list")}
               className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="List view"
+              title="列表视图"
             >
               <List className="w-4 h-4" />
             </button>
@@ -124,7 +134,7 @@ export default function SkillListPage() {
             onClick={() => window.location.reload()}
             className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
           >
-            Retry
+            重试
           </button>
         </div>
       )}
@@ -155,19 +165,19 @@ export default function SkillListPage() {
           </div>
           {query ? (
             <>
-              <p className="text-gray-400 mb-2">No skills match &ldquo;{query}&rdquo;</p>
+              <p className="text-gray-400 mb-2">没有匹配的 Skill &ldquo;{query}&rdquo;</p>
               <p className="text-gray-500 text-sm mb-4">
-                Try checking your spelling or using shorter keywords
+                请检查拼写或使用更短的关键词
               </p>
               <button
                 onClick={() => handleSearch("")}
                 className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition-colors"
               >
-                Clear search
+                清除搜索
               </button>
             </>
           ) : (
-            <p className="text-gray-400">No skills available yet.</p>
+            <p className="text-gray-400">暂无可用的 Skill</p>
           )}
         </div>
       )}
@@ -190,7 +200,7 @@ export default function SkillListPage() {
 
       {!loading && !error && sorted.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
-          {sorted.length} of {skills.length} skills
+          共 {skills.length} 个 Skill，当前显示 {sorted.length} 个
         </p>
       )}
     </div>

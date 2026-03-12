@@ -114,13 +114,13 @@ export default function SkillDetailPage() {
             to="/"
             className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition-colors"
           >
-            Back to home
+            返回首页
           </Link>
           <button
             onClick={() => window.location.reload()}
             className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
           >
-            Retry
+            重试
           </button>
         </div>
       </div>
@@ -133,12 +133,12 @@ export default function SkillDetailPage() {
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
           <PackageOpen className="w-8 h-8 text-gray-500" />
         </div>
-        <p className="text-gray-400 mb-4">Skill not found</p>
+        <p className="text-gray-400 mb-4">Skill 未找到</p>
         <Link
           to="/"
           className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
         >
-          Back to home
+          返回首页
         </Link>
       </div>
     );
@@ -148,7 +148,7 @@ export default function SkillDetailPage() {
     <div>
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-4">
-        <Link to="/" className="hover:text-gray-50 transition-colors">Skills</Link>
+        <Link to="/" className="hover:text-gray-50 transition-colors">Skill 列表</Link>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-500">{org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
@@ -172,12 +172,12 @@ export default function SkillDetailPage() {
             {selectedVersion && releaseVersion === selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
                 <Tag className="w-3 h-3" />
-                release
+                正式版
               </span>
             )}
             {selectedVersion && latestVersion === selectedVersion && selectedVersion !== releaseVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
-                latest
+                最新
               </span>
             )}
           </div>
@@ -193,8 +193,8 @@ export default function SkillDetailPage() {
               {[...versions].reverse().map((v) => (
                 <option key={v.version} value={v.version}>
                   {v.version}
-                  {v.version === releaseVersion ? " (release)" : ""}
-                  {v.version === latestVersion && v.version !== releaseVersion ? " (latest)" : ""}
+                  {v.version === releaseVersion ? "（正式版）" : ""}
+                  {v.version === latestVersion && v.version !== releaseVersion ? "（最新）" : ""}
                 </option>
               ))}
             </select>
@@ -204,7 +204,7 @@ export default function SkillDetailPage() {
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
           >
             <Download className="w-4 h-4" />
-            Download
+            下载
           </a>
         </div>
       </div>
@@ -232,7 +232,7 @@ export default function SkillDetailPage() {
             }`}
           >
             <FolderTree className="w-4 h-4" />
-            Files
+            文件
             <span className="text-xs text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded-full">{files.length}</span>
           </button>
         </div>
@@ -269,7 +269,7 @@ export default function SkillDetailPage() {
                 />
               ) : (
                 <div className="flex items-center justify-center h-full text-gray-600 text-sm">
-                  Select a file to view its contents
+                  选择文件以查看内容
                 </div>
               )}
             </div>
