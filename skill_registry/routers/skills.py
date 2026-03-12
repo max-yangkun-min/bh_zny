@@ -191,7 +191,10 @@ async def get_skill_version(org: str, skill_name: str, version: str):
 # #33: Write operations require API key
 @router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse,
              dependencies=[Depends(_require_api_key)])
-async def upload_version(org: str, skill_name: str, version: str, file: UploadFile, changelog: str = Form("")):
+async def upload_version(
+    org: str, skill_name: str, version: str, file: UploadFile,
+    changelog: str = Form(""), overwrite: bool = Query(False),
+):
     _validate_path_component(version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
@@ -212,9 +215,16 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
                 pass
 
     version_dir = skill_dir / "versions" / version
+    overwrite_backup: Path | None = None
 
     if version_dir.exists():
-        raise HTTPException(status_code=409, detail=f"Version {version} already exists")
+        if not overwrite:
+            raise HTTPException(status_code=409, detail=f"Version {version} already exists")
+        # Move old version to a temp location; only delete after successful extraction
+        overwrite_backup = version_dir.with_name(f".{version}.bak")
+        if overwrite_backup.exists():
+            shutil.rmtree(overwrite_backup)
+        version_dir.rename(overwrite_backup)
 
     # #31: Read with size limit
     content = await file.read(settings.max_upload_bytes + 1)
@@ -292,19 +302,36 @@ async def upload_version(org: str, skill_name: str, version: str, file: UploadFi
             raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
     except HTTPException:
         shutil.rmtree(version_dir, ignore_errors=True)
+        if overwrite_backup and overwrite_backup.exists():
+            overwrite_backup.rename(version_dir)
         _cleanup_on_error()
         raise
     except Exception:
         # #36: Rollback on unexpected failure
         shutil.rmtree(version_dir, ignore_errors=True)
+        if overwrite_backup and overwrite_backup.exists():
+            overwrite_backup.rename(version_dir)
         _cleanup_on_error()
         raise HTTPException(status_code=500, detail="Failed to extract zip file")
+
+    # Clean up overwrite backup on success
+    if overwrite_backup and overwrite_backup.exists():
+        shutil.rmtree(overwrite_backup, ignore_errors=True)
 
     # Update metadata
     meta = load_metadata(skill_dir)
     now = datetime.now(timezone.utc).isoformat()
-    meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
-    meta.latest = version
+    if overwrite:
+        # Update existing version entry instead of appending
+        for v in meta.versions:
+            if v.version == version:
+                v.created_at = now
+                v.changelog = changelog or None
+                break
+        # Don't update meta.latest on overwrite — the version already exists
+    else:
+        meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
+        meta.latest = version
     save_metadata(skill_dir, meta)
 
     # Reload skill if this version is the new active version
