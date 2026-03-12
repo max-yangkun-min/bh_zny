@@ -45,11 +45,13 @@ function TreeItem({
   selectedPath,
   onSelect,
   depth,
+  modifiedPaths,
 }: {
   node: TreeNode;
   selectedPath: string | null;
   onSelect: (path: string) => void;
   depth: number;
+  modifiedPaths?: Set<string>;
 }) {
   const [open, setOpen] = useState(depth < 1);
   const isFolder = node.children.size > 0 && !node.path;
@@ -82,6 +84,7 @@ function TreeItem({
             selectedPath={selectedPath}
             onSelect={onSelect}
             depth={depth + 1}
+            modifiedPaths={modifiedPaths}
           />
         ))}
       </div>
@@ -102,6 +105,9 @@ function TreeItem({
       <span className="w-3.5 shrink-0" />
       <File className="w-4 h-4 shrink-0" />
       <span className="truncate">{node.name}</span>
+      {node.path && modifiedPaths?.has(node.path) && (
+        <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0 ml-auto" />
+      )}
     </button>
   );
 }
@@ -110,10 +116,12 @@ export default function FileTree({
   files,
   selectedPath,
   onSelect,
+  modifiedPaths,
 }: {
   files: FileEntry[];
   selectedPath: string | null;
   onSelect: (path: string) => void;
+  modifiedPaths?: Set<string>;
 }) {
   // #20: useMemo for buildTree
   const tree = useMemo(() => buildTree(files), [files]);
@@ -128,6 +136,7 @@ export default function FileTree({
           selectedPath={selectedPath}
           onSelect={onSelect}
           depth={0}
+          modifiedPaths={modifiedPaths}
         />
       ))}
     </div>

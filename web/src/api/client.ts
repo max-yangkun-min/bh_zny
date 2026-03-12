@@ -95,20 +95,27 @@ export async function uploadSkillVersion(
   name: string,
   version: string,
   file: File,
-  changelog?: string
+  changelog?: string,
+  overwrite = false,
 ): Promise<UploadResponse> {
   const form = new FormData();
   form.append("file", file);
   form.append("changelog", changelog || "");
-  const res = await fetch(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`,
-    { method: "POST", body: form }
-  );
+  const url = `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`;
+  const res = await fetch(url, { method: "POST", body: form });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Upload failed: ${res.status}`);
   }
   return res.json();
+}
+
+export async function downloadSkillZip(org: string, name: string): Promise<Blob> {
+  const res = await fetch(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`
+  );
+  if (!res.ok) throw new Error("Download failed");
+  return res.blob();
 }
 
 export async function setRelease(

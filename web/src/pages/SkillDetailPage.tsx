@@ -1,11 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { useParams, Link } from "react-router-dom";
-import { Download, ChevronRight, FileText, FolderTree, PackageOpen, Tag, GitBranch } from "lucide-react";
-import { fetchSkillDetail, fetchSkillFiles, fetchFileContent, fetchVersions, fetchSkillVersion } from "../api/client";
-import type { SkillDetail, FileEntry, FileContentResponse, VersionInfo } from "../api/types";
+import {
+  Download,
+  ChevronRight,
+  FileText,
+  FolderTree,
+  PackageOpen,
+  Tag,
+  GitBranch,
+  Pencil,
+  Save,
+  X,
+} from "lucide-react";
+import {
+  fetchSkillDetail,
+  fetchSkillFiles,
+  fetchFileContent,
+  fetchVersions,
+  fetchSkillVersion,
+  setRelease,
+} from "../api/client";
+import type {
+  SkillDetail,
+  FileEntry,
+  FileContentResponse,
+  VersionInfo,
+} from "../api/types";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
+import FileEditor from "../components/FileEditor";
+import MarkdownEditor from "../components/MarkdownEditor";
+import SaveVersionDialog from "../components/SaveVersionDialog";
 
 type Tab = "readme" | "files";
 
@@ -13,7 +39,9 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
-  const [selectedFile, setSelectedFile] = useState<FileContentResponse | null>(null);
+  const [selectedFile, setSelectedFile] = useState<FileContentResponse | null>(
+    null,
+  );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -24,14 +52,35 @@ export default function SkillDetailPage() {
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
 
-  useEffect(() => {
+  // Editing state
+  const [editing, setEditing] = useState(false);
+  const [modifiedFiles, setModifiedFiles] = useState<Map<string, string>>(
+    new Map(),
+  );
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [settingRelease, setSettingRelease] = useState(false);
+
+  const modifiedPaths = useMemo(
+    () => new Set(modifiedFiles.keys()),
+    [modifiedFiles],
+  );
+
+  // Editing is only allowed on the active version (files API is unversioned)
+  const activeVersion = releaseVersion ?? latestVersion;
+  const isActiveVersion = !selectedVersion || selectedVersion === activeVersion;
+
+  const loadData = () => {
     if (!org || !name) return;
     setLoading(true);
     setError(null);
     Promise.all([
       fetchSkillDetail(org, name),
       fetchSkillFiles(org, name),
-      fetchVersions(org, name).catch(() => ({ versions: [], latest: null, release: null })),
+      fetchVersions(org, name).catch(() => ({
+        versions: [],
+        latest: null,
+        release: null,
+      })),
     ])
       .then(([detail, fileList, versionData]) => {
         setSkill(detail);
@@ -43,18 +92,27 @@ export default function SkillDetailPage() {
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [org, name]);
+  };
+
+  useEffect(loadData, [org, name]);
 
   const handleVersionChange = (version: string) => {
     if (!org || !name || version === selectedVersion) return;
+    if (modifiedFiles.size > 0) {
+      const ok = window.confirm(
+        `你有 ${modifiedFiles.size} 个未保存的修改，切换版本将丢弃这些修改。确定继续？`,
+      );
+      if (!ok) return;
+    }
     setSelectedVersion(version);
     setLoading(true);
     setSelectedFile(null);
     setSelectedPath(null);
+    setEditing(false);
+    setModifiedFiles(new Map());
     fetchSkillVersion(org, name, version)
       .then((detail) => {
         setSkill(detail);
-        // Refresh files for the selected version
         return fetchSkillFiles(org, name);
       })
       .then((fileList) => setFiles(fileList.files))
@@ -71,6 +129,53 @@ export default function SkillDetailPage() {
       .catch((err) => setError(err.message))
       .finally(() => setFileLoading(false));
   };
+
+  const handleFileChange = (path: string, newContent: string) => {
+    setModifiedFiles((prev) => {
+      const next = new Map(prev);
+      next.set(path, newContent);
+      return next;
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setEditing(false);
+    setModifiedFiles(new Map());
+  };
+
+  const handleSetRelease = async () => {
+    if (!org || !name || !selectedVersion) return;
+    setSettingRelease(true);
+    setError(null);
+    try {
+      await setRelease(org, name, selectedVersion);
+      setReleaseVersion(selectedVersion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "设置正式版失败");
+    } finally {
+      setSettingRelease(false);
+    }
+  };
+
+  const handleSaved = () => {
+    setShowSaveDialog(false);
+    setEditing(false);
+    setModifiedFiles(new Map());
+    setSelectedFile(null);
+    setSelectedPath(null);
+    // Clear cache and reload
+    loadData();
+  };
+
+  // Get the effective content for editing (modified or original)
+  const getEditContent = (): string => {
+    if (!selectedPath || !selectedFile) return "";
+    return modifiedFiles.has(selectedPath)
+      ? modifiedFiles.get(selectedPath)!
+      : selectedFile.content;
+  };
+
+  const isMarkdown = (path: string) => path.toLowerCase().endsWith(".md");
 
   if (loading) {
     return (
@@ -148,12 +253,48 @@ export default function SkillDetailPage() {
     <div>
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-4">
-        <Link to="/" className="hover:text-gray-50 transition-colors">Skill 列表</Link>
+        <Link
+          to="/"
+          className="hover:text-gray-50 transition-colors"
+        >
+          Skill 列表
+        </Link>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-500">{org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-50">{name}</span>
       </nav>
+
+      {/* Editing toolbar */}
+      {editing && (
+        <div className="flex items-center justify-between mb-4 px-4 py-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-lg">
+          <span className="text-sm text-indigo-300">
+            编辑模式
+            {modifiedFiles.size > 0 && (
+              <span className="ml-2 text-indigo-400">
+                · 已修改 {modifiedFiles.size} 个文件
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCancelEdit}
+              className="flex items-center gap-1 px-3 py-1.5 text-sm text-gray-300 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+              取消
+            </button>
+            <button
+              onClick={() => setShowSaveDialog(true)}
+              disabled={modifiedFiles.size === 0}
+              className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Save className="w-3.5 h-3.5" />
+              保存
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
@@ -175,11 +316,13 @@ export default function SkillDetailPage() {
                 正式版
               </span>
             )}
-            {selectedVersion && latestVersion === selectedVersion && selectedVersion !== releaseVersion && (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
-                最新
-              </span>
-            )}
+            {selectedVersion &&
+              latestVersion === selectedVersion &&
+              selectedVersion !== releaseVersion && (
+                <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
+                  最新
+                </span>
+              )}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
@@ -194,10 +337,37 @@ export default function SkillDetailPage() {
                 <option key={v.version} value={v.version}>
                   {v.version}
                   {v.version === releaseVersion ? "（正式版）" : ""}
-                  {v.version === latestVersion && v.version !== releaseVersion ? "（最新）" : ""}
+                  {v.version === latestVersion &&
+                  v.version !== releaseVersion
+                    ? "（最新）"
+                    : ""}
                 </option>
               ))}
             </select>
+          )}
+          {selectedVersion &&
+            releaseVersion !== selectedVersion &&
+            versions.length > 0 && (
+              <button
+                onClick={handleSetRelease}
+                disabled={settingRelease}
+                className="flex items-center gap-1 px-3 py-2 text-sm text-green-300 bg-green-500/10 border border-green-500/20 hover:bg-green-500/20 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Tag className="w-3.5 h-3.5" />
+                {settingRelease ? "设置中..." : "设为正式版"}
+              </button>
+            )}
+          {!editing && isActiveVersion && (
+            <button
+              onClick={() => {
+                setEditing(true);
+                setActiveTab("files");
+              }}
+              className="flex items-center gap-2 px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 text-sm rounded-lg transition-colors border border-gray-700"
+            >
+              <Pencil className="w-4 h-4" />
+              编辑
+            </button>
           )}
           <a
             href={`/skills/${org}/${name}/download`}
@@ -233,7 +403,9 @@ export default function SkillDetailPage() {
           >
             <FolderTree className="w-4 h-4" />
             文件
-            <span className="text-xs text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded-full">{files.length}</span>
+            <span className="text-xs text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded-full">
+              {files.length}
+            </span>
           </button>
         </div>
       )}
@@ -248,12 +420,16 @@ export default function SkillDetailPage() {
       {/* Files tab */}
       {activeTab === "files" && files.length > 0 && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-          <div className="flex" style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}>
+          <div
+            className="flex"
+            style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}
+          >
             <div className="w-64 shrink-0 border-r border-gray-800 overflow-y-auto">
               <FileTree
                 files={files}
                 selectedPath={selectedPath}
                 onSelect={handleSelectFile}
+                modifiedPaths={editing ? modifiedPaths : undefined}
               />
             </div>
             <div className="flex-1 overflow-hidden">
@@ -262,11 +438,27 @@ export default function SkillDetailPage() {
                   <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
                 </div>
               ) : selectedFile ? (
-                <FileViewer
-                  path={selectedFile.path}
-                  content={selectedFile.content}
-                  language={selectedFile.language}
-                />
+                editing ? (
+                  isMarkdown(selectedFile.path) ? (
+                    <MarkdownEditor
+                      path={selectedFile.path}
+                      content={getEditContent()}
+                      onChange={(c) => handleFileChange(selectedFile.path, c)}
+                    />
+                  ) : (
+                    <FileEditor
+                      path={selectedFile.path}
+                      content={getEditContent()}
+                      onChange={(c) => handleFileChange(selectedFile.path, c)}
+                    />
+                  )
+                ) : (
+                  <FileViewer
+                    path={selectedFile.path}
+                    content={selectedFile.content}
+                    language={selectedFile.language}
+                  />
+                )
               ) : (
                 <div className="flex items-center justify-center h-full text-gray-600 text-sm">
                   选择文件以查看内容
@@ -282,6 +474,18 @@ export default function SkillDetailPage() {
         <div className="mt-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
           {error}
         </div>
+      )}
+
+      {/* Save Version Dialog */}
+      {showSaveDialog && org && name && selectedVersion && (
+        <SaveVersionDialog
+          org={org}
+          name={name}
+          currentVersion={selectedVersion}
+          modifiedFiles={modifiedFiles}
+          onClose={() => setShowSaveDialog(false)}
+          onSaved={handleSaved}
+        />
       )}
     </div>
   );
