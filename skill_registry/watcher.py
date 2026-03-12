@@ -85,6 +85,12 @@ class SkillEventHandler(FileSystemEventHandler):
         skill_id = f"{org_name}/{skill_dir.name}"
         registry.reload_skill(skill_id)
 
+    def _handle_dir_deleted(self, skill_dir: Path) -> None:
+        """Handle deletion of an entire skill directory."""
+        if skill_dir.exists():
+            return  # Not actually deleted, possibly a transient event
+        registry.remove(skill_dir)
+
     def _handle_legacy_change(self, path: Path) -> None:
         """Handle SKILL.md change at skill root (legacy or fallback)."""
         skill_dir = path.parent
@@ -129,6 +135,13 @@ class SkillEventHandler(FileSystemEventHandler):
             if skill_dir:
                 logger.debug("Version dir event: %s %s", event.event_type, path)
                 self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
+            return
+
+        # Skill directory itself deleted → remove from registry
+        # (FSEvents on macOS may not reliably set is_directory, so check path hierarchy)
+        if event.event_type == "deleted" and path.parent.name == "skills":
+            logger.debug("Skill dir deleted: %s %s", event.event_type, path)
+            self._debounce(str(path), self._handle_dir_deleted, path)
 
 
 class SkillWatcher:
