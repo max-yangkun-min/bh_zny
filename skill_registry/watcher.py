@@ -91,6 +91,13 @@ class SkillEventHandler(FileSystemEventHandler):
             return  # Not actually deleted, possibly a transient event
         registry.remove(skill_dir)
 
+    def _handle_tools_change(self, skill_dir: Path) -> None:
+        org_name = registry.org_for_path(skill_dir)
+        if not org_name or registry.mcp_registry is None:
+            return
+        skill_id = f"{org_name}/{skill_dir.name}"
+        registry.mcp_registry.mark_dirty(skill_id)
+
     def _handle_legacy_change(self, path: Path) -> None:
         """Handle SKILL.md change at skill root (legacy or fallback)."""
         skill_dir = path.parent
@@ -135,6 +142,20 @@ class SkillEventHandler(FileSystemEventHandler):
             if skill_dir:
                 logger.debug("Version dir event: %s %s", event.event_type, path)
                 self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
+            return
+
+        if path.suffix == ".py" and VERSIONS_DIR in path.parts:
+            skill_dir = _find_skill_root(path)
+            if skill_dir:
+                logger.debug("Versioned python event: %s %s", event.event_type, path)
+                self._debounce(f"mcp:{skill_dir}", self._handle_tools_change, skill_dir)
+            return
+
+        # Legacy tools.py at skill root
+        if path.name == "tools.py" and path.parent.parent.name == "skills":
+            skill_dir = path.parent
+            logger.debug("Legacy tools.py event: %s %s", event.event_type, path)
+            self._debounce(f"mcp:{skill_dir}", self._handle_tools_change, skill_dir)
             return
 
         # Skill directory itself deleted → remove from registry
