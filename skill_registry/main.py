@@ -17,11 +17,30 @@ from .watcher import SkillWatcher
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
+# MCP is an optional dependency — gracefully degrade if not installed
+try:
+    from .mcp import McpRegistry
+    from .routers.mcp_status import router as mcp_status_router
+    from .routers.mcp_status import set_mcp_registry
+
+    mcp_registry = McpRegistry(registry)
+    _mcp_available = True
+except ImportError:
+    mcp_registry = None
+    _mcp_available = False
+    logger.info("MCP dependencies not installed — MCP registry features disabled")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     search_engine.init_embedding()
+
+    if _mcp_available and mcp_registry is not None:
+        registry.set_mcp_registry(mcp_registry)
+        set_mcp_registry(mcp_registry)
+        await mcp_registry.startup()
+
     registry.on_change(lambda: search_engine.rebuild(registry.skills))
     registry.scan_all()
 
@@ -32,6 +51,10 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     watcher.stop()
+    if _mcp_available and mcp_registry is not None:
+        await mcp_registry.shutdown()
+        registry.set_mcp_registry(None)
+        set_mcp_registry(None)
 
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
@@ -45,6 +68,8 @@ app.add_middleware(
 )
 
 app.include_router(skills_router)
+if _mcp_available:
+    app.include_router(mcp_status_router)
 
 
 # #64: Enhanced health check
@@ -55,11 +80,14 @@ async def health():
         "skill_count": len(registry.skills),
         "embedding_ready": search_engine.embedding_ready,
         "embedding_provider": settings.embedding_provider,
+        "mcp_available": _mcp_available,
     }
 
 
-# Serve frontend static files (production build) — must be last
+# MCP ASGI mount + frontend static files — order matters
 _web_dist = Path(__file__).parent.parent / "web" / "dist"
+if _mcp_available and mcp_registry is not None:
+    app.mount("/tools", mcp_registry.router, name="mcp")
 if _web_dist.is_dir():
     app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="frontend")
 

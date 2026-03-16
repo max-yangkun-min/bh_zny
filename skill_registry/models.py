@@ -102,3 +102,30 @@ class VersionListResponse(BaseModel):
     versions: list[VersionInfo]
     latest: str | None
     release: str | None
+
+
+class McpEndpoint(BaseModel):
+    skill_id: str
+    url: str
+    status: str
+    tool_count: int
+    tool_names: list[str]
+    error: str | None = None
+
+
+class McpEndpointListResponse(BaseModel):
+    endpoints: list[McpEndpoint]
+
+
+class McpLogEntry(BaseModel):
+    skill_id: str
+    tool_name: str
+    arguments_summary: str
+    result_summary: str
+    timestamp: str
+    duration_ms: float
+    success: bool
+
+
+class McpLogListResponse(BaseModel):
+    logs: list[McpLogEntry]

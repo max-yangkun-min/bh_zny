@@ -66,3 +66,30 @@ export interface UploadResponse {
   version: string;
   message: string;
 }
+
+export interface McpEndpoint {
+  skill_id: string;
+  url: string;
+  status: "loaded" | "dirty" | "not_loaded" | "error";
+  tool_count: number;
+  tool_names: string[];
+  error?: string | null;
+}
+
+export interface McpEndpointListResponse {
+  endpoints: McpEndpoint[];
+}
+
+export interface McpLogEntry {
+  skill_id: string;
+  tool_name: string;
+  arguments_summary: string;
+  result_summary: string;
+  timestamp: string;
+  duration_ms: number;
+  success: boolean;
+}
+
+export interface McpLogListResponse {
+  logs: McpLogEntry[];
+}

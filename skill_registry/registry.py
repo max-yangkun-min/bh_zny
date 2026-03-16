@@ -1,6 +1,7 @@
 import logging
 import threading
 from pathlib import Path
+from typing import Any
 
 from .config import settings
 from .metadata import ensure_versioned, load_metadata, resolve_active_version
@@ -18,6 +19,7 @@ class SkillRegistry:
         self._on_change_callbacks: list = []
         # {org_name: skills_dir_path}
         self._org_map: dict[str, Path] = {}
+        self._mcp_registry: Any | None = None
         # #37: Thread-safe access
         self._lock = threading.Lock()
 
@@ -29,6 +31,13 @@ class SkillRegistry:
 
     def on_change(self, callback) -> None:
         self._on_change_callbacks.append(callback)
+
+    def set_mcp_registry(self, mcp_registry: Any | None) -> None:
+        self._mcp_registry = mcp_registry
+
+    @property
+    def mcp_registry(self) -> Any | None:
+        return self._mcp_registry
 
     def _notify(self) -> None:
         for cb in self._on_change_callbacks:
@@ -87,6 +96,8 @@ class SkillRegistry:
         if info:
             with self._lock:
                 self._skills[info.id] = info
+            if self._mcp_registry is not None:
+                self._mcp_registry.mark_dirty(info.id)
             logger.info("Updated skill: %s", info.id)
             self._notify()
 
@@ -98,6 +109,8 @@ class SkillRegistry:
         with self._lock:
             removed = self._skills.pop(skill_id, None)
         if removed:
+            if self._mcp_registry is not None:
+                self._mcp_registry.remove_handler(skill_id)
             logger.info("Removed skill: %s", skill_id)
             self._notify()
 
@@ -113,6 +126,8 @@ class SkillRegistry:
         if meta is None:
             with self._lock:
                 removed = self._skills.pop(skill_id, None)
+            if self._mcp_registry is not None:
+                self._mcp_registry.remove_handler(skill_id)
             if removed:
                 self._notify()
             return
@@ -123,8 +138,17 @@ class SkillRegistry:
         if info:
             with self._lock:
                 self._skills[info.id] = info
+            if self._mcp_registry is not None:
+                self._mcp_registry.mark_dirty(info.id)
             logger.info("Reloaded skill: %s (version %s)", info.id, active)
             self._notify()
+        else:
+            with self._lock:
+                removed = self._skills.pop(skill_id, None)
+            if self._mcp_registry is not None:
+                self._mcp_registry.remove_handler(skill_id)
+            if removed:
+                self._notify()
 
     def get(self, skill_id: str) -> SkillInfo | None:
         with self._lock:

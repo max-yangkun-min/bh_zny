@@ -6,6 +6,8 @@ import type {
   SearchResponse,
   VersionListResponse,
   UploadResponse,
+  McpEndpointListResponse,
+  McpLogListResponse,
 } from "./types";
 
 const BASE = "";
@@ -142,4 +144,16 @@ export async function setRelease(
     throw new Error(detail || `Set release failed: ${res.status}`);
   }
   return res.json();
+}
+
+export function fetchMcpEndpoints(): Promise<McpEndpointListResponse> {
+  return fetchJSON(`${BASE}/mcp/endpoints`);
+}
+
+export function fetchMcpLogs(skillId?: string, limit = 50): Promise<McpLogListResponse> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (skillId) {
+    params.set("skill_id", skillId);
+  }
+  return fetchJSON(`${BASE}/mcp/logs?${params.toString()}`);
 }
