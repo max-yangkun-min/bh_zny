@@ -20,7 +20,7 @@ from .tool_loader import find_tools_py, invalidate_scan_cache, load_langchain_to
 logger = logging.getLogger(__name__)
 
 _PATH_RE = re.compile(r"^/tools/([^/]+)/([^/]+)/mcp(/.*)?$")
-_SAFE_NAME_RE = re.compile(r"^[\w][\w._-]*$", re.UNICODE)
+_SAFE_NAME_RE = re.compile(r"^[\w][\w ._:-]*$", re.UNICODE)
 
 
 def _validate_path_component(value: str, param_name: str) -> str:
@@ -174,11 +174,12 @@ class McpRouter:
     def _get_full_path(self, scope: dict[str, Any]) -> str:
         root_path = scope.get("root_path", "") or ""
         path = scope.get("path", "") or ""
+        # If path already includes the mount prefix (/tools/), use it directly
+        if path.startswith("/tools/"):
+            return path
         full_path = f"{root_path}{path}"
         if full_path.startswith("/tools/"):
             return full_path
-        if path.startswith("/tools/"):
-            return path
         return f"/tools{path}" if path.startswith("/") else f"/tools/{path}"
 
     async def _load_handler(self, skill_id: str) -> HandlerEntry | None:
