@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse
 from ..registry import SkillRegistry
 from .call_log import CallLog
 from .handler import create_mcp_handler
-from .tool_loader import find_tools_py, load_langchain_tools
+from .tool_loader import find_tools_py, invalidate_scan_cache, load_langchain_tools, scan_tool_names
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,14 @@ class McpRouter:
             await self._retire_entry(entry)
 
     def mark_dirty(self, skill_id: str) -> None:
+        # Invalidate AST scan cache so tool names are re-scanned
+        skill = self._skill_registry.get(skill_id)
+        if skill:
+            skill_dir = self._skill_registry.skill_dir_for_id(skill_id)
+            if skill_dir:
+                tools_py = find_tools_py(skill_dir, skill.version)
+                if tools_py:
+                    invalidate_scan_cache(tools_py)
         with self._state_lock:
             self._dirty.add(skill_id)
             self._errors.pop(skill_id, None)
@@ -120,7 +128,7 @@ class McpRouter:
             else:
                 status = "not_loaded"
 
-            tool_names = list(handler.tool_names) if handler is not None else []
+            tool_names = list(handler.tool_names) if handler is not None else scan_tool_names(tools_py)
             endpoints.append(
                 EndpointInfo(
                     skill_id=skill.id,

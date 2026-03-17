@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from fastapi import APIRouter, HTTPException, Query
 
 from ..models import (
@@ -28,7 +30,7 @@ def _require_mcp_registry():
 @router.get("/endpoints", response_model=McpEndpointListResponse)
 async def get_mcp_endpoints():
     mcp_registry = _require_mcp_registry()
-    endpoints = [McpEndpoint(**endpoint.__dict__) for endpoint in mcp_registry.get_endpoints()]
+    endpoints = [McpEndpoint(**asdict(endpoint)) for endpoint in mcp_registry.get_endpoints()]
     return McpEndpointListResponse(endpoints=endpoints)
 
 
