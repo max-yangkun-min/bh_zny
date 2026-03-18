@@ -172,7 +172,12 @@ export default function UploadPage() {
 
       if (markRelease) {
         setPublishStage("设置正式版...");
-        await setRelease(org.trim(), slug.trim(), version.trim());
+        try {
+          await setRelease(org.trim(), slug.trim(), version.trim());
+        } catch (releaseErr) {
+          const msg = releaseErr instanceof Error ? releaseErr.message : "设置正式版失败";
+          window.alert(`版本已上传成功，但设置正式版失败：${msg}`);
+        }
       }
 
       setSuccess(result);

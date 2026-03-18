@@ -107,7 +107,13 @@ export async function uploadSkillVersion(
   const res = await fetch(url, { method: "POST", body: form });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Upload failed: ${res.status}`);
+    const detail = err.detail;
+    if (typeof detail === "object" && detail !== null) {
+      const skills = detail.similar_skills as { id: string; score: number }[];
+      const list = skills?.map((s) => `${s.id}（相似度 ${(s.score * 100).toFixed(1)}%）`).join("、");
+      throw new Error(`${detail.message}：${list}`);
+    }
+    throw new Error(detail || `Upload failed: ${res.status}`);
   }
   return res.json();
 }

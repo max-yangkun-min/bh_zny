@@ -71,10 +71,17 @@ class SearchEngine:
     ) -> list[tuple[str, float]]:
         """Return similar skills above the configured threshold. Empty list if no embedding."""
         threshold = settings.similarity_threshold
+        logger.debug("check_similarity: text=%r, exclude_id=%s, threshold=%s, embedding=%s",
+                      text, exclude_id, threshold, self._embedding is not None)
         if threshold <= 0 or not self._embedding:
+            logger.debug("check_similarity: skipped (threshold<=0 or no embedding)")
             return []
         try:
-            return self._embedding.find_similar(text, exclude_id=exclude_id, threshold=threshold)
+            results = self._embedding.find_similar(text, exclude_id=exclude_id, threshold=threshold)
+            logger.info("check_similarity: text=%r, exclude_id=%s, threshold=%s, matches=%d %s",
+                        text, exclude_id, threshold, len(results),
+                        [(sid, round(score, 4)) for sid, score in results])
+            return results
         except Exception:
             # #63: Configurable failure policy
             logger.warning("Similarity check failed", exc_info=True)

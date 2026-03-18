@@ -29,6 +29,7 @@ class EmbeddingSearch:
     ) -> list[tuple[str, float]]:
         """Return [(skill_id, score), ...] for skills above the similarity threshold."""
         if self._embeddings is None or not self._skill_ids:
+            logger.debug("find_similar: no embeddings or empty index")
             return []
 
         query_vec = self._provider.encode([text])
@@ -42,6 +43,14 @@ class EmbeddingSearch:
 
         scores = (normed @ query_vec.T).flatten()
 
+        # Log top-5 scores for debugging
+        top_indices = np.argsort(scores)[::-1][:5]
+        for idx in top_indices:
+            sid = self._skill_ids[idx]
+            if sid == exclude_id:
+                continue
+            logger.debug("find_similar: %s -> %.4f (threshold=%.2f)", sid, scores[idx], threshold)
+
         results: list[tuple[str, float]] = []
         for i, skill_id in enumerate(self._skill_ids):
             if skill_id == exclude_id:
@@ -50,6 +59,7 @@ class EmbeddingSearch:
                 results.append((skill_id, float(scores[i])))
 
         results.sort(key=lambda x: x[1], reverse=True)
+        logger.debug("find_similar: %d results above threshold %.2f", len(results), threshold)
         return results
 
     # #60: Return only top_k instead of all

@@ -314,6 +314,29 @@ async def upload_version(
         _cleanup_on_error()
         raise HTTPException(status_code=500, detail="Failed to extract zip file")
 
+    # Similarity check: block if this version is the current release and similar skills exist
+    if settings.similarity_threshold > 0 and overwrite:
+        pre_meta = load_metadata(skill_dir)
+        if pre_meta.release == version:
+            info = parse_skill_md(skill_dir, org, version=version)
+            if info:
+                text = f"{info.name} {info.description}"
+                similar = search_engine.check_similarity(text, exclude_id=skill_id)
+                if similar:
+                    # Rollback: restore the backup
+                    shutil.rmtree(version_dir, ignore_errors=True)
+                    if overwrite_backup and overwrite_backup.exists():
+                        overwrite_backup.rename(version_dir)
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "message": "Similar skills already exist",
+                            "similar_skills": [
+                                {"id": sid, "score": round(score, 4)} for sid, score in similar
+                            ],
+                        },
+                    )
+
     # Clean up overwrite backup on success
     if overwrite_backup and overwrite_backup.exists():
         shutil.rmtree(overwrite_backup, ignore_errors=True)

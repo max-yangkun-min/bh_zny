@@ -99,7 +99,11 @@ def cli():
     parser.add_argument("--host", type=str, help="Server host")
     parser.add_argument("--embedding", choices=["none", "local", "openai"], help="Embedding provider")
     parser.add_argument("--polling", action="store_true", help="Use polling observer for file watching")
+    parser.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"],
+                        help="Log level (default: info)")
     args = parser.parse_args()
+
+    logging.getLogger().setLevel(getattr(logging, args.log_level.upper()))
 
     if args.paths:
         settings.skill_paths = args.paths

@@ -151,7 +151,8 @@ export default function SkillDetailPage() {
       await setRelease(org, name, selectedVersion);
       setReleaseVersion(selectedVersion);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "设置正式版失败");
+      const msg = err instanceof Error ? err.message : "设置正式版失败";
+      window.alert(`设置正式版失败：${msg}`);
     } finally {
       setSettingRelease(false);
     }
