@@ -30,25 +30,13 @@ def find_tools_py(skill_dir: Path, version: str | None) -> Path | None:
     return None
 
 
-def scan_tool_names(tools_py: Path) -> list[str]:
-    """Extract tool names from tools.py via AST without executing the module.
+def _scan_tool_decorated_functions(tree: ast.Module) -> dict[str, str]:
+    """Find @tool-decorated functions in an AST tree.
 
-    Detects functions decorated with @tool (from langchain or similar).
-    Results are cached by file path.
+    Returns a mapping of {python_function_name: tool_name}.
+    The tool_name equals the function name unless @tool("alias") is used.
     """
-    cached = _scan_cache.get(tools_py)
-    if cached is not None:
-        return cached
-
-    try:
-        source = tools_py.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(tools_py))
-    except Exception:
-        logger.debug("AST parse failed for %s", tools_py)
-        _scan_cache[tools_py] = []
-        return []
-
-    names: list[str] = []
+    result: dict[str, str] = {}
     for node in ast.iter_child_nodes(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -63,8 +51,69 @@ def scan_tool_names(tools_py: Path) -> list[str]:
                 if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
                     tool_alias = dec.args[0].value
             if dec_name == "tool":
-                names.append(tool_alias or node.name)
+                result[node.name] = tool_alias or node.name
                 break
+    return result
+
+
+def _resolve_module_file(module_name: str, base_dir: Path) -> Path | None:
+    """Resolve a dotted module name to a .py file relative to base_dir."""
+    parts = module_name.split(".")
+    candidate = base_dir / Path(*parts)
+    # Try as a module file first, then as a package __init__.py
+    if candidate.with_suffix(".py").is_file():
+        return candidate.with_suffix(".py")
+    init = candidate / "__init__.py"
+    if init.is_file():
+        return init
+    return None
+
+
+def _scan_imported_tools(tree: ast.Module, base_dir: Path) -> list[str]:
+    """For `from X import Y` statements, check if Y is @tool-decorated in X."""
+    names: list[str] = []
+    for node in ast.iter_child_nodes(tree):
+        if not isinstance(node, ast.ImportFrom) or node.module is None:
+            continue
+        source_file = _resolve_module_file(node.module, base_dir)
+        if source_file is None:
+            continue
+        try:
+            source = source_file.read_text(encoding="utf-8")
+            source_tree = ast.parse(source, filename=str(source_file))
+        except Exception:
+            logger.debug("Failed to parse imported module %s from %s", node.module, source_file)
+            continue
+        # func_name -> tool_name mapping; match imports by Python function name
+        tool_map = _scan_tool_decorated_functions(source_tree)
+        for alias in node.names:
+            tool_name = tool_map.get(alias.name)
+            if tool_name is not None:
+                names.append(tool_name)
+    return names
+
+
+def scan_tool_names(tools_py: Path) -> list[str]:
+    """Extract tool names from tools.py via AST without executing the module.
+
+    Detects functions decorated with @tool (from langchain or similar),
+    both defined locally and imported from submodules.
+    Results are cached by file path.
+    """
+    cached = _scan_cache.get(tools_py)
+    if cached is not None:
+        return cached
+
+    try:
+        source = tools_py.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(tools_py))
+    except Exception:
+        logger.debug("AST parse failed for %s", tools_py)
+        _scan_cache[tools_py] = []
+        return []
+
+    names = list(_scan_tool_decorated_functions(tree).values())
+    names.extend(_scan_imported_tools(tree, tools_py.parent))
 
     _scan_cache[tools_py] = names
     return names
