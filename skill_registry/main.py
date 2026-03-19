@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
         set_mcp_registry(mcp_registry)
         await mcp_registry.startup()
 
-    registry.on_change(lambda: search_engine.rebuild(registry.skills))
+    registry.on_change(lambda event: search_engine.update(event, registry.skills))
     registry.scan_all()
 
     watcher = SkillWatcher()

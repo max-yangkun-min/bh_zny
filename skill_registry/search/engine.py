@@ -1,7 +1,9 @@
 import logging
+import threading
 
 from ..config import settings
 from ..models import SearchResult, SkillInfo
+from ..registry import ChangeEvent, ChangeType
 from .bm25 import BM25Search
 from .embedding import EmbeddingSearch
 
@@ -29,6 +31,7 @@ class SearchEngine:
         self._bm25 = BM25Search()
         self._embedding: EmbeddingSearch | None = None
         self._skills: dict[str, SkillInfo] = {}
+        self._update_lock = threading.Lock()
 
     def init_embedding(self) -> None:
         provider_type = settings.embedding_provider
@@ -65,6 +68,44 @@ class SearchEngine:
                 self._embedding.rebuild(skill_list)
             except Exception:
                 logger.warning("Embedding rebuild failed", exc_info=True)
+
+    def update(self, event: ChangeEvent, skills: dict[str, SkillInfo] | None = None) -> None:
+        """Handle a change event with incremental embedding when possible."""
+        with self._update_lock:
+            # Always refresh our skills snapshot
+            if skills is not None:
+                self._skills = dict(skills)
+
+            # Full rebuild path: FULL event, incremental disabled, or no embedding
+            if (
+                event.type == ChangeType.FULL
+                or not settings.incremental_embedding
+                or not self._embedding
+            ):
+                self.rebuild()
+                return
+
+            # Incremental path: update _skills dict, BM25 full rebuild, embedding incremental
+            if event.type == ChangeType.UPSERT and event.skill:
+                self._skills[event.skill.id] = event.skill
+            elif event.type == ChangeType.REMOVE and event.skill_id:
+                self._skills.pop(event.skill_id, None)
+
+            # BM25 is cheap — always full rebuild
+            self._bm25.rebuild(list(self._skills.values()))
+
+            # Embedding incremental with fallback
+            try:
+                if event.type == ChangeType.UPSERT and event.skill:
+                    self._embedding.upsert(event.skill)
+                elif event.type == ChangeType.REMOVE and event.skill_id:
+                    self._embedding.remove(event.skill_id)
+            except Exception:
+                logger.warning("Incremental embedding update failed, falling back to full rebuild", exc_info=True)
+                try:
+                    self._embedding.rebuild(list(self._skills.values()))
+                except Exception:
+                    logger.warning("Embedding full rebuild also failed", exc_info=True)
 
     def check_similarity(
         self, text: str, exclude_id: str | None = None

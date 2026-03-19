@@ -1,5 +1,7 @@
+import enum
 import logging
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,19 @@ from .models import SkillInfo
 from .parser import parse_skill_md
 
 logger = logging.getLogger(__name__)
+
+
+class ChangeType(enum.Enum):
+    FULL = "full"
+    UPSERT = "upsert"
+    REMOVE = "remove"
+
+
+@dataclass
+class ChangeEvent:
+    type: ChangeType
+    skill_id: str | None = None
+    skill: SkillInfo | None = None
 
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".tox"}
 
@@ -39,10 +54,10 @@ class SkillRegistry:
     def mcp_registry(self) -> Any | None:
         return self._mcp_registry
 
-    def _notify(self) -> None:
+    def _notify(self, event: ChangeEvent) -> None:
         for cb in self._on_change_callbacks:
             try:
-                cb()
+                cb(event)
             except Exception:
                 logger.exception("Error in registry change callback")
 
@@ -86,7 +101,7 @@ class SkillRegistry:
                         with self._lock:
                             self._skills[info.id] = info
         logger.info("Loaded %d skills from %d orgs", len(self._skills), len(self._org_map))
-        self._notify()
+        self._notify(ChangeEvent(ChangeType.FULL))
 
     def add_or_update(self, skill_dir: Path) -> None:
         org_name = self.org_for_path(skill_dir)
@@ -99,7 +114,7 @@ class SkillRegistry:
             if self._mcp_registry is not None:
                 self._mcp_registry.mark_dirty(info.id)
             logger.info("Updated skill: %s", info.id)
-            self._notify()
+            self._notify(ChangeEvent(ChangeType.UPSERT, skill_id=info.id, skill=info))
 
     def remove(self, skill_dir: Path) -> None:
         org_name = self.org_for_path(skill_dir)
@@ -112,7 +127,7 @@ class SkillRegistry:
             if self._mcp_registry is not None:
                 self._mcp_registry.remove_handler(skill_id)
             logger.info("Removed skill: %s", skill_id)
-            self._notify()
+            self._notify(ChangeEvent(ChangeType.REMOVE, skill_id=skill_id))
 
     def reload_skill(self, skill_id: str) -> None:
         """Reload a single skill by ID (e.g. after upload or release change)."""
@@ -129,7 +144,7 @@ class SkillRegistry:
             if self._mcp_registry is not None:
                 self._mcp_registry.remove_handler(skill_id)
             if removed:
-                self._notify()
+                self._notify(ChangeEvent(ChangeType.REMOVE, skill_id=skill_id))
             return
         active = resolve_active_version(meta)
         if active is None:
@@ -141,14 +156,14 @@ class SkillRegistry:
             if self._mcp_registry is not None:
                 self._mcp_registry.mark_dirty(info.id)
             logger.info("Reloaded skill: %s (version %s)", info.id, active)
-            self._notify()
+            self._notify(ChangeEvent(ChangeType.UPSERT, skill_id=info.id, skill=info))
         else:
             with self._lock:
                 removed = self._skills.pop(skill_id, None)
             if self._mcp_registry is not None:
                 self._mcp_registry.remove_handler(skill_id)
             if removed:
-                self._notify()
+                self._notify(ChangeEvent(ChangeType.REMOVE, skill_id=skill_id))
 
     def get(self, skill_id: str) -> SkillInfo | None:
         with self._lock:

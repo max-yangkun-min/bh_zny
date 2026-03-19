@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     # #63: Whether to block release when similarity check fails
     similarity_check_strict: bool = False
 
+    # Incremental embedding update (false = full rebuild on every change)
+    incremental_embedding: bool = True
+
     # Watcher
     use_polling: bool = False
     debounce_ms: int = 500

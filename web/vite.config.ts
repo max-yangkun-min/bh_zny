@@ -6,10 +6,10 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      '/skills': 'http://localhost:8765',
-      '/health': 'http://localhost:8765',
-      '/mcp': 'http://localhost:8765',
-      '/tools': 'http://localhost:8765',
+      '/skills': 'http://localhost:4873',
+      '/health': 'http://localhost:4873',
+      '/mcp': 'http://localhost:4873',
+      '/tools': 'http://localhost:4873',
     },
   },
 })
