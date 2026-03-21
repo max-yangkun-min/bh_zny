@@ -32,7 +32,7 @@ class SkillRegistry:
     def __init__(self) -> None:
         self._skills: dict[str, SkillInfo] = {}
         self._on_change_callbacks: list = []
-        # {org_name: skills_dir_path}
+        # {org_name: org_root_dir}
         self._org_map: dict[str, Path] = {}
         self._mcp_registry: Any | None = None
         # #37: Thread-safe access
@@ -63,15 +63,18 @@ class SkillRegistry:
 
     @property
     def org_map(self) -> dict[str, Path]:
-        """Get a snapshot of the org to skills path mapping."""
+        """Get a snapshot of the org to org root path mapping."""
         with self._lock:
             return dict(self._org_map)
 
     def org_for_path(self, skill_dir: Path) -> str | None:
-        """Find the org name for a skill directory by matching its parent against known skills dirs."""
+        """Find the org name for a skill directory by matching its org root."""
         with self._lock:
-            for org_name, skills_path in self._org_map.items():
-                if skill_dir.parent == skills_path:
+            for org_name, org_root in self._org_map.items():
+                if (
+                    skill_dir.parent.parent == org_root
+                    and skill_dir.parent.name in ("skills", "commands")
+                ):
                     return org_name
         return None
 
@@ -82,24 +85,48 @@ class SkillRegistry:
             return None
         org_name, skill_name = parts
         with self._lock:
-            skills_path = self._org_map.get(org_name)
-        if not skills_path:
+            org_root = self._org_map.get(org_name)
+        if not org_root:
             return None
-        skill_dir = skills_path / skill_name
-        return skill_dir if skill_dir.is_dir() else None
+        for subdir in ("skills", "commands"):
+            skill_dir = org_root / subdir / skill_name
+            if skill_dir.is_dir():
+                return skill_dir
+        return None
 
     def scan_all(self) -> None:
-        org_map = settings.validate_skill_paths()
-        with self._lock:
-            self._skills.clear()
-            self._org_map = org_map
-        for org_name, skills_dir in org_map.items():
-            for child in sorted(skills_dir.iterdir()):
-                if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
+        org_map = settings.validate_org_paths()
+        skills: dict[str, SkillInfo] = {}
+        for org_name, org_root in org_map.items():
+            has_subdir = False
+            for subdir in ("skills", "commands"):
+                base_dir = org_root / subdir
+                if not base_dir.is_dir():
+                    continue
+                has_subdir = True
+                for child in sorted(base_dir.iterdir()):
+                    if not child.is_dir():
+                        continue
+                    if child.name in IGNORE_DIRS or child.name.startswith("."):
+                        continue
                     info = parse_skill_md(child, org_name)
-                    if info:
-                        with self._lock:
-                            self._skills[info.id] = info
+                    if info is None:
+                        continue
+                    if info.id in skills:
+                        logger.warning(
+                            "ID collision: %s already registered, skipping %s",
+                            info.id, child,
+                        )
+                        continue
+                    skills[info.id] = info
+            if not has_subdir:
+                logger.warning(
+                    "Org root '%s' has neither skills/ nor commands/ directory: %s",
+                    org_name, org_root,
+                )
+        with self._lock:
+            self._skills = skills
+            self._org_map = org_map
         logger.info("Loaded %d skills from %d orgs", len(self._skills), len(self._org_map))
         self._notify(ChangeEvent(ChangeType.FULL))
 
@@ -110,6 +137,13 @@ class SkillRegistry:
         info = parse_skill_md(skill_dir, org_name)
         if info:
             with self._lock:
+                existing = self._skills.get(info.id)
+                if existing and existing.path != info.path:
+                    logger.warning(
+                        "ID collision on update: %s already registered at %s, skipping %s",
+                        info.id, existing.path, info.path,
+                    )
+                    return
                 self._skills[info.id] = info
             if self._mcp_registry is not None:
                 self._mcp_registry.mark_dirty(info.id)

@@ -172,6 +172,8 @@ class SearchEngine:
                     name=skill.name,
                     description=skill.description,
                     score=round(merged[sid], 4),
+                    type=skill.type,
+                    context=skill.context,
                 ))
         return results
 

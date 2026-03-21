@@ -1,8 +1,12 @@
+export type SkillType = "atomic" | "composite";
+
 export interface SkillSummary {
   id: string;
   name: string;
   description: string;
   created_at?: string | null;
+  type: SkillType;
+  context?: string | null;
 }
 
 export interface SkillListResponse {
@@ -15,6 +19,8 @@ export interface SearchResult {
   name: string;
   description: string;
   score: number;
+  type: SkillType;
+  context?: string | null;
 }
 
 export interface SearchResponse {
@@ -30,6 +36,8 @@ export interface SkillDetail {
   version?: string | null;
   release?: string | null;
   latest?: string | null;
+  type: SkillType;
+  context?: string | null;
 }
 
 export interface FileEntry {

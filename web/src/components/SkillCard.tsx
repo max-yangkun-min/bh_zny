@@ -1,6 +1,11 @@
 import { Link } from "react-router-dom";
 import type { SkillSummary } from "../api/types";
 
+const TYPE_LABELS = {
+  atomic: "原子",
+  composite: "组合",
+} as const;
+
 function HighlightText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;
   const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"));
@@ -28,6 +33,8 @@ interface Props {
 
 export default function SkillCard({ skill, query = "", rank, listView }: Props) {
   const [org, name] = skill.id.split("/");
+  const typeLabel = TYPE_LABELS[skill.type];
+  const showContext = skill.type === "atomic" && skill.context === "fork";
 
   if (listView) {
     return (
@@ -46,6 +53,16 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
               {org}
             </span>
+          </div>
+          <div className="flex items-center gap-2 mt-1">
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 shrink-0">
+              {typeLabel}
+            </span>
+            {showContext && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 shrink-0">
+                独立上下文
+              </span>
+            )}
           </div>
           <p className="text-sm text-gray-400 truncate mt-0.5">
             <HighlightText text={skill.description} query={query} />
@@ -67,6 +84,16 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
         <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
           {org}
         </span>
+      </div>
+      <div className="flex items-center gap-2 mb-3">
+        <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300">
+          {typeLabel}
+        </span>
+        {showContext && (
+          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">
+            独立上下文
+          </span>
+        )}
       </div>
       <p className="text-sm text-gray-400 line-clamp-3">
         <HighlightText text={skill.description} query={query} />

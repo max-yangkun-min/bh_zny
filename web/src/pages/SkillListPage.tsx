@@ -1,11 +1,18 @@
 import { useEffect, useState, useCallback } from "react";
 import { fetchSkills, searchSkills } from "../api/client";
-import type { SkillSummary } from "../api/types";
+import type { SkillSummary, SkillType } from "../api/types";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
 import { Sparkles, List, LayoutGrid, Search, PackageOpen } from "lucide-react";
 
 type ViewMode = "grid" | "list";
+type TypeFilter = "all" | SkillType;
+
+const TYPE_FILTERS: Array<{ value: TypeFilter; label: string }> = [
+  { value: "all", label: "全部类型" },
+  { value: "atomic", label: "原子" },
+  { value: "composite", label: "组合" },
+];
 
 export default function SkillListPage() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
@@ -16,15 +23,16 @@ export default function SkillListPage() {
   const [error, setError] = useState<string | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
 
   useEffect(() => {
     setLoading(true);
     setError(null);
-    fetchSkills()
+    fetchSkills(typeFilter === "all" ? undefined : typeFilter)
       .then((res) => setSkills(res.skills))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [typeFilter]);
 
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
@@ -37,7 +45,13 @@ export default function SkillListPage() {
     searchSkills(q)
       .then((res) =>
         setSearchResults(
-          res.results.map((r) => ({ id: r.id, name: r.name, description: r.description }))
+          res.results.map((r) => ({
+            id: r.id,
+            name: r.name,
+            description: r.description,
+            type: r.type,
+            context: r.context,
+          }))
         )
       )
       .catch(() => {
@@ -53,9 +67,14 @@ export default function SkillListPage() {
 
   const orgs = [...new Set(skills.map((s) => s.id.split("/")[0]))].sort();
   const displaySkills = searchResults ?? skills;
-  const sorted = orgFilter === "all"
-    ? displaySkills
-    : displaySkills.filter((s) => s.id.startsWith(orgFilter + "/"));
+  const filteredByType =
+    typeFilter === "all"
+      ? displaySkills
+      : displaySkills.filter((s) => s.type === typeFilter);
+  const sorted =
+    orgFilter === "all"
+      ? filteredByType
+      : filteredByType.filter((s) => s.id.startsWith(orgFilter + "/"));
 
   return (
     <div>
@@ -82,29 +101,46 @@ export default function SkillListPage() {
 
       {/* Sort/filter bar + View toggle */}
       {!loading && !error && (
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setOrgFilter("all")}
-              className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
-              }`}
-            >
-              全部
-            </button>
-            {orgs.map((o) => (
+        <div className="flex flex-col gap-4 mb-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              {TYPE_FILTERS.map((filter) => (
+                <button
+                  key={filter.value}
+                  onClick={() => setTypeFilter(filter.value)}
+                  className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                    typeFilter === filter.value
+                      ? "bg-indigo-500/20 text-indigo-300"
+                      : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
               <button
-                key={o}
-                onClick={() => setOrgFilter(o)}
+                onClick={() => setOrgFilter("all")}
                 className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                  orgFilter === o ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                  orgFilter === "all" ? "bg-gray-800 text-gray-200" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
                 }`}
               >
-                {o}
+                全部组织
               </button>
-            ))}
+              {orgs.map((o) => (
+                <button
+                  key={o}
+                  onClick={() => setOrgFilter(o)}
+                  className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                    orgFilter === o ? "bg-gray-800 text-gray-200" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                  }`}
+                >
+                  {o}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
+          <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1 w-fit">
             <button
               onClick={() => setViewMode("grid")}
               className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
