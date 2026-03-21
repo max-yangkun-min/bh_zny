@@ -163,6 +163,15 @@ def load_langchain_tools(tools_py: Path, skill_id: str) -> list[Any]:
     purge_skill_modules(skill_id)
 
     pkg_dir = tools_py.parent
+
+    # Purge bare subpackage modules (e.g. "scripts", "scripts.step1_*") that may
+    # have been cached from a different skill sharing the same package name.
+    for sub in pkg_dir.iterdir():
+        if sub.is_dir() and (sub / "__init__.py").exists():
+            bare_pkg = sub.name
+            for mod_name in list(sys.modules):
+                if mod_name == bare_pkg or mod_name.startswith(bare_pkg + "."):
+                    sys.modules.pop(mod_name, None)
     pkg_name = _module_prefix(skill_id)
 
     pkg_module = types.ModuleType(pkg_name)
