@@ -4,6 +4,7 @@ import type {
   FileListResponse,
   FileContentResponse,
   SearchResponse,
+  SkillType,
   VersionListResponse,
   UploadResponse,
   McpEndpointListResponse,
@@ -34,8 +35,12 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
   return data;
 }
 
-export function fetchSkills(): Promise<SkillListResponse> {
-  return fetchJSON(`${BASE}/skills?limit=1000`, true);
+export function fetchSkills(type?: SkillType): Promise<SkillListResponse> {
+  const params = new URLSearchParams({ limit: "1000" });
+  if (type) {
+    params.set("type", type);
+  }
+  return fetchJSON(`${BASE}/skills?${params.toString()}`, true);
 }
 
 // #12: Use backend search API

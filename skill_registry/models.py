@@ -1,3 +1,4 @@
+from enum import Enum
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -8,6 +9,11 @@ class SkillMeta(BaseModel):
     description: str
 
 
+class SkillType(str, Enum):
+    ATOMIC = "atomic"
+    COMPOSITE = "composite"
+
+
 class SkillDetail(BaseModel):
     id: str
     name: str
@@ -16,6 +22,8 @@ class SkillDetail(BaseModel):
     version: str | None = None
     release: str | None = None
     latest: str | None = None
+    type: SkillType = SkillType.ATOMIC
+    context: str | None = None
 
 
 class SkillInfo(BaseModel):
@@ -26,6 +34,8 @@ class SkillInfo(BaseModel):
     path: Path
     version: str | None = None
     created_at: str | None = None
+    type: SkillType = SkillType.ATOMIC
+    context: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -35,6 +45,8 @@ class SearchResult(BaseModel):
     name: str
     description: str
     score: float
+    type: SkillType = SkillType.ATOMIC
+    context: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -47,6 +59,8 @@ class SkillSummary(BaseModel):
     name: str
     description: str
     created_at: str | None = None
+    type: SkillType = SkillType.ATOMIC
+    context: str | None = None
 
 
 # #54: Pagination support
@@ -92,6 +106,12 @@ class UploadResponse(BaseModel):
     id: str
     version: str
     message: str
+
+
+class CompositeSkillCreate(BaseModel):
+    content: str
+    name: str | None = None
+    description: str | None = None
 
 
 class SetReleaseRequest(BaseModel):

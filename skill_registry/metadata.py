@@ -13,9 +13,32 @@ logger = logging.getLogger(__name__)
 METADATA_FILE = "metadata.json"
 VERSIONS_DIR = "versions"
 SKILL_FILENAME = "SKILL.md"
+COMMAND_FILENAME = "COMMAND.md"
 
 # Files/dirs that should NOT be moved during legacy migration
 MIGRATION_EXCLUDE = {METADATA_FILE, VERSIONS_DIR, ".git"}
+
+
+def _expected_entry_filename(skill_dir: Path) -> str:
+    """Return the expected entry filename based on parent directory name."""
+    if skill_dir.parent.name == "commands":
+        return COMMAND_FILENAME
+    return SKILL_FILENAME
+
+
+def _has_entry_file(dir_path: Path, entry_filename: str | None = None) -> bool:
+    if entry_filename:
+        return (dir_path / entry_filename).exists()
+    return (dir_path / SKILL_FILENAME).exists() or (dir_path / COMMAND_FILENAME).exists()
+
+
+def _get_entry_file(dir_path: Path, entry_filename: str | None = None) -> Path | None:
+    filenames = (entry_filename,) if entry_filename else (SKILL_FILENAME, COMMAND_FILENAME)
+    for filename in filenames:
+        entry_file = dir_path / filename
+        if entry_file.exists():
+            return entry_file
+    return None
 
 
 def load_metadata(skill_dir: Path) -> SkillMetadata:
@@ -60,15 +83,21 @@ def save_metadata(skill_dir: Path, meta: SkillMetadata) -> None:
 
 def _reconcile_from_disk(skill_dir: Path) -> SkillMetadata:
     """Build metadata purely from what's on disk (versions/ directory)."""
+    entry_fn = _expected_entry_filename(skill_dir)
+    other_fn = COMMAND_FILENAME if entry_fn == SKILL_FILENAME else SKILL_FILENAME
     versions_dir = skill_dir / VERSIONS_DIR
     meta = SkillMetadata()
     if not versions_dir.is_dir():
         return meta
     for child in sorted(versions_dir.iterdir()):
-        if child.is_dir() and (child / SKILL_FILENAME).exists():
+        entry_file = _get_entry_file(child, entry_fn) if child.is_dir() else None
+        # Skip mixed versions (both entry files present)
+        if entry_file is not None and (child / other_fn).exists():
+            entry_file = None
+        if entry_file is not None:
             # #56: Use directory mtime instead of current time for backfilled versions
             try:
-                mtime = (child / SKILL_FILENAME).stat().st_mtime
+                mtime = entry_file.stat().st_mtime
                 created = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
             except OSError:
                 created = datetime.now(timezone.utc).isoformat()
@@ -84,15 +113,19 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
 
     Returns None if no valid versions exist.
     """
+    entry_fn = _expected_entry_filename(skill_dir)
     versions_dir = skill_dir / VERSIONS_DIR
     if not versions_dir.is_dir():
         return None
 
-    # Scan actual version directories that contain SKILL.md
+    # Scan actual version directories that contain the expected entry file
+    # Exclude mixed versions (both SKILL.md and COMMAND.md present)
+    other_fn = COMMAND_FILENAME if entry_fn == SKILL_FILENAME else SKILL_FILENAME
     actual_versions: set[str] = set()
     for child in versions_dir.iterdir():
-        if child.is_dir() and (child / SKILL_FILENAME).exists():
-            actual_versions.add(child.name)
+        if child.is_dir() and _has_entry_file(child, entry_fn):
+            if not (child / other_fn).exists():
+                actual_versions.add(child.name)
 
     if not actual_versions:
         return None
@@ -112,7 +145,10 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
         if ver not in existing:
             ver_dir = versions_dir / ver
             try:
-                mtime = (ver_dir / SKILL_FILENAME).stat().st_mtime
+                entry_file = _get_entry_file(ver_dir, entry_fn)
+                if entry_file is None:
+                    raise OSError("Entry file not found")
+                mtime = entry_file.stat().st_mtime
                 created = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
             except OSError:
                 created = datetime.now(timezone.utc).isoformat()
@@ -139,7 +175,7 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
 def migrate_legacy(skill_dir: Path) -> SkillMetadata:
     """Migrate a legacy (versionless) skill directory to the new versioned structure.
 
-    Detects skill_dir with SKILL.md but no versions/ directory,
+    Detects skill_dir with a root entry file but no versions/ directory,
     moves all files into versions/1.0.0/, and creates metadata.json.
     """
     version = "1.0.0"
@@ -199,15 +235,14 @@ def ensure_versioned(skill_dir: Path) -> SkillMetadata | None:
     """Ensure a skill directory has versioned structure.
 
     - If versions/ exists: reconcile metadata
-    - If SKILL.md exists at root (legacy): migrate
+    - If an entry file exists at root (legacy): migrate
     - Otherwise: return None (not a valid skill)
     """
     versions_dir = skill_dir / VERSIONS_DIR
-    skill_file = skill_dir / SKILL_FILENAME
 
     if versions_dir.is_dir():
         return reconcile(skill_dir)
-    elif skill_file.exists():
+    elif _has_entry_file(skill_dir, _expected_entry_filename(skill_dir)):
         return migrate_legacy(skill_dir)
     else:
         return None

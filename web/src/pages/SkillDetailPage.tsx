@@ -35,6 +35,11 @@ import SaveVersionDialog from "../components/SaveVersionDialog";
 
 type Tab = "readme" | "files";
 
+const TYPE_LABELS = {
+  atomic: "原子技能",
+  composite: "组合技能",
+} as const;
+
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
@@ -73,6 +78,8 @@ export default function SkillDetailPage() {
     if (!org || !name) return;
     setLoading(true);
     setError(null);
+    setEditing(false);
+    setModifiedFiles(new Map());
     Promise.all([
       fetchSkillDetail(org, name),
       fetchSkillFiles(org, name),
@@ -250,6 +257,8 @@ export default function SkillDetailPage() {
     );
   }
 
+  const showContext = skill.type === "atomic" && skill.context === "fork";
+
   return (
     <div>
       {/* Breadcrumb */}
@@ -300,10 +309,18 @@ export default function SkillDetailPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
               {org}
             </span>
+            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300">
+              {TYPE_LABELS[skill.type]}
+            </span>
+            {showContext && (
+              <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">
+                独立上下文
+              </span>
+            )}
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
             {selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-300">
@@ -358,7 +375,7 @@ export default function SkillDetailPage() {
                 {settingRelease ? "设置中..." : "设为正式版"}
               </button>
             )}
-          {!editing && isActiveVersion && (
+          {!editing && isActiveVersion && skill.type === "atomic" && (
             <button
               onClick={() => {
                 setEditing(true);
