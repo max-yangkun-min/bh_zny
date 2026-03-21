@@ -475,7 +475,15 @@ async def upload_command_version(
     if atomic_dir.is_dir():
         raise HTTPException(status_code=409, detail=f"Atomic skill already exists: {skill_id}")
 
-    existing_cmd_file = skill_dir / "versions" / version / "COMMAND.md" if overwrite else None
+    # Preserve frontmatter from existing version (overwrite) or active version (new)
+    existing_cmd_file: Path | None = None
+    if overwrite:
+        existing_cmd_file = skill_dir / "versions" / version / "COMMAND.md"
+    elif skill_dir.is_dir():
+        meta = load_metadata(skill_dir)
+        active = resolve_active_version(meta)
+        if active:
+            existing_cmd_file = skill_dir / "versions" / active / "COMMAND.md"
     command_md = _build_command_md(skill_name, body, existing_file=existing_cmd_file)
     if len(command_md.encode("utf-8")) > settings.max_skill_md_bytes:
         raise HTTPException(

@@ -28,6 +28,7 @@ export default function SkillListPage() {
   useEffect(() => {
     setLoading(true);
     setError(null);
+    setOrgFilter("all");
     fetchSkills(typeFilter === "all" ? undefined : typeFilter)
       .then((res) => setSkills(res.skills))
       .catch((err) => setError(err.message))
