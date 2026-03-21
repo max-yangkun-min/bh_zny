@@ -78,6 +78,8 @@ export default function SkillDetailPage() {
     if (!org || !name) return;
     setLoading(true);
     setError(null);
+    setEditing(false);
+    setModifiedFiles(new Map());
     Promise.all([
       fetchSkillDetail(org, name),
       fetchSkillFiles(org, name),
