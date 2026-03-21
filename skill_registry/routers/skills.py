@@ -183,10 +183,28 @@ def _check_similarity_on_overwrite(skill_dir: Path, org: str, version: str, skil
         )
 
 
-def _build_command_md(skill_name: str, body: CompositeSkillCreate) -> str:
+def _build_command_md(
+    skill_name: str, body: CompositeSkillCreate, existing_file: Path | None = None,
+) -> str:
+    # When name/description are omitted, preserve existing frontmatter values
+    existing_name = skill_name
+    existing_desc = ""
+    if existing_file and existing_file.exists():
+        try:
+            import re
+            text = existing_file.read_text(encoding="utf-8")
+            fm_match = re.match(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n", text, re.DOTALL)
+            if fm_match:
+                fm = yaml.safe_load(fm_match.group(1))
+                if isinstance(fm, dict):
+                    existing_name = str(fm.get("name", skill_name))
+                    existing_desc = str(fm.get("description", ""))
+        except Exception:
+            pass
+
     frontmatter = {
-        "name": body.name or skill_name,
-        "description": body.description or "",
+        "name": body.name if body.name is not None else existing_name,
+        "description": body.description if body.description is not None else existing_desc,
     }
     command_md = "---\n"
     command_md += yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False)
@@ -457,7 +475,8 @@ async def upload_command_version(
     if atomic_dir.is_dir():
         raise HTTPException(status_code=409, detail=f"Atomic skill already exists: {skill_id}")
 
-    command_md = _build_command_md(skill_name, body)
+    existing_cmd_file = skill_dir / "versions" / version / "COMMAND.md" if overwrite else None
+    command_md = _build_command_md(skill_name, body, existing_file=existing_cmd_file)
     if len(command_md.encode("utf-8")) > settings.max_skill_md_bytes:
         raise HTTPException(
             status_code=413,
