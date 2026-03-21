@@ -79,7 +79,20 @@ class SkillRegistry:
         return None
 
     def skill_dir_for_id(self, skill_id: str) -> Path | None:
-        """Return the skill root directory for a given skill_id (org/name)."""
+        """Return the skill root directory for a given skill_id (org/name).
+
+        Prefers the registered skill's actual path if available, otherwise
+        falls back to probing skills/ then commands/.
+        """
+        # If skill is registered, use its known path
+        with self._lock:
+            existing = self._skills.get(skill_id)
+            if existing:
+                # path points to versions/X.Y.Z, walk up to skill root
+                skill_root = existing.path.parent.parent
+                if skill_root.is_dir():
+                    return skill_root
+
         parts = skill_id.split("/", 1)
         if len(parts) != 2:
             return None
