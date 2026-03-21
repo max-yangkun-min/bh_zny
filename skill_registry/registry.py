@@ -151,10 +151,12 @@ class SkillRegistry:
         if info:
             with self._lock:
                 existing = self._skills.get(info.id)
-                if existing and existing.path != info.path:
+                # Compare skill roots (grandparent of version path) to detect
+                # cross-tree collisions while allowing normal version changes
+                if existing and existing.path.parent.parent != info.path.parent.parent:
                     logger.warning(
                         "ID collision on update: %s already registered at %s, skipping %s",
-                        info.id, existing.path, info.path,
+                        info.id, existing.path.parent.parent, info.path.parent.parent,
                     )
                     return
                 self._skills[info.id] = info

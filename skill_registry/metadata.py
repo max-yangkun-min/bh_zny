@@ -84,12 +84,16 @@ def save_metadata(skill_dir: Path, meta: SkillMetadata) -> None:
 def _reconcile_from_disk(skill_dir: Path) -> SkillMetadata:
     """Build metadata purely from what's on disk (versions/ directory)."""
     entry_fn = _expected_entry_filename(skill_dir)
+    other_fn = COMMAND_FILENAME if entry_fn == SKILL_FILENAME else SKILL_FILENAME
     versions_dir = skill_dir / VERSIONS_DIR
     meta = SkillMetadata()
     if not versions_dir.is_dir():
         return meta
     for child in sorted(versions_dir.iterdir()):
         entry_file = _get_entry_file(child, entry_fn) if child.is_dir() else None
+        # Skip mixed versions (both entry files present)
+        if entry_file is not None and (child / other_fn).exists():
+            entry_file = None
         if entry_file is not None:
             # #56: Use directory mtime instead of current time for backfilled versions
             try:
@@ -115,10 +119,13 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
         return None
 
     # Scan actual version directories that contain the expected entry file
+    # Exclude mixed versions (both SKILL.md and COMMAND.md present)
+    other_fn = COMMAND_FILENAME if entry_fn == SKILL_FILENAME else SKILL_FILENAME
     actual_versions: set[str] = set()
     for child in versions_dir.iterdir():
         if child.is_dir() and _has_entry_file(child, entry_fn):
-            actual_versions.add(child.name)
+            if not (child / other_fn).exists():
+                actual_versions.add(child.name)
 
     if not actual_versions:
         return None

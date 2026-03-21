@@ -87,17 +87,18 @@ async def _require_api_key(request: Request) -> None:
 
 
 def _get_skill_dir(org: str, skill_name: str) -> Path:
-    """Resolve the skill root directory from org and skill_name."""
+    """Resolve the skill root directory from org and skill_name.
+
+    Prefers the registered skill's path over raw directory probing.
+    """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    org_root = registry.org_map.get(org)
-    if not org_root:
-        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
-    for subdir in ("skills", "commands"):
-        skill_dir = org_root / subdir / skill_name
-        if skill_dir.is_dir():
-            return skill_dir
-    raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    skill_id = f"{org}/{skill_name}"
+    # Use registry's resolved path first (respects parsed type)
+    resolved = registry.skill_dir_for_id(skill_id)
+    if resolved:
+        return resolved
+    raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
 
 def _get_org_root(org: str) -> Path:
