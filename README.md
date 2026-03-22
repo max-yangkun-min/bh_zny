@@ -16,15 +16,21 @@ Skill 注册中心服务。扫描指定目录下的 `SKILL.md` 文件，提供�
 ## 快速开始
 
 ```bash
-pip install -e .
+# 使用 uv（推荐）
+uv sync
 cp .env.example .env  # 编辑配置
+uv run python -m skill_registry
+
+# 或使用 pip
+pip install -e .
+cp .env.example .env
 python -m skill_registry
 ```
 
 也可通过命令行参数指定 skill 路径：
 
 ```bash
-python -m skill_registry --paths ./data/org_a/skills ./data/org_b/skills
+uv run python -m skill_registry --paths ./data/org_a/skills ./data/org_b/skills
 ```
 
 ## 目录结构
@@ -84,8 +90,8 @@ data/
 
 Embedding 支持三种模式：
 - `none` - 纯 BM25（默认，无需额外依赖）
-- `local` - 本地模型（需安装 `pip install -e ".[local-embedding]"`）
-- `openai` - OpenAI 兼容 API（需安装 `pip install -e ".[openai]"`）
+- `local` - 本地模型（需安装 `uv sync --extra local-embedding` 或 `pip install -e ".[local-embedding]"`）
+- `openai` - OpenAI 兼容 API（需安装 `uv sync --extra openai` 或 `pip install -e ".[openai]"`）
 
 ## 搜索机制
 
