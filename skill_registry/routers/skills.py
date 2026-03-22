@@ -653,9 +653,15 @@ async def download_skill(org: str, skill_name: str):
 
             # Bundle org-level shared directories (e.g. _common/) inside
             # the version directory so they are co-located after extraction.
-            # Structure: skills/_common/ → zip as X.Y.Z/_common/...
-            skills_container = skill_dir.parent.parent.parent  # skills/ or commands/
-            common_dir = skills_container / "_common"
+            # _common/ lives under skills/ — for commands/ we go up to org root.
+            # Path chain: versions/X.Y.Z → skill_name → skills|commands → org_root
+            container = skill_dir.parent.parent.parent  # skills/ or commands/
+            org_root = container.parent  # org root
+            # Check skills/_common/ (shared across both skills and commands)
+            common_dir = org_root / "skills" / "_common"
+            if not common_dir.is_dir():
+                # Fallback: check same container level
+                common_dir = container / "_common"
             if common_dir.is_dir():
                 version_name = skill_dir.name  # e.g. "1.0.0"
                 for file_path in sorted(common_dir.rglob("*")):
@@ -665,7 +671,7 @@ async def download_skill(org: str, skill_name: str):
                         continue
                     if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
                         continue
-                    rel = file_path.relative_to(skills_container)
+                    rel = file_path.relative_to(common_dir.parent)
                     arcname = f"{version_name}/{rel}"
                     zf.write(file_path, arcname)
 
