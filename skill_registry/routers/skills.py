@@ -636,16 +636,39 @@ async def download_skill(org: str, skill_name: str):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             skill_dir = skill.path
-            for file_path in sorted(skill_dir.rglob("*")):
-                if not file_path.is_file():
-                    continue
-                # #47: Exclude sensitive files and directories
-                if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
-                    continue
-                if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
-                    continue
-                arcname = str(file_path.relative_to(skill_dir.parent))
-                zf.write(file_path, arcname)
+
+            def _add_tree(root: Path, base_for_arcname: Path) -> None:
+                for file_path in sorted(root.rglob("*")):
+                    if not file_path.is_file():
+                        continue
+                    if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
+                        continue
+                    if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
+                        continue
+                    arcname = str(file_path.relative_to(base_for_arcname))
+                    zf.write(file_path, arcname)
+
+            # Skill files: versions/X.Y.Z/* → arcname relative to versions/
+            _add_tree(skill_dir, skill_dir.parent)
+
+            # Bundle org-level shared directories (e.g. _common/) inside
+            # the version directory so they are co-located after extraction.
+            # Structure: skills/_common/ → zip as X.Y.Z/_common/...
+            skills_container = skill_dir.parent.parent.parent  # skills/ or commands/
+            common_dir = skills_container / "_common"
+            if common_dir.is_dir():
+                version_name = skill_dir.name  # e.g. "1.0.0"
+                for file_path in sorted(common_dir.rglob("*")):
+                    if not file_path.is_file():
+                        continue
+                    if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
+                        continue
+                    if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
+                        continue
+                    rel = file_path.relative_to(skills_container)
+                    arcname = f"{version_name}/{rel}"
+                    zf.write(file_path, arcname)
+
         buf.seek(0)
         yield from iter(lambda: buf.read(8192), b"")
 
