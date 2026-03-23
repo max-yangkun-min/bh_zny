@@ -1,7 +1,10 @@
+import logging
 from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -84,11 +87,14 @@ class Settings(BaseSettings):
         result: dict[str, Path] = {}
         for p in self.resolved_skill_paths():
             if not p.exists():
+                logger.error("Skill path does not exist: %s", p)
                 raise ValueError(f"Path does not exist: {p}")
             if p.name != "skills":
+                logger.error("Skill path must end with 'skills': %s", p)
                 raise ValueError(f"Path must point to a 'skills' directory, got: {p}")
             org_name = p.parent.name
             if org_name in result:
+                logger.error("Duplicate org name '%s': %s and %s", org_name, result[org_name], p)
                 raise ValueError(
                     f"Duplicate organization name '{org_name}': {result[org_name]} and {p}"
                 )

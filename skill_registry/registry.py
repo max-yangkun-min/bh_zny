@@ -81,6 +81,7 @@ class SkillRegistry:
 
     def scan_all(self) -> None:
         org_map = settings.validate_skill_paths()
+        logger.info("Scanning skill paths: %s", {org: str(p) for org, p in org_map.items()})
         with self._lock:
             self._skills.clear()
             self._org_map = org_map
@@ -91,12 +92,15 @@ class SkillRegistry:
                     if info:
                         with self._lock:
                             self._skills[info.id] = info
+                    else:
+                        logger.debug("Skipped %s/%s: parse returned None", org_name, child.name)
         logger.info("Loaded %d skills from %d orgs", len(self._skills), len(self._org_map))
         self._notify(ChangeEvent(ChangeType.FULL))
 
     def add_or_update(self, skill_dir: Path) -> None:
         org_name = self.org_for_path(skill_dir)
         if not org_name:
+            logger.debug("add_or_update: no org found for %s", skill_dir)
             return
         info = parse_skill_md(skill_dir, org_name)
         if info:
@@ -108,6 +112,7 @@ class SkillRegistry:
     def remove(self, skill_dir: Path) -> None:
         org_name = self.org_for_path(skill_dir)
         if not org_name:
+            logger.debug("remove: no org found for %s", skill_dir)
             return
         skill_id = f"{org_name}/{skill_dir.name}"
         with self._lock:
@@ -120,9 +125,11 @@ class SkillRegistry:
         """Reload a single skill by ID (e.g. after upload or release change)."""
         skill_dir = self.skill_dir_for_id(skill_id)
         if not skill_dir:
+            logger.debug("reload_skill: no directory found for %s", skill_id)
             return
         org_name = self.org_for_path(skill_dir)
         if not org_name:
+            logger.debug("reload_skill: no org found for %s", skill_id)
             return
         meta = ensure_versioned(skill_dir)
         if meta is None:
@@ -133,6 +140,7 @@ class SkillRegistry:
             return
         active = resolve_active_version(meta)
         if active is None:
+            logger.debug("reload_skill: no active version for %s", skill_id)
             return
         info = parse_skill_md(skill_dir, org_name, version=active)
         if info:

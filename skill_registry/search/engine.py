@@ -82,6 +82,7 @@ class SearchEngine:
                 or not settings.incremental_embedding
                 or not self._embedding
             ):
+                logger.debug("Search update: full rebuild (event=%s)", event.type.value)
                 self.rebuild()
                 return
 
@@ -91,6 +92,7 @@ class SearchEngine:
             elif event.type == ChangeType.REMOVE and event.skill_id:
                 self._skills.pop(event.skill_id, None)
 
+            logger.debug("Search update: incremental %s for %s", event.type.value, event.skill_id)
             # BM25 is cheap — always full rebuild
             self._bm25.rebuild(list(self._skills.values()))
 
@@ -113,14 +115,14 @@ class SearchEngine:
         """Return similar skills above the configured threshold. Empty list if no embedding."""
         threshold = settings.similarity_threshold
         logger.debug("check_similarity: text=%r, exclude_id=%s, threshold=%s, embedding=%s",
-                      text, exclude_id, threshold, self._embedding is not None)
+                      text[:80], exclude_id, threshold, self._embedding is not None)
         if threshold <= 0 or not self._embedding:
             logger.debug("check_similarity: skipped (threshold<=0 or no embedding)")
             return []
         try:
             results = self._embedding.find_similar(text, exclude_id=exclude_id, threshold=threshold)
             logger.info("check_similarity: text=%r, exclude_id=%s, threshold=%s, matches=%d %s",
-                        text, exclude_id, threshold, len(results),
+                        text[:80], exclude_id, threshold, len(results),
                         [(sid, round(score, 4)) for sid, score in results])
             return results
         except Exception:
@@ -173,6 +175,7 @@ class SearchEngine:
                     description=skill.description,
                     score=round(merged[sid], 4),
                 ))
+        logger.debug("Search: q=%r top_k=%d results=%d", query, top_k, len(results))
         return results
 
     @property

@@ -45,6 +45,7 @@ def save_metadata(skill_dir: Path, meta: SkillMetadata) -> None:
         os.close(fd)
         closed = True
         os.replace(tmp_path, meta_path)
+        logger.debug("Saved metadata: %s", meta_path)
     except Exception:
         if not closed:
             try:
@@ -55,6 +56,7 @@ def save_metadata(skill_dir: Path, meta: SkillMetadata) -> None:
             os.unlink(tmp_path)
         except OSError:
             pass
+        logger.error("Failed to save metadata: %s", meta_path, exc_info=True)
         raise
 
 
@@ -76,6 +78,7 @@ def _reconcile_from_disk(skill_dir: Path) -> SkillMetadata:
     if meta.versions:
         meta.versions.sort(key=lambda v: v.created_at)
         meta.latest = meta.versions[-1].version
+    logger.info("Reconciled metadata from disk: %s (%d versions, latest=%s)", skill_dir.name, len(meta.versions), meta.latest)
     return meta
 
 
@@ -95,6 +98,7 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
             actual_versions.add(child.name)
 
     if not actual_versions:
+        logger.debug("Reconcile: no valid versions in %s", skill_dir.name)
         return None
 
     meta = load_metadata(skill_dir)
@@ -131,7 +135,10 @@ def reconcile(skill_dir: Path) -> SkillMetadata | None:
 
     # Only write if metadata actually changed to avoid triggering watcher loops
     if meta.model_dump() != old_dump:
+        logger.info("Reconcile: updated metadata for %s", skill_dir.name)
         save_metadata(skill_dir, meta)
+    else:
+        logger.debug("Reconcile: metadata unchanged for %s", skill_dir.name)
     return meta
 
 
@@ -206,8 +213,11 @@ def ensure_versioned(skill_dir: Path) -> SkillMetadata | None:
     skill_file = skill_dir / SKILL_FILENAME
 
     if versions_dir.is_dir():
+        logger.debug("ensure_versioned: reconciling %s", skill_dir.name)
         return reconcile(skill_dir)
     elif skill_file.exists():
+        logger.info("ensure_versioned: legacy skill detected, migrating %s", skill_dir.name)
         return migrate_legacy(skill_dir)
     else:
+        logger.debug("ensure_versioned: %s is not a valid skill (no versions/ or SKILL.md)", skill_dir.name)
         return None

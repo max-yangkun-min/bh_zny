@@ -90,10 +90,12 @@ class SkillEventHandler(FileSystemEventHandler):
         with self._lock:
             last = self._last_reload.get(key, 0)
             if now - last < _RELOAD_COOLDOWN:
+                logger.debug("Cooldown skip for %s (%.1fs since last reload)", key, now - last)
                 return
             self._last_reload[key] = now
         org_name = registry.org_for_path(skill_dir)
         if not org_name:
+            logger.debug("handle_skill_change: no org for %s", skill_dir)
             return
         skill_id = f"{org_name}/{skill_dir.name}"
         registry.reload_skill(skill_id)
@@ -101,6 +103,7 @@ class SkillEventHandler(FileSystemEventHandler):
     def _handle_dir_deleted(self, skill_dir: Path) -> None:
         """Handle deletion of an entire skill directory."""
         if skill_dir.exists():
+            logger.debug("handle_dir_deleted: %s still exists, ignoring transient event", skill_dir)
             return  # Not actually deleted, possibly a transient event
         registry.remove(skill_dir)
 
@@ -167,6 +170,9 @@ class SkillWatcher:
 
     def start(self) -> None:
         for base_path in settings.resolved_skill_paths():
+            if not base_path.exists():
+                logger.warning("Skill path does not exist, not watching: %s", base_path)
+                continue
             if base_path.exists():
                 self._observer.schedule(
                     self._handler, str(base_path), recursive=True
@@ -178,3 +184,4 @@ class SkillWatcher:
     def stop(self) -> None:
         self._observer.stop()
         self._observer.join(timeout=5)
+        logger.info("File watcher stopped")

@@ -26,6 +26,7 @@ def parse_skill_md(
     If not specified, ensure versioned structure and use the active version.
     """
     skill_id = f"{org_name}/{skill_dir.name}"
+    logger.debug("Parsing skill: %s version=%s", skill_id, version)
 
     if version:
         # Read a specific version
@@ -41,9 +42,11 @@ def parse_skill_md(
         # Ensure versioned structure (migrate if needed)
         meta = ensure_versioned(skill_dir)
         if meta is None:
+            logger.debug("parse_skill_md: no versioned structure for %s", skill_id)
             return None
         active = resolve_active_version(meta)
         if active is None:
+            logger.debug("parse_skill_md: no active version for %s", skill_id)
             return None
         version = active
         version_dir = skill_dir / VERSIONS_DIR / version
@@ -55,6 +58,7 @@ def parse_skill_md(
                 break
 
     if not skill_file.exists():
+        logger.debug("parse_skill_md: SKILL.md not found at %s", skill_file)
         return None
 
     # #50: File size check
@@ -67,6 +71,7 @@ def parse_skill_md(
             )
             return None
     except OSError:
+        logger.warning("parse_skill_md: cannot stat %s", skill_file, exc_info=True)
         return None
 
     try:
@@ -96,9 +101,10 @@ def parse_skill_md(
                 elif raw_desc is not None:
                     description = str(raw_desc).strip()
         except yaml.YAMLError:
-            pass
+            logger.warning("parse_skill_md: invalid YAML frontmatter in %s", skill_file, exc_info=True)
         content = match.group(2).strip()
 
+    logger.debug("parse_skill_md: parsed %s name=%r version=%s", skill_id, name, version)
     return SkillInfo(
         id=skill_id,
         name=name,

@@ -27,6 +27,7 @@ class BM25Search:
     # #59: Actually respect top_k to avoid scanning full result set
     def search(self, query: str, top_k: int | None = 10) -> dict[str, float]:
         if not self._bm25 or not self._skill_ids:
+            logger.debug("BM25 search: empty index")
             return {}
 
         tokens = list(jieba.cut(query))

@@ -14,7 +14,7 @@ from .routers.skills import router as skills_router
 from .search.engine import search_engine
 from .watcher import SkillWatcher
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
 logging.getLogger("jieba").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
+    logger.info("Starting skill registry...")
     search_engine.init_embedding()
 
     registry.on_change(lambda event: search_engine.update(event, registry.skills))
@@ -30,10 +31,13 @@ async def lifespan(app: FastAPI):
     watcher = SkillWatcher()
     watcher.start()
 
+    logger.info("Startup complete: %d skills loaded", len(registry.skills))
+
     yield
 
     # Shutdown
     watcher.stop()
+    logger.info("Skill registry shut down")
 
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
@@ -89,6 +93,9 @@ def cli():
         settings.embedding_provider = args.embedding
     if args.polling:
         settings.use_polling = True
+
+    logger.info("Config: paths=%s embedding=%s host=%s port=%d",
+                settings.skill_paths, settings.embedding_provider, settings.host, settings.port)
 
     uvicorn.run(app, host=settings.host, port=settings.port)
 

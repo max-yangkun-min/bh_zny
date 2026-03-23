@@ -120,6 +120,7 @@ class EmbeddingSearch:
     def search(self, query: str, top_k: int | None = 10) -> dict[str, float]:
         skill_ids, embeddings = self._snapshot()
         if embeddings is None or not skill_ids:
+            logger.debug("Embedding search: empty index")
             return {}
 
         query_vec = self._provider.encode([query])

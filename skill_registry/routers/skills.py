@@ -1,4 +1,5 @@
 import io
+import logging
 import re
 import shutil
 import zipfile
@@ -31,6 +32,8 @@ from ..config import settings
 from ..parser import parse_skill_md
 from ..registry import registry
 from ..search.engine import search_engine
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
@@ -80,6 +83,7 @@ async def _require_api_key(request: Request) -> None:
     auth = request.headers.get("Authorization", "")
     if auth == f"Bearer {settings.api_key}" or auth == settings.api_key:
         return
+    logger.warning("Auth rejected: invalid or missing API key from %s", request.client.host if request.client else "unknown")
     raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing API key")
 
 
@@ -125,6 +129,7 @@ async def search_skills(
 ):
     candidate_set = set(candidates) if candidates else None
     results = search_engine.search(q, top_k=limit, candidates=candidate_set)
+    logger.debug("Search: q=%r limit=%d results=%d", q, limit, len(results))
     return SearchResponse(results=results, total=len(results))
 
 
@@ -135,6 +140,7 @@ async def get_skill(org: str, skill_name: str):
     skill_id = f"{org}/{skill_name}"
     skill = registry.get(skill_id)
     if not skill:
+        logger.debug("Skill not found: %s", skill_id)
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
     skill_dir = _get_skill_dir(org, skill_name)
@@ -203,6 +209,7 @@ async def upload_version(
     created_skill_dir = not skill_dir.is_dir()
     if created_skill_dir:
         skill_dir.mkdir(parents=True, exist_ok=True)
+        logger.info("Creating new skill directory: %s", skill_dir)
 
     def _cleanup_on_error() -> None:
         """Remove auto-created skill directory if it's empty (no versions yet)."""
@@ -219,6 +226,7 @@ async def upload_version(
 
     if version_dir.exists():
         if not overwrite:
+            logger.warning("Upload rejected: %s version=%s already exists", skill_id, version)
             raise HTTPException(status_code=409, detail=f"Version {version} already exists")
         # Move old version to a temp location; only delete after successful extraction
         overwrite_backup = version_dir.with_name(f".{version}.bak")
@@ -228,7 +236,9 @@ async def upload_version(
 
     # #31: Read with size limit
     content = await file.read(settings.max_upload_bytes + 1)
+    logger.info("Upload started: %s version=%s overwrite=%s size=%d", skill_id, version, overwrite, len(content))
     if len(content) > settings.max_upload_bytes:
+        logger.warning("Upload rejected: %s too large (%d bytes, max %d)", skill_id, len(content), settings.max_upload_bytes)
         _cleanup_on_error()
         raise HTTPException(
             status_code=413,
@@ -238,17 +248,20 @@ async def upload_version(
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile:
+        logger.warning("Upload rejected: %s invalid zip file", skill_id)
         _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Invalid zip file")
 
     # #46: Zip bomb protection
     names = zf.namelist()
     if len(names) > settings.max_zip_files:
+        logger.warning("Upload rejected: %s too many files (%d, max %d)", skill_id, len(names), settings.max_zip_files)
         _cleanup_on_error()
         raise HTTPException(status_code=400, detail=f"Too many files in zip (max {settings.max_zip_files})")
 
     total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
     if total_uncompressed > settings.max_zip_uncompressed_bytes:
+        logger.warning("Upload rejected: %s uncompressed too large (%d bytes)", skill_id, total_uncompressed)
         _cleanup_on_error()
         raise HTTPException(
             status_code=400,
@@ -261,6 +274,7 @@ async def upload_version(
         for n in names
     )
     if not has_skill_md:
+        logger.warning("Upload rejected: %s no SKILL.md in zip", skill_id)
         _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Zip must contain a SKILL.md file")
 
@@ -299,6 +313,7 @@ async def upload_version(
 
         # Verify SKILL.md was extracted
         if not (version_dir / "SKILL.md").exists():
+            logger.warning("Upload rejected: %s SKILL.md not found after extraction", skill_id)
             raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
     except HTTPException:
         shutil.rmtree(version_dir, ignore_errors=True)
@@ -308,6 +323,7 @@ async def upload_version(
         raise
     except Exception:
         # #36: Rollback on unexpected failure
+        logger.error("Upload failed: %s unexpected error during extraction", skill_id, exc_info=True)
         shutil.rmtree(version_dir, ignore_errors=True)
         if overwrite_backup and overwrite_backup.exists():
             overwrite_backup.rename(version_dir)
@@ -323,6 +339,7 @@ async def upload_version(
                 text = f"{info.name} {info.description}"
                 similar = search_engine.check_similarity(text, exclude_id=skill_id)
                 if similar:
+                    logger.info("Upload blocked by similarity: %s similar to %s", skill_id, [(sid, round(s, 4)) for sid, s in similar])
                     # Rollback: restore the backup
                     shutil.rmtree(version_dir, ignore_errors=True)
                     if overwrite_backup and overwrite_backup.exists():
@@ -360,6 +377,7 @@ async def upload_version(
     # Reload skill if this version is the new active version
     registry.reload_skill(skill_id)
 
+    logger.info("Upload completed: %s version=%s overwrite=%s", skill_id, version, overwrite)
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
 
 
@@ -368,13 +386,16 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     _validate_path_component(body.version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+    logger.info("Set release requested: %s version=%s", skill_id, body.version)
 
     if not skill_dir.is_dir():
+        logger.warning("Set release rejected: skill not found %s", skill_id)
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
     meta = load_metadata(skill_dir)
     version_set = {v.version for v in meta.versions}
     if body.version not in version_set:
+        logger.warning("Set release rejected: version %s not found for %s", body.version, skill_id)
         raise HTTPException(status_code=404, detail=f"Version {body.version} does not exist")
 
     # Similarity check before releasing
@@ -384,6 +405,7 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
             text = f"{info.name} {info.description}"
             similar = search_engine.check_similarity(text, exclude_id=skill_id)
             if similar:
+                logger.info("Set release blocked by similarity: %s version=%s", skill_id, body.version)
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -400,6 +422,7 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     # Reload skill to pick up the new release version
     registry.reload_skill(skill_id)
 
+    logger.info("Release set: %s -> %s", skill_id, body.version)
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
