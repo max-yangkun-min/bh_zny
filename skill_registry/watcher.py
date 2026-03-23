@@ -51,10 +51,16 @@ def _find_skill_root(path: Path) -> Path | None:
     return None
 
 
+_WATCHED_EVENTS = {"created", "modified", "deleted", "moved"}
+# Minimum interval (seconds) between consecutive reloads of the same skill
+_RELOAD_COOLDOWN = 2.0
+
+
 class SkillEventHandler(FileSystemEventHandler):
     def __init__(self) -> None:
         super().__init__()
         self._debounce_timers: dict[str, threading.Timer] = {}
+        self._last_reload: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def _debounce(self, key: str, callback, *args) -> None:
@@ -79,6 +85,13 @@ class SkillEventHandler(FileSystemEventHandler):
 
     def _handle_skill_change(self, skill_dir: Path) -> None:
         """Reload a skill from its root directory."""
+        key = str(skill_dir)
+        now = time.monotonic()
+        with self._lock:
+            last = self._last_reload.get(key, 0)
+            if now - last < _RELOAD_COOLDOWN:
+                return
+            self._last_reload[key] = now
         org_name = registry.org_for_path(skill_dir)
         if not org_name:
             return
@@ -102,6 +115,8 @@ class SkillEventHandler(FileSystemEventHandler):
 
     # #41: Also watch for version directory additions/removals
     def on_any_event(self, event: FileSystemEvent) -> None:
+        if event.event_type not in _WATCHED_EVENTS:
+            return
         path = Path(event.src_path)
         if _should_ignore(path):
             return

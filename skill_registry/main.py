@@ -15,6 +15,7 @@ from .search.engine import search_engine
 from .watcher import SkillWatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("jieba").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 

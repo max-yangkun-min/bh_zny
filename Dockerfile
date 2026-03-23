@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./
 COPY skill_registry/ ./skill_registry/
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir -e ".[openai]"
 
 # Copy frontend build output
 COPY --from=frontend-build /app/web/dist ./web/dist
