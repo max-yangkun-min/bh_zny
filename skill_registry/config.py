@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     model_config = {"env_prefix": "SKILL_REGISTRY_", "env_file": ".env", "env_file_encoding": "utf-8"}
 
     skill_paths: list[str] = ["./data/skills"]
-    port: int = 8000
+    port: int = 8010
     host: str = "0.0.0.0"
 
     # Embedding provider: "local", "openai", or "none"
