@@ -15,7 +15,9 @@ from .search.engine import search_engine
 from .watcher import SkillWatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
-logging.getLogger("jieba").setLevel(logging.WARNING)
+# Suppress noisy third-party debug logs
+for _lib in ("jieba", "watchdog", "httpcore", "httpx", "openai"):
+    logging.getLogger(_lib).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
