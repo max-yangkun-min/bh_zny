@@ -7,8 +7,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     model_config = {"env_prefix": "SKILL_REGISTRY_", "env_file": ".env", "env_file_encoding": "utf-8"}
 
-    # Each path points to an org root directory containing skills/ and/or commands/.
-    skill_paths: list[str] = ["./data"]
+    skill_paths: list[str] = ["./data/skills"]
     port: int = 8000
     host: str = "0.0.0.0"
 
@@ -76,30 +75,25 @@ class Settings(BaseSettings):
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
 
-    def validate_org_paths(self) -> dict[str, Path]:
-        """Validate paths and return {org_name: org_root_dir} mapping."""
+    def validate_skill_paths(self) -> dict[str, Path]:
+        """Validate paths and return {org_name: skills_dir} mapping.
+
+        Each path must end with a 'skills' directory.
+        The parent directory name is the org name, which must be unique.
+        """
         result: dict[str, Path] = {}
         for p in self.resolved_skill_paths():
             if not p.exists():
                 raise ValueError(f"Path does not exist: {p}")
-            if p.name == "skills":
-                p = p.parent
-            org_name = p.name
+            if p.name != "skills":
+                raise ValueError(f"Path must point to a 'skills' directory, got: {p}")
+            org_name = p.parent.name
             if org_name in result:
                 raise ValueError(
                     f"Duplicate organization name '{org_name}': {result[org_name]} and {p}"
                 )
             result[org_name] = p
         return result
-
-    def resolved_org_roots(self) -> list[Path]:
-        """Return resolved org root paths (with backward-compatible /skills fallback)."""
-        roots: list[Path] = []
-        for p in self.resolved_skill_paths():
-            if p.name == "skills":
-                p = p.parent
-            roots.append(p)
-        return roots
 
     def normalized_weights(self) -> tuple[float, float]:
         """Return (bm25_weight, embedding_weight) normalized to sum to 1."""

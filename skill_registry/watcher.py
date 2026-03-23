@@ -14,8 +14,6 @@ logger = logging.getLogger(__name__)
 
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".tox"}
 SKILL_FILENAME = "SKILL.md"
-COMMAND_FILENAME = "COMMAND.md"
-ENTRY_FILENAMES = {SKILL_FILENAME, COMMAND_FILENAME}
 METADATA_FILENAME = "metadata.json"
 VERSIONS_DIR = "versions"
 MAX_READ_RETRIES = 3
@@ -44,10 +42,10 @@ def _read_with_retry(path: Path) -> str | None:
 
 
 def _find_skill_root(path: Path) -> Path | None:
-    """Walk up from path to find the skill root directory."""
+    """Walk up from path to find the skill root directory (child of a 'skills' dir)."""
     current = path
     while current.parent != current:
-        if current.parent.name in ("skills", "commands"):
+        if current.parent.name == "skills":
             return current
         current = current.parent
     return None
@@ -101,15 +99,13 @@ class SkillEventHandler(FileSystemEventHandler):
         registry.mcp_registry.mark_dirty(skill_id)
 
     def _handle_legacy_change(self, path: Path) -> None:
-        """Handle entry file changes at skill root (legacy or fallback)."""
+        """Handle SKILL.md change at skill root (legacy or fallback)."""
         skill_dir = path.parent
-        for filename in ENTRY_FILENAMES:
-            entry_file = skill_dir / filename
-            if entry_file.exists():
-                _read_with_retry(entry_file)
-                registry.add_or_update(skill_dir)
-                return
-        registry.remove(skill_dir)
+        if (skill_dir / SKILL_FILENAME).exists():
+            _read_with_retry(skill_dir / SKILL_FILENAME)
+            registry.add_or_update(skill_dir)
+        else:
+            registry.remove(skill_dir)
 
     # #41: Also watch for version directory additions/removals
     def on_any_event(self, event: FileSystemEvent) -> None:
@@ -120,21 +116,23 @@ class SkillEventHandler(FileSystemEventHandler):
         # metadata.json changed -> reload skill
         if path.name == METADATA_FILENAME:
             skill_dir = path.parent
-            if skill_dir.parent.name in ("skills", "commands"):
+            # Verify this is a skill root (parent should be a 'skills' dir)
+            if skill_dir.parent.name == "skills":
                 logger.debug("Metadata event: %s %s", event.event_type, path)
                 self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
             return
 
-        # Entry file changed
-        if path.name in ENTRY_FILENAMES:
+        # SKILL.md changed
+        if path.name == SKILL_FILENAME:
             # Check if it's inside a versions/ directory
             if VERSIONS_DIR in path.parts:
                 skill_dir = _find_skill_root(path)
                 if skill_dir:
-                    logger.debug("Versioned entry file event: %s %s", event.event_type, path)
+                    logger.debug("Versioned SKILL.md event: %s %s", event.event_type, path)
                     self._debounce(str(skill_dir), self._handle_skill_change, skill_dir)
             else:
-                logger.debug("Legacy entry file event: %s %s", event.event_type, path)
+                # Legacy: SKILL.md at skill root
+                logger.debug("Legacy SKILL.md event: %s %s", event.event_type, path)
                 self._debounce(str(path.parent), self._handle_legacy_change, path)
             return
 
@@ -154,7 +152,7 @@ class SkillEventHandler(FileSystemEventHandler):
             return
 
         # Legacy tools.py at skill root
-        if path.name == "tools.py" and path.parent.parent.name in ("skills", "commands"):
+        if path.name == "tools.py" and path.parent.parent.name == "skills":
             skill_dir = path.parent
             logger.debug("Legacy tools.py event: %s %s", event.event_type, path)
             self._debounce(f"mcp:{skill_dir}", self._handle_tools_change, skill_dir)
@@ -162,7 +160,7 @@ class SkillEventHandler(FileSystemEventHandler):
 
         # Skill directory itself deleted → remove from registry
         # (FSEvents on macOS may not reliably set is_directory, so check path hierarchy)
-        if event.event_type == "deleted" and path.parent.name in ("skills", "commands"):
+        if event.event_type == "deleted" and path.parent.name == "skills":
             logger.debug("Skill dir deleted: %s %s", event.event_type, path)
             self._debounce(str(path), self._handle_dir_deleted, path)
 
@@ -174,7 +172,7 @@ class SkillWatcher:
         self._handler = SkillEventHandler()
 
     def start(self) -> None:
-        for base_path in settings.resolved_org_roots():
+        for base_path in settings.resolved_skill_paths():
             if base_path.exists():
                 self._observer.schedule(
                     self._handler, str(base_path), recursive=True

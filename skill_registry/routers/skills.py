@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-import yaml
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
@@ -16,7 +15,6 @@ from ..metadata import (
     save_metadata,
 )
 from ..models import (
-    CompositeSkillCreate,
     FileContentResponse,
     FileEntry,
     FileListResponse,
@@ -25,7 +23,6 @@ from ..models import (
     SkillDetail,
     SkillListResponse,
     SkillSummary,
-    SkillType,
     UploadResponse,
     VersionInfo,
     VersionListResponse,
@@ -87,133 +84,13 @@ async def _require_api_key(request: Request) -> None:
 
 
 def _get_skill_dir(org: str, skill_name: str) -> Path:
-    """Resolve the skill root directory from org and skill_name.
-
-    Prefers the registered skill's path over raw directory probing.
-    """
+    """Resolve the skill root directory from org and skill_name."""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skill_id = f"{org}/{skill_name}"
-    # Use registry's resolved path first (respects parsed type)
-    resolved = registry.skill_dir_for_id(skill_id)
-    if resolved:
-        return resolved
-    raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
-
-
-def _get_org_root(org: str) -> Path:
-    _validate_path_component(org, "org")
-    org_root = registry.org_map.get(org)
-    if not org_root:
+    skills_path = registry.org_map.get(org)
+    if not skills_path:
         raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
-    return org_root
-
-
-def _cleanup_on_error(skill_dir: Path, created_skill_dir: bool) -> None:
-    """Remove auto-created skill directory if it is still empty."""
-    if created_skill_dir:
-        try:
-            versions_dir = skill_dir / "versions"
-            if not versions_dir.exists() or not any(versions_dir.iterdir()):
-                shutil.rmtree(skill_dir, ignore_errors=True)
-        except OSError:
-            pass
-
-
-def _prepare_version_dir(version_dir: Path, overwrite: bool) -> Path | None:
-    overwrite_backup: Path | None = None
-    if version_dir.exists():
-        if not overwrite:
-            raise HTTPException(status_code=409, detail=f"Version {version_dir.name} already exists")
-        overwrite_backup = version_dir.with_name(f".{version_dir.name}.bak")
-        if overwrite_backup.exists():
-            shutil.rmtree(overwrite_backup)
-        version_dir.rename(overwrite_backup)
-    return overwrite_backup
-
-
-def _rollback_version_dir(
-    version_dir: Path,
-    overwrite_backup: Path | None,
-    skill_dir: Path,
-    created_skill_dir: bool,
-) -> None:
-    shutil.rmtree(version_dir, ignore_errors=True)
-    if overwrite_backup and overwrite_backup.exists():
-        overwrite_backup.rename(version_dir)
-    _cleanup_on_error(skill_dir, created_skill_dir)
-
-
-def _finalize_metadata(skill_dir: Path, version: str, changelog: str, overwrite: bool) -> None:
-    meta = load_metadata(skill_dir)
-    now = datetime.now(timezone.utc).isoformat()
-    if overwrite:
-        for v in meta.versions:
-            if v.version == version:
-                v.created_at = now
-                v.changelog = changelog or None
-                break
-        else:
-            meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
-    else:
-        meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
-        meta.latest = version
-    save_metadata(skill_dir, meta)
-
-
-def _check_similarity_on_overwrite(skill_dir: Path, org: str, version: str, skill_id: str) -> None:
-    if settings.similarity_threshold <= 0:
-        return
-    pre_meta = load_metadata(skill_dir)
-    if pre_meta.release != version:
-        return
-    info = parse_skill_md(skill_dir, org, version=version)
-    if not info:
-        return
-    text = f"{info.name} {info.description}"
-    similar = search_engine.check_similarity(text, exclude_id=skill_id)
-    if similar:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "Similar skills already exist",
-                "similar_skills": [
-                    {"id": sid, "score": round(score, 4)} for sid, score in similar
-                ],
-            },
-        )
-
-
-def _build_command_md(
-    skill_name: str, body: CompositeSkillCreate, existing_file: Path | None = None,
-) -> str:
-    # When name/description are omitted, preserve existing frontmatter values
-    existing_name = skill_name
-    existing_desc = ""
-    if existing_file and existing_file.exists():
-        try:
-            import re
-            text = existing_file.read_text(encoding="utf-8")
-            fm_match = re.match(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n", text, re.DOTALL)
-            if fm_match:
-                fm = yaml.safe_load(fm_match.group(1))
-                if isinstance(fm, dict):
-                    existing_name = str(fm.get("name", skill_name))
-                    existing_desc = str(fm.get("description", ""))
-        except Exception:
-            pass
-
-    frontmatter = {
-        "name": body.name if body.name is not None else existing_name,
-        "description": body.description if body.description is not None else existing_desc,
-    }
-    command_md = "---\n"
-    command_md += yaml.safe_dump(frontmatter, allow_unicode=True, sort_keys=False)
-    command_md += "---\n"
-    command_md += body.content
-    if not command_md.endswith("\n"):
-        command_md += "\n"
-    return command_md
+    return skills_path / skill_name
 
 
 @router.get("/orgs")
@@ -227,24 +104,14 @@ async def list_skills(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
-    type: SkillType | None = Query(None),
 ):
     skills = registry.all_skills()
     if org:
         skills = [s for s in skills if s.id.startswith(org + "/")]
-    if type is not None:
-        skills = [s for s in skills if s.type == type]
     total = len(skills)
     page = skills[offset:offset + limit]
     summaries = [
-        SkillSummary(
-            id=s.id,
-            name=s.name,
-            description=s.description,
-            created_at=s.created_at,
-            type=s.type,
-            context=s.context,
-        )
+        SkillSummary(id=s.id, name=s.name, description=s.description, created_at=s.created_at)
         for s in page
     ]
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
@@ -281,8 +148,6 @@ async def get_skill(org: str, skill_name: str):
         version=skill.version,
         release=meta.release,
         latest=meta.latest,
-        type=skill.type,
-        context=skill.context,
     )
 
 
@@ -309,7 +174,7 @@ async def get_skill_version(org: str, skill_name: str, version: str):
 
     info = parse_skill_md(skill_dir, org, version=version)
     if not info:
-        raise HTTPException(status_code=404, detail=f"Entry file not found in version {version}")
+        raise HTTPException(status_code=404, detail=f"SKILL.md not found in version {version}")
 
     meta = load_metadata(skill_dir)
     return SkillDetail(
@@ -320,8 +185,6 @@ async def get_skill_version(org: str, skill_name: str, version: str):
         version=version,
         release=meta.release,
         latest=meta.latest,
-        type=info.type,
-        context=info.context,
     )
 
 
@@ -332,27 +195,41 @@ async def upload_version(
     org: str, skill_name: str, version: str, file: UploadFile,
     changelog: str = Form(""), overwrite: bool = Query(False),
 ):
-    _validate_path_component(skill_name, "skill_name")
     _validate_path_component(version, "version")
-    org_root = _get_org_root(org)
-    skill_dir = org_root / "skills" / skill_name
+    skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
-    composite_dir = org_root / "commands" / skill_name
-    if composite_dir.is_dir():
-        raise HTTPException(status_code=409, detail=f"Composite skill already exists: {skill_id}")
 
     # Auto-create skill directory if it doesn't exist
     created_skill_dir = not skill_dir.is_dir()
     if created_skill_dir:
         skill_dir.mkdir(parents=True, exist_ok=True)
 
+    def _cleanup_on_error() -> None:
+        """Remove auto-created skill directory if it's empty (no versions yet)."""
+        if created_skill_dir:
+            try:
+                versions_dir = skill_dir / "versions"
+                if not versions_dir.exists() or not any(versions_dir.iterdir()):
+                    shutil.rmtree(skill_dir, ignore_errors=True)
+            except OSError:
+                pass
+
     version_dir = skill_dir / "versions" / version
     overwrite_backup: Path | None = None
+
+    if version_dir.exists():
+        if not overwrite:
+            raise HTTPException(status_code=409, detail=f"Version {version} already exists")
+        # Move old version to a temp location; only delete after successful extraction
+        overwrite_backup = version_dir.with_name(f".{version}.bak")
+        if overwrite_backup.exists():
+            shutil.rmtree(overwrite_backup)
+        version_dir.rename(overwrite_backup)
 
     # #31: Read with size limit
     content = await file.read(settings.max_upload_bytes + 1)
     if len(content) > settings.max_upload_bytes:
-        _cleanup_on_error(skill_dir, created_skill_dir)
+        _cleanup_on_error()
         raise HTTPException(
             status_code=413,
             detail=f"Upload too large. Maximum size: {settings.max_upload_bytes // (1024*1024)} MB",
@@ -361,18 +238,18 @@ async def upload_version(
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile:
-        _cleanup_on_error(skill_dir, created_skill_dir)
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Invalid zip file")
 
     # #46: Zip bomb protection
     names = zf.namelist()
     if len(names) > settings.max_zip_files:
-        _cleanup_on_error(skill_dir, created_skill_dir)
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail=f"Too many files in zip (max {settings.max_zip_files})")
 
     total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
     if total_uncompressed > settings.max_zip_uncompressed_bytes:
-        _cleanup_on_error(skill_dir, created_skill_dir)
+        _cleanup_on_error()
         raise HTTPException(
             status_code=400,
             detail=f"Uncompressed size too large (max {settings.max_zip_uncompressed_bytes // (1024*1024)} MB)",
@@ -384,7 +261,7 @@ async def upload_version(
         for n in names
     )
     if not has_skill_md:
-        _cleanup_on_error(skill_dir, created_skill_dir)
+        _cleanup_on_error()
         raise HTTPException(status_code=400, detail="Zip must contain a SKILL.md file")
 
     # Determine if all files share a common top-level directory prefix
@@ -395,7 +272,6 @@ async def upload_version(
         prefix = top_dirs.pop() + "/"
 
     # #36: Extract with rollback on failure
-    overwrite_backup = _prepare_version_dir(version_dir, overwrite)
     version_dir.mkdir(parents=True, exist_ok=True)
     try:
         for member in zf.infolist():
@@ -424,100 +300,64 @@ async def upload_version(
         # Verify SKILL.md was extracted
         if not (version_dir / "SKILL.md").exists():
             raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
-        # Reject if COMMAND.md also exists (mutual exclusion)
-        if (version_dir / "COMMAND.md").exists():
-            raise HTTPException(status_code=400, detail="SKILL.md and COMMAND.md cannot coexist in the same version")
     except HTTPException:
-        _rollback_version_dir(version_dir, overwrite_backup, skill_dir, created_skill_dir)
+        shutil.rmtree(version_dir, ignore_errors=True)
+        if overwrite_backup and overwrite_backup.exists():
+            overwrite_backup.rename(version_dir)
+        _cleanup_on_error()
         raise
     except Exception:
-        _rollback_version_dir(version_dir, overwrite_backup, skill_dir, created_skill_dir)
+        # #36: Rollback on unexpected failure
+        shutil.rmtree(version_dir, ignore_errors=True)
+        if overwrite_backup and overwrite_backup.exists():
+            overwrite_backup.rename(version_dir)
+        _cleanup_on_error()
         raise HTTPException(status_code=500, detail="Failed to extract zip file")
 
     # Similarity check: block if this version is the current release and similar skills exist
-    if overwrite:
-        try:
-            _check_similarity_on_overwrite(skill_dir, org, version, skill_id)
-        except HTTPException:
-            _rollback_version_dir(version_dir, overwrite_backup, skill_dir, created_skill_dir)
-            raise
+    if settings.similarity_threshold > 0 and overwrite:
+        pre_meta = load_metadata(skill_dir)
+        if pre_meta.release == version:
+            info = parse_skill_md(skill_dir, org, version=version)
+            if info:
+                text = f"{info.name} {info.description}"
+                similar = search_engine.check_similarity(text, exclude_id=skill_id)
+                if similar:
+                    # Rollback: restore the backup
+                    shutil.rmtree(version_dir, ignore_errors=True)
+                    if overwrite_backup and overwrite_backup.exists():
+                        overwrite_backup.rename(version_dir)
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "message": "Similar skills already exist",
+                            "similar_skills": [
+                                {"id": sid, "score": round(score, 4)} for sid, score in similar
+                            ],
+                        },
+                    )
 
     # Clean up overwrite backup on success
     if overwrite_backup and overwrite_backup.exists():
         shutil.rmtree(overwrite_backup, ignore_errors=True)
 
-    _finalize_metadata(skill_dir, version, changelog, overwrite)
+    # Update metadata
+    meta = load_metadata(skill_dir)
+    now = datetime.now(timezone.utc).isoformat()
+    if overwrite:
+        # Update existing version entry instead of appending
+        for v in meta.versions:
+            if v.version == version:
+                v.created_at = now
+                v.changelog = changelog or None
+                break
+        # Don't update meta.latest on overwrite — the version already exists
+    else:
+        meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
+        meta.latest = version
+    save_metadata(skill_dir, meta)
 
     # Reload skill if this version is the new active version
-    registry.reload_skill(skill_id)
-
-    return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
-
-
-@router.post(
-    "/{org}/{skill_name}/versions/{version}/command",
-    response_model=UploadResponse,
-    dependencies=[Depends(_require_api_key)],
-)
-async def upload_command_version(
-    org: str,
-    skill_name: str,
-    version: str,
-    body: CompositeSkillCreate,
-    overwrite: bool = Query(False),
-    changelog: str = Query(""),
-):
-    _validate_path_component(skill_name, "skill_name")
-    _validate_path_component(version, "version")
-    org_root = _get_org_root(org)
-    skill_dir = org_root / "commands" / skill_name
-    skill_id = f"{org}/{skill_name}"
-    atomic_dir = org_root / "skills" / skill_name
-    if atomic_dir.is_dir():
-        raise HTTPException(status_code=409, detail=f"Atomic skill already exists: {skill_id}")
-
-    # Preserve frontmatter from existing version (overwrite) or active version (new)
-    existing_cmd_file: Path | None = None
-    if overwrite:
-        existing_cmd_file = skill_dir / "versions" / version / "COMMAND.md"
-    elif skill_dir.is_dir():
-        meta = load_metadata(skill_dir)
-        active = resolve_active_version(meta)
-        if active:
-            existing_cmd_file = skill_dir / "versions" / active / "COMMAND.md"
-    command_md = _build_command_md(skill_name, body, existing_file=existing_cmd_file)
-    if len(command_md.encode("utf-8")) > settings.max_skill_md_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"COMMAND.md too large. Maximum size: {settings.max_skill_md_bytes} bytes",
-        )
-
-    created_skill_dir = not skill_dir.is_dir()
-    if created_skill_dir:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-
-    version_dir = skill_dir / "versions" / version
-    overwrite_backup = _prepare_version_dir(version_dir, overwrite)
-
-    try:
-        version_dir.mkdir(parents=True, exist_ok=True)
-        command_file = version_dir / "COMMAND.md"
-        command_file.write_text(command_md, encoding="utf-8")
-    except Exception:
-        _rollback_version_dir(version_dir, overwrite_backup, skill_dir, created_skill_dir)
-        raise HTTPException(status_code=500, detail="Failed to write COMMAND.md")
-
-    if overwrite:
-        try:
-            _check_similarity_on_overwrite(skill_dir, org, version, skill_id)
-        except HTTPException:
-            _rollback_version_dir(version_dir, overwrite_backup, skill_dir, created_skill_dir)
-            raise
-
-    if overwrite_backup and overwrite_backup.exists():
-        shutil.rmtree(overwrite_backup, ignore_errors=True)
-
-    _finalize_metadata(skill_dir, version, changelog, overwrite)
     registry.reload_skill(skill_id)
 
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
