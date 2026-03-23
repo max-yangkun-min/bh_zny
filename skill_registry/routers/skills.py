@@ -61,7 +61,7 @@ EXTENSION_LANGUAGE_MAP = {
 }
 
 # #28/#29: Validate path components — reject traversal and dangerous chars
-_SAFE_NAME_RE = re.compile(r"^[\w][\w ._:-]*$", re.UNICODE)
+_SAFE_NAME_RE = re.compile(r"^[\w][\w._-]*$", re.UNICODE)
 
 
 def _validate_path_component(value: str, param_name: str) -> str:
