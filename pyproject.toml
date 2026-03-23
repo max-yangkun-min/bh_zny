@@ -19,10 +19,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp = [
-    "mcp>=1.26.0,<2",
-    "langchain-core>=0.3.0,<1",
-]
 local-embedding = [
     "sentence-transformers>=2.2",
     "torch>=2.0",
