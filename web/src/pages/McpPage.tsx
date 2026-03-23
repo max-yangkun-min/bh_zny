@@ -3,10 +3,8 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   CircleDashed,
   Copy,
-  HelpCircle,
   RefreshCw,
   Server,
   Wrench,
@@ -43,7 +41,7 @@ function statusLabel(status: McpEndpoint["status"]): string {
     case "loaded":
       return "在线";
     case "dirty":
-      return "待更新";
+      return "Dirty";
     case "error":
       return "错误";
     default:
@@ -58,7 +56,6 @@ export default function McpPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedCards, setExpandedCards] = useState<Set<string>>(new Set());
 
   const loadData = useCallback(
     async (background = false) => {
@@ -131,23 +128,16 @@ export default function McpPage() {
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur">
-              <div className="text-xs uppercase tracking-[0.2em] text-gray-400">端点总数</div>
+              <div className="text-xs uppercase tracking-[0.2em] text-gray-400">Endpoint</div>
               <div className="mt-2 text-2xl font-semibold text-gray-50">{stats.total}</div>
             </div>
             <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 p-4">
               <div className="text-xs uppercase tracking-[0.2em] text-emerald-300/80">在线</div>
               <div className="mt-2 text-2xl font-semibold text-emerald-100">{stats.loaded}</div>
             </div>
-            <div className="group/dirty relative rounded-2xl border border-amber-500/20 bg-amber-500/10 p-4">
-              <div className="flex items-center gap-1 text-xs uppercase tracking-[0.2em] text-amber-300/80">
-                <span>待更新</span>
-                <HelpCircle className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover/dirty:opacity-100" />
-              </div>
+            <div className="rounded-2xl border border-amber-500/20 bg-amber-500/10 p-4">
+              <div className="text-xs uppercase tracking-[0.2em] text-amber-300/80">Dirty</div>
               <div className="mt-2 text-2xl font-semibold text-amber-100">{stats.dirty}</div>
-              <div className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 rounded-xl border border-amber-500/20 bg-gray-900 px-3 py-2 text-xs leading-relaxed text-gray-200 opacity-0 shadow-lg transition-opacity group-hover/dirty:opacity-100">
-                工具代码文件已变更但尚未重新加载，下次调用时会自动更新
-                <div className="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
-              </div>
             </div>
             <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 p-4">
               <div className="text-xs uppercase tracking-[0.2em] text-rose-300/80">错误</div>
@@ -201,9 +191,7 @@ export default function McpPage() {
           </div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {endpoints.map((endpoint) => {
-              const isExpanded = expandedCards.has(endpoint.skill_id);
-              return (
+            {endpoints.map((endpoint) => (
               <div
                 key={endpoint.skill_id}
                 onClick={() =>
@@ -217,7 +205,7 @@ export default function McpPage() {
                 }}
                 role="button"
                 tabIndex={0}
-                className={`rounded-2xl border p-5 text-left transition ${
+                className={`group rounded-2xl border p-5 text-left transition ${
                   selectedSkillId === endpoint.skill_id
                     ? "border-cyan-400/40 bg-cyan-400/10 shadow-lg shadow-cyan-950/20"
                     : "border-gray-800 bg-gray-900/80 hover:border-gray-700 hover:bg-gray-900"
@@ -228,35 +216,18 @@ export default function McpPage() {
                     <div className="text-xs uppercase tracking-[0.22em] text-gray-500">Skill ID</div>
                     <div className="mt-2 text-lg font-semibold text-gray-50">{endpoint.skill_id}</div>
                   </div>
-                  <span className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs ${statusTone(endpoint.status)}`}>
+                  <span className={`rounded-full border px-2.5 py-1 text-xs ${statusTone(endpoint.status)}`}>
                     {statusLabel(endpoint.status)}
                   </span>
                 </div>
 
                 <div className="mt-4 space-y-3 text-sm text-gray-300">
-                  <div className="truncate rounded-xl border border-gray-800 bg-black/20 px-3 py-2 font-mono text-xs text-cyan-200" title={`${window.location.origin}${endpoint.url}`}>
+                  <div className="rounded-xl border border-gray-800 bg-black/20 px-3 py-2 font-mono text-xs text-cyan-200">
                     {window.location.origin}
                     {endpoint.url}
                   </div>
                   <div className="flex items-center justify-between text-gray-400">
-                    <button
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setExpandedCards((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(endpoint.skill_id)) {
-                            next.delete(endpoint.skill_id);
-                          } else {
-                            next.add(endpoint.skill_id);
-                          }
-                          return next;
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 text-xs transition hover:text-gray-200"
-                    >
-                      <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
-                      <span>{endpoint.tool_count} 个工具</span>
-                    </button>
+                    <span>{endpoint.tool_count} 个工具</span>
                     <button
                       onClick={(event) => {
                         event.stopPropagation();
@@ -268,23 +239,21 @@ export default function McpPage() {
                       <span>复制地址</span>
                     </button>
                   </div>
-                  {isExpanded && (
-                    <div className="flex flex-wrap gap-2">
-                      {endpoint.tool_names.length > 0 ? (
-                        endpoint.tool_names.map((toolName) => (
-                          <span
-                            key={toolName}
-                            className="inline-flex items-center gap-1 rounded-full border border-gray-700 bg-gray-800/80 px-2.5 py-1 text-xs text-gray-200"
-                          >
-                            <Wrench className="h-3 w-3 text-cyan-300" />
-                            <span>{toolName}</span>
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-gray-500">工具将在首次加载后显示</span>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {endpoint.tool_names.length > 0 ? (
+                      endpoint.tool_names.map((toolName) => (
+                        <span
+                          key={toolName}
+                          className="inline-flex items-center gap-1 rounded-full border border-gray-700 bg-gray-800/80 px-2.5 py-1 text-xs text-gray-200"
+                        >
+                          <Wrench className="h-3 w-3 text-cyan-300" />
+                          <span>{toolName}</span>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-gray-500">工具将在首次加载后显示</span>
+                    )}
+                  </div>
                   {endpoint.error && (
                     <div className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                       {endpoint.error}
@@ -292,8 +261,7 @@ export default function McpPage() {
                   )}
                 </div>
               </div>
-              );
-            })}
+            ))}
           </div>
         )}
       </section>

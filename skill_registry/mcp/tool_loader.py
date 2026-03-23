@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import importlib.util
 import logging
@@ -14,7 +13,6 @@ logger = logging.getLogger(__name__)
 
 _PKG_PREFIX = "_skill_registry_mcp_"
 _added_sys_paths: dict[str, set[str]] = {}  # skill_id -> set of added paths
-_scan_cache: dict[Path, list[str]] = {}  # tools_py path -> tool names
 
 
 def find_tools_py(skill_dir: Path, version: str | None) -> Path | None:
@@ -28,51 +26,6 @@ def find_tools_py(skill_dir: Path, version: str | None) -> Path | None:
     if legacy_candidate.is_file():
         return legacy_candidate
     return None
-
-
-def scan_tool_names(tools_py: Path) -> list[str]:
-    """Extract tool names from tools.py via AST without executing the module.
-
-    Detects functions decorated with @tool (from langchain or similar).
-    Results are cached by file path.
-    """
-    cached = _scan_cache.get(tools_py)
-    if cached is not None:
-        return cached
-
-    try:
-        source = tools_py.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(tools_py))
-    except Exception:
-        logger.debug("AST parse failed for %s", tools_py)
-        _scan_cache[tools_py] = []
-        return []
-
-    names: list[str] = []
-    for node in ast.iter_child_nodes(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            dec_name = None
-            tool_alias = None
-            if isinstance(dec, ast.Name):
-                dec_name = dec.id
-            elif isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name):
-                dec_name = dec.func.id
-                # @tool("custom_name") — use the string arg as tool name
-                if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
-                    tool_alias = dec.args[0].value
-            if dec_name == "tool":
-                names.append(tool_alias or node.name)
-                break
-
-    _scan_cache[tools_py] = names
-    return names
-
-
-def invalidate_scan_cache(tools_py: Path) -> None:
-    """Remove cached scan result when a tools.py file changes."""
-    _scan_cache.pop(tools_py, None)
 
 
 def _module_prefix(skill_id: str) -> str:

@@ -8,8 +8,6 @@ export default defineConfig({
     proxy: {
       '/skills': 'http://localhost:4873',
       '/health': 'http://localhost:4873',
-      '/mcp': 'http://localhost:4873',
-      '/tools': 'http://localhost:4873',
     },
   },
 })
