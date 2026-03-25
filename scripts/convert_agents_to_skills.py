@@ -13,6 +13,7 @@ import json
 import os
 import re
 import argparse
+import shutil
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -382,6 +383,38 @@ def tool_id_to_func_name(tool_id: str) -> str:
     return name
 
 
+def copy_source_tools(group: GroupDef, version_dir: Path, dry_run: bool, verbose: bool) -> bool:
+    """Copy tools/ directory from source group to version_dir.
+
+    Returns True if source tools were found and copied, False otherwise.
+    """
+    source_tools = group.source_dir / 'tools'
+    if not source_tools.is_dir():
+        return False
+
+    py_files = list(source_tools.glob('*.py'))
+    if not py_files:
+        return False
+
+    target_tools = version_dir / 'tools'
+
+    if dry_run:
+        print(f"    tools/ (copied {len(py_files)} .py files from source)")
+        if verbose:
+            for f in sorted(py_files, key=lambda p: p.name):
+                print(f"      {f.name} ({f.stat().st_size} bytes)")
+        return True
+
+    target_tools.mkdir(parents=True, exist_ok=True)
+    for f in py_files:
+        shutil.copy2(f, target_tools / f.name)
+
+    if verbose:
+        print(f"  Copied tools/ ({len(py_files)} .py files)")
+
+    return True
+
+
 def generate_tools_py(group: GroupDef) -> str | None:
     """Generate tools.py with stub implementations for all tools in the group.
 
@@ -468,15 +501,19 @@ def convert_group(group: GroupDef, target_dir: Path, dry_run: bool, verbose: boo
         filename = agent_id_to_filename(agent_id)
         sub_files[filename] = generate_sub_agent_md(agent, name_to_file)
 
-    # Generate tools.py
-    tools_py = generate_tools_py(group)
+    # Check for real source tools; fall back to stub generation
+    source_tools_dir = group.source_dir / 'tools'
+    source_has_tools = source_tools_dir.is_dir() and any(source_tools_dir.glob('*.py'))
+    tools_py = None if source_has_tools else generate_tools_py(group)
 
     if dry_run:
         print(f"  [DRY-RUN] Would create: {skill_dir}/")
         print(f"    metadata.json")
         print(f"    versions/{group.version}/SKILL.md ({len(skill_md)} chars)")
-        if tools_py:
-            print(f"    versions/{group.version}/tools.py ({len(tools_py)} chars)")
+        if source_has_tools:
+            copy_source_tools(group, version_dir, dry_run=True, verbose=verbose)
+        elif tools_py:
+            print(f"    versions/{group.version}/tools.py ({len(tools_py)} chars) [STUB]")
         for fname, content in sub_files.items():
             print(f"    versions/{group.version}/{fname} ({len(content)} chars)")
         if verbose:
@@ -494,7 +531,13 @@ def convert_group(group: GroupDef, target_dir: Path, dry_run: bool, verbose: boo
     with open(version_dir / 'SKILL.md', 'w', encoding='utf-8') as f:
         f.write(skill_md)
 
-    if tools_py:
+    if source_has_tools:
+        # Remove stale flat tools.py from previous runs before copying directory
+        stale_tools_py = version_dir / 'tools.py'
+        if stale_tools_py.is_file():
+            stale_tools_py.unlink()
+        copy_source_tools(group, version_dir, dry_run=False, verbose=verbose)
+    elif tools_py:
         with open(version_dir / 'tools.py', 'w', encoding='utf-8') as f:
             f.write(tools_py)
 
@@ -502,9 +545,9 @@ def convert_group(group: GroupDef, target_dir: Path, dry_run: bool, verbose: boo
         with open(version_dir / fname, 'w', encoding='utf-8') as f:
             f.write(content)
 
-    tools_count = 1 if tools_py else 0
     if verbose:
-        print(f"  Created: metadata.json, SKILL.md + {len(sub_files)} sub-files + {'tools.py' if tools_py else 'no tools.py'}")
+        tools_info = 'tools/ (copied)' if source_has_tools else ('tools.py (stub)' if tools_py else 'no tools')
+        print(f"  Created: metadata.json, SKILL.md + {len(sub_files)} sub-files + {tools_info}")
 
     return True
 
