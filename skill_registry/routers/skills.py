@@ -500,7 +500,7 @@ async def download_skill(org: str, skill_name: str):
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             skill_dir = skill.path
 
-            def _add_tree(root: Path, base_for_arcname: Path) -> None:
+            def _add_tree(root: Path, prefix: str) -> None:
                 for file_path in sorted(root.rglob("*")):
                     if not file_path.is_file():
                         continue
@@ -508,14 +508,15 @@ async def download_skill(org: str, skill_name: str):
                         continue
                     if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
                         continue
-                    arcname = str(file_path.relative_to(base_for_arcname))
+                    rel = file_path.relative_to(root)
+                    arcname = f"{prefix}/{rel}"
                     zf.write(file_path, arcname)
 
-            # Skill files: versions/X.Y.Z/* → arcname relative to versions/
-            _add_tree(skill_dir, skill_dir.parent)
+            # Skill files: use skill_name as top-level directory (no version number)
+            _add_tree(skill_dir, skill_name)
 
             # Bundle org-level shared directories (e.g. _common/) inside
-            # the version directory so they are co-located after extraction.
+            # the skill directory so they are co-located after extraction.
             # _common/ lives under skills/ — for commands/ we go up to org root.
             # Path chain: versions/X.Y.Z → skill_name → skills|commands → org_root
             container = skill_dir.parent.parent.parent  # skills/ or commands/
@@ -526,7 +527,6 @@ async def download_skill(org: str, skill_name: str):
                 # Fallback: check same container level
                 common_dir = container / "_common"
             if common_dir.is_dir():
-                version_name = skill_dir.name  # e.g. "1.0.0"
                 for file_path in sorted(common_dir.rglob("*")):
                     if not file_path.is_file():
                         continue
@@ -535,7 +535,7 @@ async def download_skill(org: str, skill_name: str):
                     if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
                         continue
                     rel = file_path.relative_to(common_dir.parent)
-                    arcname = f"{version_name}/{rel}"
+                    arcname = f"{skill_name}/{rel}"
                     zf.write(file_path, arcname)
 
         buf.seek(0)
