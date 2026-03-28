@@ -37,10 +37,15 @@ export function fetchSkills(): Promise<SkillListResponse> {
 }
 
 // #12: Use backend search API
-export function searchSkills(query: string, limit = 20): Promise<SearchResponse> {
-  return fetchJSON(
-    `${BASE}/skills/search?q=${encodeURIComponent(query)}&limit=${limit}`
-  );
+export function searchSkills(query: string, limit = 20, type?: string): Promise<SearchResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    limit: String(limit),
+  });
+  if (type !== undefined) {
+    params.set("type", type);
+  }
+  return fetchJSON(`${BASE}/skills/search?${params.toString()}`);
 }
 
 export function fetchSkillDetail(org: string, name: string): Promise<SkillDetail> {

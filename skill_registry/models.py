@@ -35,6 +35,8 @@ class SearchResult(BaseModel):
     name: str
     description: str
     score: float
+    type: str = "skill"
+    health_status: str | None = None
 
 
 class SearchResponse(BaseModel):

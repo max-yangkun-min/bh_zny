@@ -7,11 +7,18 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlmodel import select
 
+from . import database
 from .config import settings
+from .database import init_db
+from .health_checker import HealthChecker
 from .registry import registry
 from .routers.skills import router as skills_router
+from .routers.tools import router as tools_router
 from .search.engine import search_engine
+from .tool_models import ToolProvider
+from .tool_registry import list_tool_search_documents
 from .watcher import SkillWatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
@@ -25,19 +32,26 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting skill registry...")
+    await init_db()
     search_engine.init_embedding()
 
     registry.on_change(lambda event: search_engine.update(event, registry.skills))
     registry.scan_all()
+    async with database.async_session_factory() as session:
+        search_engine.update_tools(await list_tool_search_documents(session))
 
     watcher = SkillWatcher()
     watcher.start()
+    health_checker = HealthChecker()
+    app.state.health_checker = health_checker
+    health_checker.start()
 
     logger.info("Startup complete: %d skills loaded", len(registry.skills))
 
     yield
 
     # Shutdown
+    await health_checker.stop()
     watcher.stop()
     logger.info("Skill registry shut down")
 
@@ -53,14 +67,19 @@ app.add_middleware(
 )
 
 app.include_router(skills_router)
+app.include_router(tools_router)
 
 
 # #64: Enhanced health check
 @app.get("/health")
 async def health():
+    async with database.async_session_factory() as session:
+        tool_provider_count = len((await session.exec(select(ToolProvider))).all())
+
     return {
         "status": "ok",
         "skill_count": len(registry.skills),
+        "tool_provider_count": tool_provider_count,
         "embedding_ready": search_engine.embedding_ready,
         "embedding_provider": settings.embedding_provider,
     }
