@@ -1,15 +1,176 @@
 import { useEffect, useState, useCallback } from "react";
+import { Link } from "react-router-dom";
+import { Upload } from "lucide-react";
 import { fetchSkills, searchSkills } from "../api/client";
-import type { SkillSummary } from "../api/types";
+import type { SearchResult, SkillSummary } from "../api/types";
+import type { ToolHealthStatus, ToolProviderType } from "../api/toolTypes";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
 import { Sparkles, List, LayoutGrid, Search, PackageOpen } from "lucide-react";
 
 type ViewMode = "grid" | "list";
+type SearchResultType = ToolProviderType | "skill" | "tool";
+
+const providerTypeStyles: Record<ToolProviderType, { label: string; className: string }> = {
+  mcp: {
+    label: "MCP",
+    className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
+  },
+  openapi: {
+    label: "OpenAPI",
+    className: "bg-green-500/15 text-green-300 border-green-500/30",
+  },
+  n8n: {
+    label: "n8n",
+    className: "bg-orange-500/15 text-orange-300 border-orange-500/30",
+  },
+  dify: {
+    label: "Dify",
+    className: "bg-purple-500/15 text-purple-300 border-purple-500/30",
+  },
+};
+
+const healthDots: Record<ToolHealthStatus, string> = {
+  healthy: "bg-green-400",
+  unhealthy: "bg-red-400",
+  unknown: "bg-gray-500",
+};
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text}</>;
+  const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"));
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.toLowerCase() === query.toLowerCase() ? (
+          <mark key={index} className="rounded bg-yellow-300/40 px-0.5 font-semibold text-gray-50">
+            {part}
+          </mark>
+        ) : (
+          <span key={index}>{part}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+function getResultType(result: SearchResult): SearchResultType {
+  if (result.type === "skill" || result.type === "mcp" || result.type === "openapi" || result.type === "n8n" || result.type === "dify") {
+    return result.type;
+  }
+  return result.id.startsWith("tool:") ? "tool" : "skill";
+}
+
+function getToolProviderId(resultId: string): string | null {
+  const match = /^tool:([^:]+):.+$/.exec(resultId);
+  return match?.[1] ?? null;
+}
+
+function getHealthDotClass(status: string | null | undefined): string {
+  if (status === "healthy" || status === "unhealthy" || status === "unknown") {
+    return healthDots[status];
+  }
+  return healthDots.unknown;
+}
+
+function getTypeBadge(resultType: SearchResultType): { label: string; className: string } | null {
+  if (resultType === "skill") {
+    return null;
+  }
+  if (resultType === "tool") {
+    return { label: "Tool", className: "bg-gray-500/15 text-gray-300 border-gray-500/30" };
+  }
+  return providerTypeStyles[resultType];
+}
+
+function SearchResultCard({
+  result,
+  query,
+  rank,
+  listView,
+}: {
+  result: SearchResult;
+  query: string;
+  rank?: number;
+  listView?: boolean;
+}) {
+  const resultType = getResultType(result);
+  const isTool = resultType !== "skill";
+  const providerId = isTool ? getToolProviderId(result.id) : null;
+  const to = isTool ? `/tools/${providerId ?? ""}` : `/skills/${result.id.split("/").map(encodeURIComponent).join("/")}`;
+  const org = !isTool ? result.id.split("/")[0] : null;
+  const typeBadge = getTypeBadge(resultType);
+
+  if (listView) {
+    return (
+      <Link
+        to={to}
+        className="group flex items-center gap-4 px-4 py-3 transition-[background-color] duration-150 hover:bg-gray-800/50"
+      >
+        {rank != null && (
+          <span className="w-8 shrink-0 text-right text-lg font-bold text-gray-600">{rank}</span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate font-medium text-gray-50">
+              <HighlightText text={result.name} query={query} />
+            </span>
+            {isTool ? (
+              <>
+                <span className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${typeBadge?.className ?? ""}`}>
+                  {typeBadge?.label ?? "Tool"}
+                </span>
+                <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${getHealthDotClass(result.health_status)}`} />
+              </>
+            ) : (
+              <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+                {org}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-sm text-gray-400">
+            <HighlightText text={result.description} query={query} />
+          </p>
+        </div>
+      </Link>
+    );
+  }
+
+  return (
+    <Link
+      to={to}
+      className="card-gradient-border block p-5 transition-transform duration-200 hover:scale-[1.02]"
+    >
+      <div className="mb-2 flex min-w-0 items-center gap-2">
+        <h3 className="min-w-0 flex-1 truncate text-lg font-semibold text-gray-50">
+          <HighlightText text={result.name} query={query} />
+        </h3>
+        {isTool ? (
+          <span className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${typeBadge?.className ?? ""}`}>
+            {typeBadge?.label ?? "Tool"}
+          </span>
+        ) : (
+          <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+            {org}
+          </span>
+        )}
+      </div>
+      {isTool && (
+        <div className="mb-3 flex items-center gap-2 text-xs text-gray-400">
+          <span className={`h-2.5 w-2.5 rounded-full ${getHealthDotClass(result.health_status)}`} />
+          <span>{{ healthy: "正常", unhealthy: "异常", unknown: "未知" }[result.health_status ?? "unknown"] ?? "未知"}</span>
+        </div>
+      )}
+      <p className="line-clamp-3 text-sm text-gray-400">
+        <HighlightText text={result.description} query={query} />
+      </p>
+    </Link>
+  );
+}
 
 export default function SkillListPage() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [searchResults, setSearchResults] = useState<SkillSummary[] | null>(null);
+  const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
@@ -35,27 +196,29 @@ export default function SkillListPage() {
     }
     setSearching(true);
     searchSkills(q)
-      .then((res) =>
-        setSearchResults(
-          res.results.map((r) => ({ id: r.id, name: r.name, description: r.description }))
-        )
-      )
+      .then((res) => setSearchResults(res.results))
       .catch(() => {
         setSearchResults(
           skills.filter((s) => {
             const lq = q.toLowerCase();
             return s.name.toLowerCase().includes(lq) || s.description.toLowerCase().includes(lq) || s.id.toLowerCase().includes(lq);
-          })
+          }).map((s) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description,
+            score: 0,
+            type: "skill",
+          }))
         );
       })
       .finally(() => setSearching(false));
   }, [skills]);
 
   const orgs = [...new Set(skills.map((s) => s.id.split("/")[0]))].sort();
-  const displaySkills = searchResults ?? skills;
-  const sorted = orgFilter === "all"
-    ? displaySkills
-    : displaySkills.filter((s) => s.id.startsWith(orgFilter + "/"));
+  const showingSearchResults = searchResults !== null;
+  const sortedSkills = orgFilter === "all"
+    ? skills
+    : skills.filter((s) => s.id.startsWith(orgFilter + "/"));
 
   return (
     <div>
@@ -81,9 +244,9 @@ export default function SkillListPage() {
       </div>
 
       {/* Sort/filter bar + View toggle */}
-      {!loading && !error && (
+      {!loading && !error && !showingSearchResults && (
         <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
             <button
               onClick={() => setOrgFilter("all")}
               className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
@@ -104,21 +267,30 @@ export default function SkillListPage() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
-            <button
-              onClick={() => setViewMode("grid")}
-              className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="网格视图"
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
+              <button
+                onClick={() => setViewMode("grid")}
+                className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
+                title="网格视图"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setViewMode("list")}
+                className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
+                title="列表视图"
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+            <Link
+              to="/upload"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
             >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setViewMode("list")}
-              className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="列表视图"
-            >
-              <List className="w-4 h-4" />
-            </button>
+              <Upload className="w-3.5 h-3.5" />
+              <span>发布 Skill</span>
+            </Link>
           </div>
         </div>
       )}
@@ -158,14 +330,14 @@ export default function SkillListPage() {
       )}
 
       {/* Empty state */}
-      {!loading && !error && sorted.length === 0 && (
+      {!loading && !error && (showingSearchResults ? searchResults.length === 0 : sortedSkills.length === 0) && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
           </div>
           {query ? (
             <>
-              <p className="text-gray-400 mb-2">没有匹配的 Skill &ldquo;{query}&rdquo;</p>
+              <p className="text-gray-400 mb-2">没有匹配的 Skill 或 Tool &ldquo;{query}&rdquo;</p>
               <p className="text-gray-500 text-sm mb-4">
                 请检查拼写或使用更短的关键词
               </p>
@@ -182,25 +354,47 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && sorted.length > 0 && (
+      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
         viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {sorted.map((skill) => (
+            {searchResults.map((result) => (
+              <SearchResultCard key={result.id} result={result} query={query} />
+            ))}
+          </div>
+        ) : (
+          <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
+            {searchResults.map((result, index) => (
+              <SearchResultCard key={result.id} result={result} query={query} rank={index + 1} listView />
+            ))}
+          </div>
+        )
+      )}
+
+      {!loading && !error && !showingSearchResults && sortedSkills.length > 0 && (
+        viewMode === "grid" ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {sortedSkills.map((skill) => (
               <SkillCard key={skill.id} skill={skill} query={query} />
             ))}
           </div>
         ) : (
           <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
-            {sorted.map((skill, i) => (
+            {sortedSkills.map((skill, i) => (
               <SkillCard key={skill.id} skill={skill} query={query} rank={i + 1} listView />
             ))}
           </div>
         )
       )}
 
-      {!loading && !error && sorted.length > 0 && (
+      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
-          共 {skills.length} 个 Skill，当前显示 {sorted.length} 个
+          搜索结果 {searchResults.length} 个
+        </p>
+      )}
+
+      {!loading && !error && !showingSearchResults && sortedSkills.length > 0 && (
+        <p className="text-center text-gray-600 text-sm mt-8">
+          共 {skills.length} 个 Skill，当前显示 {sortedSkills.length} 个
         </p>
       )}
     </div>

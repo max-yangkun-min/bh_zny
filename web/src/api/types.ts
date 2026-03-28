@@ -15,6 +15,8 @@ export interface SearchResult {
   name: string;
   description: string;
   score: number;
+  type?: string;
+  health_status?: string | null;
 }
 
 export interface SearchResponse {

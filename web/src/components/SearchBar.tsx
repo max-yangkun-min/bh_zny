@@ -43,7 +43,7 @@ export default function SearchBar({ value, onChange }: Props) {
       <input
         ref={inputRef}
         type="text"
-        placeholder="搜索 Skill..."
+        placeholder="搜索 Skill 和 Tool..."
         value={local}
         onChange={(e) => handleChange(e.target.value)}
         onFocus={() => setFocused(true)}

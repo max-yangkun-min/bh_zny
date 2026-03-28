@@ -19,8 +19,8 @@ export default function Layout({ children }: { children: ReactNode }) {
               <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 Skill 列表
               </Link>
-              <Link to="/upload" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                Skill 发布
+              <Link to="/tools" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                Tool 管理
               </Link>
             </nav>
           </div>

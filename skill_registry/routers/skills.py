@@ -126,10 +126,11 @@ async def search_skills(
     q: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=100),
     candidates: list[str] | None = Query(None),
+    type: str | None = Query(None),
 ):
     candidate_set = set(candidates) if candidates else None
-    results = search_engine.search(q, top_k=limit, candidates=candidate_set)
-    logger.debug("Search: q=%r limit=%d results=%d", q, limit, len(results))
+    results = search_engine.search(q, top_k=limit, candidates=candidate_set, doc_type=type)
+    logger.debug("Search: q=%r limit=%d type=%r results=%d", q, limit, type, len(results))
     return SearchResponse(results=results, total=len(results))
 
 

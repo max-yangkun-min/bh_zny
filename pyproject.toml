@@ -17,6 +17,15 @@ dependencies = [
     "pydantic-settings>=2.0",
     "numpy>=1.24",
     "python-multipart>=0.0.6",
+    "sqlmodel>=0.0.22",
+    "aiosqlite>=0.20",
+    "httpx>=0.27",
+    "mcp>=1.0",
+    "alembic>=1.14",
+    "greenlet>=3.0",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
 ]
 
 [project.optional-dependencies]
@@ -30,3 +39,6 @@ openai = [
 
 [project.scripts]
 skill-registry = "skill_registry.main:cli"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     max_file_read_bytes: int = 2 * 1024 * 1024  # 2 MB
     max_skill_md_bytes: int = 1 * 1024 * 1024  # 1 MB
 
+    # Tool registry
+    db_path: str = "./data/tool_registry.db"
+    health_check_interval: int = 300
+    health_check_timeout: int = 10
+    health_check_log_retain: int = 100
+
     # #70: Field validation
     @field_validator("bm25_weight", "embedding_weight")
     @classmethod
@@ -73,6 +79,13 @@ class Settings(BaseSettings):
     def _validate_debounce(cls, v: int) -> int:
         if v < 0:
             raise ValueError("debounce_ms must be non-negative")
+        return v
+
+    @field_validator("health_check_interval", "health_check_timeout", "health_check_log_retain")
+    @classmethod
+    def _validate_positive_ints(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("Value must be positive")
         return v
 
     def resolved_skill_paths(self) -> list[Path]:
