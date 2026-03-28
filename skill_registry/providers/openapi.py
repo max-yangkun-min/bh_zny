@@ -46,11 +46,13 @@ class OpenAPIProvider(BaseProvider):
         return self._normalize_openapi_url(base_url)
 
     def _normalize_openapi_url(self, url: str) -> str:
-        normalized = url.rstrip("/")
-        lowered = normalized.lower()
-        if lowered.endswith("openapi.json") or lowered.endswith("openapi.yaml") or lowered.endswith("openapi.yml"):
-            return normalized
-        return f"{normalized}/openapi.json"
+        from urllib.parse import urlsplit, urlunsplit
+        parsed = urlsplit(url.rstrip("/"))
+        path_lower = parsed.path.lower()
+        if path_lower.endswith(("openapi.json", "openapi.yaml", "openapi.yml")):
+            return url.rstrip("/")
+        new_path = parsed.path.rstrip("/") + "/openapi.json"
+        return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
     def _load_config(self, provider: ToolProvider) -> dict[str, Any]:
         raw_config = provider.config_json
