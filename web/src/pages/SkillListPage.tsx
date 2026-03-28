@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
+import { Upload } from "lucide-react";
 import { fetchSkills, searchSkills } from "../api/client";
 import type { SearchResult, SkillSummary } from "../api/types";
 import type { ToolHealthStatus, ToolProviderType } from "../api/toolTypes";
@@ -245,7 +246,7 @@ export default function SkillListPage() {
       {/* Sort/filter bar + View toggle */}
       {!loading && !error && !showingSearchResults && (
         <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
             <button
               onClick={() => setOrgFilter("all")}
               className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
@@ -266,21 +267,30 @@ export default function SkillListPage() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
-            <button
-              onClick={() => setViewMode("grid")}
-              className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="网格视图"
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
+              <button
+                onClick={() => setViewMode("grid")}
+                className={`p-1.5 rounded ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
+                title="网格视图"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setViewMode("list")}
+                className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
+                title="列表视图"
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+            <Link
+              to="/upload"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
             >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setViewMode("list")}
-              className={`p-1.5 rounded ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-              title="列表视图"
-            >
-              <List className="w-4 h-4" />
-            </button>
+              <Upload className="w-3.5 h-3.5" />
+              <span>发布 Skill</span>
+            </Link>
           </div>
         </div>
       )}
