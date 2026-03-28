@@ -109,8 +109,12 @@ def patch_async_client(
     created_clients: list[FakeAsyncClient] = []
     calls: list[tuple[str, str, dict[str, str] | None]] = []
 
-    def _factory(*, timeout: httpx.Timeout | None = None, **kwargs: Any) -> FakeAsyncClient:
-        assert not kwargs
+    def _factory(
+        *,
+        timeout: httpx.Timeout | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> FakeAsyncClient:
+        assert headers is None
         client = FakeAsyncClient(timeout=timeout, responses=responses, error=error, calls=calls)
         created_clients.append(client)
         return client
@@ -171,7 +175,10 @@ async def test_health_check_with_api_key_uses_n8n_api(monkeypatch: pytest.Monkey
         (
             "GET",
             "https://n8n.example.com/api/v1/workflows",
-            {"X-N8N-API-KEY": "secret-key"},
+            {
+                "User-Agent": "BladeHub/1.0",
+                "X-N8N-API-KEY": "secret-key",
+            },
         )
     ]
     assert clients[0].timeout.connect == settings.health_check_timeout
@@ -193,7 +200,7 @@ async def test_health_check_without_api_key_uses_options(monkeypatch: pytest.Mon
     result = await provider.health_check(make_provider(webhook_url=webhook_url))
 
     assert result is True
-    assert calls == [("OPTIONS", webhook_url, None)]
+    assert calls == [("OPTIONS", webhook_url, {"User-Agent": "BladeHub/1.0"})]
     assert clients[0].timeout.connect == settings.health_check_timeout
 
 

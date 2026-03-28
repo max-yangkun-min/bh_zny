@@ -9,7 +9,7 @@ import httpx
 from skill_registry.config import settings
 from skill_registry.tool_models import ToolProvider
 
-from .base import BaseProvider, DiscoveredTool
+from .base import USER_AGENT, BaseProvider, DiscoveredTool
 
 
 class N8nProvider(BaseProvider):
@@ -80,9 +80,12 @@ class N8nProvider(BaseProvider):
         *,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        merged = {"User-Agent": USER_AGENT}
+        if headers:
+            merged.update(headers)
         timeout = httpx.Timeout(settings.health_check_timeout)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.request(method, url, headers=headers)
+            response = await client.request(method, url, headers=merged)
             return response
 
     def _workflow_matches(self, workflow: dict[str, Any], webhook_path: str, http_method: str | None = None) -> bool:

@@ -8,7 +8,7 @@ import httpx
 from skill_registry.config import settings
 from skill_registry.tool_models import ToolProvider
 
-from .base import BaseProvider, DiscoveredTool
+from .base import USER_AGENT, BaseProvider, DiscoveredTool
 
 _STRING_CONTROLS = {
     "paragraph",
@@ -76,7 +76,10 @@ class DifyProvider(BaseProvider):
             response = await client.request(
                 method,
                 url,
-                headers={"Authorization": f"Bearer {self._get_app_api_key(provider)}"},
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Authorization": f"Bearer {self._get_app_api_key(provider)}",
+                },
             )
             response.raise_for_status()
             return response

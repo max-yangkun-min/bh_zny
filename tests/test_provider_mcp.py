@@ -141,6 +141,7 @@ async def test_discover_tools_success_sse(monkeypatch: pytest.MonkeyPatch):
             "sse",
             "https://example.com/mcp",
             {
+                "headers": {"User-Agent": "BladeHub/1.0"},
                 "timeout": settings.health_check_timeout,
                 "sse_read_timeout": settings.health_check_timeout,
             },

@@ -16,6 +16,9 @@ class DiscoveredTool:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+USER_AGENT = "BladeHub/1.0"
+
+
 class BaseProvider(ABC):
     @abstractmethod
     async def discover_tools(self, provider: ToolProvider) -> list[DiscoveredTool]:

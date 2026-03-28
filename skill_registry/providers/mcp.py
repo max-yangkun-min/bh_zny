@@ -13,7 +13,7 @@ from mcp.types import Tool as MCPTool
 from skill_registry.config import settings
 from skill_registry.tool_models import ToolProvider
 
-from .base import BaseProvider, DiscoveredTool
+from .base import USER_AGENT, BaseProvider, DiscoveredTool
 
 
 class MCPProvider(BaseProvider):
@@ -59,7 +59,7 @@ class MCPProvider(BaseProvider):
 
     async def _list_tools_streamable_http(self, url: str) -> list[MCPTool]:
         timeout = httpx.Timeout(settings.health_check_timeout)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
             async with streamable_http_client(url, http_client=client) as (
                 read_stream,
                 write_stream,
@@ -72,7 +72,7 @@ class MCPProvider(BaseProvider):
 
     async def _list_tools_sse(self, url: str) -> list[MCPTool]:
         timeout = settings.health_check_timeout
-        async with sse_client(url, timeout=timeout, sse_read_timeout=timeout) as (
+        async with sse_client(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, sse_read_timeout=timeout) as (
             read_stream,
             write_stream,
         ):

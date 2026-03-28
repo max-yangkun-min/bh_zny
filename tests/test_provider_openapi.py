@@ -48,11 +48,13 @@ class FakeAsyncClient:
         self,
         *,
         timeout: httpx.Timeout | None = None,
+        headers: dict[str, str] | None = None,
         responses: list[FakeResponse] | None = None,
         error: Exception | None = None,
-        calls: list[str] | None = None,
+        calls: list[tuple[str, dict[str, str] | None]] | None = None,
     ) -> None:
         self.timeout = timeout
+        self.headers = headers
         self._responses = responses or []
         self._error = error
         self._calls = calls if calls is not None else []
@@ -63,8 +65,16 @@ class FakeAsyncClient:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         return None
 
-    async def get(self, url: str) -> FakeResponse:
-        self._calls.append(url)
+    async def get(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> FakeResponse:
+        merged_headers = dict(self.headers or {})
+        if headers:
+            merged_headers.update(headers)
+        self._calls.append((url, merged_headers or None))
         if self._error is not None:
             raise self._error
         if not self._responses:
@@ -77,15 +87,24 @@ def patch_async_client(
     *,
     responses: list[FakeResponse] | None = None,
     error: Exception | None = None,
-) -> tuple[list[FakeAsyncClient], list[str]]:
+) -> tuple[list[FakeAsyncClient], list[tuple[str, dict[str, str] | None]]]:
     import skill_registry.providers.openapi as openapi_provider_module
 
     created_clients: list[FakeAsyncClient] = []
-    calls: list[str] = []
+    calls: list[tuple[str, dict[str, str] | None]] = []
 
-    def _factory(*, timeout: httpx.Timeout | None = None, **kwargs: Any) -> FakeAsyncClient:
-        assert not kwargs
-        client = FakeAsyncClient(timeout=timeout, responses=responses, error=error, calls=calls)
+    def _factory(
+        *,
+        timeout: httpx.Timeout | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> FakeAsyncClient:
+        client = FakeAsyncClient(
+            timeout=timeout,
+            headers=headers,
+            responses=responses,
+            error=error,
+            calls=calls,
+        )
         created_clients.append(client)
         return client
 
@@ -127,7 +146,7 @@ async def test_discover_tools_resolves_openapi_url(
     discovered = await provider.discover_tools(make_provider(url))
 
     assert discovered == []
-    assert calls == [expected_url]
+    assert calls == [(expected_url, {"User-Agent": "BladeHub/1.0"})]
     assert clients[0].timeout.connect == settings.health_check_timeout
 
 
@@ -159,7 +178,7 @@ async def test_discover_tools_parses_multiple_operations_and_names(monkeypatch: 
     provider = get_provider("openapi")
     discovered = await provider.discover_tools(make_provider("https://example.com/api"))
 
-    assert calls == ["https://example.com/api/openapi.json"]
+    assert calls == [("https://example.com/api/openapi.json", {"User-Agent": "BladeHub/1.0"})]
     assert [(tool.tool_key, tool.name, tool.description) for tool in discovered] == [
         ("get:/api/users", "get_api_users", "List users"),
         ("post:/api/users", "createUser", "Create a user"),
@@ -266,7 +285,7 @@ async def test_health_check_success(monkeypatch: pytest.MonkeyPatch):
     provider = get_provider("openapi")
 
     assert await provider.health_check(make_provider("https://example.com/service")) is True
-    assert calls == ["https://example.com/service/openapi.json"]
+    assert calls == [("https://example.com/service/openapi.json", {"User-Agent": "BladeHub/1.0"})]
     assert clients[0].timeout.connect == 7
 
 
@@ -278,4 +297,4 @@ async def test_health_check_failure(monkeypatch: pytest.MonkeyPatch):
     provider = get_provider("openapi")
 
     assert await provider.health_check(make_provider("https://example.com/openapi.yaml")) is False
-    assert calls == ["https://example.com/openapi.yaml"]
+    assert calls == [("https://example.com/openapi.yaml", {"User-Agent": "BladeHub/1.0"})]

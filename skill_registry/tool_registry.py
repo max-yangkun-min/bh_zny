@@ -163,7 +163,7 @@ async def update_openapi_provider_from_spec(
     provider.openapi_spec_cache = content
     await _sync_discovered_tools(provider, discovered, session)
     provider.health_status = "healthy"
-    provider.health_message = f"Discovered {len(discovered)} tools from uploaded spec"
+    provider.health_message = f"已从上传的规范文件中发现 {len(discovered)} 个工具"
     provider.last_checked_at = utcnow_iso()
     provider.updated_at = utcnow_iso()
     await _record_health_check(provider, "healthy", provider.health_message, session)
@@ -286,7 +286,7 @@ async def _discover_and_sync_tools(provider: ToolProvider, session) -> None:
 
     await _sync_discovered_tools(provider, discovered, session)
     provider.health_status = "healthy"
-    provider.health_message = f"Discovered {len(discovered)} tools"
+    provider.health_message = f"已发现 {len(discovered)} 个工具"
     provider.last_checked_at = utcnow_iso()
     provider.updated_at = utcnow_iso()
     await _record_health_check(provider, "healthy", provider.health_message, session)

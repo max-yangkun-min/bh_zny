@@ -41,9 +41,9 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
 };
 
 const healthStyles: Record<ToolHealthStatus, { label: string; dot: string }> = {
-  healthy: { label: "Healthy", dot: "bg-green-400" },
-  unhealthy: { label: "Unhealthy", dot: "bg-red-400" },
-  unknown: { label: "Unknown", dot: "bg-gray-500" },
+  healthy: { label: "正常", dot: "bg-green-400" },
+  unhealthy: { label: "异常", dot: "bg-red-400" },
+  unknown: { label: "未知", dot: "bg-gray-500" },
 };
 
 function formatDate(value: string | null): string {
@@ -111,7 +111,7 @@ export default function ToolListPage() {
               <span>统一管理工具服务</span>
             </div>
             <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-gray-50 sm:text-5xl">
-              Tool Registry
+              工具注册中心
             </h1>
             <p className="mt-3 max-w-2xl text-base text-gray-400 sm:text-lg">
               管理和发现各类工具服务

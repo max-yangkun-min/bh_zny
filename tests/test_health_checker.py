@@ -75,11 +75,11 @@ async def test_check_one_success_updates_provider_status(
 
     assert provider is not None
     assert provider.health_status == "healthy"
-    assert provider.health_message == "ok"
+    assert provider.health_message == "服务正常"
     assert provider.last_checked_at is not None
     assert len(logs) == 1
     assert logs[0].status == "healthy"
-    assert logs[0].message == "ok"
+    assert logs[0].message == "服务正常"
 
 
 @pytest.mark.asyncio
@@ -149,7 +149,7 @@ async def test_health_check_logs_record_latency_status_and_message(
         ).one()
 
     assert log.status == "healthy"
-    assert log.message == "ok"
+    assert log.message == "服务正常"
     assert log.latency_ms == 250
 
 

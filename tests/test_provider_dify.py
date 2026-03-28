@@ -97,8 +97,12 @@ def patch_async_client(
     created_clients: list[FakeAsyncClient] = []
     calls: list[tuple[str, str, dict[str, str] | None]] = []
 
-    def _factory(*, timeout: httpx.Timeout | None = None, **kwargs: Any) -> FakeAsyncClient:
-        assert not kwargs
+    def _factory(
+        *,
+        timeout: httpx.Timeout | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> FakeAsyncClient:
+        assert headers is None
         client = FakeAsyncClient(timeout=timeout, responses=responses, error=error, calls=calls)
         created_clients.append(client)
         return client
@@ -174,12 +178,18 @@ async def test_discover_tools_success(monkeypatch: pytest.MonkeyPatch):
         (
             "GET",
             "https://dify.example.com/v1/info",
-            {"Authorization": "Bearer app-secret-key"},
+            {
+                "User-Agent": "BladeHub/1.0",
+                "Authorization": "Bearer app-secret-key",
+            },
         ),
         (
             "GET",
             "https://dify.example.com/v1/parameters",
-            {"Authorization": "Bearer app-secret-key"},
+            {
+                "User-Agent": "BladeHub/1.0",
+                "Authorization": "Bearer app-secret-key",
+            },
         ),
     ]
     assert clients[0].timeout.connect == settings.health_check_timeout
@@ -313,7 +323,10 @@ async def test_health_check_success(monkeypatch: pytest.MonkeyPatch):
         (
             "GET",
             "https://dify.example.com/v1/info",
-            {"Authorization": "Bearer app-secret-key"},
+            {
+                "User-Agent": "BladeHub/1.0",
+                "Authorization": "Bearer app-secret-key",
+            },
         )
     ]
     assert clients[0].timeout.connect == 7
@@ -334,6 +347,9 @@ async def test_health_check_failure(monkeypatch: pytest.MonkeyPatch):
         (
             "GET",
             "https://dify.example.com/v1/info",
-            {"Authorization": "Bearer app-secret-key"},
+            {
+                "User-Agent": "BladeHub/1.0",
+                "Authorization": "Bearer app-secret-key",
+            },
         )
     ]

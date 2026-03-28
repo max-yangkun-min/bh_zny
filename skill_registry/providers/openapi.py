@@ -11,7 +11,7 @@ import yaml
 from skill_registry.config import settings
 from skill_registry.tool_models import ToolProvider
 
-from .base import BaseProvider, DiscoveredTool
+from .base import USER_AGENT, BaseProvider, DiscoveredTool
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
@@ -34,7 +34,7 @@ class OpenAPIProvider(BaseProvider):
 
     async def _get(self, url: str) -> httpx.Response:
         timeout = httpx.Timeout(settings.health_check_timeout)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
             response = await client.get(url)
             response.raise_for_status()
             return response

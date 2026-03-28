@@ -157,7 +157,7 @@ function SearchResultCard({
       {isTool && (
         <div className="mb-3 flex items-center gap-2 text-xs text-gray-400">
           <span className={`h-2.5 w-2.5 rounded-full ${getHealthDotClass(result.health_status)}`} />
-          <span>{result.health_status ?? "unknown"}</span>
+          <span>{{ healthy: "正常", unhealthy: "异常", unknown: "未知" }[result.health_status ?? "unknown"] ?? "未知"}</span>
         </div>
       )}
       <p className="line-clamp-3 text-sm text-gray-400">

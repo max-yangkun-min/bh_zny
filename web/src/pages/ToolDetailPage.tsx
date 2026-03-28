@@ -49,9 +49,9 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
 };
 
 const healthStyles: Record<ToolHealthStatus, { label: string; dot: string }> = {
-  healthy: { label: "Healthy", dot: "bg-green-400" },
-  unhealthy: { label: "Unhealthy", dot: "bg-red-400" },
-  unknown: { label: "Unknown", dot: "bg-gray-500" },
+  healthy: { label: "正常", dot: "bg-green-400" },
+  unhealthy: { label: "异常", dot: "bg-red-400" },
+  unknown: { label: "未知", dot: "bg-gray-500" },
 };
 
 function formatDate(value: string | null): string {
@@ -74,15 +74,80 @@ function formatDate(value: string | null): string {
   }).format(date);
 }
 
-function stringifyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value ?? {}, null, 2);
-  } catch {
-    return String(value);
-  }
+interface SchemaProperty {
+  name: string;
+  type: string;
+  description: string;
+  required: boolean;
+  defaultValue: string;
+  extra: string;
 }
 
+function parseSchemaProperties(raw: unknown): SchemaProperty[] {
+  if (!raw || typeof raw !== "object") return [];
+
+  let schema: Record<string, unknown>;
+  if (typeof raw === "string") {
+    try {
+      schema = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  } else {
+    schema = raw as Record<string, unknown>;
+  }
+
+  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
+  if (!properties || typeof properties !== "object") return [];
+
+  const requiredSet = new Set(
+    Array.isArray(schema.required) ? (schema.required as string[]) : [],
+  );
+
+  return Object.entries(properties).map(([name, prop]) => {
+    const enumVals = Array.isArray(prop.enum) ? prop.enum.join(" | ") : "";
+    const type = (prop.type as string) || (enumVals ? "enum" : "object");
+    return {
+      name,
+      type,
+      description: (prop.description as string) || (prop.title as string) || "",
+      required: requiredSet.has(name),
+      defaultValue: prop.default !== undefined ? String(prop.default) : "",
+      extra: enumVals ? `可选值: ${enumVals}` : "",
+    };
+  });
+}
+
+function parseExtra(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object") return {};
+  let obj: Record<string, unknown>;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  } else {
+    obj = raw as Record<string, unknown>;
+  }
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined && v !== null && v !== "") result[k] = String(v);
+  }
+  return result;
+}
+
+const extraLabels: Record<string, string> = {
+  method: "HTTP 方法",
+  path: "路径",
+  operation_id: "操作 ID",
+};
+
 function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
+  const params = parseSchemaProperties(tool.input_schema);
+  const extra = parseExtra(tool.extra);
+  const extraEntries = Object.entries(extra);
+
   return (
     <div className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
       <div className="flex items-start justify-between gap-4">
@@ -99,27 +164,66 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
         </div>
       </div>
 
-      <div className="mt-5 grid gap-4 xl:grid-cols-2">
-        <div className="overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
+      {extraEntries.length > 0 && (
+        <div className="mt-4 flex flex-wrap gap-3">
+          {extraEntries.map(([key, value]) => (
+            <div key={key} className="flex items-center gap-2 rounded-lg border border-gray-800 bg-gray-950/60 px-3 py-1.5 text-sm">
+              <span className="text-gray-500">{extraLabels[key] || key}</span>
+              <span className="font-mono text-gray-200">{value}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {params.length > 0 ? (
+        <div className="mt-5 overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
           <div className="flex items-center gap-2 border-b border-gray-800 px-4 py-3 text-sm font-medium text-gray-200">
             <Info className="h-4 w-4 text-indigo-300" />
-            <span>Input Schema</span>
+            <span>参数列表</span>
           </div>
-          <pre className="overflow-x-auto px-4 py-4 text-xs leading-6 text-gray-300">
-            <code>{stringifyJson(tool.input_schema)}</code>
-          </pre>
-        </div>
-
-        <div className="overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
-          <div className="flex items-center gap-2 border-b border-gray-800 px-4 py-3 text-sm font-medium text-gray-200">
-            <Wrench className="h-4 w-4 text-indigo-300" />
-            <span>Extra</span>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-gray-800 text-xs uppercase tracking-wider text-gray-500">
+                  <th className="px-4 py-3 font-medium">参数名</th>
+                  <th className="px-4 py-3 font-medium">类型</th>
+                  <th className="px-4 py-3 font-medium">必填</th>
+                  <th className="px-4 py-3 font-medium">说明</th>
+                  <th className="px-4 py-3 font-medium">默认值</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-800/60">
+                {params.map((param) => (
+                  <tr key={param.name} className="text-gray-300">
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-gray-100">{param.name}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <span className="rounded-md border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-gray-400">
+                        {param.type}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      {param.required ? (
+                        <span className="text-xs font-medium text-amber-400">是</span>
+                      ) : (
+                        <span className="text-xs text-gray-600">否</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-gray-400">
+                      {param.description}
+                      {param.extra && <span className="ml-2 text-xs text-gray-600">({param.extra})</span>}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-gray-500">{param.defaultValue || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <pre className="overflow-x-auto px-4 py-4 text-xs leading-6 text-gray-300">
-            <code>{stringifyJson(tool.extra)}</code>
-          </pre>
         </div>
-      </div>
+      ) : (
+        <div className="mt-5 rounded-xl border border-dashed border-gray-800 bg-gray-950/40 px-4 py-6 text-center text-sm text-gray-500">
+          暂无参数信息
+        </div>
+      )}
     </div>
   );
 }

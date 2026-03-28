@@ -99,7 +99,7 @@ class HealthChecker:
                 provider_impl = get_provider(provider.provider_type)
                 start_time = time.perf_counter()
                 status = "healthy"
-                message = "ok"
+                message = "服务正常"
 
                 try:
                     is_healthy = await asyncio.wait_for(
@@ -108,10 +108,10 @@ class HealthChecker:
                     )
                     if not is_healthy:
                         status = "unhealthy"
-                        message = "Health check failed"
+                        message = "健康检查未通过"
                 except asyncio.TimeoutError:
                     status = "unhealthy"
-                    message = f"Health check timed out after {self.timeout_seconds} seconds"
+                    message = f"健康检查超时（{self.timeout_seconds} 秒）"
                 except Exception as exc:
                     status = "unhealthy"
                     message = str(exc) or exc.__class__.__name__
