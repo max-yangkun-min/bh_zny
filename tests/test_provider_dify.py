@@ -186,8 +186,8 @@ async def test_discover_tools_success(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_discover_tools_falls_back_when_api_fails(monkeypatch: pytest.MonkeyPatch):
-    clients, calls = patch_async_client(
+async def test_discover_tools_raises_when_api_fails(monkeypatch: pytest.MonkeyPatch):
+    _clients, _calls = patch_async_client(
         monkeypatch,
         responses={
             "GET": [
@@ -214,26 +214,8 @@ async def test_discover_tools_falls_back_when_api_fails(monkeypatch: pytest.Monk
 
     provider = get_provider("dify")
     record = make_provider()
-    discovered = await provider.discover_tools(record)
-
-    assert len(discovered) == 1
-    assert discovered[0].tool_key == "default"
-    assert discovered[0].name == "Dify App"
-    assert discovered[0].description == "Fallback description"
-    assert discovered[0].input_schema == {}
-    assert calls == [
-        (
-            "GET",
-            "https://dify.example.com/v1/info",
-            {"Authorization": "Bearer app-secret-key"},
-        ),
-        (
-            "GET",
-            "https://dify.example.com/v1/parameters",
-            {"Authorization": "Bearer app-secret-key"},
-        ),
-    ]
-    assert clients[0].timeout.connect == settings.health_check_timeout
+    with pytest.raises(httpx.HTTPStatusError):
+        await provider.discover_tools(record)
 
 
 def test_input_form_to_json_schema_conversion():

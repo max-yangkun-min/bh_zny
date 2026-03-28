@@ -48,7 +48,7 @@ class OpenAPIProvider(BaseProvider):
     def _normalize_openapi_url(self, url: str) -> str:
         normalized = url.rstrip("/")
         lowered = normalized.lower()
-        if lowered.endswith("openapi.json") or lowered.endswith("openapi.yaml"):
+        if lowered.endswith("openapi.json") or lowered.endswith("openapi.yaml") or lowered.endswith("openapi.yml"):
             return normalized
         return f"{normalized}/openapi.json"
 

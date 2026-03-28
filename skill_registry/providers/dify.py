@@ -54,15 +54,7 @@ class DifyProvider(BaseProvider):
                 )
             ]
         except Exception:
-            return [
-                DiscoveredTool(
-                    tool_key="default",
-                    name=provider.name,
-                    description=provider.description,
-                    input_schema={},
-                    extra={},
-                )
-            ]
+            raise
 
     async def health_check(self, provider: ToolProvider) -> bool:
         try:
