@@ -169,9 +169,11 @@ def _normalize_standard_url(url: str) -> str:
     scheme = parsed.scheme.lower()
     hostname = parsed.hostname.lower()
     port = parsed.port
-    netloc = hostname
+    # Preserve IPv6 brackets: urlsplit strips them from .hostname
+    host_part = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = host_part
     if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
-        netloc = f"{hostname}:{port}"
+        netloc = f"{host_part}:{port}"
 
     path = parsed.path.rstrip("/")
     return urlunsplit((scheme, netloc, path, "", ""))

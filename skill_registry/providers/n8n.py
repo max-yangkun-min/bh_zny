@@ -85,21 +85,27 @@ class N8nProvider(BaseProvider):
             return response
 
     def _workflow_matches(self, workflow: dict[str, Any], webhook_path: str) -> bool:
-        return workflow.get("active") is True and self._contains_webhook_path(workflow, webhook_path)
+        if workflow.get("active") is not True:
+            return False
+        return self._has_webhook_node_with_path(workflow, webhook_path)
 
-    def _contains_webhook_path(self, value: Any, webhook_path: str) -> bool:
-        candidates = {
-            webhook_path,
-            f"/{webhook_path}",
-            f"webhook/{webhook_path}",
-            f"/webhook/{webhook_path}",
-        }
-        if isinstance(value, str):
-            return any(candidate in value for candidate in candidates)
-        if isinstance(value, dict):
-            return any(self._contains_webhook_path(item, webhook_path) for item in value.values())
-        if isinstance(value, list):
-            return any(self._contains_webhook_path(item, webhook_path) for item in value)
+    def _has_webhook_node_with_path(self, workflow: dict[str, Any], webhook_path: str) -> bool:
+        """Only check Webhook node 'path' parameters, not the entire workflow payload."""
+        nodes = workflow.get("nodes")
+        if not isinstance(nodes, list):
+            return False
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_type = node.get("type", "")
+            if "webhook" not in node_type.lower():
+                continue
+            params = node.get("parameters", {})
+            if not isinstance(params, dict):
+                continue
+            node_path = params.get("path", "")
+            if isinstance(node_path, str) and node_path.strip("/") == webhook_path.strip("/"):
+                return True
         return False
 
     def _extract_webhook_path(self, webhook_url: str) -> str:
