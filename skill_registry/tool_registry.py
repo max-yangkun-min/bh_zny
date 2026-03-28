@@ -57,7 +57,23 @@ async def register_provider(
     if is_new:
         session.add(provider)
 
-    await session.commit()
+    try:
+        await session.commit()
+    except Exception:
+        # Handle race condition: another request may have inserted the same provider
+        await session.rollback()
+        existing = await _get_provider_by_unique_key(request.provider_type, normalized_url, session)
+        if existing is None:
+            raise
+        provider = existing
+        provider.name = request.name
+        provider.description = request.description
+        provider.config_json = json.dumps(config_json)
+        provider.secrets_json = json.dumps(secrets_json)
+        provider.tags = ",".join(request.tags)
+        provider.updated_at = utcnow_iso()
+        await session.commit()
+
     await session.refresh(provider)
 
     await _discover_and_sync_tools(provider, session)

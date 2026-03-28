@@ -109,8 +109,11 @@ async def upload_openapi_spec(
     file: UploadFile,
     session=Depends(get_session),
 ):
+    max_size = 10 * 1024 * 1024  # 10 MB
     try:
-        content_bytes = await file.read()
+        content_bytes = await file.read(max_size + 1)
+        if len(content_bytes) > max_size:
+            raise HTTPException(status_code=413, detail=f"OpenAPI file too large (max {max_size // (1024*1024)} MB)")
         content = content_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise HTTPException(status_code=400, detail="OpenAPI file must be UTF-8 encoded") from exc
