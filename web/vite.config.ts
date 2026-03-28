@@ -7,8 +7,8 @@ export default defineConfig({
   server: {
     port: 6173,
     proxy: {
-      '/skills': 'http://localhost:8010',
-      '/health': 'http://localhost:8010',
+      '/skills': 'http://localhost:8765',
+      '/health': 'http://localhost:8765',
     },
   },
 })
