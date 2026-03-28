@@ -56,7 +56,6 @@ class ProviderResponse(BaseModel):
     normalized_url: str
     config_json: str
     secrets_json: str
-    openapi_spec_cache: str | None = None
     health_status: HealthStatus
     health_message: str | None = None
     last_checked_at: str | None = None
@@ -67,6 +66,7 @@ class ProviderResponse(BaseModel):
 
 
 class ProviderDetailResponse(ProviderResponse):
+    openapi_spec_cache: str | None = None
     tools: list[ToolResponse] = Field(default_factory=list)
     health_check_logs: list[HealthCheckLogResponse] = Field(default_factory=list)
 
