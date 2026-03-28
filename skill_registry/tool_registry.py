@@ -22,10 +22,12 @@ _OPENAPI_SUFFIXES = ("/openapi.json", "/openapi.yaml", "/openapi.yml")
 def normalize_url(url: str, provider_type: str) -> str:
     normalized = _normalize_standard_url(url)
     if provider_type == "openapi":
-        lowered = normalized.lower()
+        parsed = urlsplit(normalized)
+        path_lower = parsed.path.lower()
         for suffix in _OPENAPI_SUFFIXES:
-            if lowered.endswith(suffix):
-                return normalized[: -len(suffix)] or normalized.split("://", 1)[0] + "://" + urlsplit(normalized).netloc
+            if path_lower.endswith(suffix):
+                new_path = parsed.path[: -len(suffix)] or "/"
+                return urlunsplit((parsed.scheme, parsed.netloc, new_path.rstrip("/"), parsed.query, ""))
     return normalized
 
 
@@ -230,10 +232,12 @@ def _build_provider_payload(request: RegisterProviderRequest) -> tuple[dict[str,
 
 def _normalize_openapi_spec_url(url: str) -> str:
     normalized = _normalize_standard_url(url)
-    lowered = normalized.lower()
-    if lowered.endswith(_OPENAPI_SUFFIXES):
+    parsed = urlsplit(normalized)
+    path_lower = parsed.path.lower()
+    if path_lower.endswith(("openapi.json", "openapi.yaml", "openapi.yml")):
         return normalized
-    return f"{normalized}/openapi.json"
+    new_path = parsed.path.rstrip("/") + "/openapi.json"
+    return urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, ""))
 
 
 async def _discover_and_sync_tools(provider: ToolProvider, session) -> None:
