@@ -46,8 +46,9 @@ class N8nProvider(BaseProvider):
         instance_url = str(config["instance_url"]).rstrip("/")
         api_key = str(secrets["api_key"])
         webhook_path = self._extract_webhook_path(self._get_webhook_url(provider))
+        http_method = self._get_http_method(provider)
         workflows = await self._list_workflows(instance_url, api_key)
-        return any(self._workflow_matches(workflow, webhook_path) for workflow in workflows)
+        return any(self._workflow_matches(workflow, webhook_path, http_method) for workflow in workflows)
 
     async def _list_workflows(self, instance_url: str, api_key: str) -> list[dict[str, Any]]:
         response = await self._request(
@@ -84,13 +85,13 @@ class N8nProvider(BaseProvider):
             response = await client.request(method, url, headers=headers)
             return response
 
-    def _workflow_matches(self, workflow: dict[str, Any], webhook_path: str) -> bool:
+    def _workflow_matches(self, workflow: dict[str, Any], webhook_path: str, http_method: str | None = None) -> bool:
         if workflow.get("active") is not True:
             return False
-        return self._has_webhook_node_with_path(workflow, webhook_path)
+        return self._has_webhook_node_with_path(workflow, webhook_path, http_method)
 
-    def _has_webhook_node_with_path(self, workflow: dict[str, Any], webhook_path: str) -> bool:
-        """Only check Webhook node 'path' parameters, not the entire workflow payload."""
+    def _has_webhook_node_with_path(self, workflow: dict[str, Any], webhook_path: str, http_method: str | None = None) -> bool:
+        """Only check Webhook node 'path' and 'httpMethod' parameters."""
         nodes = workflow.get("nodes")
         if not isinstance(nodes, list):
             return False
@@ -104,8 +105,13 @@ class N8nProvider(BaseProvider):
             if not isinstance(params, dict):
                 continue
             node_path = params.get("path", "")
-            if isinstance(node_path, str) and node_path.strip("/") == webhook_path.strip("/"):
-                return True
+            if not (isinstance(node_path, str) and node_path.strip("/") == webhook_path.strip("/")):
+                continue
+            if http_method is not None:
+                node_method = params.get("httpMethod", "")
+                if isinstance(node_method, str) and node_method.upper() != http_method.upper():
+                    continue
+            return True
         return False
 
     def _extract_webhook_path(self, webhook_url: str) -> str:

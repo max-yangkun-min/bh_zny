@@ -176,7 +176,7 @@ def _normalize_standard_url(url: str) -> str:
         netloc = f"{host_part}:{port}"
 
     path = parsed.path.rstrip("/")
-    return urlunsplit((scheme, netloc, path, "", ""))
+    return urlunsplit((scheme, netloc, path, parsed.query, ""))
 
 
 async def _get_provider_by_unique_key(provider_type: str, normalized_url: str, session) -> ToolProvider | None:

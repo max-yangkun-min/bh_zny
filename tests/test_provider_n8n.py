@@ -142,7 +142,7 @@ async def test_health_check_with_api_key_uses_n8n_api(monkeypatch: pytest.Monkey
                 "nodes": [
                     {
                         "type": "n8n-nodes-base.webhook",
-                        "parameters": {"path": "test-path"},
+                        "parameters": {"path": "test-path", "httpMethod": "POST"},
                     }
                 ],
             }
