@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feat/aliyun-image-build  # TODO: 测试完成后删除此行
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+*"
     paths:
