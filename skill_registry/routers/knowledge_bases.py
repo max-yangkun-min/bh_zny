@@ -43,6 +43,8 @@ async def update_knowledge_base(resource_id: int, request: UpdateResourceRequest
         kb = await update_resource(KnowledgeBase, resource_id, request, session)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return resource_to_response(kb)
 
 

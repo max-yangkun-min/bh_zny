@@ -61,6 +61,8 @@ async def update(scenario_id: int, request: UpdateScenarioRequest, session=Depen
         scenario = await update_scenario(scenario_id, request, session)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _to_response(scenario)
 
 

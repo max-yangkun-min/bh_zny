@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from .scenario_models import Scenario
@@ -21,7 +22,11 @@ async def create_scenario(request: CreateScenarioRequest, session) -> Scenario:
         image=request.image,
     )
     session.add(scenario)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"Scenario with name '{request.name}' already exists") from exc
     await session.refresh(scenario)
     return scenario
 
@@ -57,7 +62,11 @@ async def update_scenario(
         scenario.image = request.image
 
     scenario.updated_at = utcnow_iso()
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"Scenario with this name already exists") from exc
     await session.refresh(scenario)
     return scenario
 

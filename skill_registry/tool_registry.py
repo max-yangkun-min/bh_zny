@@ -104,7 +104,11 @@ async def update_provider(
             url_changed = True
         # For http providers, update config with new openapi_url
         if provider.provider_type == "http":
-            provider.config_json = json.dumps({"openapi_url": _normalize_openapi_spec_url(request.url)})
+            new_spec_url = _normalize_openapi_spec_url(request.url)
+            old_config = json.loads(provider.config_json or "{}")
+            if old_config.get("openapi_url") != new_spec_url:
+                url_changed = True
+            provider.config_json = json.dumps({"openapi_url": new_spec_url})
 
     if request.config is not None and not url_changed:
         # Only apply raw config if URL wasn't changed (URL change overrides config for http)

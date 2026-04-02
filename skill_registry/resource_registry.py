@@ -4,6 +4,7 @@ import json
 import logging
 from typing import Any, TypeVar
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel, select
 
 from .resource_schemas import CreateResourceRequest, UpdateResourceRequest
@@ -55,7 +56,11 @@ async def create_resource(
         secrets_json=json.dumps(secrets),
     )
     session.add(resource)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"Resource with subtype '{request.subtype}' and name '{request.name}' already exists") from exc
     await session.refresh(resource)
     return resource
 
@@ -97,7 +102,11 @@ async def update_resource(
         resource.secrets_json = json.dumps(existing_secrets)  # type: ignore[attr-defined]
 
     resource.updated_at = utcnow_iso()  # type: ignore[attr-defined]
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"Resource with this subtype and name already exists") from exc
     await session.refresh(resource)
     return resource
 

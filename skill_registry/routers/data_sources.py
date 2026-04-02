@@ -52,6 +52,8 @@ async def update_data_source(resource_id: int, request: UpdateResourceRequest, s
         ds = await update_resource(DataSource, resource_id, request, session)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return resource_to_response(ds)
 
 
