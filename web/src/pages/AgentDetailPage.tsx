@@ -1,0 +1,353 @@
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, CalendarClock, Cpu, Globe, Pencil, Trash2 } from "lucide-react";
+import { fetchAgent, deleteAgent, updateAgent } from "../api/resourceClient";
+import type { ResourceBase } from "../api/resourceTypes";
+
+const subtypeStyles: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
+  mcp: {
+    label: "MCP",
+    className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
+    icon: Cpu,
+  },
+  http: {
+    label: "HTTP",
+    className: "bg-green-500/15 text-green-300 border-green-500/30",
+    icon: Globe,
+  },
+};
+
+function formatDate(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(date);
+}
+
+export default function AgentDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [item, setItem] = useState<ResourceBase | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editForm, setEditForm] = useState({
+    name: "",
+    description: "",
+    tags: "",
+    configJson: "",
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      const numId = Number(id);
+      if (!Number.isInteger(numId)) {
+        setError("无效的智能体 ID");
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      setError(null);
+
+      try {
+        const data = await fetchAgent(numId);
+        if (!cancelled) setItem(data);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "加载智能体详情失败");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void load();
+    return () => { cancelled = true; };
+  }, [id]);
+
+  async function handleDelete() {
+    if (!item) return;
+    const confirmed = window.confirm(`确认删除智能体「${item.name}」吗？`);
+    if (!confirmed) return;
+
+    setDeleting(true);
+    setError(null);
+
+    try {
+      await deleteAgent(item.id);
+      navigate("/agents");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+      setDeleting(false);
+    }
+  }
+
+  function handleEdit() {
+    if (!item) return;
+    setEditForm({
+      name: item.name,
+      description: item.description,
+      tags: item.tags.join(", "),
+      configJson: JSON.stringify(item.config, null, 2),
+    });
+    setEditing(true);
+  }
+
+  function handleCancelEdit() {
+    setEditing(false);
+  }
+
+  async function handleSave() {
+    if (!item) return;
+    if (!editForm.name.trim()) {
+      setError("名称不能为空");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+
+    try {
+      const tags = editForm.tags
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      let config: Record<string, unknown>;
+      try {
+        config = JSON.parse(editForm.configJson) as Record<string, unknown>;
+      } catch {
+        setError("配置 JSON 格式无效");
+        setSaving(false);
+        return;
+      }
+      const updated = await updateAgent(item.id, {
+        name: editForm.name.trim(),
+        description: editForm.description,
+        tags,
+        config,
+      });
+      setItem(updated);
+      setEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="space-y-4">
+        <div className="h-5 w-28 animate-pulse rounded bg-gray-800" />
+        <div className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
+          <div className="h-8 w-52 animate-pulse rounded bg-gray-800" />
+          <div className="mt-4 h-5 w-32 animate-pulse rounded bg-gray-800" />
+          <div className="mt-5 space-y-2">
+            <div className="h-4 w-full animate-pulse rounded bg-gray-800" />
+            <div className="h-4 w-4/5 animate-pulse rounded bg-gray-800" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (error && !item) {
+    return (
+      <div className="rounded-3xl border border-red-800 bg-red-950/30 px-6 py-16 text-center">
+        <p className="text-lg text-red-200">{error}</p>
+        <Link
+          to="/agents"
+          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gray-800 px-4 py-2 text-sm text-gray-200 transition-colors hover:bg-gray-700"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>返回列表</span>
+        </Link>
+      </div>
+    );
+  }
+
+  if (!item) return null;
+
+  const style = subtypeStyles[item.subtype] ?? {
+    label: item.subtype,
+    className: "bg-gray-500/15 text-gray-300 border-gray-500/30",
+    icon: Cpu,
+  };
+  const Icon = style.icon;
+
+  return (
+    <div className="space-y-6">
+      <Link
+        to="/agents"
+        className="flex items-center gap-2 text-sm text-gray-500 transition-colors hover:text-gray-200"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        <span>返回智能体列表</span>
+      </Link>
+
+      {error && (
+        <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">
+          {error}
+        </div>
+      )}
+
+      <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-100">
+                <Icon className="h-5 w-5" />
+              </div>
+              {editing ? (
+                <input
+                  type="text"
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                  placeholder="智能体名称"
+                />
+              ) : (
+                <h1 className="truncate text-3xl font-bold text-gray-50">{item.name}</h1>
+              )}
+              <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${style.className}`}>
+                <Icon className="h-3 w-3" />
+                {style.label}
+              </span>
+            </div>
+
+            {editing ? (
+              <textarea
+                value={editForm.description}
+                onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                rows={3}
+                className="mt-5 w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                placeholder="描述"
+              />
+            ) : (
+              <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
+                {item.description || "暂无描述"}
+              </p>
+            )}
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {!editing && (
+              <button
+                type="button"
+                onClick={handleEdit}
+                className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+              >
+                <Pencil className="h-4 w-4" />
+                <span>编辑</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleting}
+              className="inline-flex items-center gap-2 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-300 transition-colors hover:border-red-600 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>{deleting ? "删除中..." : "删除"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">子类型</p>
+            <p className="mt-2 text-sm text-gray-200">{style.label}</p>
+          </div>
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">创建时间</p>
+            <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
+              <CalendarClock className="h-3.5 w-3.5 text-gray-500" />
+              <span>{formatDate(item.created_at)}</span>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">更新时间</p>
+            <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
+              <CalendarClock className="h-3.5 w-3.5 text-gray-500" />
+              <span>{formatDate(item.updated_at)}</span>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">标签</p>
+            {editing ? (
+              <input
+                type="text"
+                value={editForm.tags}
+                onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
+                className="mt-2 w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                placeholder="标签，用逗号分隔"
+              />
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {item.tags.length > 0 ? (
+                  item.tags.map((tag) => (
+                    <span key={tag} className="rounded-full border border-gray-800 bg-gray-900 px-2.5 py-1 text-xs text-gray-400">
+                      {tag}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-sm text-gray-500">暂无标签</span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
+        <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
+        {editing ? (
+          <>
+            <textarea
+              value={editForm.configJson}
+              onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
+              rows={10}
+              className="mt-5 w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 font-mono text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+              placeholder="JSON 配置"
+            />
+            <div className="mt-6 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {saving ? "保存中..." : "保存"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelEdit}
+                disabled={saving}
+                className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-900"
+              >
+                取消
+              </button>
+            </div>
+          </>
+        ) : Object.keys(item.config).length > 0 ? (
+          <pre className="mt-5 overflow-x-auto rounded-xl border border-gray-800 bg-gray-950 p-4 font-mono text-sm leading-6 text-gray-300">
+            {JSON.stringify(item.config, null, 2)}
+          </pre>
+        ) : (
+          <div className="mt-5 rounded-xl border border-dashed border-gray-800 bg-gray-950/40 px-4 py-6 text-center text-sm text-gray-500">
+            暂无配置信息
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

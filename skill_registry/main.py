@@ -14,9 +14,15 @@ from .config import settings
 from .database import init_db
 from .health_checker import HealthChecker
 from .registry import registry
+from .routers.agents import router as agents_router
+from .routers.data_sources import router as data_sources_router
+from .routers.knowledge_bases import router as kb_router
+from .routers.scenarios import router as scenarios_router
 from .routers.skills import router as skills_router
 from .routers.tools import router as tools_router
 from .search.engine import search_engine
+from .resource_models import Agent, DataSource, KnowledgeBase
+from .scenario_models import Scenario
 from .tool_models import ToolProvider
 from .tool_registry import list_tool_search_documents
 from .watcher import SkillWatcher
@@ -68,6 +74,10 @@ app.add_middleware(
 
 app.include_router(skills_router)
 app.include_router(tools_router)
+app.include_router(data_sources_router)
+app.include_router(kb_router)
+app.include_router(agents_router)
+app.include_router(scenarios_router)
 
 
 # #64: Enhanced health check
@@ -75,11 +85,19 @@ app.include_router(tools_router)
 async def health():
     async with database.async_session_factory() as session:
         tool_provider_count = len((await session.exec(select(ToolProvider))).all())
+        data_source_count = len((await session.exec(select(DataSource))).all())
+        knowledge_base_count = len((await session.exec(select(KnowledgeBase))).all())
+        agent_count = len((await session.exec(select(Agent))).all())
+        scenario_count = len((await session.exec(select(Scenario))).all())
 
     return {
         "status": "ok",
         "skill_count": len(registry.skills),
         "tool_provider_count": tool_provider_count,
+        "data_source_count": data_source_count,
+        "knowledge_base_count": knowledge_base_count,
+        "agent_count": agent_count,
+        "scenario_count": scenario_count,
         "embedding_ready": search_engine.embedding_ready,
         "embedding_provider": settings.embedding_provider,
     }

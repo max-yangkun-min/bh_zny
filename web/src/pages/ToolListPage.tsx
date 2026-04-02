@@ -7,13 +7,11 @@ import {
   Cpu,
   Globe,
   HeartPulse,
-  PlugZap,
-  Wrench,
 } from "lucide-react";
 import { fetchProviders } from "../api/toolClient";
+import type { ResourceItem } from "../api/resourceTypes";
 import type {
   ToolHealthStatus,
-  ToolProviderSummary,
   ToolProviderType,
 } from "../api/toolTypes";
 
@@ -23,20 +21,10 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
     icon: Cpu,
   },
-  openapi: {
-    label: "OpenAPI",
+  http: {
+    label: "HTTP",
     className: "bg-green-500/15 text-green-300 border-green-500/30",
     icon: Globe,
-  },
-  n8n: {
-    label: "n8n",
-    className: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-    icon: PlugZap,
-  },
-  dify: {
-    label: "Dify",
-    className: "bg-purple-500/15 text-purple-300 border-purple-500/30",
-    icon: Wrench,
   },
 };
 
@@ -66,7 +54,7 @@ function formatDate(value: string | null): string {
 }
 
 export default function ToolListPage() {
-  const [providers, setProviders] = useState<ToolProviderSummary[]>([]);
+  const [providers, setProviders] = useState<ResourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,7 +70,7 @@ export default function ToolListPage() {
         if (cancelled) {
           return;
         }
-        setProviders(list.providers);
+        setProviders(list.items);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "加载 Tool Provider 失败");
@@ -158,18 +146,18 @@ export default function ToolListPage() {
       {!loading && !error && providers.length === 0 && (
         <div className="rounded-3xl border border-dashed border-gray-800 bg-gray-900/70 px-6 py-16 text-center">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gray-800">
-            <Wrench className="h-8 w-8 text-gray-500" />
+            <Cpu className="h-8 w-8 text-gray-500" />
           </div>
           <p className="mt-5 text-lg text-gray-300">暂无已注册的工具服务</p>
-          <p className="mt-2 text-sm text-gray-500">从 MCP、OpenAPI、n8n 或 Dify 开始接入</p>
+          <p className="mt-2 text-sm text-gray-500">从 MCP 或 HTTP 开始接入</p>
         </div>
       )}
 
       {!loading && !error && providers.length > 0 && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {providers.map((provider) => {
-            const providerStyle = providerTypeStyles[provider.provider_type];
-            const health = healthStyles[provider.health_status];
+            const providerStyle = providerTypeStyles[provider.subtype as ToolProviderType] ?? providerTypeStyles.mcp;
+            const health = healthStyles[String(provider.config.health_status ?? "unknown") as ToolHealthStatus] ?? healthStyles.unknown;
             const Icon = providerStyle.icon;
 
             return (
@@ -188,7 +176,7 @@ export default function ToolListPage() {
                         <h2 className="truncate text-lg font-semibold text-gray-50">
                           {provider.name}
                         </h2>
-                        <p className="truncate text-sm text-gray-500">{provider.url}</p>
+                        <p className="truncate text-sm text-gray-500">{String(provider.config.url ?? "")}</p>
                       </div>
                     </div>
                   </div>
@@ -200,8 +188,8 @@ export default function ToolListPage() {
                 <div className="mt-5 flex items-center gap-2 text-sm text-gray-300">
                   <span className={`h-2.5 w-2.5 rounded-full ${health.dot}`} />
                   <span>{health.label}</span>
-                  {provider.health_message && (
-                    <span className="truncate text-gray-500">· {provider.health_message}</span>
+                  {provider.config.health_message && (
+                    <span className="truncate text-gray-500">· {String(provider.config.health_message)}</span>
                   )}
                 </div>
 
@@ -215,7 +203,7 @@ export default function ToolListPage() {
                       <Activity className="h-3.5 w-3.5" />
                       <span>工具数</span>
                     </div>
-                    <p className="mt-2 text-lg font-semibold text-gray-50">{provider.tool_count}</p>
+                    <p className="mt-2 text-lg font-semibold text-gray-50">{Number(provider.config.tool_count ?? 0)}</p>
                   </div>
                   <div className="rounded-xl border border-gray-800 bg-gray-950/70 px-4 py-3">
                     <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">
@@ -223,7 +211,7 @@ export default function ToolListPage() {
                       <span>最后检查</span>
                     </div>
                     <p className="mt-2 text-sm font-medium text-gray-200">
-                      {formatDate(provider.last_checked_at)}
+                      {formatDate((provider.config.last_checked_at as string) ?? null)}
                     </p>
                   </div>
                 </div>

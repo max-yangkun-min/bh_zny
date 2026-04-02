@@ -142,7 +142,7 @@ async def test_discover_tools_resolves_openapi_url(
         responses=[FakeResponse(text=body, headers={"content-type": content_type})],
     )
 
-    provider = get_provider("openapi")
+    provider = get_provider("http")
     discovered = await provider.discover_tools(make_provider(url))
 
     assert discovered == []
@@ -175,7 +175,7 @@ async def test_discover_tools_parses_multiple_operations_and_names(monkeypatch: 
         responses=[FakeResponse(text=json.dumps(spec))],
     )
 
-    provider = get_provider("openapi")
+    provider = get_provider("http")
     discovered = await provider.discover_tools(make_provider("https://example.com/api"))
 
     assert calls == [("https://example.com/api/openapi.json", {"User-Agent": "BladeHub/1.0"})]
@@ -251,7 +251,7 @@ async def test_discover_tools_builds_input_schema_from_parameters_and_request_bo
         responses=[FakeResponse(text=json.dumps(spec))],
     )
 
-    provider = get_provider("openapi")
+    provider = get_provider("http")
     discovered = await provider.discover_tools(make_provider("https://example.com"))
 
     assert len(discovered) == 1
@@ -282,7 +282,7 @@ async def test_health_check_success(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(settings, "health_check_timeout", 7)
 
-    provider = get_provider("openapi")
+    provider = get_provider("http")
 
     assert await provider.health_check(make_provider("https://example.com/service")) is True
     assert calls == [("https://example.com/service/openapi.json", {"User-Agent": "BladeHub/1.0"})]
@@ -294,7 +294,7 @@ async def test_health_check_failure(monkeypatch: pytest.MonkeyPatch):
     error = httpx.ConnectError("connection failed")
     _clients, calls = patch_async_client(monkeypatch, error=error)
 
-    provider = get_provider("openapi")
+    provider = get_provider("http")
 
     assert await provider.health_check(make_provider("https://example.com/openapi.yaml")) is False
     assert calls == [("https://example.com/openapi.yaml", {"User-Agent": "BladeHub/1.0"})]

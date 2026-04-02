@@ -17,10 +17,22 @@ export default function Layout({ children }: { children: ReactNode }) {
             </Link>
             <nav className="hidden sm:flex items-center gap-4">
               <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                Skill 列表
+                Skills
               </Link>
               <Link to="/tools" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                Tool 管理
+                工具
+              </Link>
+              <Link to="/data-sources" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                数据源
+              </Link>
+              <Link to="/knowledge-bases" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                知识库
+              </Link>
+              <Link to="/agents" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                Agent
+              </Link>
+              <Link to="/scenarios" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                场景
               </Link>
             </nav>
           </div>

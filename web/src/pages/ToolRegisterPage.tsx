@@ -5,16 +5,13 @@ import {
   CheckCircle2,
   Cpu,
   Globe,
-  PlugZap,
   Send,
   ShieldCheck,
-  Wrench,
 } from "lucide-react";
 import { registerProvider } from "../api/toolClient";
 import type { RegisterProviderRequest, ToolProviderType } from "../api/toolTypes";
 
 type MCPTransport = "streamable_http" | "sse";
-type N8NMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 const providerOptions: Array<{
   type: ToolProviderType;
@@ -31,25 +28,11 @@ const providerOptions: Array<{
     icon: Cpu,
   },
   {
-    type: "openapi",
-    label: "OpenAPI",
+    type: "http",
+    label: "HTTP",
     description: "解析 OpenAPI 文档，将接口转换为工具",
     className: "border-green-500/30 bg-green-500/10 text-green-300",
     icon: Globe,
-  },
-  {
-    type: "n8n",
-    label: "n8n",
-    description: "注册 workflow webhook，统一纳入发现和探活",
-    className: "border-orange-500/30 bg-orange-500/10 text-orange-300",
-    icon: PlugZap,
-  },
-  {
-    type: "dify",
-    label: "Dify",
-    description: "接入 Dify App，自动同步表单和元数据",
-    className: "border-purple-500/30 bg-purple-500/10 text-purple-300",
-    icon: Wrench,
   },
 ];
 
@@ -60,10 +43,6 @@ function buildRequest(params: {
   url: string;
   tagsInput: string;
   transport: MCPTransport;
-  httpMethod: N8NMethod;
-  instanceUrl: string;
-  apiKey: string;
-  appApiKey: string;
 }): RegisterProviderRequest {
   const tags = params.tagsInput
     .split(",")
@@ -81,14 +60,6 @@ function buildRequest(params: {
 
   if (params.providerType === "mcp") {
     request.config = { transport: params.transport };
-  } else if (params.providerType === "n8n") {
-    request.config = {
-      http_method: params.httpMethod,
-      ...(params.instanceUrl.trim() ? { instance_url: params.instanceUrl.trim() } : {}),
-      ...(params.apiKey.trim() ? { api_key: params.apiKey.trim() } : {}),
-    };
-  } else if (params.providerType === "dify") {
-    request.config = { app_api_key: params.appApiKey.trim() };
   }
 
   return request;
@@ -102,17 +73,10 @@ export default function ToolRegisterPage() {
   const [url, setUrl] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [transport, setTransport] = useState<MCPTransport>("streamable_http");
-  const [httpMethod, setHttpMethod] = useState<N8NMethod>("POST");
-  const [instanceUrl, setInstanceUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [appApiKey, setAppApiKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isValid =
-    name.trim() !== "" &&
-    url.trim() !== "" &&
-    (providerType !== "dify" || appApiKey.trim() !== "");
+  const isValid = name.trim() !== "" && url.trim() !== "";
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -131,10 +95,6 @@ export default function ToolRegisterPage() {
         url,
         tagsInput,
         transport,
-        httpMethod,
-        instanceUrl,
-        apiKey,
-        appApiKey,
       });
       const provider = await registerProvider(request);
       navigate(`/tools/${provider.id}`);
@@ -275,59 +235,6 @@ export default function ToolRegisterPage() {
                   <option value="streamable_http">streamable_http</option>
                   <option value="sse">sse</option>
                 </select>
-              </div>
-            )}
-
-            {providerType === "n8n" && (
-              <>
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-300">HTTP Method</label>
-                  <select
-                    value={httpMethod}
-                    onChange={(event) => setHttpMethod(event.target.value as N8NMethod)}
-                    className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
-                  >
-                    <option value="GET">GET</option>
-                    <option value="POST">POST</option>
-                    <option value="PUT">PUT</option>
-                    <option value="DELETE">DELETE</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-300">Instance URL</label>
-                  <input
-                    type="url"
-                    value={instanceUrl}
-                    onChange={(event) => setInstanceUrl(event.target.value)}
-                    placeholder="https://n8n.example.com"
-                    className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-300">API Key</label>
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    placeholder="可选，用于校验 workflow 状态"
-                    className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              </>
-            )}
-
-            {providerType === "dify" && (
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-medium text-gray-300">App API Key</label>
-                <input
-                  type="password"
-                  value={appApiKey}
-                  onChange={(event) => setAppApiKey(event.target.value)}
-                  placeholder="app-xxxxxxxx"
-                  className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                />
               </div>
             )}
           </div>

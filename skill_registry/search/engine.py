@@ -10,7 +10,7 @@ from .embedding import EmbeddingSearch
 
 logger = logging.getLogger(__name__)
 
-_TOOL_DOC_TYPES = {"mcp", "openapi", "n8n", "dify"}
+_TOOL_DOC_TYPES = {"mcp", "http"}
 
 
 # #58: Better normalization — don't collapse single results to 1.0
