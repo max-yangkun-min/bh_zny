@@ -451,7 +451,7 @@ export default function ToolDetailPage() {
               </p>
             )}
 
-            {provider.config.health_message && (
+            {!!provider.config.health_message && (
               <div className="mt-5 rounded-2xl border border-gray-800 bg-gray-950/70 px-4 py-3 text-sm text-gray-300">
                 <div className="flex items-center gap-2 text-gray-200">
                   <HeartPulse className="h-4 w-4 text-indigo-300" />
