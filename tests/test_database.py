@@ -100,7 +100,7 @@ async def test_tool_provider_tool_and_health_check_log_crud(initialized_db):
 async def test_unique_constraints(initialized_db):
     async with database.async_session_factory() as session:
         provider = ToolProvider(
-            provider_type="openapi",
+            provider_type="http",
             name="Provider A",
             description="",
             normalized_url="https://example.com/api",
@@ -114,7 +114,7 @@ async def test_unique_constraints(initialized_db):
         provider_id = provider.id
 
         duplicate_provider = ToolProvider(
-            provider_type="openapi",
+            provider_type="http",
             name="Provider B",
             description="",
             normalized_url="https://example.com/api",

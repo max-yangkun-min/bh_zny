@@ -8,15 +8,17 @@ import {
   Globe,
   HeartPulse,
   Info,
-  PlugZap,
+  Pencil,
   RefreshCw,
+  Save,
   Trash2,
-  Wrench,
+  X,
 } from "lucide-react";
 import {
   deleteProvider,
   fetchProviderDetail,
   refreshProvider,
+  updateProvider,
 } from "../api/toolClient";
 import type {
   ToolHealthStatus,
@@ -31,20 +33,10 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
     icon: Cpu,
   },
-  openapi: {
-    label: "OpenAPI",
+  http: {
+    label: "HTTP",
     className: "bg-green-500/15 text-green-300 border-green-500/30",
     icon: Globe,
-  },
-  n8n: {
-    label: "n8n",
-    className: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-    icon: PlugZap,
-  },
-  dify: {
-    label: "Dify",
-    className: "bg-purple-500/15 text-purple-300 border-purple-500/30",
-    icon: Wrench,
   },
 };
 
@@ -235,6 +227,12 @@ export default function ToolDetailPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editUrl, setEditUrl] = useState("");
+  const [editTags, setEditTags] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -273,6 +271,39 @@ export default function ToolDetailPage() {
       cancelled = true;
     };
   }, [id]);
+
+  function startEditing() {
+    if (!provider) return;
+    setEditName(provider.name);
+    setEditDescription(provider.description);
+    setEditUrl(String(provider.config.url ?? ""));
+    setEditTags(provider.tags.join(", "));
+    setEditing(true);
+  }
+
+  async function handleSave() {
+    if (!provider || !editName.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const req: { name: string; description: string; url?: string; tags: string[] } = {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        tags: editTags.split(",").map((t) => t.trim()).filter(Boolean),
+      };
+      if (editUrl.trim() !== String(provider.config.url ?? "")) {
+        req.url = editUrl.trim();
+      }
+      await updateProvider(provider.id, req);
+      const detail = await fetchProviderDetail(provider.id);
+      setProvider(detail);
+      setEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function handleRefresh() {
     if (!provider) {
@@ -350,8 +381,8 @@ export default function ToolDetailPage() {
     return null;
   }
 
-  const providerStyle = providerTypeStyles[provider.provider_type];
-  const health = healthStyles[provider.health_status];
+  const providerStyle = providerTypeStyles[provider.subtype as ToolProviderType] ?? providerTypeStyles.mcp;
+  const health = healthStyles[String(provider.config.health_status ?? "unknown") as ToolHealthStatus] ?? healthStyles.unknown;
   const Icon = providerStyle.icon;
 
   return (
@@ -376,7 +407,16 @@ export default function ToolDetailPage() {
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-100">
                 <Icon className="h-5 w-5" />
               </div>
-              <h1 className="truncate text-3xl font-bold text-gray-50">{provider.name}</h1>
+              {editing ? (
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="rounded-xl border border-gray-700 bg-gray-900 px-4 py-2 text-2xl font-bold text-gray-100 focus:border-indigo-500 focus:outline-none"
+                />
+              ) : (
+                <h1 className="truncate text-3xl font-bold text-gray-50">{provider.name}</h1>
+              )}
               <span className={`rounded-full border px-3 py-1 text-sm font-medium ${providerStyle.className}`}>
                 {providerStyle.label}
               </span>
@@ -389,7 +429,7 @@ export default function ToolDetailPage() {
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <CalendarClock className="h-4 w-4" />
-                <span>{formatDate(provider.last_checked_at)}</span>
+                <span>{formatDate((provider.config.last_checked_at as string) ?? null)}</span>
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <Activity className="h-4 w-4" />
@@ -397,47 +437,105 @@ export default function ToolDetailPage() {
               </div>
             </div>
 
-            <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
-              {provider.description || "暂无描述"}
-            </p>
+            {editing ? (
+              <textarea
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                rows={3}
+                placeholder="描述"
+                className="mt-5 w-full max-w-3xl rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+              />
+            ) : (
+              <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
+                {provider.description || "暂无描述"}
+              </p>
+            )}
 
-            {provider.health_message && (
+            {provider.config.health_message && (
               <div className="mt-5 rounded-2xl border border-gray-800 bg-gray-950/70 px-4 py-3 text-sm text-gray-300">
                 <div className="flex items-center gap-2 text-gray-200">
                   <HeartPulse className="h-4 w-4 text-indigo-300" />
                   <span>健康检查信息</span>
                 </div>
-                <p className="mt-2 text-gray-400">{provider.health_message}</p>
+                <p className="mt-2 text-gray-400">{String(provider.config.health_message)}</p>
               </div>
             )}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm font-medium text-gray-200 transition-colors hover:border-indigo-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-              <span>刷新</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDelete}
-              disabled={deleting}
-              className="inline-flex items-center gap-2 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-200 transition-colors hover:bg-red-950/70 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Trash2 className="h-4 w-4" />
-              <span>{deleting ? "删除中..." : "删除"}</span>
-            </button>
+            {editing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={saving || !editName.trim()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{saving ? "保存中..." : "保存"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-900"
+                >
+                  <X className="h-4 w-4" />
+                  <span>取消</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={startEditing}
+                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+                >
+                  <Pencil className="h-4 w-4" />
+                  <span>编辑</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefresh}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm font-medium text-gray-200 transition-colors hover:border-indigo-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+                  <span>刷新</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  disabled={deleting}
+                  className="inline-flex items-center gap-2 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-200 transition-colors hover:bg-red-950/70 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  <span>{deleting ? "删除中..." : "删除"}</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
         <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4 md:col-span-2 xl:col-span-2">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">URL</p>
-            <p className="mt-2 break-all text-sm text-gray-200">{provider.url}</p>
+            {editing ? (
+              <div>
+                <input
+                  type="url"
+                  value={editUrl}
+                  onChange={(e) => setEditUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="mt-2 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                />
+                {provider.subtype === "http" && editUrl.trim() !== String(provider.config.url ?? "") && (
+                  <p className="mt-1 text-xs text-amber-400">URL 变更后将重新拉取 OpenAPI 文档并刷新工具列表</p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 break-all text-sm text-gray-200">{String(provider.config.url ?? "")}</p>
+            )}
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">创建时间</p>
@@ -449,20 +547,30 @@ export default function ToolDetailPage() {
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">标签</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {provider.tags.length > 0 ? (
-                provider.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full border border-gray-800 bg-gray-900 px-2.5 py-1 text-xs text-gray-400"
-                  >
-                    {tag}
-                  </span>
-                ))
-              ) : (
-                <span className="text-sm text-gray-500">暂无标签</span>
-              )}
-            </div>
+            {editing ? (
+              <input
+                type="text"
+                value={editTags}
+                onChange={(e) => setEditTags(e.target.value)}
+                placeholder="逗号分隔"
+                className="mt-2 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+              />
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {provider.tags.length > 0 ? (
+                  provider.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-gray-800 bg-gray-900 px-2.5 py-1 text-xs text-gray-400"
+                    >
+                      {tag}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-sm text-gray-500">暂无标签</span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -476,7 +584,7 @@ export default function ToolDetailPage() {
         {provider.tools.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-gray-800 bg-gray-900/70 px-6 py-16 text-center">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gray-800">
-              <Wrench className="h-8 w-8 text-gray-500" />
+              <Cpu className="h-8 w-8 text-gray-500" />
             </div>
             <p className="mt-5 text-lg text-gray-300">暂无工具</p>
           </div>

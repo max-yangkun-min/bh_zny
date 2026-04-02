@@ -5,6 +5,7 @@ import logging
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from .providers import DiscoveredTool, get_provider
@@ -12,7 +13,7 @@ from .providers.openapi import OpenAPIProvider
 from .search.document import SearchDocument, tool_document_id, tool_to_document
 from .search.engine import search_engine
 from .tool_models import HealthCheckLog, Tool, ToolProvider, utcnow_iso
-from .tool_schemas import RegisterProviderRequest
+from .tool_schemas import RegisterProviderRequest, UpdateProviderRequest
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ _OPENAPI_SUFFIXES = ("/openapi.json", "/openapi.yaml", "/openapi.yml")
 
 def normalize_url(url: str, provider_type: str) -> str:
     normalized = _normalize_standard_url(url)
-    if provider_type == "openapi":
+    if provider_type == "http":
         parsed = urlsplit(normalized)
         path_lower = parsed.path.lower()
         for suffix in _OPENAPI_SUFFIXES:
@@ -51,7 +52,7 @@ async def register_provider(
     provider.secrets_json = json.dumps(secrets_json)
     provider.tags = ",".join(request.tags)
     provider.updated_at = utcnow_iso()
-    if request.provider_type != "openapi":
+    if request.provider_type != "http":
         provider.openapi_spec_cache = None
 
     if is_new:
@@ -77,6 +78,59 @@ async def register_provider(
     await session.refresh(provider)
 
     await _discover_and_sync_tools(provider, session)
+    return provider
+
+
+async def update_provider(
+    provider_id: int,
+    request: UpdateProviderRequest,
+    session,
+) -> ToolProvider:
+    provider = await session.get(ToolProvider, provider_id)
+    if provider is None:
+        raise LookupError(f"Provider not found: {provider_id}")
+
+    if request.name is not None:
+        provider.name = request.name
+    if request.description is not None:
+        provider.description = request.description
+    if request.tags is not None:
+        provider.tags = ",".join(request.tags)
+
+    url_changed = False
+    if request.url is not None:
+        new_normalized = normalize_url(request.url, provider.provider_type)
+        if new_normalized != provider.normalized_url:
+            provider.normalized_url = new_normalized
+            url_changed = True
+        # For http providers, update config with new openapi_url
+        if provider.provider_type == "http":
+            new_spec_url = _normalize_openapi_spec_url(request.url)
+            old_config = json.loads(provider.config_json or "{}")
+            if old_config.get("openapi_url") != new_spec_url:
+                url_changed = True
+            provider.config_json = json.dumps({"openapi_url": new_spec_url})
+
+    if request.config is not None and not url_changed:
+        # Only apply raw config if URL wasn't changed (URL change overrides config for http)
+        if provider.provider_type == "mcp":
+            transport = request.config.get("transport")
+            if isinstance(transport, str) and transport in {"streamable_http", "sse"}:
+                provider.config_json = json.dumps({"transport": transport})
+
+    provider.updated_at = utcnow_iso()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"A provider with this URL already exists") from exc
+    await session.refresh(provider)
+
+    # Re-discover tools when URL changes
+    if url_changed:
+        await _discover_and_sync_tools(provider, session)
+        await session.refresh(provider)
+
     return provider
 
 
@@ -142,8 +196,8 @@ async def update_openapi_provider_from_spec(
     provider = await session.get(ToolProvider, provider_id)
     if provider is None:
         raise LookupError(f"Provider not found: {provider_id}")
-    if provider.provider_type != "openapi":
-        raise ValueError("OpenAPI spec upload is only supported for openapi providers")
+    if provider.provider_type != "http":
+        raise ValueError("OpenAPI spec upload is only supported for http providers")
 
     parser = OpenAPIProvider()
     try:
@@ -215,33 +269,8 @@ def _build_provider_payload(request: RegisterProviderRequest) -> tuple[dict[str,
             raise ValueError("mcp config.transport must be 'streamable_http' or 'sse'")
         return {"transport": transport}, {}
 
-    if request.provider_type == "openapi":
+    if request.provider_type == "http":
         return {"openapi_url": _normalize_openapi_spec_url(request.url)}, {}
-
-    if request.provider_type == "n8n":
-        http_method = config.get("http_method")
-        if not isinstance(http_method, str) or not http_method:
-            raise ValueError("n8n config.http_method is required")
-        payload: dict[str, Any] = {"http_method": http_method.upper()}
-        instance_url = config.get("instance_url")
-        if instance_url is not None:
-            if not isinstance(instance_url, str) or not instance_url.strip():
-                raise ValueError("n8n config.instance_url must be a non-empty string")
-            payload["instance_url"] = _normalize_standard_url(instance_url)
-        api_key = config.get("api_key")
-        if api_key is not None:
-            if not isinstance(api_key, str) or not api_key:
-                raise ValueError("n8n config.api_key must be a non-empty string")
-            secrets["api_key"] = api_key
-        return payload, secrets
-
-    if request.provider_type == "dify":
-        app_api_key = config.get("app_api_key")
-        if not isinstance(app_api_key, str) or not app_api_key:
-            raise ValueError("dify config.app_api_key is required")
-        secrets["app_api_key"] = app_api_key
-        payload = {key: value for key, value in config.items() if key != "app_api_key"}
-        return payload, secrets
 
     raise ValueError(f"Unsupported provider type: {request.provider_type}")
 
@@ -280,7 +309,7 @@ async def _discover_and_sync_tools(provider: ToolProvider, session) -> None:
         )
         return
 
-    if provider.provider_type == "openapi":
+    if provider.provider_type == "http":
         openapi_url = _load_json_object(provider.config_json).get("openapi_url", provider.normalized_url)
         provider.openapi_spec_cache = await _maybe_fetch_openapi_cache(str(openapi_url))
 

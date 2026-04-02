@@ -10,6 +10,8 @@ from sqlmodel import SQLModel
 from skill_registry.config import settings
 from skill_registry.database import build_database_url
 from skill_registry import tool_models  # noqa: F401
+from skill_registry import resource_models  # noqa: F401
+from skill_registry import scenario_models  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", build_database_url(settings.db_path))

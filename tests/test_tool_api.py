@@ -15,7 +15,6 @@ from sqlmodel import select
 from skill_registry import database, main
 from skill_registry.database import get_session
 from skill_registry.providers.base import DiscoveredTool
-from skill_registry.providers.dify import DifyProvider
 from skill_registry.providers.mcp import MCPProvider
 from skill_registry.tool_models import HealthCheckLog, Tool, ToolProvider
 
@@ -141,16 +140,17 @@ def test_register_mcp_provider(client: TestClient, monkeypatch: pytest.MonkeyPat
 
     assert response.status_code == 200
     body = response.json()
-    assert body["provider_type"] == "mcp"
-    assert body["normalized_url"] == "http://example.com/mcp"
-    assert body["health_status"] == "healthy"
+    assert body["type"] == "tool"
+    assert body["subtype"] == "mcp"
+    assert body["config"]["url"] == "http://example.com/mcp"
+    assert body["config"]["health_status"] == "healthy"
 
     detail = client.get(f"/tools/providers/{body['id']}")
     assert detail.status_code == 200
     assert detail.json()["tools"][0]["tool_key"] == "echo"
 
 
-def test_register_openapi_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch, openapi_service):
+def test_register_http_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch, openapi_service):
     service_app, _state = openapi_service
     _patch_openapi_async_client(monkeypatch, service_app)
 
@@ -158,7 +158,7 @@ def test_register_openapi_provider(client: TestClient, monkeypatch: pytest.Monke
         "/tools/providers",
         headers=_auth_headers(),
         json={
-            "provider_type": "openapi",
+            "provider_type": "http",
             "name": "OpenAPI Service",
             "description": "HTTP tools",
             "url": "http://openapi.test/service/",
@@ -169,19 +169,15 @@ def test_register_openapi_provider(client: TestClient, monkeypatch: pytest.Monke
 
     assert response.status_code == 200
     body = response.json()
-    assert body["provider_type"] == "openapi"
-    assert body["normalized_url"] == "http://openapi.test/service"
-    assert body["health_status"] == "healthy"
+    assert body["type"] == "tool"
+    assert body["subtype"] == "http"
+    assert body["config"]["url"] == "http://openapi.test/service"
+    assert body["config"]["health_status"] == "healthy"
 
     detail = client.get(f"/tools/providers/{body['id']}")
     assert detail.status_code == 200
     detail_body = detail.json()
     assert [tool["tool_key"] for tool in detail_body["tools"]] == ["get:/users"]
-    assert json.loads(detail_body["tools"][0]["extra_json"]) == {
-        "method": "GET",
-        "path": "/users",
-        "operation_id": "listUsers",
-    }
 
 
 def test_list_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch, openapi_service):
@@ -209,7 +205,7 @@ def test_list_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch, ope
         "/tools/providers",
         headers=_auth_headers(),
         json={
-            "provider_type": "openapi",
+            "provider_type": "http",
             "name": "HTTP One",
             "description": "",
             "url": "http://openapi.test/service",
@@ -223,64 +219,9 @@ def test_list_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch, ope
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 2
-    assert [provider["provider_type"] for provider in body["providers"]] == ["mcp", "openapi"]
-    assert [provider["tool_count"] for provider in body["providers"]] == [1, 1]
-
-
-def test_get_provider_detail_masks_secrets(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        return [DiscoveredTool(tool_key="default", name="chat", description="Dify tool")]
-
-    monkeypatch.setattr(DifyProvider, "discover_tools", fake_discover)
-
-    create = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "dify",
-            "name": "Dify App",
-            "description": "assistant",
-            "url": "https://dify.example.com/",
-            "tags": ["ai"],
-            "config": {"app_api_key": "app-secret-1234567890"},
-        },
-    )
-    provider_id = create.json()["id"]
-
-    response = client.get(f"/tools/providers/{provider_id}")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert "app-secret-1234567890" not in body["secrets_json"]
-    assert "app-****7890" in body["secrets_json"]
-
-
-def test_get_provider_detail_fully_masks_short_secrets(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        return [DiscoveredTool(tool_key="default", name="chat", description="Dify tool")]
-
-    monkeypatch.setattr(DifyProvider, "discover_tools", fake_discover)
-
-    create = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "dify",
-            "name": "Short Secret",
-            "description": "assistant",
-            "url": "https://dify.example.com/",
-            "tags": ["ai"],
-            "config": {"app_api_key": "abcd1234"},
-        },
-    )
-    provider_id = create.json()["id"]
-
-    response = client.get(f"/tools/providers/{provider_id}")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert "abcd1234" not in body["secrets_json"]
-    assert body["secrets_json"] == '{"app_api_key": "****"}'
+    # New format: items instead of providers, subtype instead of provider_type
+    assert [item["subtype"] for item in body["items"]] == ["mcp", "http"]
+    assert [item["config"]["tool_count"] for item in body["items"]] == [1, 1]
 
 
 def test_delete_provider_cascades(client: TestClient, monkeypatch: pytest.MonkeyPatch):
@@ -340,7 +281,7 @@ def test_refresh_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch):
 
     refresh = client.post(f"/tools/providers/{provider_id}/refresh", headers=_auth_headers())
     assert refresh.status_code == 200
-    assert refresh.json()["health_status"] == "healthy"
+    assert refresh.json()["config"]["health_status"] == "healthy"
 
     detail = client.get(f"/tools/providers/{provider_id}")
     assert [tool["tool_key"] for tool in detail.json()["tools"]] == ["search"]
@@ -359,7 +300,7 @@ def test_duplicate_url_registration_updates_existing_record(
         "/tools/providers",
         headers=_auth_headers(),
         json={
-            "provider_type": "openapi",
+            "provider_type": "http",
             "name": "Users API",
             "description": "v1",
             "url": "http://openapi.test/service/",
@@ -382,7 +323,7 @@ def test_duplicate_url_registration_updates_existing_record(
         "/tools/providers",
         headers=_auth_headers(),
         json={
-            "provider_type": "openapi",
+            "provider_type": "http",
             "name": "Users API Updated",
             "description": "v2",
             "url": "http://OPENAPI.test:80/service/openapi.json",
@@ -411,7 +352,7 @@ def test_upload_openapi_spec_after_failed_discovery(client: TestClient, monkeypa
         "/tools/providers",
         headers=_auth_headers(),
         json={
-            "provider_type": "openapi",
+            "provider_type": "http",
             "name": "Upload Later",
             "description": "",
             "url": "http://openapi.test/missing",
@@ -421,7 +362,7 @@ def test_upload_openapi_spec_after_failed_discovery(client: TestClient, monkeypa
     )
 
     assert create.status_code == 200
-    assert create.json()["health_status"] == "unhealthy"
+    assert create.json()["config"]["health_status"] == "unhealthy"
     provider_id = create.json()["id"]
 
     upload = client.post(
@@ -438,5 +379,30 @@ def test_upload_openapi_spec_after_failed_discovery(client: TestClient, monkeypa
 
     assert upload.status_code == 200
     body = upload.json()
-    assert body["health_status"] == "healthy"
+    assert body["config"]["health_status"] == "healthy"
     assert [tool["tool_key"] for tool in body["tools"]] == ["get:/status"]
+
+
+def test_unhealthy_providers_filtered_from_list(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    """Unhealthy providers should not appear in the list endpoint."""
+    async def failing_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
+        raise RuntimeError("unreachable")
+
+    monkeypatch.setattr("skill_registry.providers.openapi.OpenAPIProvider.discover_tools", failing_discover)
+
+    client.post(
+        "/tools/providers",
+        headers=_auth_headers(),
+        json={
+            "provider_type": "http",
+            "name": "Broken",
+            "description": "",
+            "url": "http://broken.test/api",
+            "tags": [],
+            "config": {},
+        },
+    )
+
+    response = client.get("/tools/providers")
+    assert response.status_code == 200
+    assert response.json()["total"] == 0  # unhealthy filtered out

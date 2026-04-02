@@ -1,4 +1,6 @@
-export type ToolProviderType = "mcp" | "openapi" | "n8n" | "dify";
+import type { ResourceItem, ResourceListResponse } from "./resourceTypes";
+
+export type ToolProviderType = "mcp" | "http";
 export type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 
 export interface ToolInfo {
@@ -10,22 +12,21 @@ export interface ToolInfo {
   extra: unknown;
 }
 
-export interface ToolProviderSummary {
-  id: number;
-  provider_type: ToolProviderType;
-  name: string;
-  description: string;
-  url: string;
-  health_status: ToolHealthStatus;
-  health_message: string | null;
-  last_checked_at: string | null;
-  tool_count: number;
-  tags: string[];
-  created_at: string;
+// Tool provider summary is now a ResourceItem with tool-specific fields in config
+export type ToolProviderSummary = ResourceItem;
+
+export interface ToolProviderDetail extends ResourceItem {
+  tools: ToolInfo[];
+  health_check_logs: HealthCheckLog[];
 }
 
-export interface ToolProviderDetail extends ToolProviderSummary {
-  tools: ToolInfo[];
+export interface HealthCheckLog {
+  id: number;
+  provider_id: number;
+  status: string;
+  message: string | null;
+  latency_ms: number | null;
+  checked_at: string;
 }
 
 export interface RegisterProviderRequest {
@@ -37,6 +38,4 @@ export interface RegisterProviderRequest {
   config: Record<string, unknown>;
 }
 
-export interface ProviderListResponse {
-  providers: ToolProviderSummary[];
-}
+export { type ResourceListResponse as ProviderListResponse };

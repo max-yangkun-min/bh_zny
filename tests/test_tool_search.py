@@ -107,7 +107,7 @@ def test_mixed_skill_and_tool_search_supports_type_filtering():
         _tool(
             provider_id=2,
             tool_key="calendar",
-            doc_type="openapi",
+            doc_type="http",
             name="Calendar API",
             description="Calendar events",
             health_status="unhealthy",
@@ -125,9 +125,9 @@ def test_mixed_skill_and_tool_search_supports_type_filtering():
     assert [result.id for result in mcp_results] == ["tool:1:weather"]
     assert mcp_results[0].health_status == "healthy"
 
-    openapi_results = engine.search("Calendar", top_k=10, doc_type="openapi")
+    openapi_results = engine.search("Calendar", top_k=10, doc_type="http")
     assert [result.id for result in openapi_results] == ["tool:2:calendar"]
-    assert openapi_results[0].type == "openapi"
+    assert openapi_results[0].type == "http"
     assert openapi_results[0].health_status == "unhealthy"
 
     tool_results = engine.search("Weather", top_k=10, doc_type="tool")

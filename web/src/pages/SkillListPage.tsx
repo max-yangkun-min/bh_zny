@@ -16,17 +16,9 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
     label: "MCP",
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
   },
-  openapi: {
-    label: "OpenAPI",
+  http: {
+    label: "HTTP",
     className: "bg-green-500/15 text-green-300 border-green-500/30",
-  },
-  n8n: {
-    label: "n8n",
-    className: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-  },
-  dify: {
-    label: "Dify",
-    className: "bg-purple-500/15 text-purple-300 border-purple-500/30",
   },
 };
 
@@ -55,7 +47,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 }
 
 function getResultType(result: SearchResult): SearchResultType {
-  if (result.type === "skill" || result.type === "mcp" || result.type === "openapi" || result.type === "n8n" || result.type === "dify") {
+  if (result.type === "skill" || result.type === "mcp" || result.type === "http") {
     return result.type;
   }
   return result.id.startsWith("tool:") ? "tool" : "skill";

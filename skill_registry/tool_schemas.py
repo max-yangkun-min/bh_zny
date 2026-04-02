@@ -4,8 +4,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .resource_schemas import ResourceItemResponse
 
-ProviderType = Literal["mcp", "openapi", "n8n", "dify"]
+
+ProviderType = Literal["mcp", "http"]
 HealthStatus = Literal["healthy", "unhealthy", "unknown"]
 JsonValue = dict[str, Any] | list[Any] | str | int | float | bool | None
 
@@ -19,6 +21,16 @@ class RegisterProviderRequest(BaseModel):
     url: str
     tags: list[str] = Field(default_factory=list)
     config: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class UpdateProviderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    description: str | None = None
+    url: str | None = None
+    tags: list[str] | None = None
+    config: dict[str, JsonValue] | None = None
 
 
 class ToolResponse(BaseModel):
@@ -46,31 +58,7 @@ class HealthCheckLogResponse(BaseModel):
     checked_at: str
 
 
-class ProviderResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    provider_type: ProviderType
-    name: str
-    description: str
-    normalized_url: str
-    config_json: str
-    secrets_json: str
-    health_status: HealthStatus
-    health_message: str | None = None
-    last_checked_at: str | None = None
-    tool_count: int = 0
-    tags: str
-    created_at: str
-    updated_at: str
-
-
-class ProviderDetailResponse(ProviderResponse):
-    openapi_spec_cache: str | None = None
+class ProviderDetailResponse(ResourceItemResponse):
+    """Detail response extends the unified item format with tools and logs."""
     tools: list[ToolResponse] = Field(default_factory=list)
     health_check_logs: list[HealthCheckLogResponse] = Field(default_factory=list)
-
-
-class ProviderListResponse(BaseModel):
-    providers: list[ProviderResponse]
-    total: int
