@@ -16,7 +16,7 @@ router = APIRouter(prefix="/data-sources", tags=["data-sources"])
 @router.post("", response_model=ResourceItemResponse, dependencies=[Depends(_require_api_key)])
 async def create_data_source(request: CreateResourceRequest, session=Depends(get_session)):
     try:
-        ds = await create_resource(DataSource, request, session, valid_subtypes=["db", "email", "file"], validate_driver=True)
+        ds = await create_resource(DataSource, request, session, valid_subtypes=["db", "email", "file", "mq"], validate_driver=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return resource_to_response(ds)

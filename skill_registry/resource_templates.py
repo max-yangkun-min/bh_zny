@@ -80,9 +80,10 @@ TEMPLATES: dict[tuple[str, str], dict[str, Any]] = {
 }
 
 VALID_DRIVERS: dict[str, list[str]] = {
-    "db": ["mysql", "postgresql"],
+    "db": ["mysql", "postgresql", "redis", "mongodb", "doris", "clickhouse", "hive", "elasticsearch"],
     "email": ["imap", "pop3"],
-    "file": ["s3", "local", "hdfs"],
+    "file": ["s3", "ftp", "hdfs", "local"],
+    "mq": ["kafka", "rabbitmq", "rocketmq"],
 }
 
 # Secret field keys that should be extracted from config into secrets_json
