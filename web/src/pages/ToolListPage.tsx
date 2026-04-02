@@ -188,7 +188,7 @@ export default function ToolListPage() {
                 <div className="mt-5 flex items-center gap-2 text-sm text-gray-300">
                   <span className={`h-2.5 w-2.5 rounded-full ${health.dot}`} />
                   <span>{health.label}</span>
-                  {provider.config.health_message && (
+                  {!!provider.config.health_message && (
                     <span className="truncate text-gray-500">· {String(provider.config.health_message)}</span>
                   )}
                 </div>
