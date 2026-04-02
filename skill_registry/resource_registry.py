@@ -87,9 +87,14 @@ async def update_resource(
     if request.tags is not None:
         resource.tags = ",".join(request.tags)  # type: ignore[attr-defined]
     if request.config is not None:
-        config, secrets = _split_secrets(request.config)
+        config, new_secrets = _split_secrets(request.config)
         resource.config_json = json.dumps(config)  # type: ignore[attr-defined]
-        resource.secrets_json = json.dumps(secrets)  # type: ignore[attr-defined]
+        # Preserve existing secrets: only overwrite if the new value is not masked
+        existing_secrets = json.loads(resource.secrets_json or "{}")  # type: ignore[attr-defined]
+        for key, value in new_secrets.items():
+            if "****" not in value:
+                existing_secrets[key] = value
+        resource.secrets_json = json.dumps(existing_secrets)  # type: ignore[attr-defined]
 
     resource.updated_at = utcnow_iso()  # type: ignore[attr-defined]
     await session.commit()

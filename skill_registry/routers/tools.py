@@ -137,6 +137,8 @@ async def update_tool_provider(
         _, tools = await get_provider_with_tools(provider_id, session)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _provider_to_item(provider, tool_count=len(tools), base_url=str(req.base_url).rstrip("/"))
 
 
