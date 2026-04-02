@@ -5,6 +5,7 @@ import logging
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from .providers import DiscoveredTool, get_provider
@@ -118,7 +119,11 @@ async def update_provider(
                 provider.config_json = json.dumps({"transport": transport})
 
     provider.updated_at = utcnow_iso()
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise ValueError(f"A provider with this URL already exists") from exc
     await session.refresh(provider)
 
     # Re-discover tools when URL changes

@@ -11,6 +11,7 @@ export interface ResourceItem {
   updated_at: string;
 }
 
+export type ResourceBase = ResourceItem;
 export type DataSource = ResourceItem;
 export type KnowledgeBase = ResourceItem;
 export type Agent = ResourceItem;
