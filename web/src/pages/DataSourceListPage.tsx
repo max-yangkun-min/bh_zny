@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   CalendarClock,
+  CheckCircle2,
+  Circle,
   CirclePlus,
   Database,
   FileText,
   Mail,
   MessageSquare,
   Server,
+  XCircle,
 } from "lucide-react";
 import { fetchDataSources } from "../api/resourceClient";
 import type { ResourceItem } from "../api/resourceTypes";
@@ -74,6 +77,69 @@ function formatDate(value: string | null): string {
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
+}
+
+function StatusBadge({ status }: { status: string | null }) {
+  if (status === "connected") {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-green-400">
+        <CheckCircle2 className="h-3.5 w-3.5" />
+        <span>已连接</span>
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-red-400">
+        <XCircle className="h-3.5 w-3.5" />
+        <span>连接失败</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-gray-500">
+      <Circle className="h-3.5 w-3.5" />
+      <span>未测试</span>
+    </span>
+  );
+}
+
+function getConnectionSummary(driver: string | null, config: Record<string, unknown>): string | null {
+  if (!driver) return null;
+  const c = config as Record<string, any>;
+  switch (driver) {
+    case "mysql":
+    case "postgresql":
+    case "doris":
+    case "clickhouse":
+    case "hive":
+      return `${driverLabels[driver] ?? driver} \u00b7 ${c.host ?? ""}:${c.port ?? ""} \u00b7 ${c.database ?? ""}`;
+    case "redis":
+      return `Redis \u00b7 ${c.host ?? ""}:${c.port ?? ""} \u00b7 DB ${c.db ?? 0}`;
+    case "mongodb":
+      return `MongoDB \u00b7 ${c.database ?? ""}`;
+    case "elasticsearch":
+      return `Elasticsearch \u00b7 ${Array.isArray(c.hosts) ? c.hosts.length : 0} \u8282\u70b9`;
+    case "s3":
+      return `S3 \u00b7 ${c.bucket ?? ""}`;
+    case "ftp":
+      return `${(c.protocol as string)?.toUpperCase?.() ?? "FTP"} \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+    case "hdfs":
+      return `HDFS \u00b7 ${c.namenode_url ?? ""}`;
+    case "local":
+      return `Local \u00b7 ${c.base_path ?? ""}`;
+    case "kafka":
+      return `Kafka \u00b7 ${Array.isArray(c.bootstrap_servers) ? c.bootstrap_servers.length : 0} Broker`;
+    case "rabbitmq":
+      return `RabbitMQ \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+    case "rocketmq":
+      return `RocketMQ \u00b7 ${c.namesrv_addr ?? ""}`;
+    case "imap":
+    case "pop3":
+      return `${driver.toUpperCase()} \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+    default:
+      return null;
+  }
 }
 
 export default function DataSourceListPage() {
@@ -198,6 +264,7 @@ export default function DataSourceListPage() {
             const styleClass = subtypeStyles[ds.subtype] ?? "bg-gray-500/15 text-gray-300 border-gray-500/30";
             const stLabel = subtypeLabels[ds.subtype] ?? ds.subtype;
             const drLabel = ds.driver ? (driverLabels[ds.driver] ?? ds.driver) : null;
+            const connSummary = getConnectionSummary(ds.driver, ds.config);
 
             return (
               <Link
@@ -212,9 +279,12 @@ export default function DataSourceListPage() {
                         <Icon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <h2 className="truncate text-lg font-semibold text-gray-50">
-                          {ds.name}
-                        </h2>
+                        <div className="flex items-center gap-2">
+                          <h2 className="truncate text-lg font-semibold text-gray-50">
+                            {ds.name}
+                          </h2>
+                          <StatusBadge status={ds.status} />
+                        </div>
                         {drLabel && (
                           <p className="truncate text-sm text-gray-500">{drLabel}</p>
                         )}
@@ -226,7 +296,11 @@ export default function DataSourceListPage() {
                   </span>
                 </div>
 
-                <p className="mt-4 line-clamp-2 min-h-11 text-sm leading-6 text-gray-400">
+                {connSummary && (
+                  <p className="mt-3 truncate text-xs text-gray-500">{connSummary}</p>
+                )}
+
+                <p className="mt-3 line-clamp-2 min-h-11 text-sm leading-6 text-gray-400">
                   {ds.description || "暂无描述"}
                 </p>
 

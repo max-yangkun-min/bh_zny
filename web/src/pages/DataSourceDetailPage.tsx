@@ -3,17 +3,22 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   CalendarClock,
+  CheckCircle2,
+  Circle,
   Database,
   FileText,
+  Loader2,
   Mail,
   MessageSquare,
   Pencil,
+  PlugZap,
   Settings,
   Tag,
   Trash2,
+  XCircle,
 } from "lucide-react";
-import { fetchDataSource, deleteDataSource } from "../api/resourceClient";
-import type { ResourceItem } from "../api/resourceTypes";
+import { fetchDataSource, deleteDataSource, testDataSourceConnection } from "../api/resourceClient";
+import type { ResourceItem, TestConnectionResponse } from "../api/resourceTypes";
 
 /* ------------------------------------------------------------------ */
 /*  Labels & styles                                                    */
@@ -94,6 +99,35 @@ function formatDate(value: string | null): string {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Status badge                                                       */
+/* ------------------------------------------------------------------ */
+
+function StatusBadge({ status }: { status: string | null }) {
+  if (status === "connected") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-green-500/30 bg-green-500/10 px-3 py-1 text-sm font-medium text-green-400">
+        <CheckCircle2 className="h-4 w-4" />
+        <span>已连接</span>
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-sm font-medium text-red-400">
+        <XCircle className="h-4 w-4" />
+        <span>连接失败</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-gray-700 bg-gray-800/50 px-3 py-1 text-sm font-medium text-gray-500">
+      <Circle className="h-4 w-4" />
+      <span>未测试</span>
+    </span>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -104,6 +138,8 @@ export default function DataSourceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TestConnectionResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,6 +183,28 @@ export default function DataSourceDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
       setDeleting(false);
+    }
+  }
+
+  async function handleTestConnection() {
+    if (!dataSource) return;
+    setTesting(true);
+    setTestResult(null);
+
+    try {
+      const result = await testDataSourceConnection(dataSource.id);
+      setTestResult(result);
+      // Refresh data source to get updated status
+      const updated = await fetchDataSource(dataSource.id);
+      setDataSource(updated);
+    } catch (err) {
+      setTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "测试连接失败",
+        latency_ms: null,
+      });
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -208,6 +266,29 @@ export default function DataSourceDetailPage() {
         </div>
       )}
 
+      {/* Test result banner */}
+      {testResult && (
+        <div
+          className={`rounded-2xl border px-5 py-4 text-sm ${
+            testResult.success
+              ? "border-green-800 bg-green-950/40 text-green-200"
+              : "border-red-800 bg-red-950/40 text-red-200"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {testResult.success ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-green-400" />
+            ) : (
+              <XCircle className="h-4 w-4 shrink-0 text-red-400" />
+            )}
+            <span>{testResult.message}</span>
+            {testResult.latency_ms !== null && (
+              <span className="ml-2 text-xs opacity-70">({testResult.latency_ms} ms)</span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Header section */}
       <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
@@ -225,6 +306,7 @@ export default function DataSourceDetailPage() {
                   {drLabel}
                 </span>
               )}
+              <StatusBadge status={dataSource.status} />
             </div>
 
             <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
@@ -233,6 +315,15 @@ export default function DataSourceDetailPage() {
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleTestConnection}
+              disabled={testing}
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm font-medium text-amber-300 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />}
+              <span>{testing ? "测试中..." : "测试连接"}</span>
+            </button>
             <Link
               to={`/data-sources/${dataSource.id}/edit`}
               className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
@@ -253,7 +344,7 @@ export default function DataSourceDetailPage() {
         </div>
 
         {/* Metadata cards */}
-        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">类型</p>
             <p className="mt-2 text-sm text-gray-200">{stLabel}</p>
@@ -275,6 +366,13 @@ export default function DataSourceDetailPage() {
               <span>更新时间</span>
             </div>
             <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.updated_at)}</p>
+          </div>
+          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
+            <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">
+              <PlugZap className="h-3.5 w-3.5" />
+              <span>最后测试</span>
+            </div>
+            <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.last_tested_at)}</p>
           </div>
         </div>
 

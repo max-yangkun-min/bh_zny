@@ -42,6 +42,9 @@ class ResourceItemResponse(BaseModel):
     config: dict[str, Any]
     created_at: str
     updated_at: str
+    status: str | None = None
+    status_message: str | None = None
+    last_tested_at: str | None = None
 
 
 class ResourceListResponse(BaseModel):

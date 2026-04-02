@@ -22,6 +22,9 @@ class DataSource(SQLModel, table=True):
     secrets_json: str = Field(default="{}", sa_column=sa.Column(sa.Text(), nullable=False))
     created_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
     updated_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+    status: str = Field(default="unknown", sa_column=sa.Column(sa.Text(), nullable=False, server_default="unknown"))
+    status_message: str | None = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+    last_tested_at: str | None = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
 
 
 class KnowledgeBase(SQLModel, table=True):
