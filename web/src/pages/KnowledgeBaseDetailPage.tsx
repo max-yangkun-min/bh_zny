@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Brain, CalendarClock, Pencil, Trash2 } from "lucide-react";
-import { fetchKnowledgeBase, deleteKnowledgeBase, updateKnowledgeBase } from "../api/resourceClient";
-import type { ResourceBase } from "../api/resourceTypes";
-import { getTemplate } from "../api/templates";
+import { fetchResource, deleteResource, updateResource, fetchTemplate } from "../api/resourceClient";
+import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
 
 const subtypeStyles: Record<string, { label: string; className: string }> = {
@@ -27,7 +26,8 @@ function formatDate(value: string | null): string {
 export default function KnowledgeBaseDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [item, setItem] = useState<ResourceBase | null>(null);
+  const [item, setItem] = useState<ResourceDetail | null>(null);
+  const [template, setTemplate] = useState<TemplateInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,8 +56,14 @@ export default function KnowledgeBaseDetailPage() {
       setError(null);
 
       try {
-        const data = await fetchKnowledgeBase(numId);
-        if (!cancelled) setItem(data);
+        const [data, tmpl] = await Promise.all([
+          fetchResource(numId),
+          fetchTemplate("knowledgebase", "dify").catch(() => null),
+        ]);
+        if (!cancelled) {
+          setItem(data);
+          setTemplate(tmpl);
+        }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载知识库详情失败");
       } finally {
@@ -78,7 +84,7 @@ export default function KnowledgeBaseDetailPage() {
     setError(null);
 
     try {
-      await deleteKnowledgeBase(item.id);
+      await deleteResource(item.id);
       navigate("/knowledge-bases");
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
@@ -116,7 +122,6 @@ export default function KnowledgeBaseDetailPage() {
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean);
-      const template = getTemplate("knowledge", item.subtype);
       let config: Record<string, unknown>;
       if (template) {
         config = editForm.config;
@@ -129,13 +134,15 @@ export default function KnowledgeBaseDetailPage() {
           return;
         }
       }
-      const updated = await updateKnowledgeBase(item.id, {
+      const updated = await updateResource(item.id, {
         name: editForm.name.trim(),
         description: editForm.description,
         tags,
         config,
       });
-      setItem(updated);
+      // Re-fetch full detail after update
+      const refreshed = await fetchResource(updated.id);
+      setItem(refreshed);
       setEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存失败");
@@ -311,27 +318,21 @@ export default function KnowledgeBaseDetailPage() {
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
           <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
           <div className="mt-5">
-            {(() => {
-              const template = getTemplate("knowledge", item.subtype);
-              if (template) {
-                return (
-                  <ConfigForm
-                    fields={template.fields}
-                    values={editForm.config}
-                    onChange={(values) => setEditForm({ ...editForm, config: values })}
-                  />
-                );
-              }
-              return (
-                <textarea
-                  value={editForm.configJson}
-                  onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
-                  rows={10}
-                  className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 font-mono text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                  placeholder="JSON 配置"
-                />
-              );
-            })()}
+            {template ? (
+              <ConfigForm
+                fields={template.fields}
+                values={editForm.config}
+                onChange={(values) => setEditForm({ ...editForm, config: values })}
+              />
+            ) : (
+              <textarea
+                value={editForm.configJson}
+                onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
+                rows={10}
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 font-mono text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                placeholder="JSON 配置"
+              />
+            )}
           </div>
 
           <div className="mt-6 flex items-center gap-3">

@@ -1,22 +1,36 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Brain, Send } from "lucide-react";
-import { createKnowledgeBase } from "../api/resourceClient";
-import { getTemplate } from "../api/templates";
+import { createResource, fetchTemplate } from "../api/resourceClient";
+import type { TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
-
-const template = getTemplate("knowledge", "dify");
 
 export default function KnowledgeBaseRegisterPage() {
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [tagsInput, setTagsInput] = useState("");
-  const [config, setConfig] = useState<Record<string, unknown>>(
-    template ? { ...template.defaults } : {},
-  );
+  const [template, setTemplate] = useState<TemplateInfo | null>(null);
+  const [config, setConfig] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTemplate() {
+      try {
+        const tmpl = await fetchTemplate("knowledgebase", "dify");
+        if (!cancelled) {
+          setTemplate(tmpl);
+          setConfig({ ...tmpl.defaults });
+        }
+      } catch {
+        // template not available — fallback to raw JSON
+      }
+    }
+    void loadTemplate();
+    return () => { cancelled = true; };
+  }, []);
 
   const isValid = name.trim() !== "";
 
@@ -33,11 +47,12 @@ export default function KnowledgeBaseRegisterPage() {
         .map((t) => t.trim())
         .filter(Boolean);
 
-      const result = await createKnowledgeBase({
+      const result = await createResource({
+        type: "knowledgebase",
+        subtype: "dify",
         name: name.trim(),
         description: description.trim(),
         tags,
-        subtype: "dify",
         config,
       });
       navigate(`/knowledge-bases/${result.id}`);

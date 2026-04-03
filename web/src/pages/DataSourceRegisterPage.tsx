@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
@@ -12,12 +12,12 @@ import {
   Sparkles,
   Tags,
 } from "lucide-react";
-import { createDataSource } from "../api/resourceClient";
-import { getTemplate } from "../api/templates";
+import { createResource, fetchTemplates } from "../api/resourceClient";
+import type { TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
 
 /* ------------------------------------------------------------------ */
-/*  Driver groups                                                      */
+/*  Driver groups (built from templates)                               */
 /* ------------------------------------------------------------------ */
 
 interface DriverOption {
@@ -25,6 +25,7 @@ interface DriverOption {
   label: string;
   description: string;
   className: string;
+  template: TemplateInfo;
 }
 
 interface DriverGroup {
@@ -34,71 +35,67 @@ interface DriverGroup {
   drivers: DriverOption[];
 }
 
-const driverGroups: DriverGroup[] = [
-  {
-    subtype: "db",
-    label: "数据库",
-    icon: Database,
-    drivers: [
-      { value: "mysql", label: "MySQL", description: "流行的开源关系型数据库", className: "border-blue-500/30 bg-blue-500/10 text-blue-300" },
-      { value: "postgresql", label: "PostgreSQL", description: "功能强大的开源关系型数据库", className: "border-blue-500/30 bg-blue-500/10 text-blue-300" },
-      { value: "redis", label: "Redis", description: "高性能键值存储", className: "border-red-500/30 bg-red-500/10 text-red-300" },
-      { value: "mongodb", label: "MongoDB", description: "面向文档的 NoSQL 数据库", className: "border-green-500/30 bg-green-500/10 text-green-300" },
-      { value: "doris", label: "Doris", description: "高性能实时分析数据库", className: "border-cyan-500/30 bg-cyan-500/10 text-cyan-300" },
-      { value: "clickhouse", label: "ClickHouse", description: "列式 OLAP 数据库", className: "border-yellow-500/30 bg-yellow-500/10 text-yellow-300" },
-      { value: "hive", label: "Hive", description: "基于 Hadoop 的数据仓库", className: "border-amber-500/30 bg-amber-500/10 text-amber-300" },
-      { value: "elasticsearch", label: "Elasticsearch", description: "分布式搜索与分析引擎", className: "border-teal-500/30 bg-teal-500/10 text-teal-300" },
-    ],
-  },
-  {
-    subtype: "file",
-    label: "文件存储",
-    icon: FileText,
-    drivers: [
-      { value: "s3", label: "S3", description: "对象存储服务", className: "border-orange-500/30 bg-orange-500/10 text-orange-300" },
-      { value: "ftp", label: "FTP", description: "文件传输协议", className: "border-orange-500/30 bg-orange-500/10 text-orange-300" },
-      { value: "hdfs", label: "HDFS", description: "Hadoop 分布式文件系统", className: "border-orange-500/30 bg-orange-500/10 text-orange-300" },
-      { value: "local", label: "Local", description: "本地文件系统", className: "border-orange-500/30 bg-orange-500/10 text-orange-300" },
-    ],
-  },
-  {
-    subtype: "email",
-    label: "邮箱",
-    icon: Mail,
-    drivers: [
-      { value: "imap", label: "IMAP", description: "交互式邮件访问协议", className: "border-green-500/30 bg-green-500/10 text-green-300" },
-      { value: "pop3", label: "POP3", description: "邮局协议第三版", className: "border-green-500/30 bg-green-500/10 text-green-300" },
-    ],
-  },
-  {
-    subtype: "mq",
-    label: "消息队列",
-    icon: MessageSquare,
-    drivers: [
-      { value: "kafka", label: "Kafka", description: "分布式事件流平台", className: "border-purple-500/30 bg-purple-500/10 text-purple-300" },
-      { value: "rabbitmq", label: "RabbitMQ", description: "开源消息代理", className: "border-purple-500/30 bg-purple-500/10 text-purple-300" },
-      { value: "rocketmq", label: "RocketMQ", description: "分布式消息中间件", className: "border-purple-500/30 bg-purple-500/10 text-purple-300" },
-    ],
-  },
-];
-
-/* ------------------------------------------------------------------ */
-/*  Driver-specific config field defaults (for drivers without         */
-/*  templates in templates.ts)                                         */
-/* ------------------------------------------------------------------ */
-
-const fallbackDefaults: Record<string, Record<string, unknown>> = {
-  redis: { host: "", port: 6379, password: "", database: 0, ssl: false },
-  mongodb: { uri: "mongodb://localhost:27017", database: "" },
-  doris: { host: "", port: 9030, user: "", password: "", database: "", charset: "utf8mb4" },
-  clickhouse: { host: "", port: 8123, user: "default", password: "", database: "default", ssl: false },
-  hive: { host: "", port: 10000, user: "", password: "", database: "default", auth: "NONE" },
-  elasticsearch: { hosts: "", user: "", password: "", index_pattern: "*", ssl: true },
-  ftp: { host: "", port: 21, user: "", password: "", root_path: "/", passive: true, ssl: false },
-  kafka: { bootstrap_servers: "", group_id: "", security_protocol: "PLAINTEXT", sasl_mechanism: "", sasl_username: "", sasl_password: "" },
-  rabbitmq: { host: "", port: 5672, user: "guest", password: "guest", vhost: "/", ssl: false },
-  rocketmq: { namesrv_addr: "", group: "", access_key: "", secret_key: "" },
+const subtypeLabels: Record<string, string> = {
+  db: "数据库",
+  file: "文件存储",
+  email: "邮箱",
+  mq: "消息队列",
 };
+
+const subtypeIcons: Record<string, typeof Database> = {
+  db: Database,
+  file: FileText,
+  email: Mail,
+  mq: MessageSquare,
+};
+
+const subtypeDriverStyles: Record<string, string> = {
+  db: "border-blue-500/30 bg-blue-500/10 text-blue-300",
+  file: "border-orange-500/30 bg-orange-500/10 text-orange-300",
+  email: "border-green-500/30 bg-green-500/10 text-green-300",
+  mq: "border-purple-500/30 bg-purple-500/10 text-purple-300",
+};
+
+function buildDriverGroups(templates: Record<string, TemplateInfo>): DriverGroup[] {
+  const groupMap: Record<string, DriverOption[]> = {};
+
+  for (const tpl of Object.values(templates)) {
+    if (tpl.type !== "datasource") continue;
+    const st = tpl.subtype;
+    if (!groupMap[st]) groupMap[st] = [];
+    groupMap[st].push({
+      value: tpl.driver ?? st,
+      label: tpl.display_name,
+      description: tpl.description,
+      className: subtypeDriverStyles[st] ?? "border-gray-500/30 bg-gray-500/10 text-gray-300",
+      template: tpl,
+    });
+  }
+
+  const order = ["db", "file", "email", "mq"];
+  const groups: DriverGroup[] = [];
+  for (const st of order) {
+    if (groupMap[st]) {
+      groups.push({
+        subtype: st,
+        label: subtypeLabels[st] ?? st,
+        icon: subtypeIcons[st] ?? Database,
+        drivers: groupMap[st],
+      });
+      delete groupMap[st];
+    }
+  }
+  // append any remaining subtypes
+  for (const [st, drivers] of Object.entries(groupMap)) {
+    groups.push({
+      subtype: st,
+      label: subtypeLabels[st] ?? st,
+      icon: subtypeIcons[st] ?? Database,
+      drivers,
+    });
+  }
+  return groups;
+}
 
 /* ------------------------------------------------------------------ */
 /*  Steps                                                              */
@@ -113,11 +110,16 @@ const steps = [
 export default function DataSourceRegisterPage() {
   const navigate = useNavigate();
 
+  // templates
+  const [driverGroups, setDriverGroups] = useState<DriverGroup[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+
   // wizard
   const [step, setStep] = useState(0);
 
   // step 1
   const [selectedGroup, setSelectedGroup] = useState<DriverGroup | null>(null);
+  const [selectedDriverOption, setSelectedDriverOption] = useState<DriverOption | null>(null);
   const [driver, setDriver] = useState("");
 
   // step 2
@@ -131,18 +133,36 @@ export default function DataSourceRegisterPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const tpls = await fetchTemplates();
+        if (!cancelled) setDriverGroups(buildDriverGroups(tpls));
+      } catch {
+        // silently fall back to empty groups
+      } finally {
+        if (!cancelled) setTemplatesLoading(false);
+      }
+    }
+    void load();
+    return () => { cancelled = true; };
+  }, []);
+
   /* ---- helpers ---- */
 
   function selectDriver(group: DriverGroup, driverValue: string) {
     setSelectedGroup(group);
     setDriver(driverValue);
 
+    const opt = group.drivers.find((d) => d.value === driverValue) ?? null;
+    setSelectedDriverOption(opt);
+
     // load template defaults
-    const tpl = getTemplate(group.subtype, driverValue);
-    if (tpl) {
-      setConfig({ ...tpl.defaults });
+    if (opt?.template) {
+      setConfig({ ...opt.template.defaults });
     } else {
-      setConfig({ ...(fallbackDefaults[driverValue] ?? {}) });
+      setConfig({});
     }
   }
 
@@ -175,12 +195,13 @@ export default function DataSourceRegisterPage() {
       // convert array-like string fields to arrays for API
       const finalConfig = { ...config };
 
-      const created = await createDataSource({
+      const created = await createResource({
+        type: "datasource",
+        subtype: selectedGroup.subtype,
+        driver,
         name: name.trim(),
         description: description.trim(),
         tags,
-        subtype: selectedGroup.subtype,
-        driver,
         config: finalConfig,
       });
       navigate(`/data-sources/${created.id}`);
@@ -192,14 +213,7 @@ export default function DataSourceRegisterPage() {
 
   /* ---- get template fields ---- */
 
-  function getConfigFields() {
-    if (!selectedGroup || !driver) return null;
-    const tpl = getTemplate(selectedGroup.subtype, driver);
-    if (tpl) return tpl.fields;
-    return null;
-  }
-
-  const configFields = getConfigFields();
+  const configFields = selectedDriverOption?.template?.fields ?? null;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -255,7 +269,24 @@ export default function DataSourceRegisterPage() {
       )}
 
       {/* Step 1: Choose driver */}
-      {step === 0 && (
+      {step === 0 && templatesLoading && (
+        <div className="space-y-6">
+          {[1, 2].map((i) => (
+            <div key={i} className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
+              <div className="h-5 w-20 animate-pulse rounded bg-gray-800" />
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {[1, 2, 3, 4].map((j) => (
+                  <div key={j} className="rounded-2xl border border-gray-800 bg-gray-950 p-4">
+                    <div className="h-4 w-24 animate-pulse rounded bg-gray-800" />
+                    <div className="mt-2 h-3 w-32 animate-pulse rounded bg-gray-800" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {step === 0 && !templatesLoading && (
         <section className="space-y-6">
           {driverGroups.map((group) => {
             const GroupIcon = group.icon;

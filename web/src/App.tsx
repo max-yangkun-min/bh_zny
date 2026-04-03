@@ -8,13 +8,9 @@ import ToolRegisterPage from "./pages/ToolRegisterPage";
 import DataSourceListPage from "./pages/DataSourceListPage";
 import DataSourceRegisterPage from "./pages/DataSourceRegisterPage";
 import DataSourceDetailPage from "./pages/DataSourceDetailPage";
-import DataSourceEditPage from "./pages/DataSourceEditPage";
 import KnowledgeBaseListPage from "./pages/KnowledgeBaseListPage";
 import KnowledgeBaseRegisterPage from "./pages/KnowledgeBaseRegisterPage";
 import KnowledgeBaseDetailPage from "./pages/KnowledgeBaseDetailPage";
-import AgentListPage from "./pages/AgentListPage";
-import AgentRegisterPage from "./pages/AgentRegisterPage";
-import AgentDetailPage from "./pages/AgentDetailPage";
 import ScenarioListPage from "./pages/ScenarioListPage";
 import ScenarioRegisterPage from "./pages/ScenarioRegisterPage";
 import ScenarioDetailPage from "./pages/ScenarioDetailPage";
@@ -34,13 +30,9 @@ export default function App() {
         <Route path="/data-sources" element={<DataSourceListPage />} />
         <Route path="/data-sources/register" element={<DataSourceRegisterPage />} />
         <Route path="/data-sources/:id" element={<DataSourceDetailPage />} />
-        <Route path="/data-sources/:id/edit" element={<DataSourceEditPage />} />
         <Route path="/knowledge-bases" element={<KnowledgeBaseListPage />} />
         <Route path="/knowledge-bases/register" element={<KnowledgeBaseRegisterPage />} />
         <Route path="/knowledge-bases/:id" element={<KnowledgeBaseDetailPage />} />
-        <Route path="/agents" element={<AgentListPage />} />
-        <Route path="/agents/register" element={<AgentRegisterPage />} />
-        <Route path="/agents/:id" element={<AgentDetailPage />} />
         <Route path="/scenarios" element={<ScenarioListPage />} />
         <Route path="/scenarios/register" element={<ScenarioRegisterPage />} />
         <Route path="/scenarios/:id" element={<ScenarioDetailPage />} />

@@ -1,145 +1,96 @@
 import { fetchJSON, getAuthHeaders } from "./http";
 import type {
+  ActionResult,
   CreateResourceRequest,
-  CreateScenarioRequest,
+  ResourceDetail,
   ResourceItem,
   ResourceListResponse,
-  Scenario,
-  ScenarioListResponse,
-  TestConnectionResponse,
+  TemplateInfo,
   UpdateResourceRequest,
-  UpdateScenarioRequest,
 } from "./resourceTypes";
 
 const BASE = "";
 
-// --- Data Sources ---
+// --- Resources ---
 
-export async function fetchDataSources(): Promise<ResourceListResponse> {
-  return fetchJSON<ResourceListResponse>(`${BASE}/data-sources`);
+export async function fetchResources(
+  type?: string,
+  subtype?: string,
+): Promise<ResourceListResponse> {
+  const params = new URLSearchParams();
+  if (type) params.set("type", type);
+  if (subtype) params.set("subtype", subtype);
+  const qs = params.toString();
+  return fetchJSON<ResourceListResponse>(`${BASE}/resources${qs ? `?${qs}` : ""}`);
 }
 
-export async function fetchDataSource(id: number): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/data-sources/${id}`);
+export async function fetchResource(id: number): Promise<ResourceDetail> {
+  return fetchJSON<ResourceDetail>(`${BASE}/resources/${id}`);
 }
 
-export async function createDataSource(req: CreateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/data-sources`, {
+export async function createResource(req: CreateResourceRequest): Promise<ResourceItem> {
+  return fetchJSON<ResourceItem>(`${BASE}/resources`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(req),
   });
 }
 
-export async function updateDataSource(id: number, req: UpdateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/data-sources/${id}`, {
+export async function updateResource(
+  id: number,
+  req: UpdateResourceRequest,
+): Promise<ResourceItem> {
+  return fetchJSON<ResourceItem>(`${BASE}/resources/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(req),
   });
 }
 
-export async function deleteDataSource(id: number): Promise<void> {
-  await fetchJSON(`${BASE}/data-sources/${id}`, { method: "DELETE", headers: getAuthHeaders() });
-}
-
-export async function fetchDataSourceTemplate(subtype: string, driver: string): Promise<Record<string, unknown>> {
-  return fetchJSON(`${BASE}/data-sources/templates/${subtype}/${driver}`);
-}
-
-export async function testDataSourceConnection(id: number): Promise<TestConnectionResponse> {
-  return fetchJSON<TestConnectionResponse>(`${BASE}/data-sources/${id}/test`, {
-    method: "POST",
+export async function deleteResource(id: number): Promise<void> {
+  await fetchJSON(`${BASE}/resources/${id}`, {
+    method: "DELETE",
     headers: getAuthHeaders(),
   });
 }
 
-// --- Knowledge Bases ---
-
-export async function fetchKnowledgeBases(): Promise<ResourceListResponse> {
-  return fetchJSON<ResourceListResponse>(`${BASE}/knowledge-bases`);
-}
-
-export async function fetchKnowledgeBase(id: number): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/knowledge-bases/${id}`);
-}
-
-export async function createKnowledgeBase(req: CreateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/knowledge-bases`, {
+export async function executeAction(
+  id: number,
+  action: string,
+  params?: Record<string, unknown>,
+): Promise<ActionResult> {
+  return fetchJSON<ActionResult>(`${BASE}/resources/${id}/actions/${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ params: params ?? {} }),
   });
 }
 
-export async function updateKnowledgeBase(id: number, req: UpdateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/knowledge-bases/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
-  });
+// --- Templates ---
+
+export async function fetchTemplates(): Promise<Record<string, TemplateInfo>> {
+  return fetchJSON<Record<string, TemplateInfo>>(`${BASE}/templates`);
 }
 
-export async function deleteKnowledgeBase(id: number): Promise<void> {
-  await fetchJSON(`${BASE}/knowledge-bases/${id}`, { method: "DELETE", headers: getAuthHeaders() });
+export async function fetchTemplate(
+  type: string,
+  subtype: string,
+  driver?: string,
+): Promise<TemplateInfo> {
+  const params = new URLSearchParams();
+  if (driver) params.set("driver", driver);
+  const qs = params.toString();
+  return fetchJSON<TemplateInfo>(
+    `${BASE}/templates/${type}/${subtype}${qs ? `?${qs}` : ""}`,
+  );
 }
 
-// --- Agents ---
+// --- Convenience wrappers ---
 
-export async function fetchAgents(): Promise<ResourceListResponse> {
-  return fetchJSON<ResourceListResponse>(`${BASE}/agents`);
+export async function testConnection(id: number): Promise<ActionResult> {
+  return executeAction(id, "test_connection");
 }
 
-export async function fetchAgent(id: number): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/agents/${id}`);
-}
-
-export async function createAgent(req: CreateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/agents`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
-  });
-}
-
-export async function updateAgent(id: number, req: UpdateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`${BASE}/agents/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
-  });
-}
-
-export async function deleteAgent(id: number): Promise<void> {
-  await fetchJSON(`${BASE}/agents/${id}`, { method: "DELETE", headers: getAuthHeaders() });
-}
-
-// --- Scenarios ---
-
-export async function fetchScenarios(): Promise<ScenarioListResponse> {
-  return fetchJSON<ScenarioListResponse>(`${BASE}/scenarios`);
-}
-
-export async function fetchScenario(id: number): Promise<Scenario> {
-  return fetchJSON<Scenario>(`${BASE}/scenarios/${id}`);
-}
-
-export async function createScenario(req: CreateScenarioRequest): Promise<Scenario> {
-  return fetchJSON<Scenario>(`${BASE}/scenarios`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
-  });
-}
-
-export async function updateScenario(id: number, req: UpdateScenarioRequest): Promise<Scenario> {
-  return fetchJSON<Scenario>(`${BASE}/scenarios/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    body: JSON.stringify(req),
-  });
-}
-
-export async function deleteScenario(id: number): Promise<void> {
-  await fetchJSON(`${BASE}/scenarios/${id}`, { method: "DELETE", headers: getAuthHeaders() });
+export async function discoverTools(id: number): Promise<ActionResult> {
+  return executeAction(id, "discover");
 }

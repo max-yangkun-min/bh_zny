@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Plus, Send, Sparkles, X } from "lucide-react";
-import { createScenario } from "../api/resourceClient";
+import { createResource } from "../api/resourceClient";
 import { fetchSkills } from "../api/client";
 import type { SkillSummary } from "../api/types";
 
@@ -87,12 +87,16 @@ export default function ScenarioRegisterPage() {
 
     try {
       const filteredExamples = examples.map((e) => e.trim()).filter(Boolean);
-      const result = await createScenario({
+      const result = await createResource({
+        type: "scenario",
+        subtype: "scenario",
         name: name.trim(),
         description: description.trim(),
-        image: image.trim() || null,
-        examples: filteredExamples,
-        skills: Array.from(selectedSkills),
+        extra: {
+          image: image.trim() || null,
+          examples: filteredExamples,
+          skills: Array.from(selectedSkills),
+        },
       });
       navigate(`/scenarios/${result.id}`);
     } catch (err) {

@@ -1,4 +1,4 @@
-import type { ConfigField } from "../api/templates";
+import type { ConfigField } from "../api/resourceTypes";
 
 interface Props {
   fields: ConfigField[];
@@ -19,7 +19,7 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
       {fields.map((field) => {
         const val = values[field.key];
 
-        if (field.type === "boolean") {
+        if (field.field_type === "boolean") {
           return (
             <label key={field.key} className="flex items-center gap-3 md:col-span-1">
               <input
@@ -33,7 +33,7 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
           );
         }
 
-        if (field.type === "select") {
+        if (field.field_type === "select") {
           return (
             <div key={field.key} className="md:col-span-1">
               <label className="mb-2 block text-sm font-medium text-gray-300">
@@ -55,7 +55,7 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
           );
         }
 
-        if (field.type === "textarea") {
+        if (field.field_type === "textarea") {
           return (
             <div key={field.key} className="md:col-span-2">
               <label className="mb-2 block text-sm font-medium text-gray-300">
@@ -80,10 +80,10 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
               {field.required && <span className="ml-1 text-red-400">*</span>}
             </label>
             <input
-              type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
+              type={field.field_type === "password" ? "password" : field.field_type === "number" ? "number" : "text"}
               value={String(val ?? "")}
               onChange={(e) =>
-                setValue(field.key, field.type === "number" ? Number(e.target.value) || 0 : e.target.value)
+                setValue(field.key, field.field_type === "number" ? Number(e.target.value) || 0 : e.target.value)
               }
               placeholder={field.placeholder}
               className={inputClass}

@@ -15,19 +15,17 @@ import {
   X,
 } from "lucide-react";
 import {
-  deleteProvider,
-  fetchProviderDetail,
-  refreshProvider,
-  updateProvider,
-} from "../api/toolClient";
+  deleteResource,
+  discoverTools,
+  fetchResource,
+  updateResource,
+} from "../api/resourceClient";
 import type {
-  ToolHealthStatus,
+  ResourceDetail,
   ToolInfo,
-  ToolProviderDetail,
-  ToolProviderType,
-} from "../api/toolTypes";
+} from "../api/resourceTypes";
 
-const providerTypeStyles: Record<ToolProviderType, { label: string; className: string; icon: typeof Cpu }> = {
+const providerTypeStyles: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
   mcp: {
     label: "MCP",
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
@@ -40,7 +38,7 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
   },
 };
 
-const healthStyles: Record<ToolHealthStatus, { label: string; dot: string }> = {
+const healthStyles: Record<string, { label: string; dot: string }> = {
   healthy: { label: "正常", dot: "bg-green-400" },
   unhealthy: { label: "异常", dot: "bg-red-400" },
   unknown: { label: "未知", dot: "bg-gray-500" },
@@ -223,7 +221,7 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
 export default function ToolDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [provider, setProvider] = useState<ToolProviderDetail | null>(null);
+  const [provider, setProvider] = useState<ResourceDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -250,7 +248,7 @@ export default function ToolDetailPage() {
       setError(null);
 
       try {
-        const detail = await fetchProviderDetail(providerId);
+        const detail = await fetchResource(providerId);
         if (!cancelled) {
           setProvider(detail);
         }
@@ -286,16 +284,16 @@ export default function ToolDetailPage() {
     setSaving(true);
     setError(null);
     try {
-      const req: { name: string; description: string; url?: string; tags: string[] } = {
+      const req: { name: string; description: string; tags: string[]; config?: Record<string, unknown> } = {
         name: editName.trim(),
         description: editDescription.trim(),
         tags: editTags.split(",").map((t) => t.trim()).filter(Boolean),
       };
       if (editUrl.trim() !== String(provider.config.url ?? "")) {
-        req.url = editUrl.trim();
+        req.config = { ...provider.config, url: editUrl.trim() };
       }
-      await updateProvider(provider.id, req);
-      const detail = await fetchProviderDetail(provider.id);
+      await updateResource(provider.id, req);
+      const detail = await fetchResource(provider.id);
       setProvider(detail);
       setEditing(false);
     } catch (err) {
@@ -314,8 +312,8 @@ export default function ToolDetailPage() {
     setError(null);
 
     try {
-      await refreshProvider(provider.id);
-      const detail = await fetchProviderDetail(provider.id);
+      await discoverTools(provider.id);
+      const detail = await fetchResource(provider.id);
       setProvider(detail);
     } catch (err) {
       setError(err instanceof Error ? err.message : "刷新失败");
@@ -338,7 +336,7 @@ export default function ToolDetailPage() {
     setError(null);
 
     try {
-      await deleteProvider(provider.id);
+      await deleteResource(provider.id);
       navigate("/tools");
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
@@ -381,8 +379,8 @@ export default function ToolDetailPage() {
     return null;
   }
 
-  const providerStyle = providerTypeStyles[provider.subtype as ToolProviderType] ?? providerTypeStyles.mcp;
-  const health = healthStyles[String(provider.config.health_status ?? "unknown") as ToolHealthStatus] ?? healthStyles.unknown;
+  const providerStyle = providerTypeStyles[provider.subtype] ?? providerTypeStyles.mcp;
+  const health = healthStyles[provider.status ?? "unknown"] ?? healthStyles.unknown;
   const Icon = providerStyle.icon;
 
   return (
@@ -429,7 +427,7 @@ export default function ToolDetailPage() {
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <CalendarClock className="h-4 w-4" />
-                <span>{formatDate((provider.config.last_checked_at as string) ?? null)}</span>
+                <span>{formatDate(provider.last_checked_at)}</span>
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <Activity className="h-4 w-4" />
@@ -451,13 +449,13 @@ export default function ToolDetailPage() {
               </p>
             )}
 
-            {!!provider.config.health_message && (
+            {!!provider.status_message && (
               <div className="mt-5 rounded-2xl border border-gray-800 bg-gray-950/70 px-4 py-3 text-sm text-gray-300">
                 <div className="flex items-center gap-2 text-gray-200">
                   <HeartPulse className="h-4 w-4 text-indigo-300" />
                   <span>健康检查信息</span>
                 </div>
-                <p className="mt-2 text-gray-400">{String(provider.config.health_message)}</p>
+                <p className="mt-2 text-gray-400">{provider.status_message}</p>
               </div>
             )}
           </div>

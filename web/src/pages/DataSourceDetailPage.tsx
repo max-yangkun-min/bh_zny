@@ -10,15 +10,14 @@ import {
   Loader2,
   Mail,
   MessageSquare,
-  Pencil,
   PlugZap,
   Settings,
   Tag,
   Trash2,
   XCircle,
 } from "lucide-react";
-import { fetchDataSource, deleteDataSource, testDataSourceConnection } from "../api/resourceClient";
-import type { ResourceItem, TestConnectionResponse } from "../api/resourceTypes";
+import { fetchResource, deleteResource, testConnection } from "../api/resourceClient";
+import type { ResourceDetail, ActionResult } from "../api/resourceTypes";
 
 /* ------------------------------------------------------------------ */
 /*  Labels & styles                                                    */
@@ -103,7 +102,7 @@ function formatDate(value: string | null): string {
 /* ------------------------------------------------------------------ */
 
 function StatusBadge({ status }: { status: string | null }) {
-  if (status === "connected") {
+  if (status === "healthy") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-green-500/30 bg-green-500/10 px-3 py-1 text-sm font-medium text-green-400">
         <CheckCircle2 className="h-4 w-4" />
@@ -111,7 +110,7 @@ function StatusBadge({ status }: { status: string | null }) {
       </span>
     );
   }
-  if (status === "failed") {
+  if (status === "unhealthy") {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-sm font-medium text-red-400">
         <XCircle className="h-4 w-4" />
@@ -134,12 +133,12 @@ function StatusBadge({ status }: { status: string | null }) {
 export default function DataSourceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [dataSource, setDataSource] = useState<ResourceItem | null>(null);
+  const [dataSource, setDataSource] = useState<ResourceDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<TestConnectionResponse | null>(null);
+  const [testResult, setTestResult] = useState<ActionResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,7 +155,7 @@ export default function DataSourceDetailPage() {
       setError(null);
 
       try {
-        const detail = await fetchDataSource(dsId);
+        const detail = await fetchResource(dsId);
         if (!cancelled) setDataSource(detail);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载数据源详情失败");
@@ -178,7 +177,7 @@ export default function DataSourceDetailPage() {
     setError(null);
 
     try {
-      await deleteDataSource(dataSource.id);
+      await deleteResource(dataSource.id);
       navigate("/data-sources");
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
@@ -192,15 +191,16 @@ export default function DataSourceDetailPage() {
     setTestResult(null);
 
     try {
-      const result = await testDataSourceConnection(dataSource.id);
+      const result = await testConnection(dataSource.id);
       setTestResult(result);
       // Refresh data source to get updated status
-      const updated = await fetchDataSource(dataSource.id);
+      const updated = await fetchResource(dataSource.id);
       setDataSource(updated);
     } catch (err) {
       setTestResult({
         success: false,
         message: err instanceof Error ? err.message : "测试连接失败",
+        data: {},
         latency_ms: null,
       });
     } finally {
@@ -324,13 +324,6 @@ export default function DataSourceDetailPage() {
               {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />}
               <span>{testing ? "测试中..." : "测试连接"}</span>
             </button>
-            <Link
-              to={`/data-sources/${dataSource.id}/edit`}
-              className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
-            >
-              <Pencil className="h-4 w-4" />
-              <span>编辑</span>
-            </Link>
             <button
               type="button"
               onClick={handleDelete}
@@ -372,7 +365,7 @@ export default function DataSourceDetailPage() {
               <PlugZap className="h-3.5 w-3.5" />
               <span>最后测试</span>
             </div>
-            <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.last_tested_at)}</p>
+            <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.last_checked_at)}</p>
           </div>
         </div>
 

@@ -8,13 +8,13 @@ import {
   Send,
   ShieldCheck,
 } from "lucide-react";
-import { registerProvider } from "../api/toolClient";
-import type { RegisterProviderRequest, ToolProviderType } from "../api/toolTypes";
+import { createResource } from "../api/resourceClient";
 
+type ProviderType = "mcp" | "http";
 type MCPTransport = "streamable_http" | "sse";
 
 const providerOptions: Array<{
-  type: ToolProviderType;
+  type: ProviderType;
   label: string;
   description: string;
   className: string;
@@ -36,38 +36,21 @@ const providerOptions: Array<{
   },
 ];
 
-function buildRequest(params: {
-  providerType: ToolProviderType;
-  name: string;
-  description: string;
+function buildConfig(params: {
+  providerType: ProviderType;
   url: string;
-  tagsInput: string;
   transport: MCPTransport;
-}): RegisterProviderRequest {
-  const tags = params.tagsInput
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter(Boolean);
-
-  const request: RegisterProviderRequest = {
-    provider_type: params.providerType,
-    name: params.name.trim(),
-    description: params.description.trim(),
-    url: params.url.trim(),
-    tags,
-    config: {},
-  };
-
+}): Record<string, unknown> {
+  const config: Record<string, unknown> = { url: params.url.trim() };
   if (params.providerType === "mcp") {
-    request.config = { transport: params.transport };
+    config.transport = params.transport;
   }
-
-  return request;
+  return config;
 }
 
 export default function ToolRegisterPage() {
   const navigate = useNavigate();
-  const [providerType, setProviderType] = useState<ToolProviderType>("mcp");
+  const [providerType, setProviderType] = useState<ProviderType>("mcp");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [url, setUrl] = useState("");
@@ -88,15 +71,19 @@ export default function ToolRegisterPage() {
     setError(null);
 
     try {
-      const request = buildRequest({
-        providerType,
-        name,
-        description,
-        url,
-        tagsInput,
-        transport,
+      const tagList = tagsInput
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+      const config = buildConfig({ providerType, url, transport });
+      const provider = await createResource({
+        type: "tool",
+        subtype: providerType,
+        name: name.trim(),
+        description: description.trim(),
+        tags: tagList,
+        config,
       });
-      const provider = await registerProvider(request);
       navigate(`/tools/${provider.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "注册失败");
