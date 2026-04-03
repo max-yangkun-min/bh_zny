@@ -49,6 +49,10 @@ def list_handlers_by_type(type_key: str) -> list[ResourceHandler]:
 
 def _auto_discover() -> None:
     from .datasource import mysql, postgresql, s3  # noqa: F401
+    from .datasource import redis, mongodb, clickhouse, doris, hive, elasticsearch  # noqa: F401
+    from .datasource import ftp, hdfs, local  # noqa: F401
+    from .datasource import imap, pop3  # noqa: F401
+    from .datasource import kafka, rabbitmq, rocketmq  # noqa: F401
     from .tool import mcp, openapi  # noqa: F401
     from .knowledgebase import dify  # noqa: F401
     from .scenario import default  # noqa: F401
