@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..database import get_session
 from ..handlers import get_handler, list_handlers
@@ -83,7 +83,7 @@ async def get_resource_endpoint(resource_id: int, session=Depends(get_session)):
 
     resp = resource_to_response(resource)
 
-    # Load tools and health logs
+    # Load tools and health logs (empty lists for types that don't have them)
     tools = (
         await session.exec(
             select(DiscoveredTool)
@@ -137,7 +137,7 @@ async def delete_resource_endpoint(resource_id: int, session=Depends(get_session
 
 
 # ---------------------------------------------------------------------------
-# Actions
+# Actions (unified — handler declares what it supports)
 # ---------------------------------------------------------------------------
 
 @router.post("/resources/{resource_id}/actions/{action}", response_model=ActionResultResponse, dependencies=[Depends(_require_api_key)])
@@ -160,95 +160,6 @@ async def execute_action_endpoint(
         data=result.data,
         latency_ms=result.latency_ms,
     )
-
-
-# ---------------------------------------------------------------------------
-# Tool-specific sub-resources
-# ---------------------------------------------------------------------------
-
-@router.get("/resources/{resource_id}/tools")
-async def list_resource_tools(resource_id: int, session=Depends(get_session)):
-    try:
-        await get_resource(resource_id, session)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    tools = (
-        await session.exec(
-            select(DiscoveredTool)
-            .where(DiscoveredTool.resource_id == resource_id)
-            .order_by(DiscoveredTool.tool_key)
-        )
-    ).all()
-    return [tool_to_response(t) for t in tools]
-
-
-@router.get("/resources/{resource_id}/health-logs")
-async def list_health_logs(resource_id: int, session=Depends(get_session)):
-    try:
-        await get_resource(resource_id, session)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    logs = (
-        await session.exec(
-            select(ResourceHealthLog)
-            .where(ResourceHealthLog.resource_id == resource_id)
-            .order_by(ResourceHealthLog.id.desc())
-            .limit(50)
-        )
-    ).all()
-    return [health_log_to_response(log) for log in logs]
-
-
-@router.post(
-    "/resources/{resource_id}/upload-openapi",
-    dependencies=[Depends(_require_api_key)],
-)
-async def upload_openapi_spec(resource_id: int, file: UploadFile, session=Depends(get_session)):
-    """Upload an OpenAPI spec file for an HTTP tool provider."""
-    from ..resource_service import upload_openapi_spec as _upload
-
-    try:
-        resource = await get_resource(resource_id, session)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    if resource.type != "tool" or resource.subtype != "http":
-        raise HTTPException(status_code=400, detail="OpenAPI upload only for http tool providers")
-
-    content = (await file.read()).decode("utf-8")
-    if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 10MB)")
-
-    try:
-        resource = await _upload(resource_id, content, session)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    return resource_to_response(resource)
-
-
-@router.get("/resources/{resource_id}/openapi-spec")
-async def get_openapi_spec(resource_id: int, session=Depends(get_session)):
-    """Serve cached OpenAPI spec for an HTTP tool provider."""
-    try:
-        resource = await get_resource(resource_id, session)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    if resource.type != "tool" or resource.subtype != "http":
-        raise HTTPException(status_code=400, detail="OpenAPI spec only for http tool providers")
-
-    import json
-    extra = json.loads(resource.extra_json or "{}")
-    cache = extra.get("openapi_spec_cache")
-    if not cache:
-        raise HTTPException(status_code=404, detail="No cached OpenAPI spec")
-
-    from fastapi.responses import Response
-    content_type = "application/json" if cache.strip().startswith("{") else "text/yaml"
-    return Response(content=cache, media_type=content_type)
 
 
 # ---------------------------------------------------------------------------

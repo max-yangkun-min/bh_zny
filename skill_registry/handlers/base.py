@@ -150,6 +150,18 @@ class ResourceHandler(ABC):
         if action == Capability.GET_SCHEMA and Capability.GET_SCHEMA in self.capabilities:
             return await self.get_schema(config, secrets)
 
+        # Fall through to handler-specific custom actions
+        return await self.handle_custom_action(action, config, secrets, extra, params)
+
+    async def handle_custom_action(
+        self,
+        action: str,
+        config: dict,
+        secrets: dict,
+        extra: dict,
+        params: dict[str, Any],
+    ) -> ActionResult:
+        """Override to add type-specific actions beyond the standard capabilities."""
         raise ValueError(f"Unsupported action '{action}' for handler {self.type_key}/{self.subtype}/{self.driver}")
 
     # --- Lifecycle hooks --------------------------------------------------

@@ -193,10 +193,10 @@ def test_register_http_provider(
 
 
 # ---------------------------------------------------------------------------
-# /resources/{id}/tools endpoint
+# Tools in detail response
 # ---------------------------------------------------------------------------
 
-def test_list_resource_tools(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_tools_in_detail_response(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     from skill_registry.handlers.tool.mcp import MCPToolHandler
 
     async def fake_discover(self, config, secrets, extra):
@@ -215,16 +215,11 @@ def test_list_resource_tools(client: TestClient, monkeypatch: pytest.MonkeyPatch
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.get(f"/resources/{resource_id}/tools")
+    resp = client.get(f"/resources/{resource_id}")
     assert resp.status_code == 200
-    tools = resp.json()
-    assert len(tools) == 2
-    assert {t["tool_key"] for t in tools} == {"tool_a", "tool_b"}
-
-
-def test_list_tools_for_nonexistent_resource(client: TestClient):
-    resp = client.get("/resources/9999/tools")
-    assert resp.status_code == 404
+    body = resp.json()
+    assert len(body["tools"]) == 2
+    assert {t["tool_key"] for t in body["tools"]} == {"tool_a", "tool_b"}
 
 
 # ---------------------------------------------------------------------------
@@ -261,10 +256,9 @@ def test_action_test_connection(client: TestClient, monkeypatch: pytest.MonkeyPa
     assert body["success"] is True
     assert body["message"] == "Connected"
 
-    # Should have recorded a health log
-    logs_resp = client.get(f"/resources/{resource_id}/health-logs")
-    assert logs_resp.status_code == 200
-    assert len(logs_resp.json()) >= 1
+    # Should have recorded a health log (visible in detail response)
+    detail = client.get(f"/resources/{resource_id}").json()
+    assert len(detail["health_check_logs"]) >= 1
 
 
 # ---------------------------------------------------------------------------
@@ -354,28 +348,29 @@ def test_upload_openapi_spec(
     assert create_resp.json()["status"] == "unhealthy"
     resource_id = create_resp.json()["id"]
 
-    # Upload a spec file
-    spec_yaml = b"paths:\n  /status:\n    get:\n      operationId: checkStatus\n      summary: Check status\n"
+    # Upload a spec via action
+    spec_yaml = "paths:\n  /status:\n    get:\n      operationId: checkStatus\n      summary: Check status\n"
     upload_resp = client.post(
-        f"/resources/{resource_id}/upload-openapi",
+        f"/resources/{resource_id}/actions/upload_spec",
         headers=_auth_headers(),
-        files={"file": ("openapi.yaml", spec_yaml, "application/yaml")},
+        json={"params": {"content": spec_yaml}},
     )
     assert upload_resp.status_code == 200
     body = upload_resp.json()
-    assert body["status"] == "healthy"
+    assert body["success"] is True
 
-    # Verify tools were discovered from upload
-    tools_resp = client.get(f"/resources/{resource_id}/tools")
-    tool_keys = [t["tool_key"] for t in tools_resp.json()]
+    # Verify tools were discovered from upload (via detail response)
+    detail = client.get(f"/resources/{resource_id}").json()
+    assert detail["status"] == "healthy"
+    tool_keys = [t["tool_key"] for t in detail["tools"]]
     assert "get:/status" in tool_keys
 
 
 # ---------------------------------------------------------------------------
-# Health logs endpoint
+# Health logs in detail response
 # ---------------------------------------------------------------------------
 
-def test_health_logs_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_health_logs_in_detail(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     from skill_registry.handlers.tool.mcp import MCPToolHandler
 
     async def fake_discover(self, config, secrets, extra):
@@ -391,9 +386,8 @@ def test_health_logs_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatc
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.get(f"/resources/{resource_id}/health-logs")
-    assert resp.status_code == 200
-    logs = resp.json()
+    detail = client.get(f"/resources/{resource_id}").json()
+    logs = detail["health_check_logs"]
     # Discovery success should have recorded at least one health log
     assert len(logs) >= 1
     assert logs[0]["resource_id"] == resource_id

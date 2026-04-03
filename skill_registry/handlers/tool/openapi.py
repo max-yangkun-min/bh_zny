@@ -65,11 +65,39 @@ class OpenAPIToolHandler(ResourceHandler):
 
     async def on_update(self, config: dict, secrets: dict, extra: dict, changed_fields: set[str]) -> dict:
         if "url" in changed_fields or "config" in changed_fields:
-            from ...tool_registry import normalize_url
+            from ..base import normalize_provider_url
             url = config.get("url", "")
-            extra["normalized_url"] = normalize_url(url, "http")
+            extra["normalized_url"] = normalize_provider_url(url, "http")
             extra["openapi_url"] = self._normalize_openapi_url(url)
         return extra
+
+    # --- Custom actions ---------------------------------------------------
+
+    async def handle_custom_action(self, action, config, secrets, extra, params):
+        if action == "upload_spec":
+            content = params.get("content", "")
+            if not content:
+                return ActionResult(success=False, message="Missing 'content' parameter")
+            if len(content) > 10 * 1024 * 1024:
+                return ActionResult(success=False, message="Spec too large (max 10MB)")
+            try:
+                _spec, tools = self.parse_spec_from_upload(content)
+            except Exception as exc:
+                return ActionResult(success=False, message=f"Invalid OpenAPI spec: {exc}")
+            extra["openapi_spec_cache"] = content
+            return ActionResult(
+                success=True,
+                message=f"已解析 {len(tools)} 个工具",
+                data={"items": tools, "_update_extra": True},
+            )
+
+        if action == "get_spec":
+            cache = extra.get("openapi_spec_cache")
+            if not cache:
+                return ActionResult(success=False, message="No cached OpenAPI spec")
+            return ActionResult(success=True, message="OK", data={"spec": cache})
+
+        return await super().handle_custom_action(action, config, secrets, extra, params)
 
     # --- Spec fetching & parsing ------------------------------------------
 

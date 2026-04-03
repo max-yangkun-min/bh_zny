@@ -254,19 +254,22 @@ async def execute_action(
 
     result = await handler.execute_action(action, config, secrets, extra, params)
 
-    # Update status after test_connection or discover
-    if action in (Capability.TEST_CONNECTION, Capability.DISCOVER):
+    # If handler mutated extra (signaled via _update_extra), persist it
+    if result.data.pop("_update_extra", False):
+        resource.extra_json = json.dumps(extra)
+
+    # Update status after connection/discovery actions
+    if action in (Capability.TEST_CONNECTION, Capability.DISCOVER, "upload_spec"):
         resource.status = "healthy" if result.success else "unhealthy"
         resource.status_message = result.message
         resource.last_checked_at = utcnow_iso()
         resource.updated_at = utcnow_iso()
-        # Record health log
         await _record_health_log(resource, result, session)
         await session.commit()
         await session.refresh(resource)
 
-    # If discover action succeeded, sync tools
-    if action == Capability.DISCOVER and result.success:
+    # Sync discovered tools after discover or upload_spec
+    if action in (Capability.DISCOVER, "upload_spec") and result.success:
         items = result.data.get("items", [])
         await _sync_discovered_tools(resource, items, session)
         await session.commit()
@@ -362,39 +365,6 @@ async def _record_health_log(resource: Resource, result: ActionResult, session) 
         message=result.message,
         latency_ms=int(result.latency_ms) if result.latency_ms is not None else None,
     ))
-
-
-# ---------------------------------------------------------------------------
-# OpenAPI spec upload (for http tool providers)
-# ---------------------------------------------------------------------------
-
-async def upload_openapi_spec(resource_id: int, content: str, session) -> Resource:
-    """Parse an uploaded OpenAPI spec and sync tools from it."""
-    resource = await get_resource(resource_id, session)
-    handler = get_handler(resource.type, resource.subtype, resource.driver)
-
-    from .handlers.tool.openapi import OpenAPIToolHandler
-    if not isinstance(handler, OpenAPIToolHandler):
-        raise ValueError("OpenAPI spec upload is only supported for http tool providers")
-
-    try:
-        _spec, tools = handler.parse_spec_from_upload(content)
-    except Exception as exc:
-        raise ValueError(f"Invalid OpenAPI spec: {exc}") from exc
-
-    extra = _safe_json_loads(resource.extra_json)
-    extra["openapi_spec_cache"] = content
-    resource.extra_json = json.dumps(extra)
-
-    await _sync_discovered_tools(resource, tools, session)
-    resource.status = "healthy"
-    resource.status_message = f"已从上传文件发现 {len(tools)} 个工具"
-    resource.last_checked_at = utcnow_iso()
-    resource.updated_at = resource.last_checked_at
-    await _record_health_log(resource, ActionResult(success=True, message=resource.status_message), session)
-    await session.commit()
-    await session.refresh(resource)
-    return resource
 
 
 # ---------------------------------------------------------------------------
