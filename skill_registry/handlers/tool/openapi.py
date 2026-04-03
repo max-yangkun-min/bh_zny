@@ -98,11 +98,11 @@ class OpenAPIToolHandler(ResourceHandler):
             return ActionResult(success=True, message="OK", data={"spec": cache})
 
         if action == "endpoint_test":
-            return await self._test_endpoint(config, params)
+            return await self._test_endpoint(config, extra, params)
 
         return await super().handle_custom_action(action, config, secrets, extra, params)
 
-    async def _test_endpoint(self, config: dict, params: dict) -> ActionResult:
+    async def _test_endpoint(self, config: dict, extra: dict, params: dict) -> ActionResult:
         """Send a test request to a specific endpoint."""
         import time as _time
 
@@ -112,7 +112,8 @@ class OpenAPIToolHandler(ResourceHandler):
         body = params.get("body")
         headers = params.get("headers", {})
 
-        base_url = str(config.get("url", "")).rstrip("/")
+        # Use normalized_url (without /openapi.json suffix) as base URL
+        base_url = str(extra.get("normalized_url") or config.get("url", "")).rstrip("/")
         if not base_url:
             return ActionResult(success=False, message="No base URL configured")
 
