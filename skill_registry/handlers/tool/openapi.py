@@ -97,7 +97,59 @@ class OpenAPIToolHandler(ResourceHandler):
                 return ActionResult(success=False, message="No cached OpenAPI spec")
             return ActionResult(success=True, message="OK", data={"spec": cache})
 
+        if action == "endpoint_test":
+            return await self._test_endpoint(config, params)
+
         return await super().handle_custom_action(action, config, secrets, extra, params)
+
+    async def _test_endpoint(self, config: dict, params: dict) -> ActionResult:
+        """Send a test request to a specific endpoint."""
+        import time as _time
+
+        method = str(params.get("method", "GET")).upper()
+        path = str(params.get("path", "/"))
+        query_params = params.get("query", {})
+        body = params.get("body")
+        headers = params.get("headers", {})
+
+        base_url = str(config.get("url", "")).rstrip("/")
+        if not base_url:
+            return ActionResult(success=False, message="No base URL configured")
+
+        url = f"{base_url}{path}"
+        start = _time.monotonic()
+
+        try:
+            timeout = httpx.Timeout(30)
+            async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
+                resp = await client.request(
+                    method=method,
+                    url=url,
+                    params=query_params if query_params else None,
+                    json=body if body and method in ("POST", "PUT", "PATCH") else None,
+                    headers=headers if headers else None,
+                )
+            elapsed = round((_time.monotonic() - start) * 1000, 1)
+
+            # Try to parse response as JSON
+            try:
+                resp_body = resp.json()
+            except Exception:
+                resp_body = resp.text[:2000]
+
+            return ActionResult(
+                success=resp.status_code < 400,
+                message=f"{resp.status_code} {resp.reason_phrase}",
+                data={
+                    "status_code": resp.status_code,
+                    "headers": dict(resp.headers),
+                    "body": resp_body,
+                },
+                latency_ms=elapsed,
+            )
+        except Exception as exc:
+            elapsed = round((_time.monotonic() - start) * 1000, 1)
+            return ActionResult(success=False, message=str(exc), latency_ms=elapsed)
 
     # --- Spec fetching & parsing ------------------------------------------
 

@@ -199,7 +199,9 @@ export default function ToolListPage() {
                       <Activity className="h-3.5 w-3.5" />
                       <span>工具数</span>
                     </div>
-                    <p className="mt-2 text-lg font-semibold text-gray-50">—</p>
+                    <p className="mt-2 text-lg font-semibold text-gray-50">
+                      {provider.extra.tool_count != null ? String(provider.extra.tool_count) : "—"}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-gray-800 bg-gray-950/70 px-4 py-3">
                     <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">

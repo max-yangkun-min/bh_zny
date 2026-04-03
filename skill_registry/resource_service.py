@@ -272,6 +272,10 @@ async def execute_action(
     if action in (Capability.DISCOVER, "upload_spec") and result.success:
         items = result.data.get("items", [])
         await _sync_discovered_tools(resource, items, session)
+        # Store tool count in extra for list endpoint
+        current_extra = _safe_json_loads(resource.extra_json)
+        current_extra["tool_count"] = len(items)
+        resource.extra_json = json.dumps(current_extra)
         await session.commit()
         await session.refresh(resource)
 
@@ -306,6 +310,9 @@ async def _discover_and_sync(resource: Resource, handler, session) -> None:
     resource.extra_json = json.dumps(extra)
 
     await _sync_discovered_tools(resource, items, session)
+    # Store tool count in extra for list endpoint visibility
+    extra["tool_count"] = len(items)
+    resource.extra_json = json.dumps(extra)
     resource.status = "healthy"
     resource.status_message = f"已发现 {len(items)} 个工具"
     resource.last_checked_at = utcnow_iso()

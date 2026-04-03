@@ -11,6 +11,7 @@ import {
   Pencil,
   RefreshCw,
   Save,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -133,10 +134,64 @@ const extraLabels: Record<string, string> = {
   operation_id: "操作 ID",
 };
 
-function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
+function ToolSchemaCard({ tool, resourceId }: { tool: ToolInfo; resourceId: number }) {
   const params = parseSchemaProperties(tool.input_schema);
   const extra = parseExtra(tool.extra);
   const extraEntries = Object.entries(extra);
+
+  const [showTest, setShowTest] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+    status_code?: number;
+    body?: unknown;
+    latency_ms?: number | null;
+  } | null>(null);
+  const [testParams, setTestParams] = useState<Record<string, string>>({});
+
+  const httpMethod = extra.method || "GET";
+  const httpPath = extra.path || "/";
+
+  async function handleTest() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const { executeAction } = await import("../api/resourceClient");
+      const queryParams: Record<string, string> = {};
+      const bodyObj: Record<string, unknown> = {};
+      for (const p of params) {
+        const val = testParams[p.name];
+        if (!val) continue;
+        // Simple heuristic: path/query params vs body
+        if (httpMethod === "GET" || httpMethod === "DELETE") {
+          queryParams[p.name] = val;
+        } else {
+          try { bodyObj[p.name] = JSON.parse(val); } catch { bodyObj[p.name] = val; }
+        }
+      }
+      const result = await executeAction(resourceId, "endpoint_test", {
+        method: httpMethod,
+        path: httpPath,
+        query: Object.keys(queryParams).length > 0 ? queryParams : undefined,
+        body: Object.keys(bodyObj).length > 0 ? bodyObj : undefined,
+      });
+      setTestResult({
+        success: result.success,
+        message: result.message,
+        status_code: result.data.status_code as number | undefined,
+        body: result.data.body,
+        latency_ms: result.latency_ms,
+      });
+    } catch (err) {
+      setTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "请求失败",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
 
   return (
     <div className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
@@ -152,6 +207,20 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
             {tool.description || "暂无描述"}
           </p>
         </div>
+        {extra.method && extra.path && (
+          <button
+            type="button"
+            onClick={() => setShowTest(!showTest)}
+            className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              showTest
+                ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300"
+                : "border-gray-700 bg-gray-950 text-gray-400 hover:text-gray-200 hover:border-gray-600"
+            }`}
+          >
+            <Send className="h-3 w-3" />
+            <span>测试</span>
+          </button>
+        )}
       </div>
 
       {extraEntries.length > 0 && (
@@ -212,6 +281,80 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
       ) : (
         <div className="mt-5 rounded-xl border border-dashed border-gray-800 bg-gray-950/40 px-4 py-6 text-center text-sm text-gray-500">
           暂无参数信息
+        </div>
+      )}
+
+      {/* Inline test panel */}
+      {showTest && (
+        <div className="mt-5 rounded-xl border border-indigo-500/20 bg-indigo-950/10 p-4 space-y-4">
+          <div className="flex items-center gap-3">
+            <span className={`rounded-md px-2 py-1 text-xs font-bold ${
+              httpMethod === "GET" ? "bg-green-500/20 text-green-300" :
+              httpMethod === "POST" ? "bg-blue-500/20 text-blue-300" :
+              httpMethod === "PUT" ? "bg-amber-500/20 text-amber-300" :
+              httpMethod === "DELETE" ? "bg-red-500/20 text-red-300" :
+              "bg-gray-500/20 text-gray-300"
+            }`}>{httpMethod}</span>
+            <code className="text-sm text-gray-300">{httpPath}</code>
+          </div>
+
+          {params.length > 0 && (
+            <div className="grid gap-3 md:grid-cols-2">
+              {params.map((p) => (
+                <div key={p.name}>
+                  <label className="mb-1 block text-xs text-gray-400">
+                    {p.name}
+                    {p.required && <span className="text-red-400"> *</span>}
+                    {p.type && <span className="ml-1 text-gray-600">({p.type})</span>}
+                  </label>
+                  <input
+                    type="text"
+                    value={testParams[p.name] ?? ""}
+                    onChange={(e) => setTestParams({ ...testParams, [p.name]: e.target.value })}
+                    placeholder={p.description || p.name}
+                    className="w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-600 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleTest}
+              disabled={testing}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{testing ? "请求中..." : "发送请求"}</span>
+            </button>
+            {testResult?.latency_ms != null && (
+              <span className="text-xs text-gray-500">{testResult.latency_ms} ms</span>
+            )}
+          </div>
+
+          {testResult && (
+            <div className={`rounded-lg border p-3 ${
+              testResult.success
+                ? "border-green-800 bg-green-950/30"
+                : "border-red-800 bg-red-950/30"
+            }`}>
+              <div className="flex items-center gap-2 text-sm">
+                <span className={`font-mono font-bold ${testResult.success ? "text-green-300" : "text-red-300"}`}>
+                  {testResult.status_code ?? "ERR"}
+                </span>
+                <span className="text-gray-400">{testResult.message}</span>
+              </div>
+              {testResult.body != null && (
+                <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-gray-950 p-3 text-xs text-gray-300">
+                  {typeof testResult.body === "string"
+                    ? testResult.body
+                    : JSON.stringify(testResult.body, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -589,7 +732,7 @@ export default function ToolDetailPage() {
         ) : (
           <div className="space-y-4">
             {provider.tools.map((tool) => (
-              <ToolSchemaCard key={tool.id} tool={tool} />
+              <ToolSchemaCard key={tool.id} tool={tool} resourceId={provider.id} />
             ))}
           </div>
         )}
