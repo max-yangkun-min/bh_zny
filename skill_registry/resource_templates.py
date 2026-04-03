@@ -27,6 +27,10 @@ TEMPLATES: dict[tuple[str, str], dict[str, Any]] = {
         "connection_pool_size": 5,
         "query_timeout": 30,
     },
+    ("db", "mongodb"): {
+        "uri": "mongodb://localhost:27017",
+        "database": "",
+    },
     ("email", "imap"): {
         "host": "",
         "port": 993,

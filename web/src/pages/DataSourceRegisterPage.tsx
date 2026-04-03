@@ -89,7 +89,7 @@ const driverGroups: DriverGroup[] = [
 
 const fallbackDefaults: Record<string, Record<string, unknown>> = {
   redis: { host: "", port: 6379, password: "", database: 0, ssl: false },
-  mongodb: { hosts: "", port: 27017, user: "", password: "", database: "", auth_source: "admin", replica_set: "", ssl: false },
+  mongodb: { uri: "mongodb://localhost:27017", database: "" },
   doris: { host: "", port: 9030, user: "", password: "", database: "", charset: "utf8mb4" },
   clickhouse: { host: "", port: 8123, user: "default", password: "", database: "default", ssl: false },
   hive: { host: "", port: 10000, user: "", password: "", database: "default", auth: "NONE" },

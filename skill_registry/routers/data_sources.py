@@ -67,7 +67,7 @@ async def delete_data_source(resource_id: int, session=Depends(get_session)):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/{resource_id}/test")
+@router.post("/{resource_id}/test", dependencies=[Depends(_require_api_key)])
 async def test_data_source_connection(resource_id: int, session=Depends(get_session)):
     """测试数据源连接。"""
     from ..connection_tester import test_connection
