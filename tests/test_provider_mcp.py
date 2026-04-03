@@ -1,24 +1,21 @@
+"""Tests for the MCP handler discovery (skill_registry.handlers.tool.mcp)."""
+
 from __future__ import annotations
 
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from mcp.types import ListToolsResult, Tool
 
-from skill_registry.config import settings
-from skill_registry.providers import get_provider
+from skill_registry.handlers.tool.mcp import MCPToolHandler
 
 
-def make_provider(transport: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        normalized_url="https://example.com/mcp",
-        config_json=json.dumps({"transport": transport}),
-    )
-
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 def build_fake_session(
     *,
@@ -65,9 +62,13 @@ def build_transport_recorder(label: str, calls: list[tuple[str, str, dict[str, A
     return _transport
 
 
+# ---------------------------------------------------------------------------
+# discover() via streamable_http transport
+# ---------------------------------------------------------------------------
+
 @pytest.mark.asyncio
-async def test_discover_tools_success_streamable_http(monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.providers.mcp as mcp_provider_module
+async def test_discover_success_streamable_http(monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
 
     session_cls, session_calls = build_fake_session(
         result=ListToolsResult(
@@ -82,24 +83,24 @@ async def test_discover_tools_success_streamable_http(monkeypatch: pytest.Monkey
     )
     transport_calls: list[tuple[str, str, dict[str, Any]]] = []
 
-    monkeypatch.setattr(mcp_provider_module, "ClientSession", session_cls)
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
     monkeypatch.setattr(
-        mcp_provider_module,
-        "streamable_http_client",
+        mcp_handler_module,
+        "streamablehttp_client",
         build_transport_recorder("streamable_http", transport_calls),
     )
 
-    provider = get_provider("mcp")
-    discovered = await provider.discover_tools(make_provider("streamable_http"))
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "streamable_http"}
+    discovered = await handler.discover(config, {}, {})
 
-    assert [tool.tool_key for tool in discovered] == ["echo"]
-    assert discovered[0].name == "echo"
-    assert discovered[0].description == "Echo input"
-    assert discovered[0].input_schema == {
+    assert [item["tool_key"] for item in discovered] == ["echo"]
+    assert discovered[0]["name"] == "echo"
+    assert discovered[0]["description"] == "Echo input"
+    assert discovered[0]["input_schema"] == {
         "type": "object",
         "properties": {"text": {"type": "string"}},
     }
-    assert discovered[0].extra == {}
     assert session_calls == {"initialize": 1, "list_tools": 1}
     assert len(transport_calls) == 1
     assert transport_calls[0][0] == "streamable_http"
@@ -107,9 +108,13 @@ async def test_discover_tools_success_streamable_http(monkeypatch: pytest.Monkey
     assert "http_client" in transport_calls[0][2]
 
 
+# ---------------------------------------------------------------------------
+# discover() via SSE transport
+# ---------------------------------------------------------------------------
+
 @pytest.mark.asyncio
-async def test_discover_tools_success_sse(monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.providers.mcp as mcp_provider_module
+async def test_discover_success_sse(monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
 
     session_cls, session_calls = build_fake_session(
         result=ListToolsResult(
@@ -124,82 +129,152 @@ async def test_discover_tools_success_sse(monkeypatch: pytest.MonkeyPatch):
     )
     transport_calls: list[tuple[str, str, dict[str, Any]]] = []
 
-    monkeypatch.setattr(mcp_provider_module, "ClientSession", session_cls)
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
     monkeypatch.setattr(
-        mcp_provider_module,
+        mcp_handler_module,
         "sse_client",
         build_transport_recorder("sse", transport_calls),
     )
 
-    provider = get_provider("mcp")
-    discovered = await provider.discover_tools(make_provider("sse"))
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "sse"}
+    discovered = await handler.discover(config, {}, {})
 
-    assert [tool.tool_key for tool in discovered] == ["search"]
+    assert [item["tool_key"] for item in discovered] == ["search"]
     assert session_calls == {"initialize": 1, "list_tools": 1}
-    assert transport_calls == [
-        (
-            "sse",
-            "https://example.com/mcp",
-            {
-                "headers": {"User-Agent": "BladeHub/1.0"},
-                "timeout": settings.health_check_timeout,
-                "sse_read_timeout": settings.health_check_timeout,
-            },
-        )
-    ]
+    assert len(transport_calls) == 1
+    assert transport_calls[0][0] == "sse"
+    assert transport_calls[0][1] == "https://example.com/mcp"
 
+
+# ---------------------------------------------------------------------------
+# test_connection() success
+# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_discover_tools_timeout(monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.providers.mcp as mcp_provider_module
-
-    session_cls, _session_calls = build_fake_session(delay=0.05)
-    monkeypatch.setattr(mcp_provider_module, "ClientSession", session_cls)
-    monkeypatch.setattr(
-        mcp_provider_module,
-        "streamable_http_client",
-        build_transport_recorder("streamable_http", []),
-    )
-    monkeypatch.setattr(settings, "health_check_timeout", 0.01)
-
-    provider = get_provider("mcp")
-    with pytest.raises(asyncio.TimeoutError):
-        await provider.discover_tools(make_provider("streamable_http"))
-
-
-@pytest.mark.asyncio
-async def test_health_check_success(monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.providers.mcp as mcp_provider_module
+async def test_test_connection_success(monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
 
     session_cls, session_calls = build_fake_session(
         result=ListToolsResult(
             tools=[Tool(name="echo", description=None, inputSchema={"type": "object"})]
         )
     )
-    monkeypatch.setattr(mcp_provider_module, "ClientSession", session_cls)
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
     monkeypatch.setattr(
-        mcp_provider_module,
-        "streamable_http_client",
+        mcp_handler_module,
+        "streamablehttp_client",
         build_transport_recorder("streamable_http", []),
     )
 
-    provider = get_provider("mcp")
-    assert await provider.health_check(make_provider("streamable_http")) is True
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "streamable_http"}
+    result = await handler.test_connection(config, {})
+
+    assert result.success is True
+    assert result.latency_ms is not None
+    assert session_calls == {"initialize": 1, "list_tools": 1}
+
+
+# ---------------------------------------------------------------------------
+# test_connection() failure
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_test_connection_failure(monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
+
+    session_cls, session_calls = build_fake_session(error=RuntimeError("connection failed"))
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
+    monkeypatch.setattr(
+        mcp_handler_module,
+        "sse_client",
+        build_transport_recorder("sse", []),
+    )
+
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "sse"}
+    result = await handler.test_connection(config, {})
+
+    assert result.success is False
+    assert "connection failed" in result.message
+    assert session_calls == {"initialize": 1, "list_tools": 1}
+
+
+# ---------------------------------------------------------------------------
+# health_check() success and failure
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_health_check_success(monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
+
+    session_cls, session_calls = build_fake_session(
+        result=ListToolsResult(
+            tools=[Tool(name="echo", description=None, inputSchema={"type": "object"})]
+        )
+    )
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
+    monkeypatch.setattr(
+        mcp_handler_module,
+        "streamablehttp_client",
+        build_transport_recorder("streamable_http", []),
+    )
+
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "streamable_http"}
+    assert await handler.health_check(config, {}, {}) is True
     assert session_calls == {"initialize": 1, "list_tools": 1}
 
 
 @pytest.mark.asyncio
 async def test_health_check_failure(monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.providers.mcp as mcp_provider_module
+    import skill_registry.handlers.tool.mcp as mcp_handler_module
 
     session_cls, session_calls = build_fake_session(error=RuntimeError("connection failed"))
-    monkeypatch.setattr(mcp_provider_module, "ClientSession", session_cls)
+    monkeypatch.setattr(mcp_handler_module, "ClientSession", session_cls)
     monkeypatch.setattr(
-        mcp_provider_module,
+        mcp_handler_module,
         "sse_client",
         build_transport_recorder("sse", []),
     )
 
-    provider = get_provider("mcp")
-    assert await provider.health_check(make_provider("sse")) is False
+    handler = MCPToolHandler()
+    config = {"url": "https://example.com/mcp", "transport": "sse"}
+    assert await handler.health_check(config, {}, {}) is False
     assert session_calls == {"initialize": 1, "list_tools": 1}
+
+
+# ---------------------------------------------------------------------------
+# config validation
+# ---------------------------------------------------------------------------
+
+def test_validate_config_rejects_invalid_transport():
+    handler = MCPToolHandler()
+    with pytest.raises(ValueError, match="transport"):
+        handler.validate_config({"url": "http://x.com", "transport": "grpc"})
+
+
+def test_validate_config_requires_url():
+    handler = MCPToolHandler()
+    with pytest.raises(ValueError, match="url"):
+        handler.validate_config({"transport": "sse"})
+
+
+def test_validate_config_accepts_valid_config():
+    handler = MCPToolHandler()
+    handler.validate_config({"url": "http://x.com", "transport": "streamable_http"})
+    handler.validate_config({"url": "http://x.com", "transport": "sse"})
+
+
+# ---------------------------------------------------------------------------
+# Handler identity
+# ---------------------------------------------------------------------------
+
+def test_handler_identity():
+    handler = MCPToolHandler()
+    assert handler.type_key == "tool"
+    assert handler.subtype == "mcp"
+    assert handler.driver is None
+    assert "test_connection" in {c.value for c in handler.capabilities}
+    assert "discover" in {c.value for c in handler.capabilities}

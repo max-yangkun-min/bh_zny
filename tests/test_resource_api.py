@@ -1,3 +1,5 @@
+"""Tests for the unified /resources API and /templates endpoints."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from skill_registry import database, main
+from skill_registry.config import settings
 from skill_registry.database import get_session
 
 
@@ -16,6 +19,14 @@ class _DummyWatcher:
         return None
 
     def stop(self) -> None:
+        return None
+
+
+class _DummyHealthChecker:
+    def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
         return None
 
 
@@ -33,6 +44,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "scan_all", lambda: None)
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
+    monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
     monkeypatch.setattr(main.settings, "api_key", "test-api-key")
 
     with TestClient(main.app) as test_client:
@@ -46,148 +58,307 @@ def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer test-api-key"}
 
 
-# --- Data Sources ---
+# ---------------------------------------------------------------------------
+# Datasource CRUD
+# ---------------------------------------------------------------------------
 
-def test_data_source_crud(client: TestClient):
-    # Create
-    resp = client.post("/data-sources", headers=_auth(), json={
-        "name": "订单MySQL",
-        "description": "订单中心主库",
-        "tags": ["order"],
+def test_create_datasource(client: TestClient):
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "datasource",
         "subtype": "db",
         "driver": "mysql",
-        "config": {"host": "192.168.1.100", "port": 3306, "user": "readonly", "password": "secret123456"},
+        "name": "Order MySQL",
+        "description": "Order center main DB",
+        "tags": ["order"],
+        "config": {
+            "host": "192.168.1.100",
+            "port": 3306,
+            "user": "readonly",
+            "password": "secret123456",
+            "database": "orders",
+        },
     })
     assert resp.status_code == 200
     body = resp.json()
-    assert body["name"] == "订单MySQL"
+    assert body["type"] == "datasource"
     assert body["subtype"] == "db"
     assert body["driver"] == "mysql"
-    assert body["type"] == "datasource"
-    assert "secret123456" not in json.dumps(body["config"])  # password masked
+    assert body["name"] == "Order MySQL"
+    # Password should be masked
+    assert "secret123456" not in json.dumps(body["config"])
     assert "****" in body["config"]["password"]
-    ds_id = body["id"]
+    assert body["status"] == "unknown"
+    assert "test_connection" in body["capabilities"]
 
-    # List
-    resp = client.get("/data-sources")
+
+def test_create_knowledgebase(client: TestClient):
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "knowledgebase",
+        "subtype": "dify",
+        "name": "Product Docs",
+        "config": {
+            "baseurl": "https://dify.example.com",
+            "apikey": "sk-secret-key",
+            "kg_name": "docs",
+        },
+    })
     assert resp.status_code == 200
+    body = resp.json()
+    assert body["type"] == "knowledgebase"
+    assert body["subtype"] == "dify"
+    # apikey should be masked
+    assert "sk-secret-key" not in json.dumps(body["config"])
+
+
+def test_create_scenario(client: TestClient):
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Test Scenario",
+        "description": "A test scenario",
+        "tags": ["demo"],
+        "extra": {
+            "examples": ["How to do X?", "Steps for Y?"],
+            "skills": ["acme/skill-a"],
+            "image": "https://example.com/icon.png",
+        },
+    })
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["type"] == "scenario"
+    assert body["subtype"] == "scenario"
+    assert body["name"] == "Test Scenario"
+    assert body["extra"]["examples"] == ["How to do X?", "Steps for Y?"]
+    assert body["extra"]["skills"] == ["acme/skill-a"]
+
+
+# ---------------------------------------------------------------------------
+# List with type filter
+# ---------------------------------------------------------------------------
+
+def test_list_resources_with_type_filter(client: TestClient):
+    # Create a datasource
+    client.post("/resources", headers=_auth(), json={
+        "type": "datasource",
+        "subtype": "db",
+        "driver": "mysql",
+        "name": "DS 1",
+        "config": {"host": "h", "port": 3306, "user": "u", "password": "p", "database": "d"},
+    })
+    # Create a scenario
+    client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Scenario 1",
+    })
+
+    # List all
+    resp = client.get("/resources")
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 2
+
+    # Filter by type
+    resp = client.get("/resources", params={"type": "datasource"})
     assert resp.json()["total"] == 1
+    assert resp.json()["items"][0]["type"] == "datasource"
 
-    # Get
-    resp = client.get(f"/data-sources/{ds_id}")
-    assert resp.status_code == 200
-    assert resp.json()["name"] == "订单MySQL"
+    resp = client.get("/resources", params={"type": "scenario"})
+    assert resp.json()["total"] == 1
+    assert resp.json()["items"][0]["type"] == "scenario"
 
-    # Update
-    resp = client.put(f"/data-sources/{ds_id}", headers=_auth(), json={"name": "订单MySQL v2"})
-    assert resp.status_code == 200
-    assert resp.json()["name"] == "订单MySQL v2"
-
-    # Delete
-    resp = client.delete(f"/data-sources/{ds_id}", headers=_auth())
-    assert resp.status_code == 204
-
-    resp = client.get("/data-sources")
+    resp = client.get("/resources", params={"type": "tool"})
     assert resp.json()["total"] == 0
 
 
-def test_data_source_invalid_driver(client: TestClient):
-    resp = client.post("/data-sources", headers=_auth(), json={
-        "name": "Bad",
-        "subtype": "db",
-        "driver": "sqlite",
-        "config": {},
+# ---------------------------------------------------------------------------
+# Get, Update, Delete
+# ---------------------------------------------------------------------------
+
+def test_get_resource_detail(client: TestClient):
+    create_resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Detail Test",
+        "description": "Testing detail endpoint",
     })
-    assert resp.status_code == 400
-    assert "Invalid driver" in resp.json()["detail"]
+    resource_id = create_resp.json()["id"]
 
-
-def test_data_source_template(client: TestClient):
-    resp = client.get("/data-sources/templates/db/mysql")
+    resp = client.get(f"/resources/{resource_id}")
     assert resp.status_code == 200
-    tpl = resp.json()
-    assert tpl["port"] == 3306
-    assert tpl["charset"] == "utf8mb4"
+    body = resp.json()
+    assert body["name"] == "Detail Test"
+    assert "tools" in body
+    assert "health_check_logs" in body
 
-    resp = client.get("/data-sources/templates/db/oracle")
+
+def test_get_resource_not_found(client: TestClient):
+    resp = client.get("/resources/9999")
     assert resp.status_code == 404
 
 
-# --- Knowledge Bases ---
+def test_update_resource(client: TestClient):
+    create_resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Before Update",
+        "description": "Original",
+        "tags": ["v1"],
+    })
+    resource_id = create_resp.json()["id"]
 
-def test_knowledge_base_crud(client: TestClient):
-    resp = client.post("/knowledge-bases", headers=_auth(), json={
-        "name": "产品文档",
-        "subtype": "dify",
-        "config": {"baseurl": "https://dify.example.com", "apikey": "sk-secret", "kg_name": "docs"},
+    resp = client.put(f"/resources/{resource_id}", headers=_auth(), json={
+        "name": "After Update",
+        "description": "Updated desc",
+        "tags": ["v2"],
     })
     assert resp.status_code == 200
     body = resp.json()
-    assert body["subtype"] == "dify"
-    assert body["type"] == "knowledgebase"
-    assert "sk-secret" not in json.dumps(body["config"])
-    kb_id = body["id"]
+    assert body["name"] == "After Update"
+    assert body["description"] == "Updated desc"
+    assert body["tags"] == ["v2"]
 
-    resp = client.delete(f"/knowledge-bases/{kb_id}", headers=_auth())
+
+def test_delete_resource(client: TestClient):
+    create_resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "To Delete",
+    })
+    resource_id = create_resp.json()["id"]
+
+    resp = client.delete(f"/resources/{resource_id}", headers=_auth())
     assert resp.status_code == 204
 
+    # Confirm it's gone
+    resp = client.get(f"/resources/{resource_id}")
+    assert resp.status_code == 404
 
-# --- Agents ---
 
-def test_agent_crud(client: TestClient):
-    resp = client.post("/agents", headers=_auth(), json={
-        "name": "代码助手",
-        "subtype": "mcp",
-        "config": {"server_url": "https://mcp.example.com", "transport": "streamable_http"},
+# ---------------------------------------------------------------------------
+# Invalid handler returns 400
+# ---------------------------------------------------------------------------
+
+def test_invalid_handler_returns_400(client: TestClient):
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "datasource",
+        "subtype": "db",
+        "driver": "oracle",
+        "name": "Bad DB",
+        "config": {},
     })
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["subtype"] == "mcp"
-    agent_id = body["id"]
-
-    resp = client.delete(f"/agents/{agent_id}", headers=_auth())
-    assert resp.status_code == 204
+    assert resp.status_code == 400
+    assert "No handler" in resp.json()["detail"]
 
 
-# --- Scenarios ---
-
-def test_scenario_crud(client: TestClient):
-    resp = client.post("/scenarios", headers=_auth(), json={
-        "name": "美盟军机处置",
-        "description": "处置流程",
-        "examples": ["如何处置？", "需要什么步骤？"],
-        "skills": ["ships/军机处置"],
-        "image": "https://example.com/icon.png",
+def test_missing_required_config_returns_400(client: TestClient):
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "datasource",
+        "subtype": "db",
+        "driver": "mysql",
+        "name": "No Config",
+        "config": {},
     })
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["name"] == "美盟军机处置"
-    assert body["examples"] == ["如何处置？", "需要什么步骤？"]
-    assert body["skills"] == ["ships/军机处置"]
-    scenario_id = body["id"]
+    assert resp.status_code == 400
+    assert "Missing required" in resp.json()["detail"]
 
-    # Update
-    resp = client.put(f"/scenarios/{scenario_id}", headers=_auth(), json={
-        "examples": ["更新后的问题"],
+
+# ---------------------------------------------------------------------------
+# Duplicate name returns 400
+# ---------------------------------------------------------------------------
+
+def test_duplicate_name_returns_400(client: TestClient):
+    client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Unique Name",
     })
+    resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Unique Name",
+    })
+    assert resp.status_code == 400
+    assert "already exists" in resp.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+
+def test_list_templates(client: TestClient):
+    resp = client.get("/templates")
     assert resp.status_code == 200
-    assert resp.json()["examples"] == ["更新后的问题"]
+    templates = resp.json()
+    # Should have at least mysql, postgresql, mcp, http, dify, s3, scenario
+    assert len(templates) >= 5
+    # Check a specific template key exists
+    assert "datasource:db:mysql" in templates
+    mysql_tpl = templates["datasource:db:mysql"]
+    assert mysql_tpl["type"] == "datasource"
+    assert mysql_tpl["subtype"] == "db"
+    assert mysql_tpl["driver"] == "mysql"
+    assert "test_connection" in mysql_tpl["capabilities"]
 
-    # List
-    resp = client.get("/scenarios")
-    assert resp.json()["total"] == 1
 
-    # Delete
-    resp = client.delete(f"/scenarios/{scenario_id}", headers=_auth())
-    assert resp.status_code == 204
+def test_get_specific_template(client: TestClient):
+    resp = client.get("/templates/datasource/db", params={"driver": "mysql"})
+    assert resp.status_code == 200
+    tpl = resp.json()
+    assert tpl["type"] == "datasource"
+    assert tpl["subtype"] == "db"
+    assert tpl["driver"] == "mysql"
+    assert tpl["defaults"]["port"] == 3306
 
 
-# --- Health ---
+def test_get_template_not_found(client: TestClient):
+    resp = client.get("/templates/datasource/db", params={"driver": "oracle"})
+    assert resp.status_code == 404
 
-def test_health_includes_resource_counts(client: TestClient):
+
+# ---------------------------------------------------------------------------
+# Health endpoint
+# ---------------------------------------------------------------------------
+
+def test_health_endpoint(client: TestClient):
     resp = client.get("/health")
+    assert resp.status_code == 200
     body = resp.json()
-    assert body["data_source_count"] == 0
-    assert body["knowledge_base_count"] == 0
-    assert body["agent_count"] == 0
-    assert body["scenario_count"] == 0
+    assert body["status"] == "ok"
+    assert "resource_counts" in body
+    assert "total_resources" in body
+
+
+# ---------------------------------------------------------------------------
+# Auth required for write operations
+# ---------------------------------------------------------------------------
+
+def test_create_requires_auth(client: TestClient):
+    resp = client.post("/resources", json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "No Auth",
+    })
+    # Without API key header, should get 401 or 403
+    assert resp.status_code in (401, 403)
+
+
+def test_update_requires_auth(client: TestClient):
+    create_resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Auth Test",
+    })
+    resource_id = create_resp.json()["id"]
+    resp = client.put(f"/resources/{resource_id}", json={"name": "Hacked"})
+    assert resp.status_code in (401, 403)
+
+
+def test_delete_requires_auth(client: TestClient):
+    create_resp = client.post("/resources", headers=_auth(), json={
+        "type": "scenario",
+        "subtype": "scenario",
+        "name": "Auth Delete",
+    })
+    resource_id = create_resp.json()["id"]
+    resp = client.delete(f"/resources/{resource_id}")
+    assert resp.status_code in (401, 403)

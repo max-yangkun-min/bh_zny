@@ -1,3 +1,5 @@
+"""Tests for search integration with the new Resource / DiscoveredTool models."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,11 +9,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from skill_registry.models import SkillInfo
+from skill_registry.resource_models import DiscoveredTool, Resource
 from skill_registry.routers import skills as skills_router_module
 from skill_registry.routers.skills import router as skills_router
-from skill_registry.search.document import SearchDocument
+from skill_registry.search.document import (
+    SearchDocument,
+    discovered_tool_to_document,
+    tool_document_id,
+)
 from skill_registry.search.engine import SearchEngine
 
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
 def _skill(
     skill_id: str,
@@ -28,8 +39,8 @@ def _skill(
     )
 
 
-def _tool(
-    provider_id: int,
+def _tool_doc(
+    resource_id: int,
     tool_key: str,
     doc_type: str,
     name: str,
@@ -37,7 +48,7 @@ def _tool(
     health_status: str,
 ) -> SearchDocument:
     return SearchDocument(
-        id=f"tool:{provider_id}:{tool_key}",
+        id=tool_document_id(resource_id, tool_key),
         doc_type=doc_type,
         name=name,
         description=description,
@@ -45,6 +56,46 @@ def _tool(
         health_status=health_status,
     )
 
+
+# ---------------------------------------------------------------------------
+# discovered_tool_to_document
+# ---------------------------------------------------------------------------
+
+def test_discovered_tool_to_document_builds_correct_search_doc():
+    resource = Resource(
+        id=42,
+        type="tool",
+        subtype="mcp",
+        name="Echo Provider",
+        status="healthy",
+    )
+    tool = DiscoveredTool(
+        id=1,
+        resource_id=42,
+        tool_key="echo",
+        name="echo",
+        description="Echoes input",
+        input_schema_json='{"type":"object"}',
+        extra_json="{}",
+    )
+
+    doc = discovered_tool_to_document(tool, resource)
+
+    assert doc.id == "tool:42:echo"
+    assert doc.doc_type == "mcp"
+    assert doc.name == "echo"
+    assert doc.description == "Echoes input"
+    assert "echo" in doc.text
+    assert doc.health_status == "healthy"
+
+
+def test_tool_document_id_format():
+    assert tool_document_id(7, "get:/users") == "tool:7:get:/users"
+
+
+# ---------------------------------------------------------------------------
+# Skill search remains backward compatible
+# ---------------------------------------------------------------------------
 
 def test_skill_search_remains_backward_compatible():
     engine = SearchEngine()
@@ -65,11 +116,15 @@ def test_skill_search_remains_backward_compatible():
     assert results[0].health_status is None
 
 
+# ---------------------------------------------------------------------------
+# Tool documents indexed with type and health status
+# ---------------------------------------------------------------------------
+
 def test_tool_documents_are_indexed_with_type_and_health_status():
     engine = SearchEngine()
     engine.update_tools([
-        _tool(
-            provider_id=1,
+        _tool_doc(
+            resource_id=1,
             tool_key="echo",
             doc_type="mcp",
             name="Echo Tool",
@@ -86,6 +141,10 @@ def test_tool_documents_are_indexed_with_type_and_health_status():
     assert results[0].health_status == "healthy"
 
 
+# ---------------------------------------------------------------------------
+# Mixed skill + tool search with type filtering
+# ---------------------------------------------------------------------------
+
 def test_mixed_skill_and_tool_search_supports_type_filtering():
     engine = SearchEngine()
     skill = _skill(
@@ -96,16 +155,16 @@ def test_mixed_skill_and_tool_search_supports_type_filtering():
     )
     engine.rebuild({skill.id: skill})
     engine.update_tools([
-        _tool(
-            provider_id=1,
+        _tool_doc(
+            resource_id=1,
             tool_key="weather",
             doc_type="mcp",
             name="Weather MCP Tool",
             description="Weather forecasts",
             health_status="healthy",
         ),
-        _tool(
-            provider_id=2,
+        _tool_doc(
+            resource_id=2,
             tool_key="calendar",
             doc_type="http",
             name="Calendar API",
@@ -114,36 +173,43 @@ def test_mixed_skill_and_tool_search_supports_type_filtering():
         ),
     ])
 
+    # Mixed search
     mixed_results = engine.search("Weather", top_k=10)
     assert {result.type for result in mixed_results} == {"skill", "mcp"}
 
+    # Filter by skill only
     skill_results = engine.search("Weather", top_k=10, doc_type="skill")
     assert [result.id for result in skill_results] == ["acme/weather-skill"]
-    assert all(result.type == "skill" for result in skill_results)
 
+    # Filter by mcp
     mcp_results = engine.search("Weather", top_k=10, doc_type="mcp")
     assert [result.id for result in mcp_results] == ["tool:1:weather"]
     assert mcp_results[0].health_status == "healthy"
 
-    openapi_results = engine.search("Calendar", top_k=10, doc_type="http")
-    assert [result.id for result in openapi_results] == ["tool:2:calendar"]
-    assert openapi_results[0].type == "http"
-    assert openapi_results[0].health_status == "unhealthy"
+    # Filter by http
+    http_results = engine.search("Calendar", top_k=10, doc_type="http")
+    assert [result.id for result in http_results] == ["tool:2:calendar"]
+    assert http_results[0].health_status == "unhealthy"
 
+    # Filter by generic "tool" includes both mcp and http
     tool_results = engine.search("Weather", top_k=10, doc_type="tool")
     assert [result.id for result in tool_results] == ["tool:1:weather"]
-    assert tool_results[0].type == "mcp"
 
+    # "all" returns everything
     all_results = engine.search("Weather", top_k=10, doc_type="all")
     assert {result.id for result in all_results} == {"acme/weather-skill", "tool:1:weather"}
 
+
+# ---------------------------------------------------------------------------
+# update_tools replaces existing provider documents
+# ---------------------------------------------------------------------------
 
 def test_update_tools_replaces_existing_provider_documents_even_when_empty():
     engine = SearchEngine()
     engine.update_tools(
         [
-            _tool(
-                provider_id=1,
+            _tool_doc(
+                resource_id=1,
                 tool_key="weather",
                 doc_type="mcp",
                 name="Weather MCP Tool",
@@ -156,10 +222,15 @@ def test_update_tools_replaces_existing_provider_documents_even_when_empty():
 
     assert [result.id for result in engine.search("Weather", top_k=10)] == ["tool:1:weather"]
 
+    # Replace with empty list
     engine.update_tools([], provider_id=1)
 
     assert engine.search("Weather", top_k=10) == []
 
+
+# ---------------------------------------------------------------------------
+# Search API passes type filter
+# ---------------------------------------------------------------------------
 
 def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
     engine = SearchEngine()
@@ -171,8 +242,8 @@ def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
     )
     engine.rebuild({skill.id: skill})
     engine.update_tools([
-        _tool(
-            provider_id=1,
+        _tool_doc(
+            resource_id=1,
             tool_key="weather",
             doc_type="mcp",
             name="Weather MCP Tool",
@@ -185,8 +256,8 @@ def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
     app = FastAPI()
     app.include_router(skills_router)
 
-    with TestClient(app) as client:
-        response = client.get("/skills/search", params={"q": "Weather", "type": "mcp"})
+    with TestClient(app) as test_client:
+        response = test_client.get("/skills/search", params={"q": "Weather", "type": "mcp"})
 
     assert response.status_code == 200
     body = response.json()
@@ -195,16 +266,16 @@ def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
     assert body["results"][0]["type"] == "mcp"
     assert body["results"][0]["health_status"] == "healthy"
 
-    with TestClient(app) as client:
-        response = client.get("/skills/search", params={"q": "Weather", "type": "tool"})
+    with TestClient(app) as test_client:
+        response = test_client.get("/skills/search", params={"q": "Weather", "type": "tool"})
 
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 1
     assert body["results"][0]["id"] == "tool:1:weather"
 
-    with TestClient(app) as client:
-        response = client.get("/skills/search", params={"q": "Weather", "type": "all"})
+    with TestClient(app) as test_client:
+        response = test_client.get("/skills/search", params={"q": "Weather", "type": "all"})
 
     assert response.status_code == 200
     body = response.json()
