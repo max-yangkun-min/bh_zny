@@ -19,13 +19,10 @@ export default defineConfig({
   server: {
     port: 6173,
     proxy: {
+      '/resources': { target: apiTarget, bypass: bypassHtmlRequests },
+      '/templates': { target: apiTarget, bypass: bypassHtmlRequests },
       '/skills': { target: apiTarget, bypass: bypassHtmlRequests },
-      '/tools': { target: apiTarget, bypass: bypassHtmlRequests },
       '/health': apiTarget,
-      '/data-sources': { target: apiTarget, bypass: bypassHtmlRequests },
-      '/knowledge-bases': { target: apiTarget, bypass: bypassHtmlRequests },
-      '/agents': { target: apiTarget, bypass: bypassHtmlRequests },
-      '/scenarios': { target: apiTarget, bypass: bypassHtmlRequests },
     },
   },
 })
