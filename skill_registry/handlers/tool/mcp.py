@@ -83,7 +83,17 @@ class MCPToolHandler(ResourceHandler):
         if transport == "streamable_http":
             return await self._list_tools_streamable_http(url)
         if transport == "sse":
-            return await self._list_tools_sse(url)
+            try:
+                return await self._list_tools_sse(url)
+            except Exception:
+                # Fallback: try appending /sse if URL doesn't end with it
+                if not url.rstrip("/").endswith("/sse"):
+                    fallback_url = url.rstrip("/") + "/sse"
+                    result = await self._list_tools_sse(fallback_url)
+                    # If fallback worked, update config so future calls use the correct URL
+                    config["url"] = fallback_url
+                    return result
+                raise
         raise ValueError(f"Unsupported MCP transport: {transport}")
 
     async def _list_tools_streamable_http(self, url: str) -> list[MCPTool]:

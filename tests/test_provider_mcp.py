@@ -198,7 +198,8 @@ async def test_test_connection_failure(monkeypatch: pytest.MonkeyPatch):
 
     assert result.success is False
     assert "connection failed" in result.message
-    assert session_calls == {"initialize": 1, "list_tools": 1}
+    # SSE transport tries original URL + /sse fallback = 2 attempts
+    assert session_calls == {"initialize": 2, "list_tools": 2}
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +243,8 @@ async def test_health_check_failure(monkeypatch: pytest.MonkeyPatch):
     handler = MCPToolHandler()
     config = {"url": "https://example.com/mcp", "transport": "sse"}
     assert await handler.health_check(config, {}, {}) is False
-    assert session_calls == {"initialize": 1, "list_tools": 1}
+    # SSE transport tries original URL + /sse fallback = 2 attempts
+    assert session_calls == {"initialize": 2, "list_tools": 2}
 
 
 # ---------------------------------------------------------------------------
