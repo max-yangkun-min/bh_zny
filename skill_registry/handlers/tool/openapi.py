@@ -81,14 +81,26 @@ class OpenAPIToolHandler(ResourceHandler):
             if len(content) > 10 * 1024 * 1024:
                 return ActionResult(success=False, message="Spec too large (max 10MB)")
             try:
-                _spec, tools = self.parse_spec_from_upload(content)
+                spec, tools = self.parse_spec_from_upload(content)
             except Exception as exc:
                 return ActionResult(success=False, message=f"Invalid OpenAPI spec: {exc}")
             extra["openapi_spec_cache"] = content
+            # Extract server URL from spec
+            server_url = self._extract_server_url(spec)
+            if server_url:
+                config["url"] = server_url
+                from ..base import normalize_provider_url
+                extra["normalized_url"] = normalize_provider_url(server_url, "http")
+                extra["openapi_url"] = self._normalize_openapi_url(server_url)
             return ActionResult(
                 success=True,
                 message=f"已解析 {len(tools)} 个工具",
-                data={"items": tools, "_update_extra": True},
+                data={
+                    "items": tools,
+                    "_update_extra": True,
+                    "_update_config": True,
+                    "server_url": server_url,
+                },
             )
 
         if action == "get_spec":
@@ -151,6 +163,46 @@ class OpenAPIToolHandler(ResourceHandler):
         except Exception as exc:
             elapsed = round((_time.monotonic() - start) * 1000, 1)
             return ActionResult(success=False, message=str(exc), latency_ms=elapsed)
+
+    # --- Server URL extraction --------------------------------------------
+
+    @staticmethod
+    def _extract_server_url(spec: dict[str, Any]) -> str | None:
+        """Extract the best server URL from an OpenAPI spec.
+
+        Prefers LAN/private addresses over public ones.
+        """
+        servers = spec.get("servers")
+        if not isinstance(servers, list) or not servers:
+            return None
+
+        urls: list[str] = []
+        for s in servers:
+            if isinstance(s, dict) and isinstance(s.get("url"), str) and s["url"].strip():
+                urls.append(s["url"].strip().rstrip("/"))
+
+        if not urls:
+            return None
+        if len(urls) == 1:
+            return urls[0]
+
+        # Prefer LAN/private addresses
+        import re
+        lan_patterns = [
+            r"//localhost[:/]",
+            r"//127\.",
+            r"//10\.",
+            r"//172\.(1[6-9]|2\d|3[01])\.",
+            r"//192\.168\.",
+            r"//\[?fe80:",
+            r"//\[?fd",
+        ]
+        for url in urls:
+            for pat in lan_patterns:
+                if re.search(pat, url):
+                    return url
+
+        return urls[0]
 
     # --- Spec fetching & parsing ------------------------------------------
 

@@ -372,7 +372,6 @@ export default function ToolDetailPage() {
   const [saving, setSaving] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
-  const [editUrl, setEditUrl] = useState("");
   const [editTags, setEditTags] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -417,7 +416,6 @@ export default function ToolDetailPage() {
     if (!provider) return;
     setEditName(provider.name);
     setEditDescription(provider.description);
-    setEditUrl(String(provider.config.url ?? ""));
     setEditTags(provider.tags.join(", "));
     setEditing(true);
   }
@@ -427,15 +425,11 @@ export default function ToolDetailPage() {
     setSaving(true);
     setError(null);
     try {
-      const req: { name: string; description: string; tags: string[]; config?: Record<string, unknown> } = {
+      await updateResource(provider.id, {
         name: editName.trim(),
         description: editDescription.trim(),
         tags: editTags.split(",").map((t) => t.trim()).filter(Boolean),
-      };
-      if (editUrl.trim() !== String(provider.config.url ?? "")) {
-        req.config = { ...provider.config, url: editUrl.trim() };
-      }
-      await updateResource(provider.id, req);
+      });
       const detail = await fetchResource(provider.id);
       setProvider(detail);
       setEditing(false);
@@ -661,22 +655,7 @@ export default function ToolDetailPage() {
         <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4 md:col-span-2 xl:col-span-2">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">URL</p>
-            {editing ? (
-              <div>
-                <input
-                  type="url"
-                  value={editUrl}
-                  onChange={(e) => setEditUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className="mt-2 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                />
-                {provider.subtype === "http" && editUrl.trim() !== String(provider.config.url ?? "") && (
-                  <p className="mt-1 text-xs text-amber-400">URL 变更后将重新拉取 OpenAPI 文档并刷新工具列表</p>
-                )}
-              </div>
-            ) : (
-              <p className="mt-2 break-all text-sm text-gray-200">{String(provider.config.url ?? "")}</p>
-            )}
+            <p className="mt-2 break-all text-sm text-gray-200">{String(provider.config.url ?? "")}</p>
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">创建时间</p>

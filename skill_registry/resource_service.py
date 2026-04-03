@@ -254,9 +254,11 @@ async def execute_action(
 
     result = await handler.execute_action(action, config, secrets, extra, params)
 
-    # If handler mutated extra (signaled via _update_extra), persist it
+    # If handler mutated extra/config, persist changes
     if result.data.pop("_update_extra", False):
         resource.extra_json = json.dumps(extra)
+    if result.data.pop("_update_config", False):
+        resource.config_json = json.dumps(config)
 
     # Update status after connection/discovery actions
     if action in (Capability.TEST_CONNECTION, Capability.DISCOVER, "upload_spec"):

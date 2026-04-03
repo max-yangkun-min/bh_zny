@@ -77,6 +77,34 @@ export default function ToolRegisterPage() {
     setOpenapiFile(file);
     const text = await file.text();
     setOpenapiContent(text);
+
+    // Try to extract server URL from the spec
+    try {
+      let spec: Record<string, unknown>;
+      try {
+        spec = JSON.parse(text);
+      } catch {
+        // Could be YAML — we'll let the backend handle parsing,
+        // but try a simple regex for server url
+        const match = text.match(/servers:\s*\n\s*-\s*url:\s*(.+)/);
+        if (match) {
+          const extracted = match[1].trim().replace(/["']/g, "");
+          if (extracted && !url.trim()) setUrl(extracted);
+        }
+        return;
+      }
+      const servers = spec.servers as Array<{ url?: string }> | undefined;
+      if (Array.isArray(servers) && servers.length > 0) {
+        // Prefer LAN address
+        const lanPatterns = [/\/\/localhost[:/]/, /\/\/127\./, /\/\/10\./, /\/\/192\.168\./, /\/\/172\.(1[6-9]|2\d|3[01])\./];
+        const urls = servers.map((s) => s.url?.trim().replace(/\/$/, "")).filter(Boolean) as string[];
+        const lanUrl = urls.find((u) => lanPatterns.some((p) => p.test(u)));
+        const bestUrl = lanUrl || urls[0];
+        if (bestUrl && !url.trim()) setUrl(bestUrl);
+      }
+    } catch {
+      // Ignore parse errors, backend will validate
+    }
   }
 
   async function handleSubmit() {
