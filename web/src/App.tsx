@@ -8,6 +8,7 @@ import ToolRegisterPage from "./pages/ToolRegisterPage";
 import DataSourceListPage from "./pages/DataSourceListPage";
 import DataSourceRegisterPage from "./pages/DataSourceRegisterPage";
 import DataSourceDetailPage from "./pages/DataSourceDetailPage";
+import DataSourceEditPage from "./pages/DataSourceEditPage";
 import KnowledgeBaseListPage from "./pages/KnowledgeBaseListPage";
 import KnowledgeBaseRegisterPage from "./pages/KnowledgeBaseRegisterPage";
 import KnowledgeBaseDetailPage from "./pages/KnowledgeBaseDetailPage";
@@ -33,6 +34,7 @@ export default function App() {
         <Route path="/data-sources" element={<DataSourceListPage />} />
         <Route path="/data-sources/register" element={<DataSourceRegisterPage />} />
         <Route path="/data-sources/:id" element={<DataSourceDetailPage />} />
+        <Route path="/data-sources/:id/edit" element={<DataSourceEditPage />} />
         <Route path="/knowledge-bases" element={<KnowledgeBaseListPage />} />
         <Route path="/knowledge-bases/register" element={<KnowledgeBaseRegisterPage />} />
         <Route path="/knowledge-bases/:id" element={<KnowledgeBaseDetailPage />} />

@@ -42,6 +42,9 @@ def resource_to_response(resource: SQLModel, resource_type: str | None = None) -
         config=config,
         created_at=resource.created_at,  # type: ignore[attr-defined]
         updated_at=resource.updated_at,  # type: ignore[attr-defined]
+        status=getattr(resource, "status", None),
+        status_message=getattr(resource, "status_message", None),
+        last_tested_at=getattr(resource, "last_tested_at", None),
     )
 
 

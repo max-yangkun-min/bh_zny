@@ -6,6 +6,7 @@ import type {
   ResourceListResponse,
   Scenario,
   ScenarioListResponse,
+  TestConnectionResponse,
   UpdateResourceRequest,
   UpdateScenarioRequest,
 } from "./resourceTypes";
@@ -44,6 +45,13 @@ export async function deleteDataSource(id: number): Promise<void> {
 
 export async function fetchDataSourceTemplate(subtype: string, driver: string): Promise<Record<string, unknown>> {
   return fetchJSON(`${BASE}/data-sources/templates/${subtype}/${driver}`);
+}
+
+export async function testDataSourceConnection(id: number): Promise<TestConnectionResponse> {
+  return fetchJSON<TestConnectionResponse>(`${BASE}/data-sources/${id}/test`, {
+    method: "POST",
+    headers: getAuthHeaders(),
+  });
 }
 
 // --- Knowledge Bases ---

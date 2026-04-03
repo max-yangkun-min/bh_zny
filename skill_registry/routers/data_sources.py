@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..database import get_session
@@ -16,7 +18,7 @@ router = APIRouter(prefix="/data-sources", tags=["data-sources"])
 @router.post("", response_model=ResourceItemResponse, dependencies=[Depends(_require_api_key)])
 async def create_data_source(request: CreateResourceRequest, session=Depends(get_session)):
     try:
-        ds = await create_resource(DataSource, request, session, valid_subtypes=["db", "email", "file"], validate_driver=True)
+        ds = await create_resource(DataSource, request, session, valid_subtypes=["db", "email", "file", "mq"], validate_driver=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return resource_to_response(ds)
@@ -63,3 +65,33 @@ async def delete_data_source(resource_id: int, session=Depends(get_session)):
         await delete_resource(DataSource, resource_id, session)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{resource_id}/test", dependencies=[Depends(_require_api_key)])
+async def test_data_source_connection(resource_id: int, session=Depends(get_session)):
+    """测试数据源连接。"""
+    from ..connection_tester import test_connection
+
+    try:
+        ds = await get_resource(DataSource, resource_id, session)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # Merge config and secrets for testing
+    config = json.loads(ds.config_json) if ds.config_json else {}
+    secrets = json.loads(ds.secrets_json) if ds.secrets_json else {}
+    config.update(secrets)
+
+    result = await test_connection(ds.driver, config)
+
+    # Update status in DB
+    from ..tool_models import utcnow_iso
+    ds.status = "connected" if result["success"] else "failed"
+    ds.status_message = result["message"]
+    ds.last_tested_at = utcnow_iso()
+    ds.updated_at = utcnow_iso()
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    return result

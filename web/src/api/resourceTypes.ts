@@ -9,6 +9,15 @@ export interface ResourceItem {
   config: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+  status: string | null;
+  status_message: string | null;
+  last_tested_at: string | null;
+}
+
+export interface TestConnectionResponse {
+  success: boolean;
+  message: string;
+  latency_ms: number | null;
 }
 
 export type ResourceBase = ResourceItem;
