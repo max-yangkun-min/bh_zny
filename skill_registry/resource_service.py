@@ -295,6 +295,10 @@ async def execute_action(
         await session.commit()
         await session.refresh(resource)
 
+    # Refresh search index after tool sync (must be after commit)
+    if effects.get("sync_tools") and result.success:
+        await _refresh_tool_search_docs(resource, session)
+
     return result
 
 

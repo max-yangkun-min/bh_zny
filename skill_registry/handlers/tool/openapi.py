@@ -84,13 +84,16 @@ class OpenAPIToolHandler(ConnectionMixin, DiscoveryMixin, SpecMixin, EndpointMix
         except Exception as exc:
             return ActionResult(success=False, message=f"Invalid OpenAPI spec: {exc}")
         extra["openapi_spec_cache"] = content
-        # Extract server URL from spec
+        # Extract server URL from spec (skip relative URLs like "/v1")
         server_url = self._extract_server_url(spec)
-        if server_url:
+        if server_url and server_url.startswith(("http://", "https://")):
             config["url"] = server_url
             from ..base import normalize_provider_url
-            extra["normalized_url"] = normalize_provider_url(server_url, "http")
-            extra["openapi_url"] = self._normalize_openapi_url(server_url)
+            try:
+                extra["normalized_url"] = normalize_provider_url(server_url, "http")
+                extra["openapi_url"] = self._normalize_openapi_url(server_url)
+            except ValueError:
+                pass  # Keep existing URL if normalization fails
         return ActionResult(
             success=True,
             message=f"已解析 {len(tools)} 个工具",
