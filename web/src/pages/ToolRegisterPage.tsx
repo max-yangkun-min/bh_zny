@@ -66,7 +66,6 @@ export default function ToolRegisterPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const canGoStep2 = true; // provider type is always selected
   const canGoStep3 = name.trim() !== "";
   const canSubmit =
     providerType === "mcp"
