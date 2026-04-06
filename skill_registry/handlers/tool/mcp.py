@@ -70,9 +70,9 @@ class MCPToolHandler(ConnectionMixin, DiscoveryMixin, ResourceHandler):
 
     async def on_update(self, config: dict, secrets: dict, extra: dict, changed_fields: set[str]) -> dict:
         if "url" in changed_fields or "config" in changed_fields:
-            from .openapi import _normalize_standard_url
+            from ..base import normalize_provider_url
             url = config.get("url", "")
-            extra["normalized_url"] = normalize_url(url, "mcp")
+            extra["normalized_url"] = normalize_provider_url(url, "mcp")
         return extra
 
     # --- Internal helpers -------------------------------------------------

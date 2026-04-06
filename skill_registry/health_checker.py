@@ -139,7 +139,7 @@ class HealthChecker:
 
                 # Update search index for tool resources
                 if resource.type == "tool":
-                    self._update_search(resource, session)
+                    await self._update_search(resource, session)
 
                 return resource
 
@@ -157,11 +157,19 @@ class HealthChecker:
             if log is not None:
                 await session.delete(log)
 
-    def _update_search(self, resource: Resource, session) -> None:
-        """Best-effort search index update."""
+    async def _update_search(self, resource: Resource, session) -> None:
+        """Update search index with resource's tool documents."""
+        if resource.id is None:
+            return
         try:
-            from .search.document import tool_to_document_v2
+            from .search.document import discovered_tool_to_document
             from .search.engine import search_engine
-            # TODO: implement once search is fully adapted
-        except (ImportError, Exception):
-            pass
+            tools = (await session.exec(
+                select(DiscoveredTool)
+                .where(DiscoveredTool.resource_id == resource.id)
+                .order_by(DiscoveredTool.tool_key)
+            )).all()
+            docs = [discovered_tool_to_document(t, resource) for t in tools]
+            search_engine.update_tools(docs, provider_id=resource.id)
+        except Exception:
+            logger.debug("Search refresh failed for resource %s", resource.id, exc_info=True)

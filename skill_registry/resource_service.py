@@ -338,6 +338,9 @@ async def _discover_and_sync(resource: Resource, handler, session) -> None:
     )
     await session.commit()
 
+    # Refresh search index with updated tool documents
+    await _refresh_tool_search_docs(resource, session)
+
 
 async def _sync_discovered_tools(
     resource: Resource,
@@ -400,6 +403,22 @@ def _remove_tool_search_docs(resource_id: int, tool_keys: list[str]) -> None:
     from .search.engine import search_engine
     doc_ids = [tool_document_id(resource_id, key) for key in tool_keys]
     search_engine.remove_tools(doc_ids)
+
+
+async def _refresh_tool_search_docs(resource: Resource, session) -> None:
+    """Refresh search index with resource's discovered tools."""
+    if resource.id is None:
+        return
+    from .search.document import discovered_tool_to_document
+    from .search.engine import search_engine
+
+    tools = (await session.exec(
+        select(DiscoveredTool)
+        .where(DiscoveredTool.resource_id == resource.id)
+        .order_by(DiscoveredTool.tool_key)
+    )).all()
+    docs = [discovered_tool_to_document(t, resource) for t in tools]
+    search_engine.update_tools(docs, provider_id=resource.id)
 
 
 # ---------------------------------------------------------------------------
