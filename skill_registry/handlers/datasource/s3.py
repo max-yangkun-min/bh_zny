@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin, FileMixin
 from .. import register_handler
 
 
-class S3Handler(ResourceHandler):
+class S3Handler(ConnectionMixin, FileMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "file"
     driver = "s3"
     display_name = "S3"
     description = "AWS S3 / S3-compatible object storage"
-    capabilities = {Capability.TEST_CONNECTION, Capability.LIST_FILES}
 
     def config_fields(self) -> list[ConfigField]:
         return [

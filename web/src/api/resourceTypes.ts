@@ -1,3 +1,12 @@
+export interface ActionDef {
+  key: string;
+  label: string;
+  group: string;
+  description: string;
+  params_schema: Record<string, unknown> | null;
+  dangerous: boolean;
+}
+
 export interface ResourceItem {
   id: number;
   type: string;
@@ -12,6 +21,7 @@ export interface ResourceItem {
   last_checked_at: string | null;
   extra: Record<string, unknown>;
   capabilities: string[];
+  actions: ActionDef[];
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +88,7 @@ export interface TemplateInfo {
   display_name: string;
   description: string;
   capabilities: string[];
+  actions: ActionDef[];
   fields: ConfigField[];
   defaults: Record<string, unknown>;
 }

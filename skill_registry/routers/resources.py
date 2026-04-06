@@ -180,7 +180,8 @@ async def list_templates():
             driver=h.driver,
             display_name=h.display_name,
             description=h.description,
-            capabilities=[c.value for c in h.capabilities],
+            capabilities=[a.key for a in h.list_actions()],
+            actions=[{"key": a.key, "label": a.label, "group": a.group, "description": a.description, "params_schema": a.params_schema, "dangerous": a.dangerous} for a in h.list_actions()],
             fields=[asdict(f) for f in h.config_fields()],
             defaults=h.config_defaults(),
         )
@@ -200,7 +201,8 @@ async def get_template(type_key: str, subtype: str, driver: str | None = None):
         driver=h.driver,
         display_name=h.display_name,
         description=h.description,
-        capabilities=[c.value for c in h.capabilities],
+        capabilities=[a.key for a in h.list_actions()],
+            actions=[{"key": a.key, "label": a.label, "group": a.group, "description": a.description, "params_schema": a.params_schema, "dangerous": a.dangerous} for a in h.list_actions()],
         fields=[asdict(f) for f in h.config_fields()],
         defaults=h.config_defaults(),
     )

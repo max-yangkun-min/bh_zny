@@ -6,17 +6,17 @@ import asyncio
 import time
 from typing import Any
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin, QueryMixin
 from .. import register_handler
 
 
-class MySQLHandler(ResourceHandler):
+class MySQLHandler(ConnectionMixin, QueryMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "db"
     driver = "mysql"
     display_name = "MySQL"
     description = "MySQL 5.7+ database"
-    capabilities = {Capability.TEST_CONNECTION, Capability.QUERY, Capability.GET_SCHEMA}
 
     def config_fields(self) -> list[ConfigField]:
         return [

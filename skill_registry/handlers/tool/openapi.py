@@ -11,20 +11,20 @@ from typing import Any
 import httpx
 import yaml
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin, DiscoveryMixin, EndpointMixin, SpecMixin
 from .. import register_handler
 
 USER_AGENT = "BladeHub/1.0"
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
 
-class OpenAPIToolHandler(ResourceHandler):
+class OpenAPIToolHandler(ConnectionMixin, DiscoveryMixin, SpecMixin, EndpointMixin, ResourceHandler):
     type_key = "tool"
     subtype = "http"
     driver = None
     display_name = "HTTP / OpenAPI"
     description = "HTTP service with OpenAPI spec"
-    capabilities = {Capability.TEST_CONNECTION, Capability.DISCOVER}
 
     def config_fields(self) -> list[ConfigField]:
         return [
@@ -71,50 +71,44 @@ class OpenAPIToolHandler(ResourceHandler):
             extra["openapi_url"] = self._normalize_openapi_url(url)
         return extra
 
-    # --- Custom actions ---------------------------------------------------
+    # --- Mixin method implementations --------------------------------------
 
-    async def handle_custom_action(self, action, config, secrets, extra, params):
-        if action == "upload_spec":
-            content = params.get("content", "")
-            if not content:
-                return ActionResult(success=False, message="Missing 'content' parameter")
-            if len(content) > 10 * 1024 * 1024:
-                return ActionResult(success=False, message="Spec too large (max 10MB)")
-            try:
-                spec, tools = self.parse_spec_from_upload(content)
-            except Exception as exc:
-                return ActionResult(success=False, message=f"Invalid OpenAPI spec: {exc}")
-            extra["openapi_spec_cache"] = content
-            # Extract server URL from spec
-            server_url = self._extract_server_url(spec)
-            if server_url:
-                config["url"] = server_url
-                from ..base import normalize_provider_url
-                extra["normalized_url"] = normalize_provider_url(server_url, "http")
-                extra["openapi_url"] = self._normalize_openapi_url(server_url)
-            return ActionResult(
-                success=True,
-                message=f"已解析 {len(tools)} 个工具",
-                data={
-                    "items": tools,
-                    "_update_extra": True,
-                    "_update_config": True,
-                    "server_url": server_url,
-                },
-            )
+    async def upload_spec(self, config: dict, secrets: dict, extra: dict, params: dict) -> ActionResult:
+        content = params.get("content", "")
+        if not content:
+            return ActionResult(success=False, message="Missing 'content' parameter")
+        if len(content) > 10 * 1024 * 1024:
+            return ActionResult(success=False, message="Spec too large (max 10MB)")
+        try:
+            spec, tools = self.parse_spec_from_upload(content)
+        except Exception as exc:
+            return ActionResult(success=False, message=f"Invalid OpenAPI spec: {exc}")
+        extra["openapi_spec_cache"] = content
+        # Extract server URL from spec
+        server_url = self._extract_server_url(spec)
+        if server_url:
+            config["url"] = server_url
+            from ..base import normalize_provider_url
+            extra["normalized_url"] = normalize_provider_url(server_url, "http")
+            extra["openapi_url"] = self._normalize_openapi_url(server_url)
+        return ActionResult(
+            success=True,
+            message=f"已解析 {len(tools)} 个工具",
+            data={
+                "items": tools,
+                "_update_extra": True,
+                "_update_config": True,
+                "server_url": server_url,
+            },
+        )
 
-        if action == "get_spec":
-            cache = extra.get("openapi_spec_cache")
-            if not cache:
-                return ActionResult(success=False, message="No cached OpenAPI spec")
-            return ActionResult(success=True, message="OK", data={"spec": cache})
+    async def get_spec(self, config: dict, secrets: dict, extra: dict, params: dict) -> ActionResult:
+        cache = extra.get("openapi_spec_cache")
+        if not cache:
+            return ActionResult(success=False, message="No cached OpenAPI spec")
+        return ActionResult(success=True, message="OK", data={"spec": cache})
 
-        if action == "endpoint_test":
-            return await self._test_endpoint(config, extra, params)
-
-        return await super().handle_custom_action(action, config, secrets, extra, params)
-
-    async def _test_endpoint(self, config: dict, extra: dict, params: dict) -> ActionResult:
+    async def endpoint_test(self, config: dict, extra: dict, params: dict) -> ActionResult:
         """Send a test request to a specific endpoint."""
         import time as _time
 

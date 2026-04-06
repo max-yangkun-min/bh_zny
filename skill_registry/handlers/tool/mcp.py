@@ -12,19 +12,19 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import Tool as MCPTool
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin, DiscoveryMixin
 from .. import register_handler
 
 USER_AGENT = "BladeHub/1.0"
 
 
-class MCPToolHandler(ResourceHandler):
+class MCPToolHandler(ConnectionMixin, DiscoveryMixin, ResourceHandler):
     type_key = "tool"
     subtype = "mcp"
     driver = None
     display_name = "MCP Tool Provider"
     description = "Model Context Protocol tool server"
-    capabilities = {Capability.TEST_CONNECTION, Capability.DISCOVER}
 
     def config_fields(self) -> list[ConfigField]:
         return [

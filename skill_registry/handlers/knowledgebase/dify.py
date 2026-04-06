@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class DifyKBHandler(ResourceHandler):
+class DifyKBHandler(ConnectionMixin, ResourceHandler):
     type_key = "knowledgebase"
     subtype = "dify"
     driver = None
     display_name = "Dify"
     description = "Dify knowledge base integration"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

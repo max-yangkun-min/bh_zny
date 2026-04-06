@@ -12,7 +12,6 @@ class DefaultScenarioHandler(ResourceHandler):
     driver = None
     display_name = "Scenario"
     description = "Use-case scenario that bundles skills"
-    capabilities = set()  # Pure CRUD, no actions
 
     def config_fields(self) -> list[ConfigField]:
         # Scenarios store their data in extra_json (examples, skills, image),

@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class RocketMQHandler(ResourceHandler):
+class RocketMQHandler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "mq"
     driver = "rocketmq"
     display_name = "RocketMQ"
     description = "Apache RocketMQ messaging"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

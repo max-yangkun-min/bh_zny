@@ -278,5 +278,6 @@ def test_handler_identity():
     assert handler.type_key == "tool"
     assert handler.subtype == "mcp"
     assert handler.driver is None
-    assert "test_connection" in {c.value for c in handler.capabilities}
-    assert "discover" in {c.value for c in handler.capabilities}
+    action_keys = {a.key for a in handler.list_actions()}
+    assert "test_connection" in action_keys
+    assert "discover" in action_keys

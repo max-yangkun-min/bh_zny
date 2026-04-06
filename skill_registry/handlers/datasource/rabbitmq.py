@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class RabbitMQHandler(ResourceHandler):
+class RabbitMQHandler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "mq"
     driver = "rabbitmq"
     display_name = "RabbitMQ"
     description = "RabbitMQ message queue"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

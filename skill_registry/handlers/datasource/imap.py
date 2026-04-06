@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class IMAPHandler(ResourceHandler):
+class IMAPHandler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "email"
     driver = "imap"
     display_name = "IMAP"
     description = "IMAP email protocol"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

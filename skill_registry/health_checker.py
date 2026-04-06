@@ -11,7 +11,6 @@ from sqlmodel import select
 from .config import settings
 from . import database
 from .handlers import get_handler
-from .handlers.base import Capability
 from .resource_models import DiscoveredTool, Resource, ResourceHealthLog
 from .utils import utcnow_iso, safe_json_loads
 

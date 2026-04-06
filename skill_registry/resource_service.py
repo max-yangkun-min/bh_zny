@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from .handlers import get_handler, list_handlers
-from .handlers.base import ActionResult, Capability
+from .handlers.base import ActionResult
 from .resource_models import DiscoveredTool, Resource, ResourceHealthLog
 from .utils import utcnow_iso
 
@@ -113,7 +113,7 @@ async def create_resource(
     await session.refresh(resource)
 
     # Auto-discover tools (best-effort, failures don't roll back creation)
-    if Capability.DISCOVER in handler.capabilities:
+    if handler.get_action_def("discover") is not None:
         await _discover_and_sync(resource, handler, session)
         await session.refresh(resource)
 
@@ -206,7 +206,7 @@ async def update_resource(
     await session.refresh(resource)
 
     # Re-discover if config changed and handler supports it
-    if "config" in changed_fields and Capability.DISCOVER in handler.capabilities:
+    if "config" in changed_fields and handler.get_action_def("discover") is not None:
         await _discover_and_sync(resource, handler, session)
         await session.refresh(resource)
 
@@ -244,9 +244,17 @@ async def execute_action(
     params: dict[str, Any],
     session,
 ) -> ActionResult:
-    """Execute an action on a resource via its handler."""
+    """Execute an action on a resource via its handler.
+
+    Post-processing is driven by ``ActionDef.effects`` (or
+    ``ActionResult.effects`` runtime override), not hardcoded action names.
+    """
     resource = await get_resource(resource_id, session)
     handler = get_handler(resource.type, resource.subtype, resource.driver)
+
+    action_def = handler.get_action_def(action)
+    if action_def is None:
+        raise ValueError(f"Unsupported action: {action}")
 
     config = _safe_json_loads(resource.config_json)
     secrets = _safe_json_loads(resource.secrets_json)
@@ -254,30 +262,41 @@ async def execute_action(
 
     result = await handler.execute_action(action, config, secrets, extra, params)
 
-    # If handler mutated extra/config, persist changes
+    # Determine effects: runtime override > action definition
+    effects = result.effects if result.effects is not None else action_def.effects
+    # Also honor legacy _update_extra/_update_config flags in result.data
     if result.data.pop("_update_extra", False):
-        resource.extra_json = json.dumps(extra)
+        effects = {**effects, "update_extra": True}
     if result.data.pop("_update_config", False):
-        resource.config_json = json.dumps(config)
+        effects = {**effects, "update_config": True}
 
-    # Update status after connection/discovery actions
-    if action in (Capability.TEST_CONNECTION, Capability.DISCOVER, "upload_spec"):
+    dirty = False
+
+    if effects.get("update_extra"):
+        resource.extra_json = json.dumps(extra)
+        dirty = True
+
+    if effects.get("update_config"):
+        resource.config_json = json.dumps(config)
+        dirty = True
+
+    if effects.get("update_status"):
         resource.status = "healthy" if result.success else "unhealthy"
         resource.status_message = result.message
         resource.last_checked_at = utcnow_iso()
         resource.updated_at = utcnow_iso()
         await _record_health_log(resource, result, session)
-        await session.commit()
-        await session.refresh(resource)
+        dirty = True
 
-    # Sync discovered tools after discover or upload_spec
-    if action in (Capability.DISCOVER, "upload_spec") and result.success:
+    if effects.get("sync_tools") and result.success:
         items = result.data.get("items", [])
         await _sync_discovered_tools(resource, items, session)
-        # Store tool count in extra for list endpoint
         current_extra = _safe_json_loads(resource.extra_json)
         current_extra["tool_count"] = len(items)
         resource.extra_json = json.dumps(current_extra)
+        dirty = True
+
+    if dirty:
         await session.commit()
         await session.refresh(resource)
 
@@ -419,7 +438,18 @@ def resource_to_response(resource: Resource) -> dict[str, Any]:
         "status_message": resource.status_message,
         "last_checked_at": resource.last_checked_at,
         "extra": extra,
-        "capabilities": [c.value for c in handler.capabilities],
+        "capabilities": [a.key for a in handler.list_actions()],
+        "actions": [
+            {
+                "key": a.key,
+                "label": a.label,
+                "group": a.group,
+                "description": a.description,
+                "params_schema": a.params_schema,
+                "dangerous": a.dangerous,
+            }
+            for a in handler.list_actions()
+        ],
         "created_at": resource.created_at,
         "updated_at": resource.updated_at,
     }

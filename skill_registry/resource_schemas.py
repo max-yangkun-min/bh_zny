@@ -44,6 +44,15 @@ class ActionRequest(BaseModel):
 # Response schemas
 # ---------------------------------------------------------------------------
 
+class ActionDefResponse(BaseModel):
+    key: str
+    label: str
+    group: str = "default"
+    description: str = ""
+    params_schema: dict[str, Any] | None = None
+    dangerous: bool = False
+
+
 class ResourceResponse(BaseModel):
     id: int
     type: str
@@ -57,7 +66,8 @@ class ResourceResponse(BaseModel):
     status_message: str | None = None
     last_checked_at: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
-    capabilities: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)  # backward compat
+    actions: list[ActionDefResponse] = Field(default_factory=list)
     created_at: str
     updated_at: str
 
@@ -117,7 +127,8 @@ class TemplateResponse(BaseModel):
     driver: str | None = None
     display_name: str
     description: str
-    capabilities: list[str]
+    capabilities: list[str]  # backward compat
+    actions: list[ActionDefResponse] = Field(default_factory=list)
     fields: list[ConfigFieldResponse]
     defaults: dict[str, Any]
 

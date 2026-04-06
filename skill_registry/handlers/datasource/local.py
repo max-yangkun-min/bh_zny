@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class LocalHandler(ResourceHandler):
+class LocalHandler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "file"
     driver = "local"
     display_name = "本地目录"
     description = "Local filesystem directory"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

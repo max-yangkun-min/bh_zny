@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class FTPHandler(ResourceHandler):
+class FTPHandler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "file"
     driver = "ftp"
     display_name = "FTP/SFTP"
     description = "FTP or SFTP file transfer"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [

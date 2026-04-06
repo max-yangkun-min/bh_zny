@@ -2,29 +2,30 @@
 
 Every concrete resource type (MySQL datasource, MCP tool, Dify KB, etc.)
 inherits from ``ResourceHandler`` and declares its config template and
-capabilities.  The framework automatically wires up CRUD endpoints,
+actions.  The framework automatically wires up CRUD endpoints,
 action dispatch, and template serving.
 """
 
 from __future__ import annotations
 
 import enum
+import inspect
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 
 # ---------------------------------------------------------------------------
-# Capability enum – what a handler can do beyond basic CRUD
+# Capability enum – DEPRECATED, kept for backward compatibility
 # ---------------------------------------------------------------------------
 
 class Capability(str, enum.Enum):
     TEST_CONNECTION = "test_connection"
-    DISCOVER = "discover"             # Tool discovery (MCP / OpenAPI)
-    QUERY = "query"                   # Execute queries (databases)
-    GET_SCHEMA = "get_schema"         # Schema introspection (databases)
-    ENDPOINT_TEST = "endpoint_test"   # Per-endpoint testing (HTTP tools)
-    LIST_FILES = "list_files"         # File listing (file datasources)
+    DISCOVER = "discover"
+    QUERY = "query"
+    GET_SCHEMA = "get_schema"
+    ENDPOINT_TEST = "endpoint_test"
+    LIST_FILES = "list_files"
 
 
 # ---------------------------------------------------------------------------
@@ -40,7 +41,28 @@ class ConfigField:
     required: bool = False
     default: Any = None
     options: list[str] | None = None  # for "select" field_type
-    secret: bool = False              # True → stored in secrets_json, masked in responses
+    secret: bool = False              # True → stored in secrets_json
+
+
+# ---------------------------------------------------------------------------
+# ActionDef – declarative action metadata
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ActionDef:
+    """Describes an action that a handler supports."""
+    key: str                                    # unique within handler, e.g. "test_connection"
+    label: str                                  # display name, e.g. "测试连接"
+    group: str = "default"                      # UI grouping, e.g. "connection", "query"
+    description: str = ""                       # tooltip / help text
+    params_schema: dict[str, Any] | None = None # JSON Schema for action parameters
+    effects: dict[str, bool] = field(default_factory=dict)
+    # Known effect keys:
+    #   update_status  → update resource status + health log
+    #   sync_tools     → sync discovered_tools from result.data["items"]
+    #   update_extra   → persist extra dict mutations
+    #   update_config  → persist config dict mutations
+    dangerous: bool = False                     # frontend shows confirmation dialog
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +75,7 @@ class ActionResult:
     message: str
     data: dict[str, Any] = field(default_factory=dict)
     latency_ms: float | None = None
+    effects: dict[str, bool] | None = None  # runtime override of ActionDef.effects
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +86,8 @@ class ResourceHandler(ABC):
     """Base class for resource type handlers.
 
     Subclasses **must** set the class-level identity attributes and implement
-    :meth:`config_fields`.  Override capability methods as needed.
+    :meth:`config_fields`.  Actions are declared via capability mixins or
+    by overriding :meth:`list_actions`.
     """
 
     # --- Identity (subclass must set) ------------------------------------
@@ -73,7 +97,7 @@ class ResourceHandler(ABC):
     display_name: ClassVar[str] = ""
     description: ClassVar[str] = ""
 
-    # --- Capabilities (subclass should override) -------------------------
+    # --- DEPRECATED: old capabilities set (derived from actions now) -----
     capabilities: ClassVar[set[Capability]] = set()
 
     # --- Config template -------------------------------------------------
@@ -97,27 +121,35 @@ class ResourceHandler(ABC):
             if f.required and f.key not in config:
                 raise ValueError(f"Missing required config field: {f.key}")
 
-    # --- Capability implementations (override as needed) -----------------
+    # --- Action system ---------------------------------------------------
 
-    async def test_connection(self, config: dict, secrets: dict) -> ActionResult:
-        raise NotImplementedError
+    @classmethod
+    def list_actions(cls) -> list[ActionDef]:
+        """Return all actions this handler supports.
 
-    async def discover(self, config: dict, secrets: dict, extra: dict) -> list[dict]:
-        """Discover child items (e.g. tools).  Return list of dicts."""
-        raise NotImplementedError
+        Auto-collects from mixin methods named ``_*_actions``.
+        Subclasses can override to add custom actions.
+        """
+        actions: list[ActionDef] = []
+        seen_methods: set[str] = set()
+        for klass in cls.__mro__:
+            for attr_name in vars(klass):
+                if attr_name.startswith("_") and attr_name.endswith("_actions") and attr_name not in seen_methods:
+                    seen_methods.add(attr_name)
+                    method = getattr(cls, attr_name, None)
+                    if callable(method):
+                        result = method()
+                        if isinstance(result, list):
+                            actions.extend(result)
+        return actions
 
-    async def health_check(self, config: dict, secrets: dict, extra: dict) -> bool:
-        """Lightweight boolean health check (used by background daemon)."""
-        result = await self.test_connection(config, secrets)
-        return result.success
-
-    async def query(self, config: dict, secrets: dict, sql: str) -> ActionResult:
-        raise NotImplementedError
-
-    async def get_schema(self, config: dict, secrets: dict) -> ActionResult:
-        raise NotImplementedError
-
-    # --- Generic action dispatcher ----------------------------------------
+    @classmethod
+    def get_action_def(cls, action_key: str) -> ActionDef | None:
+        """Look up an ActionDef by key."""
+        for a in cls.list_actions():
+            if a.key == action_key:
+                return a
+        return None
 
     async def execute_action(
         self,
@@ -127,42 +159,61 @@ class ResourceHandler(ABC):
         extra: dict,
         params: dict[str, Any] | None = None,
     ) -> ActionResult:
-        """Dispatch *action* to the appropriate capability method."""
+        """Dispatch *action* dynamically to the matching method."""
         params = params or {}
 
-        if action == Capability.TEST_CONNECTION and Capability.TEST_CONNECTION in self.capabilities:
-            return await self.test_connection(config, secrets)
-
-        if action == Capability.DISCOVER and Capability.DISCOVER in self.capabilities:
-            items = await self.discover(config, secrets, extra)
-            return ActionResult(
-                success=True,
-                message=f"Discovered {len(items)} items",
-                data={"items": items},
+        action_def = self.get_action_def(action)
+        if action_def is None:
+            raise ValueError(
+                f"Unsupported action '{action}' for handler "
+                f"{self.type_key}/{self.subtype}/{self.driver}"
             )
 
-        if action == Capability.QUERY and Capability.QUERY in self.capabilities:
-            sql = params.get("sql", "")
-            if not sql:
-                return ActionResult(success=False, message="Missing 'sql' parameter")
-            return await self.query(config, secrets, sql)
+        method = getattr(self, action, None)
+        if method is None or not callable(method):
+            raise ValueError(
+                f"Action '{action}' declared but no method found on "
+                f"{self.__class__.__name__}"
+            )
 
-        if action == Capability.GET_SCHEMA and Capability.GET_SCHEMA in self.capabilities:
-            return await self.get_schema(config, secrets)
+        # Build kwargs based on method signature
+        sig = inspect.signature(method)
+        kwargs: dict[str, Any] = {}
+        param_names = set(sig.parameters.keys())
 
-        # Fall through to handler-specific custom actions
-        return await self.handle_custom_action(action, config, secrets, extra, params)
+        if "config" in param_names:
+            kwargs["config"] = config
+        if "secrets" in param_names:
+            kwargs["secrets"] = secrets
+        if "extra" in param_names:
+            kwargs["extra"] = extra
+        if "params" in param_names:
+            kwargs["params"] = params
+        # Support direct param extraction (e.g. query(config, secrets, sql))
+        if "sql" in param_names:
+            kwargs["sql"] = params.get("sql", "")
 
-    async def handle_custom_action(
-        self,
-        action: str,
-        config: dict,
-        secrets: dict,
-        extra: dict,
-        params: dict[str, Any],
-    ) -> ActionResult:
-        """Override to add type-specific actions beyond the standard capabilities."""
-        raise ValueError(f"Unsupported action '{action}' for handler {self.type_key}/{self.subtype}/{self.driver}")
+        result = await method(**kwargs)
+
+        # If method returns list (discover convention), wrap in ActionResult
+        if isinstance(result, list):
+            return ActionResult(
+                success=True,
+                message=f"Discovered {len(result)} items",
+                data={"items": result},
+            )
+
+        return result
+
+    # --- Health check (framework-only, not an exposed action) ------------
+
+    async def health_check(self, config: dict, secrets: dict, extra: dict) -> bool:
+        """Lightweight boolean health check (used by background daemon)."""
+        try:
+            result = await self.test_connection(config, secrets)
+            return result.success
+        except NotImplementedError:
+            return True
 
     # --- Lifecycle hooks --------------------------------------------------
 
@@ -218,7 +269,6 @@ def normalize_provider_url(url: str, provider_subtype: str) -> str:
     path = parsed.path.rstrip("/")
     normalized = urlunsplit((scheme, netloc, path, parsed.query, ""))
 
-    # For HTTP providers, strip OpenAPI spec suffixes
     if provider_subtype == "http":
         parsed2 = urlsplit(normalized)
         path_lower = parsed2.path.lower()

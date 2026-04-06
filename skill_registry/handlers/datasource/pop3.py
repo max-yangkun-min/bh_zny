@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..base import ActionResult, Capability, ConfigField, ResourceHandler
+from ..base import ActionResult, ConfigField, ResourceHandler
+from ..mixins import ConnectionMixin
 from .. import register_handler
 
 
-class POP3Handler(ResourceHandler):
+class POP3Handler(ConnectionMixin, ResourceHandler):
     type_key = "datasource"
     subtype = "email"
     driver = "pop3"
     display_name = "POP3"
     description = "POP3 email protocol"
-    capabilities = {Capability.TEST_CONNECTION}
 
     def config_fields(self) -> list[ConfigField]:
         return [
