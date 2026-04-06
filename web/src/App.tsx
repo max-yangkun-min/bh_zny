@@ -11,9 +11,6 @@ import DataSourceDetailPage from "./pages/DataSourceDetailPage";
 import KnowledgeBaseListPage from "./pages/KnowledgeBaseListPage";
 import KnowledgeBaseRegisterPage from "./pages/KnowledgeBaseRegisterPage";
 import KnowledgeBaseDetailPage from "./pages/KnowledgeBaseDetailPage";
-import AgentListPage from "./pages/AgentListPage";
-import AgentRegisterPage from "./pages/AgentRegisterPage";
-import AgentDetailPage from "./pages/AgentDetailPage";
 import ScenarioListPage from "./pages/ScenarioListPage";
 import ScenarioRegisterPage from "./pages/ScenarioRegisterPage";
 import ScenarioDetailPage from "./pages/ScenarioDetailPage";
@@ -36,9 +33,6 @@ export default function App() {
         <Route path="/knowledge-bases" element={<KnowledgeBaseListPage />} />
         <Route path="/knowledge-bases/register" element={<KnowledgeBaseRegisterPage />} />
         <Route path="/knowledge-bases/:id" element={<KnowledgeBaseDetailPage />} />
-        <Route path="/agents" element={<AgentListPage />} />
-        <Route path="/agents/register" element={<AgentRegisterPage />} />
-        <Route path="/agents/:id" element={<AgentDetailPage />} />
         <Route path="/scenarios" element={<ScenarioListPage />} />
         <Route path="/scenarios/register" element={<ScenarioRegisterPage />} />
         <Route path="/scenarios/:id" element={<ScenarioDetailPage />} />

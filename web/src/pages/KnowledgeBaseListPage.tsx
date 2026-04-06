@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Brain, CalendarClock, CirclePlus, Database } from "lucide-react";
-import { fetchKnowledgeBases } from "../api/resourceClient";
-import type { ResourceBase } from "../api/resourceTypes";
+import { fetchResources } from "../api/resourceClient";
+import type { ResourceItem } from "../api/resourceTypes";
 
 const subtypeStyles: Record<string, { label: string; className: string; icon: typeof Brain }> = {
   dify: {
@@ -26,7 +26,7 @@ function formatDate(value: string | null): string {
 }
 
 export default function KnowledgeBaseListPage() {
-  const [items, setItems] = useState<ResourceBase[]>([]);
+  const [items, setItems] = useState<ResourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -38,7 +38,7 @@ export default function KnowledgeBaseListPage() {
       setError(null);
 
       try {
-        const res = await fetchKnowledgeBases();
+        const res = await fetchResources("knowledgebase");
         if (!cancelled) setItems(res.items);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载知识库列表失败");

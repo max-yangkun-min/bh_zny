@@ -7,24 +7,18 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlmodel import select
+from sqlmodel import func, select
 
 from . import database
 from .config import settings
 from .database import init_db
 from .health_checker import HealthChecker
 from .registry import registry
-from .routers.agents import router as agents_router
-from .routers.data_sources import router as data_sources_router
-from .routers.knowledge_bases import router as kb_router
-from .routers.scenarios import router as scenarios_router
+from .resource_models import DiscoveredTool, Resource
+from .routers.resources import router as resources_router
 from .routers.skills import router as skills_router
-from .routers.tools import router as tools_router
+from .search.document import discovered_tool_to_document
 from .search.engine import search_engine
-from .resource_models import Agent, DataSource, KnowledgeBase
-from .scenario_models import Scenario
-from .tool_models import ToolProvider
-from .tool_registry import list_tool_search_documents
 from .watcher import SkillWatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
@@ -32,6 +26,24 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(
 for _lib in ("jieba", "watchdog", "httpcore", "httpx", "openai"):
     logging.getLogger(_lib).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+
+async def _load_tool_search_documents(session) -> list:
+    """Load tool search docs from the unified resources table."""
+    tool_resources = (await session.exec(
+        select(Resource).where(Resource.type == "tool").order_by(Resource.id)
+    )).all()
+    docs = []
+    for resource in tool_resources:
+        if resource.id is None:
+            continue
+        tools = (await session.exec(
+            select(DiscoveredTool)
+            .where(DiscoveredTool.resource_id == resource.id)
+            .order_by(DiscoveredTool.tool_key)
+        )).all()
+        docs.extend(discovered_tool_to_document(t, resource) for t in tools)
+    return docs
 
 
 @asynccontextmanager
@@ -44,7 +56,7 @@ async def lifespan(app: FastAPI):
     registry.on_change(lambda event: search_engine.update(event, registry.skills))
     registry.scan_all()
     async with database.async_session_factory() as session:
-        search_engine.update_tools(await list_tool_search_documents(session))
+        search_engine.update_tools(await _load_tool_search_documents(session))
 
     watcher = SkillWatcher()
     watcher.start()
@@ -64,7 +76,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
 
-# #65: CORS origins from config
+# CORS origins from config
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -73,31 +85,24 @@ app.add_middleware(
 )
 
 app.include_router(skills_router)
-app.include_router(tools_router)
-app.include_router(data_sources_router)
-app.include_router(kb_router)
-app.include_router(agents_router)
-app.include_router(scenarios_router)
+app.include_router(resources_router)
 
 
-# #64: Enhanced health check
+# Health check
 @app.get("/health")
 async def health():
     async with database.async_session_factory() as session:
-        tool_provider_count = len((await session.exec(select(ToolProvider))).all())
-        data_source_count = len((await session.exec(select(DataSource))).all())
-        knowledge_base_count = len((await session.exec(select(KnowledgeBase))).all())
-        agent_count = len((await session.exec(select(Agent))).all())
-        scenario_count = len((await session.exec(select(Scenario))).all())
+        # Count resources by type
+        rows = (await session.exec(
+            select(Resource.type, func.count()).group_by(Resource.type)
+        )).all()
+        counts = {row[0]: row[1] for row in rows}
 
     return {
         "status": "ok",
         "skill_count": len(registry.skills),
-        "tool_provider_count": tool_provider_count,
-        "data_source_count": data_source_count,
-        "knowledge_base_count": knowledge_base_count,
-        "agent_count": agent_count,
-        "scenario_count": scenario_count,
+        "resource_counts": counts,
+        "total_resources": sum(counts.values()),
         "embedding_ready": search_engine.embedding_ready,
         "embedding_provider": settings.embedding_provider,
     }

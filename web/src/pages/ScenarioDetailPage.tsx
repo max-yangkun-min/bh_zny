@@ -12,8 +12,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { fetchScenario, deleteScenario, updateScenario } from "../api/resourceClient";
-import type { Scenario } from "../api/resourceTypes";
+import { fetchResource, deleteResource, updateResource } from "../api/resourceClient";
+import type { ResourceDetail } from "../api/resourceTypes";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -40,7 +40,7 @@ function parseSkillLink(skillId: string): { org: string; name: string } | null {
 export default function ScenarioDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [item, setItem] = useState<Scenario | null>(null);
+  const [item, setItem] = useState<ResourceDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +69,7 @@ export default function ScenarioDetailPage() {
       setError(null);
 
       try {
-        const data = await fetchScenario(numId);
+        const data = await fetchResource(numId);
         if (!cancelled) setItem(data);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载场景详情失败");
@@ -91,7 +91,7 @@ export default function ScenarioDetailPage() {
     setError(null);
 
     try {
-      await deleteScenario(item.id);
+      await deleteResource(item.id);
       navigate("/scenarios");
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
@@ -101,12 +101,15 @@ export default function ScenarioDetailPage() {
 
   function handleEdit() {
     if (!item) return;
+    const itemExamples = (item.extra?.examples as string[]) ?? [];
+    const itemSkills = (item.extra?.skills as string[]) ?? [];
+    const itemImage = (item.extra?.image as string) ?? "";
     setEditForm({
       name: item.name,
       description: item.description,
-      image: item.image ?? "",
-      examples: [...item.examples],
-      skills: item.skills.join(", "),
+      image: itemImage,
+      examples: [...itemExamples],
+      skills: itemSkills.join(", "),
     });
     setEditing(true);
   }
@@ -129,14 +132,17 @@ export default function ScenarioDetailPage() {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const updated = await updateScenario(item.id, {
+      const updated = await updateResource(item.id, {
         name: editForm.name.trim(),
         description: editForm.description,
-        image: editForm.image || null,
-        examples: editForm.examples,
-        skills,
+        extra: {
+          image: editForm.image || null,
+          examples: editForm.examples,
+          skills,
+        },
       });
-      setItem(updated);
+      const refreshed = await fetchResource(updated.id);
+      setItem(refreshed);
       setEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存失败");
@@ -193,6 +199,10 @@ export default function ScenarioDetailPage() {
 
   if (!item) return null;
 
+  const itemImage = (item.extra?.image as string) ?? null;
+  const itemSkills = (item.extra?.skills as string[]) ?? [];
+  const itemExamples = (item.extra?.examples as string[]) ?? [];
+
   return (
     <div className="space-y-6">
       <Link
@@ -216,9 +226,9 @@ export default function ScenarioDetailPage() {
               <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-500">
                 <Image className="h-8 w-8" />
               </div>
-            ) : item.image ? (
+            ) : itemImage ? (
               <img
-                src={item.image}
+                src={itemImage}
                 alt={item.name}
                 className="h-20 w-20 shrink-0 rounded-2xl border border-gray-800 object-cover"
               />
@@ -291,14 +301,14 @@ export default function ScenarioDetailPage() {
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">技能数</p>
             <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
               <Wrench className="h-3.5 w-3.5 text-indigo-400" />
-              <span>{item.skills.length} 个</span>
+              <span>{itemSkills.length} 个</span>
             </div>
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">示例数</p>
             <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
               <List className="h-3.5 w-3.5 text-amber-400" />
-              <span>{item.examples.length} 个</span>
+              <span>{itemExamples.length} 个</span>
             </div>
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
@@ -357,13 +367,13 @@ export default function ScenarioDetailPage() {
               <span>添加</span>
             </button>
           </div>
-        ) : item.examples.length === 0 ? (
+        ) : itemExamples.length === 0 ? (
           <div className="mt-5 rounded-xl border border-dashed border-gray-800 bg-gray-950/40 px-4 py-6 text-center text-sm text-gray-500">
             暂无示例
           </div>
         ) : (
           <ol className="mt-5 space-y-2">
-            {item.examples.map((example, index) => (
+            {itemExamples.map((example, index) => (
               <li
                 key={index}
                 className="flex items-start gap-3 rounded-xl border border-gray-800 bg-gray-950/60 px-4 py-3"
@@ -414,13 +424,13 @@ export default function ScenarioDetailPage() {
               </button>
             </div>
           </div>
-        ) : item.skills.length === 0 ? (
+        ) : itemSkills.length === 0 ? (
           <div className="mt-5 rounded-xl border border-dashed border-gray-800 bg-gray-950/40 px-4 py-6 text-center text-sm text-gray-500">
             暂无关联技能
           </div>
         ) : (
           <div className="mt-5 flex flex-wrap gap-2">
-            {item.skills.map((skillId) => {
+            {itemSkills.map((skillId) => {
               const parsed = parseSkillLink(skillId);
               if (parsed) {
                 return (

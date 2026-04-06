@@ -4,7 +4,6 @@ import json
 from dataclasses import dataclass
 
 from ..models import SkillInfo
-from ..tool_models import Tool, ToolProvider
 
 
 @dataclass
@@ -21,8 +20,8 @@ def skill_document_id(skill_id: str) -> str:
     return f"skill:{skill_id}"
 
 
-def tool_document_id(provider_id: int, tool_key: str) -> str:
-    return f"tool:{provider_id}:{tool_key}"
+def tool_document_id(resource_id: int, tool_key: str) -> str:
+    return f"tool:{resource_id}:{tool_key}"
 
 
 def skill_to_document(skill: SkillInfo) -> SearchDocument:
@@ -35,18 +34,25 @@ def skill_to_document(skill: SkillInfo) -> SearchDocument:
     )
 
 
-def tool_to_document(tool: Tool, provider: ToolProvider) -> SearchDocument:
+def discovered_tool_to_document(tool, resource) -> SearchDocument:
+    """Build a SearchDocument from a DiscoveredTool + its parent Resource."""
     schema_text = _json_text(tool.input_schema_json)
     extra_text = _json_text(tool.extra_json)
     text_parts = [tool.name, tool.description, schema_text, extra_text]
     return SearchDocument(
-        id=tool_document_id(provider.id, tool.tool_key),
-        doc_type=provider.provider_type,
+        id=tool_document_id(resource.id, tool.tool_key),
+        doc_type=resource.subtype,
         name=tool.name,
         description=tool.description,
         text=" ".join(part for part in text_parts if part).strip(),
-        health_status=provider.health_status,
+        health_status=resource.status,
     )
+
+
+# Legacy alias (used by old code that may still reference it)
+def tool_to_document(tool, provider) -> SearchDocument:
+    """Legacy wrapper. `provider` is treated the same as `resource`."""
+    return discovered_tool_to_document(tool, provider)
 
 
 def _json_text(value: str) -> str:

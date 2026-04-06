@@ -1,3 +1,5 @@
+"""Background health checker for resources with health-check capabilities."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,10 +10,9 @@ from sqlmodel import select
 
 from .config import settings
 from . import database
-from .providers import get_provider
-from .search.document import tool_to_document
-from .search.engine import search_engine
-from .tool_models import HealthCheckLog, Tool, ToolProvider, utcnow_iso
+from .handlers import get_handler
+from .resource_models import DiscoveredTool, Resource, ResourceHealthLog
+from .utils import utcnow_iso, safe_json_loads
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +28,16 @@ class HealthChecker:
         self.timeout_seconds = timeout_seconds or settings.health_check_timeout
         self.log_retain = log_retain or settings.health_check_log_retain
         self._task: asyncio.Task[None] | None = None
-        self._provider_locks: dict[int, asyncio.Lock] = {}
+        self._resource_locks: dict[int, asyncio.Lock] = {}
 
     def start(self) -> None:
         if self._task is not None and not self._task.done():
             return
-        self._task = asyncio.create_task(self._loop(), name="tool-provider-health-checker")
+        self._task = asyncio.create_task(self._loop(), name="resource-health-checker")
 
     async def stop(self) -> None:
         if self._task is None:
             return
-
         task = self._task
         self._task = None
         task.cancel()
@@ -59,51 +59,52 @@ class HealthChecker:
         except asyncio.CancelledError:
             return
 
-    async def check_all(self) -> list[ToolProvider]:
+    async def check_all(self) -> list[Resource]:
+        """Check all tool-type resources (which have health_check capability)."""
         async with database.async_session_factory() as session:
-            provider_ids = list(
-                (await session.exec(select(ToolProvider.id).order_by(ToolProvider.id))).all()
+            # For now, check tool resources. Can be extended to datasources etc.
+            resource_ids = list(
+                (await session.exec(
+                    select(Resource.id).where(Resource.type == "tool").order_by(Resource.id)
+                )).all()
             )
 
-        if not provider_ids:
+        if not resource_ids:
             return []
 
         results = await asyncio.gather(
-            *(self.check_one(provider_id) for provider_id in provider_ids),
+            *(self.check_one(rid) for rid in resource_ids),
             return_exceptions=True,
         )
 
-        providers: list[ToolProvider] = []
-        for provider_id, result in zip(provider_ids, results, strict=False):
+        resources: list[Resource] = []
+        for rid, result in zip(resource_ids, results, strict=False):
             if isinstance(result, Exception):
-                logger.warning(
-                    "Health check failed for provider_id=%s: %s",
-                    provider_id,
-                    result,
-                )
+                logger.warning("Health check failed for resource_id=%s: %s", rid, result)
                 continue
-            providers.append(result)
-        return providers
+            resources.append(result)
+        return resources
 
-    async def check_provider(self, provider_id: int) -> ToolProvider:
-        return await self.check_one(provider_id)
-
-    async def check_one(self, provider_id: int) -> ToolProvider:
-        lock = self._provider_locks.setdefault(provider_id, asyncio.Lock())
+    async def check_one(self, resource_id: int) -> Resource:
+        lock = self._resource_locks.setdefault(resource_id, asyncio.Lock())
         async with lock:
             async with database.async_session_factory() as session:
-                provider = await session.get(ToolProvider, provider_id)
-                if provider is None:
-                    raise LookupError(f"Provider not found: {provider_id}")
+                resource = await session.get(Resource, resource_id)
+                if resource is None:
+                    raise LookupError(f"Resource not found: {resource_id}")
 
-                provider_impl = get_provider(provider.provider_type)
+                handler = get_handler(resource.type, resource.subtype, resource.driver)
+                config = safe_json_loads(resource.config_json)
+                secrets = safe_json_loads(resource.secrets_json)
+                extra = safe_json_loads(resource.extra_json)
+
                 start_time = time.perf_counter()
                 status = "healthy"
                 message = "服务正常"
 
                 try:
                     is_healthy = await asyncio.wait_for(
-                        provider_impl.health_check(provider),
+                        handler.health_check(config, secrets, extra),
                         timeout=self.timeout_seconds,
                     )
                     if not is_healthy:
@@ -119,45 +120,56 @@ class HealthChecker:
                 checked_at = utcnow_iso()
                 latency_ms = max(0, int((time.perf_counter() - start_time) * 1000))
 
-                provider.health_status = status
-                provider.health_message = message
-                provider.last_checked_at = checked_at
-                provider.updated_at = checked_at
+                resource.status = status
+                resource.status_message = message
+                resource.last_checked_at = checked_at
+                resource.updated_at = checked_at
 
-                session.add(
-                    HealthCheckLog(
-                        provider_id=provider_id,
-                        status=status,
-                        message=message,
-                        latency_ms=latency_ms,
-                        checked_at=checked_at,
-                    )
-                )
+                session.add(ResourceHealthLog(
+                    resource_id=resource_id,
+                    status=status,
+                    message=message,
+                    latency_ms=latency_ms,
+                    checked_at=checked_at,
+                ))
                 await session.flush()
-                await self._prune_logs(provider_id, session)
+                await self._prune_logs(resource_id, session)
                 await session.commit()
-                await session.refresh(provider)
-                tools = (
-                    await session.exec(select(Tool).where(Tool.provider_id == provider_id).order_by(Tool.tool_key))
-                ).all()
-                search_engine.update_tools(
-                    [tool_to_document(tool, provider) for tool in tools],
-                    provider_id=provider_id,
-                )
-                return provider
+                await session.refresh(resource)
 
-    async def _prune_logs(self, provider_id: int, session) -> None:
-        stale_log_ids = list(
-            (
-                await session.exec(
-                    select(HealthCheckLog.id)
-                    .where(HealthCheckLog.provider_id == provider_id)
-                    .order_by(HealthCheckLog.id.desc())
-                    .offset(self.log_retain)
-                )
-            ).all()
+                # Update search index for tool resources
+                if resource.type == "tool":
+                    await self._update_search(resource, session)
+
+                return resource
+
+    async def _prune_logs(self, resource_id: int, session) -> None:
+        stale_ids = list(
+            (await session.exec(
+                select(ResourceHealthLog.id)
+                .where(ResourceHealthLog.resource_id == resource_id)
+                .order_by(ResourceHealthLog.id.desc())
+                .offset(self.log_retain)
+            )).all()
         )
-        for log_id in stale_log_ids:
-            log = await session.get(HealthCheckLog, log_id)
+        for log_id in stale_ids:
+            log = await session.get(ResourceHealthLog, log_id)
             if log is not None:
                 await session.delete(log)
+
+    async def _update_search(self, resource: Resource, session) -> None:
+        """Update search index with resource's tool documents."""
+        if resource.id is None:
+            return
+        try:
+            from .search.document import discovered_tool_to_document
+            from .search.engine import search_engine
+            tools = (await session.exec(
+                select(DiscoveredTool)
+                .where(DiscoveredTool.resource_id == resource.id)
+                .order_by(DiscoveredTool.tool_key)
+            )).all()
+            docs = [discovered_tool_to_document(t, resource) for t in tools]
+            search_engine.update_tools(docs, provider_id=resource.id)
+        except Exception:
+            logger.debug("Search refresh failed for resource %s", resource.id, exc_info=True)

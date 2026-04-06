@@ -1,4 +1,4 @@
-"""add data_sources, knowledge_bases, agents, and scenarios tables
+"""add data_sources, knowledge_bases, and scenarios tables
 
 Revision ID: 260402_000002
 Revises: 260402_000001
@@ -39,7 +39,6 @@ def _create_resource_table(name: str, driver_nullable: bool = False) -> None:
 def upgrade() -> None:
     _create_resource_table("data_sources", driver_nullable=False)
     _create_resource_table("knowledge_bases", driver_nullable=True)
-    _create_resource_table("agents", driver_nullable=True)
 
     op.create_table(
         "scenarios",
@@ -58,6 +57,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("scenarios")
-    op.drop_table("agents")
     op.drop_table("knowledge_bases")
     op.drop_table("data_sources")

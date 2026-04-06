@@ -8,8 +8,8 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { fetchScenarios } from "../api/resourceClient";
-import type { Scenario } from "../api/resourceTypes";
+import { fetchResources } from "../api/resourceClient";
+import type { ResourceItem } from "../api/resourceTypes";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -25,7 +25,7 @@ function formatDate(value: string | null): string {
 }
 
 export default function ScenarioListPage() {
-  const [items, setItems] = useState<Scenario[]>([]);
+  const [items, setItems] = useState<ResourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,7 +37,7 @@ export default function ScenarioListPage() {
       setError(null);
 
       try {
-        const res = await fetchScenarios();
+        const res = await fetchResources("scenario");
         if (!cancelled) setItems(res.items);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "加载场景列表失败");
@@ -112,51 +112,57 @@ export default function ScenarioListPage() {
 
       {!loading && !error && items.length > 0 && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {items.map((item) => (
-            <Link
-              key={item.id}
-              to={`/scenarios/${item.id}`}
-              className="card-gradient-border block p-5 transition-transform duration-200 hover:scale-[1.01]"
-            >
-              <div className="flex items-start gap-4">
-                {item.image ? (
-                  <img
-                    src={item.image}
-                    alt={item.name}
-                    className="h-14 w-14 shrink-0 rounded-xl border border-gray-800 object-cover"
-                  />
-                ) : (
-                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-500">
-                    <Image className="h-6 w-6" />
+          {items.map((item) => {
+            const itemImage = (item.extra?.image as string) ?? null;
+            const itemSkills = (item.extra?.skills as string[]) ?? [];
+            const itemExamples = (item.extra?.examples as string[]) ?? [];
+
+            return (
+              <Link
+                key={item.id}
+                to={`/scenarios/${item.id}`}
+                className="card-gradient-border block p-5 transition-transform duration-200 hover:scale-[1.01]"
+              >
+                <div className="flex items-start gap-4">
+                  {itemImage ? (
+                    <img
+                      src={itemImage}
+                      alt={item.name}
+                      className="h-14 w-14 shrink-0 rounded-xl border border-gray-800 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-500">
+                      <Image className="h-6 w-6" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h2 className="truncate text-lg font-semibold text-gray-50">
+                      {item.name}
+                    </h2>
+                    <p className="mt-1 line-clamp-2 text-sm leading-6 text-gray-400">
+                      {item.description || "暂无描述"}
+                    </p>
                   </div>
-                )}
-                <div className="min-w-0">
-                  <h2 className="truncate text-lg font-semibold text-gray-50">
-                    {item.name}
-                  </h2>
-                  <p className="mt-1 line-clamp-2 text-sm leading-6 text-gray-400">
-                    {item.description || "暂无描述"}
-                  </p>
                 </div>
-              </div>
 
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-300">
-                  <Wrench className="h-3 w-3" />
-                  {item.skills.length} 个技能
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300">
-                  <List className="h-3 w-3" />
-                  {item.examples.length} 个示例
-                </span>
-              </div>
+                <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-300">
+                    <Wrench className="h-3 w-3" />
+                    {itemSkills.length} 个技能
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300">
+                    <List className="h-3 w-3" />
+                    {itemExamples.length} 个示例
+                  </span>
+                </div>
 
-              <div className="mt-4 flex items-center gap-2 text-xs text-gray-500">
-                <CalendarClock className="h-3.5 w-3.5" />
-                <span>{formatDate(item.created_at)}</span>
-              </div>
-            </Link>
-          ))}
+                <div className="mt-4 flex items-center gap-2 text-xs text-gray-500">
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>{formatDate(item.created_at)}</span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       )}
     </div>

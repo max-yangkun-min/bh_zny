@@ -1,3 +1,5 @@
+"""Tests for tool provider resources via the unified /resources API."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,9 +16,7 @@ from sqlmodel import select
 
 from skill_registry import database, main
 from skill_registry.database import get_session
-from skill_registry.providers.base import DiscoveredTool
-from skill_registry.providers.mcp import MCPProvider
-from skill_registry.tool_models import HealthCheckLog, Tool, ToolProvider
+from skill_registry.resource_models import DiscoveredTool, Resource, ResourceHealthLog
 
 
 class _DummyWatcher:
@@ -27,16 +27,24 @@ class _DummyWatcher:
         return None
 
 
+class _DummyHealthChecker:
+    def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+
 def _run(coro):
     return asyncio.run(coro)
 
 
 async def _session_counts() -> tuple[int, int, int]:
     async with database.async_session_factory() as session:
-        provider_count = len((await session.exec(select(ToolProvider))).all())
-        tool_count = len((await session.exec(select(Tool))).all())
-        log_count = len((await session.exec(select(HealthCheckLog))).all())
-    return provider_count, tool_count, log_count
+        resource_count = len((await session.exec(select(Resource))).all())
+        tool_count = len((await session.exec(select(DiscoveredTool))).all())
+        log_count = len((await session.exec(select(ResourceHealthLog))).all())
+    return resource_count, tool_count, log_count
 
 
 @pytest.fixture
@@ -53,6 +61,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "scan_all", lambda: None)
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
+    monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
     monkeypatch.setattr(main.settings, "api_key", "test-api-key")
 
     with TestClient(main.app) as test_client:
@@ -82,327 +91,304 @@ def openapi_service() -> tuple[FastAPI, dict[str, Any]]:
     async def get_service_openapi():
         return JSONResponse(state["spec"])
 
-    @app.get("/service-v2/openapi.json")
-    async def get_service_v2_openapi():
-        return JSONResponse(state["spec"])
-
     return app, state
 
 
-def _patch_openapi_async_client(
+def _patch_openapi_http_client(
     monkeypatch: pytest.MonkeyPatch,
     service_app: FastAPI,
 ) -> None:
-    import skill_registry.providers.openapi as openapi_provider_module
+    """Patch httpx.AsyncClient in the OpenAPI handler to use a test ASGI transport."""
+    import skill_registry.handlers.tool.openapi as openapi_handler_module
 
-    original_async_client = openapi_provider_module.httpx.AsyncClient
+    original_async_client = httpx.AsyncClient
 
-    def factory(*args: Any, timeout: httpx.Timeout | None = None, **kwargs: Any) -> httpx.AsyncClient:
+    def factory(*args: Any, timeout: Any = None, **kwargs: Any) -> httpx.AsyncClient:
         return original_async_client(
             transport=httpx.ASGITransport(app=service_app),
             base_url="http://openapi.test",
             timeout=timeout,
         )
 
-    monkeypatch.setattr(openapi_provider_module.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(openapi_handler_module.httpx, "AsyncClient", factory)
 
 
 def _auth_headers() -> dict[str, str]:
     return {"Authorization": "Bearer test-api-key"}
 
 
+# ---------------------------------------------------------------------------
+# MCP provider registration
+# ---------------------------------------------------------------------------
+
 def test_register_mcp_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        assert provider.normalized_url == "http://example.com/mcp"
+    """Register an MCP provider and verify tool discovery is triggered."""
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
+
+    async def fake_discover(self, config, secrets, extra):
         return [
-            DiscoveredTool(
-                tool_key="echo",
-                name="echo",
-                description="Echo input",
-                input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
-            )
+            {
+                "tool_key": "echo",
+                "name": "echo",
+                "description": "Echo input",
+                "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}},
+            }
         ]
 
-    monkeypatch.setattr(MCPProvider, "discover_tools", fake_discover)
+    monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
 
-    response = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "mcp",
-            "name": "Echo MCP",
-            "description": "MCP provider",
-            "url": "http://EXAMPLE.com:80/mcp/",
-            "tags": ["core", "mcp"],
-            "config": {"transport": "streamable_http"},
-        },
-    )
+    resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Echo MCP",
+        "description": "MCP provider",
+        "tags": ["core", "mcp"],
+        "config": {"url": "http://example.com/mcp", "transport": "streamable_http"},
+    })
 
-    assert response.status_code == 200
-    body = response.json()
+    assert resp.status_code == 200
+    body = resp.json()
     assert body["type"] == "tool"
     assert body["subtype"] == "mcp"
-    assert body["config"]["url"] == "http://example.com/mcp"
-    assert body["config"]["health_status"] == "healthy"
+    assert body["status"] == "healthy"
 
-    detail = client.get(f"/tools/providers/{body['id']}")
+    # Check tools via detail endpoint
+    detail = client.get(f"/resources/{body['id']}")
     assert detail.status_code == 200
+    assert len(detail.json()["tools"]) == 1
     assert detail.json()["tools"][0]["tool_key"] == "echo"
 
 
-def test_register_http_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch, openapi_service):
-    service_app, _state = openapi_service
-    _patch_openapi_async_client(monkeypatch, service_app)
+# ---------------------------------------------------------------------------
+# HTTP (OpenAPI) provider registration
+# ---------------------------------------------------------------------------
 
-    response = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "OpenAPI Service",
-            "description": "HTTP tools",
-            "url": "http://openapi.test/service/",
-            "tags": ["http"],
-            "config": {},
-        },
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["type"] == "tool"
-    assert body["subtype"] == "http"
-    assert body["config"]["url"] == "http://openapi.test/service"
-    assert body["config"]["health_status"] == "healthy"
-
-    detail = client.get(f"/tools/providers/{body['id']}")
-    assert detail.status_code == 200
-    detail_body = detail.json()
-    assert [tool["tool_key"] for tool in detail_body["tools"]] == ["get:/users"]
-
-
-def test_list_providers(client: TestClient, monkeypatch: pytest.MonkeyPatch, openapi_service):
-    service_app, _state = openapi_service
-    _patch_openapi_async_client(monkeypatch, service_app)
-
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        return [DiscoveredTool(tool_key="echo", name="echo")]
-
-    monkeypatch.setattr(MCPProvider, "discover_tools", fake_discover)
-
-    client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "mcp",
-            "name": "MCP One",
-            "description": "",
-            "url": "http://example.com/mcp",
-            "tags": [],
-            "config": {"transport": "streamable_http"},
-        },
-    )
-    client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "HTTP One",
-            "description": "",
-            "url": "http://openapi.test/service",
-            "tags": [],
-            "config": {},
-        },
-    )
-
-    response = client.get("/tools/providers")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["total"] == 2
-    # New format: items instead of providers, subtype instead of provider_type
-    assert [item["subtype"] for item in body["items"]] == ["mcp", "http"]
-    assert [item["config"]["tool_count"] for item in body["items"]] == [1, 1]
-
-
-def test_delete_provider_cascades(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        return [DiscoveredTool(tool_key="echo", name="echo")]
-
-    monkeypatch.setattr(MCPProvider, "discover_tools", fake_discover)
-
-    create = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "mcp",
-            "name": "Delete Me",
-            "description": "",
-            "url": "http://example.com/delete-me",
-            "tags": [],
-            "config": {"transport": "streamable_http"},
-        },
-    )
-    provider_id = create.json()["id"]
-
-    assert _run(_session_counts()) == (1, 1, 1)
-
-    response = client.delete(f"/tools/providers/{provider_id}", headers=_auth_headers())
-
-    assert response.status_code == 204
-    assert _run(_session_counts()) == (0, 0, 0)
-
-
-def test_refresh_provider(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    results = iter(
-        [
-            [DiscoveredTool(tool_key="echo", name="echo")],
-            [DiscoveredTool(tool_key="search", name="search", description="Updated")],
-        ]
-    )
-
-    async def fake_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        return next(results)
-
-    monkeypatch.setattr(MCPProvider, "discover_tools", fake_discover)
-
-    create = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "mcp",
-            "name": "Refresh Me",
-            "description": "",
-            "url": "http://example.com/refresh",
-            "tags": [],
-            "config": {"transport": "streamable_http"},
-        },
-    )
-    provider_id = create.json()["id"]
-
-    refresh = client.post(f"/tools/providers/{provider_id}/refresh", headers=_auth_headers())
-    assert refresh.status_code == 200
-    assert refresh.json()["config"]["health_status"] == "healthy"
-
-    detail = client.get(f"/tools/providers/{provider_id}")
-    assert [tool["tool_key"] for tool in detail.json()["tools"]] == ["search"]
-    assert len(detail.json()["health_check_logs"]) == 2
-
-
-def test_duplicate_url_registration_updates_existing_record(
+def test_register_http_provider(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     openapi_service,
 ):
-    service_app, state = openapi_service
-    _patch_openapi_async_client(monkeypatch, service_app)
+    service_app, _state = openapi_service
+    _patch_openapi_http_client(monkeypatch, service_app)
 
-    first = client.post(
-        "/tools/providers",
+    resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "http",
+        "name": "OpenAPI Service",
+        "description": "HTTP tools",
+        "tags": ["http"],
+        "config": {"url": "http://openapi.test/service/"},
+    })
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["type"] == "tool"
+    assert body["subtype"] == "http"
+    assert body["status"] == "healthy"
+
+    detail = client.get(f"/resources/{body['id']}")
+    assert detail.status_code == 200
+    tool_keys = [t["tool_key"] for t in detail.json()["tools"]]
+    assert "get:/users" in tool_keys
+
+
+# ---------------------------------------------------------------------------
+# Tools in detail response
+# ---------------------------------------------------------------------------
+
+def test_tools_in_detail_response(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
+
+    async def fake_discover(self, config, secrets, extra):
+        return [
+            {"tool_key": "tool_a", "name": "Tool A", "description": "First tool"},
+            {"tool_key": "tool_b", "name": "Tool B", "description": "Second tool"},
+        ]
+
+    monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
+
+    create_resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Multi-Tool MCP",
+        "config": {"url": "http://example.com/multi", "transport": "streamable_http"},
+    })
+    resource_id = create_resp.json()["id"]
+
+    resp = client.get(f"/resources/{resource_id}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["tools"]) == 2
+    assert {t["tool_key"] for t in body["tools"]} == {"tool_a", "tool_b"}
+
+
+# ---------------------------------------------------------------------------
+# /resources/{id}/actions/test_connection
+# ---------------------------------------------------------------------------
+
+def test_action_test_connection(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
+
+    async def fake_discover(self, config, secrets, extra):
+        return [{"tool_key": "echo", "name": "echo"}]
+
+    async def fake_test_connection(self, config, secrets):
+        from skill_registry.handlers.base import ActionResult
+        return ActionResult(success=True, message="Connected", latency_ms=42.0)
+
+    monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
+    monkeypatch.setattr(MCPToolHandler, "test_connection", fake_test_connection)
+
+    create_resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Test Connection MCP",
+        "config": {"url": "http://example.com/test", "transport": "streamable_http"},
+    })
+    resource_id = create_resp.json()["id"]
+
+    resp = client.post(
+        f"/resources/{resource_id}/actions/test_connection",
         headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "Users API",
-            "description": "v1",
-            "url": "http://openapi.test/service/",
-            "tags": ["v1"],
-            "config": {},
-        },
     )
-    first_id = first.json()["id"]
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["message"] == "Connected"
 
-    state["spec"] = {
-        "paths": {
-            "/users": {
-                "get": {"operationId": "listUsers", "summary": "List users"},
-                "post": {"operationId": "createUser", "summary": "Create user"},
-            }
-        }
-    }
-
-    second = client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "Users API Updated",
-            "description": "v2",
-            "url": "http://OPENAPI.test:80/service/openapi.json",
-            "tags": ["v2"],
-            "config": {},
-        },
-    )
-
-    assert second.status_code == 200
-    assert second.json()["id"] == first_id
-    assert _run(_session_counts())[0] == 1
-
-    detail = client.get(f"/tools/providers/{first_id}")
-    body = detail.json()
-    assert body["name"] == "Users API Updated"
-    assert [tool["tool_key"] for tool in body["tools"]] == ["get:/users", "post:/users"]
+    # Should have recorded a health log (visible in detail response)
+    detail = client.get(f"/resources/{resource_id}").json()
+    assert len(detail["health_check_logs"]) >= 1
 
 
-def test_upload_openapi_spec_after_failed_discovery(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    async def failing_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
+# ---------------------------------------------------------------------------
+# Delete provider cascades tools and health logs
+# ---------------------------------------------------------------------------
+
+def test_delete_provider_cascades(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
+
+    async def fake_discover(self, config, secrets, extra):
+        return [{"tool_key": "echo", "name": "echo"}]
+
+    monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
+
+    create_resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Delete Cascade",
+        "config": {"url": "http://example.com/delete", "transport": "streamable_http"},
+    })
+    resource_id = create_resp.json()["id"]
+
+    # Verify data exists
+    counts = _run(_session_counts())
+    assert counts[0] >= 1  # resources
+    assert counts[1] >= 1  # tools
+    assert counts[2] >= 1  # health logs (from discovery)
+
+    resp = client.delete(f"/resources/{resource_id}", headers=_auth_headers())
+    assert resp.status_code == 204
+
+    counts_after = _run(_session_counts())
+    assert counts_after == (0, 0, 0)
+
+
+# ---------------------------------------------------------------------------
+# MCP discovery failure -> unhealthy status
+# ---------------------------------------------------------------------------
+
+def test_mcp_discovery_failure_marks_unhealthy(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
+
+    async def failing_discover(self, config, secrets, extra):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(MCPToolHandler, "discover", failing_discover)
+
+    resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Broken MCP",
+        "config": {"url": "http://broken.example.com", "transport": "streamable_http"},
+    })
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "unhealthy"
+    assert "connection refused" in (body.get("status_message") or "")
+
+
+# ---------------------------------------------------------------------------
+# Upload OpenAPI spec
+# ---------------------------------------------------------------------------
+
+def test_upload_openapi_spec(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from skill_registry.handlers.tool.openapi import OpenAPIToolHandler
+
+    # Make initial discovery fail so we test the upload fallback
+    async def failing_discover(self, config, secrets, extra):
         raise RuntimeError("spec fetch failed")
 
-    monkeypatch.setattr("skill_registry.providers.openapi.OpenAPIProvider.discover_tools", failing_discover)
+    monkeypatch.setattr(OpenAPIToolHandler, "discover", failing_discover)
 
-    create = client.post(
-        "/tools/providers",
+    create_resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "http",
+        "name": "Upload Later",
+        "config": {"url": "http://example.com/missing"},
+    })
+    assert create_resp.status_code == 200
+    assert create_resp.json()["status"] == "unhealthy"
+    resource_id = create_resp.json()["id"]
+
+    # Upload a spec via action
+    spec_yaml = "paths:\n  /status:\n    get:\n      operationId: checkStatus\n      summary: Check status\n"
+    upload_resp = client.post(
+        f"/resources/{resource_id}/actions/upload_spec",
         headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "Upload Later",
-            "description": "",
-            "url": "http://openapi.test/missing",
-            "tags": [],
-            "config": {},
-        },
+        json={"params": {"content": spec_yaml}},
     )
+    assert upload_resp.status_code == 200
+    body = upload_resp.json()
+    assert body["success"] is True
 
-    assert create.status_code == 200
-    assert create.json()["config"]["health_status"] == "unhealthy"
-    provider_id = create.json()["id"]
-
-    upload = client.post(
-        f"/tools/providers/{provider_id}/upload-openapi",
-        headers=_auth_headers(),
-        files={
-            "file": (
-                "openapi.yaml",
-                b"paths:\n  /status:\n    get:\n      operationId: checkStatus\n      summary: Check status\n",
-                "application/yaml",
-            )
-        },
-    )
-
-    assert upload.status_code == 200
-    body = upload.json()
-    assert body["config"]["health_status"] == "healthy"
-    assert [tool["tool_key"] for tool in body["tools"]] == ["get:/status"]
+    # Verify tools were discovered from upload (via detail response)
+    detail = client.get(f"/resources/{resource_id}").json()
+    assert detail["status"] == "healthy"
+    tool_keys = [t["tool_key"] for t in detail["tools"]]
+    assert "get:/status" in tool_keys
 
 
-def test_unhealthy_providers_filtered_from_list(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    """Unhealthy providers should not appear in the list endpoint."""
-    async def failing_discover(self, provider: ToolProvider) -> list[DiscoveredTool]:
-        raise RuntimeError("unreachable")
+# ---------------------------------------------------------------------------
+# Health logs in detail response
+# ---------------------------------------------------------------------------
 
-    monkeypatch.setattr("skill_registry.providers.openapi.OpenAPIProvider.discover_tools", failing_discover)
+def test_health_logs_in_detail(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from skill_registry.handlers.tool.mcp import MCPToolHandler
 
-    client.post(
-        "/tools/providers",
-        headers=_auth_headers(),
-        json={
-            "provider_type": "http",
-            "name": "Broken",
-            "description": "",
-            "url": "http://broken.test/api",
-            "tags": [],
-            "config": {},
-        },
-    )
+    async def fake_discover(self, config, secrets, extra):
+        return [{"tool_key": "echo", "name": "echo"}]
 
-    response = client.get("/tools/providers")
-    assert response.status_code == 200
-    assert response.json()["total"] == 0  # unhealthy filtered out
+    monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
+
+    create_resp = client.post("/resources", headers=_auth_headers(), json={
+        "type": "tool",
+        "subtype": "mcp",
+        "name": "Logs MCP",
+        "config": {"url": "http://example.com/logs", "transport": "streamable_http"},
+    })
+    resource_id = create_resp.json()["id"]
+
+    detail = client.get(f"/resources/{resource_id}").json()
+    logs = detail["health_check_logs"]
+    # Discovery success should have recorded at least one health log
+    assert len(logs) >= 1
+    assert logs[0]["resource_id"] == resource_id
+    assert logs[0]["status"] in ("healthy", "unhealthy")

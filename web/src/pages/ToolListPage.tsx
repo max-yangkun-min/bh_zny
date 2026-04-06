@@ -8,14 +8,10 @@ import {
   Globe,
   HeartPulse,
 } from "lucide-react";
-import { fetchProviders } from "../api/toolClient";
+import { fetchResources } from "../api/resourceClient";
 import type { ResourceItem } from "../api/resourceTypes";
-import type {
-  ToolHealthStatus,
-  ToolProviderType,
-} from "../api/toolTypes";
 
-const providerTypeStyles: Record<ToolProviderType, { label: string; className: string; icon: typeof Cpu }> = {
+const providerTypeStyles: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
   mcp: {
     label: "MCP",
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
@@ -28,7 +24,7 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
   },
 };
 
-const healthStyles: Record<ToolHealthStatus, { label: string; dot: string }> = {
+const healthStyles: Record<string, { label: string; dot: string }> = {
   healthy: { label: "正常", dot: "bg-green-400" },
   unhealthy: { label: "异常", dot: "bg-red-400" },
   unknown: { label: "未知", dot: "bg-gray-500" },
@@ -66,7 +62,7 @@ export default function ToolListPage() {
       setError(null);
 
       try {
-        const list = await fetchProviders();
+        const list = await fetchResources("tool");
         if (cancelled) {
           return;
         }
@@ -156,8 +152,8 @@ export default function ToolListPage() {
       {!loading && !error && providers.length > 0 && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {providers.map((provider) => {
-            const providerStyle = providerTypeStyles[provider.subtype as ToolProviderType] ?? providerTypeStyles.mcp;
-            const health = healthStyles[String(provider.config.health_status ?? "unknown") as ToolHealthStatus] ?? healthStyles.unknown;
+            const providerStyle = providerTypeStyles[provider.subtype] ?? providerTypeStyles.mcp;
+            const health = healthStyles[provider.status ?? "unknown"] ?? healthStyles.unknown;
             const Icon = providerStyle.icon;
 
             return (
@@ -188,8 +184,8 @@ export default function ToolListPage() {
                 <div className="mt-5 flex items-center gap-2 text-sm text-gray-300">
                   <span className={`h-2.5 w-2.5 rounded-full ${health.dot}`} />
                   <span>{health.label}</span>
-                  {!!provider.config.health_message && (
-                    <span className="truncate text-gray-500">· {String(provider.config.health_message)}</span>
+                  {!!provider.status_message && (
+                    <span className="truncate text-gray-500">· {provider.status_message}</span>
                   )}
                 </div>
 
@@ -203,7 +199,9 @@ export default function ToolListPage() {
                       <Activity className="h-3.5 w-3.5" />
                       <span>工具数</span>
                     </div>
-                    <p className="mt-2 text-lg font-semibold text-gray-50">{Number(provider.config.tool_count ?? 0)}</p>
+                    <p className="mt-2 text-lg font-semibold text-gray-50">
+                      {provider.extra.tool_count != null ? String(provider.extra.tool_count) : "—"}
+                    </p>
                   </div>
                   <div className="rounded-xl border border-gray-800 bg-gray-950/70 px-4 py-3">
                     <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">
@@ -211,7 +209,7 @@ export default function ToolListPage() {
                       <span>最后检查</span>
                     </div>
                     <p className="mt-2 text-sm font-medium text-gray-200">
-                      {formatDate((provider.config.last_checked_at as string) ?? null)}
+                      {formatDate(provider.last_checked_at)}
                     </p>
                   </div>
                 </div>

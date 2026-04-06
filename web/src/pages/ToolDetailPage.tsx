@@ -11,23 +11,22 @@ import {
   Pencil,
   RefreshCw,
   Save,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
 import {
-  deleteProvider,
-  fetchProviderDetail,
-  refreshProvider,
-  updateProvider,
-} from "../api/toolClient";
+  deleteResource,
+  discoverTools,
+  fetchResource,
+  updateResource,
+} from "../api/resourceClient";
 import type {
-  ToolHealthStatus,
+  ResourceDetail,
   ToolInfo,
-  ToolProviderDetail,
-  ToolProviderType,
-} from "../api/toolTypes";
+} from "../api/resourceTypes";
 
-const providerTypeStyles: Record<ToolProviderType, { label: string; className: string; icon: typeof Cpu }> = {
+const providerTypeStyles: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
   mcp: {
     label: "MCP",
     className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
@@ -40,7 +39,7 @@ const providerTypeStyles: Record<ToolProviderType, { label: string; className: s
   },
 };
 
-const healthStyles: Record<ToolHealthStatus, { label: string; dot: string }> = {
+const healthStyles: Record<string, { label: string; dot: string }> = {
   healthy: { label: "正常", dot: "bg-green-400" },
   unhealthy: { label: "异常", dot: "bg-red-400" },
   unknown: { label: "未知", dot: "bg-gray-500" },
@@ -135,10 +134,64 @@ const extraLabels: Record<string, string> = {
   operation_id: "操作 ID",
 };
 
-function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
+function ToolSchemaCard({ tool, resourceId }: { tool: ToolInfo; resourceId: number }) {
   const params = parseSchemaProperties(tool.input_schema);
   const extra = parseExtra(tool.extra);
   const extraEntries = Object.entries(extra);
+
+  const [showTest, setShowTest] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+    status_code?: number;
+    body?: unknown;
+    latency_ms?: number | null;
+  } | null>(null);
+  const [testParams, setTestParams] = useState<Record<string, string>>({});
+
+  const httpMethod = extra.method || "GET";
+  const httpPath = extra.path || "/";
+
+  async function handleTest() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const { executeAction } = await import("../api/resourceClient");
+      const queryParams: Record<string, string> = {};
+      const bodyObj: Record<string, unknown> = {};
+      for (const p of params) {
+        const val = testParams[p.name];
+        if (!val) continue;
+        // Simple heuristic: path/query params vs body
+        if (httpMethod === "GET" || httpMethod === "DELETE") {
+          queryParams[p.name] = val;
+        } else {
+          try { bodyObj[p.name] = JSON.parse(val); } catch { bodyObj[p.name] = val; }
+        }
+      }
+      const result = await executeAction(resourceId, "endpoint_test", {
+        method: httpMethod,
+        path: httpPath,
+        query: Object.keys(queryParams).length > 0 ? queryParams : undefined,
+        body: Object.keys(bodyObj).length > 0 ? bodyObj : undefined,
+      });
+      setTestResult({
+        success: result.success,
+        message: result.message,
+        status_code: result.data.status_code as number | undefined,
+        body: result.data.body,
+        latency_ms: result.latency_ms,
+      });
+    } catch (err) {
+      setTestResult({
+        success: false,
+        message: err instanceof Error ? err.message : "请求失败",
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
 
   return (
     <div className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
@@ -154,6 +207,20 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
             {tool.description || "暂无描述"}
           </p>
         </div>
+        {extra.method && extra.path && (
+          <button
+            type="button"
+            onClick={() => setShowTest(!showTest)}
+            className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              showTest
+                ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300"
+                : "border-gray-700 bg-gray-950 text-gray-400 hover:text-gray-200 hover:border-gray-600"
+            }`}
+          >
+            <Send className="h-3 w-3" />
+            <span>测试</span>
+          </button>
+        )}
       </div>
 
       {extraEntries.length > 0 && (
@@ -216,6 +283,80 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
           暂无参数信息
         </div>
       )}
+
+      {/* Inline test panel */}
+      {showTest && (
+        <div className="mt-5 rounded-xl border border-indigo-500/20 bg-indigo-950/10 p-4 space-y-4">
+          <div className="flex items-center gap-3">
+            <span className={`rounded-md px-2 py-1 text-xs font-bold ${
+              httpMethod === "GET" ? "bg-green-500/20 text-green-300" :
+              httpMethod === "POST" ? "bg-blue-500/20 text-blue-300" :
+              httpMethod === "PUT" ? "bg-amber-500/20 text-amber-300" :
+              httpMethod === "DELETE" ? "bg-red-500/20 text-red-300" :
+              "bg-gray-500/20 text-gray-300"
+            }`}>{httpMethod}</span>
+            <code className="text-sm text-gray-300">{httpPath}</code>
+          </div>
+
+          {params.length > 0 && (
+            <div className="grid gap-3 md:grid-cols-2">
+              {params.map((p) => (
+                <div key={p.name}>
+                  <label className="mb-1 block text-xs text-gray-400">
+                    {p.name}
+                    {p.required && <span className="text-red-400"> *</span>}
+                    {p.type && <span className="ml-1 text-gray-600">({p.type})</span>}
+                  </label>
+                  <input
+                    type="text"
+                    value={testParams[p.name] ?? ""}
+                    onChange={(e) => setTestParams({ ...testParams, [p.name]: e.target.value })}
+                    placeholder={p.description || p.name}
+                    className="w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-600 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleTest}
+              disabled={testing}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{testing ? "请求中..." : "发送请求"}</span>
+            </button>
+            {testResult?.latency_ms != null && (
+              <span className="text-xs text-gray-500">{testResult.latency_ms} ms</span>
+            )}
+          </div>
+
+          {testResult && (
+            <div className={`rounded-lg border p-3 ${
+              testResult.success
+                ? "border-green-800 bg-green-950/30"
+                : "border-red-800 bg-red-950/30"
+            }`}>
+              <div className="flex items-center gap-2 text-sm">
+                <span className={`font-mono font-bold ${testResult.success ? "text-green-300" : "text-red-300"}`}>
+                  {testResult.status_code ?? "ERR"}
+                </span>
+                <span className="text-gray-400">{testResult.message}</span>
+              </div>
+              {testResult.body != null && (
+                <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-gray-950 p-3 text-xs text-gray-300">
+                  {typeof testResult.body === "string"
+                    ? testResult.body
+                    : JSON.stringify(testResult.body, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -223,7 +364,7 @@ function ToolSchemaCard({ tool }: { tool: ToolInfo }) {
 export default function ToolDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [provider, setProvider] = useState<ToolProviderDetail | null>(null);
+  const [provider, setProvider] = useState<ResourceDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -231,7 +372,6 @@ export default function ToolDetailPage() {
   const [saving, setSaving] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
-  const [editUrl, setEditUrl] = useState("");
   const [editTags, setEditTags] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -250,7 +390,7 @@ export default function ToolDetailPage() {
       setError(null);
 
       try {
-        const detail = await fetchProviderDetail(providerId);
+        const detail = await fetchResource(providerId);
         if (!cancelled) {
           setProvider(detail);
         }
@@ -276,7 +416,6 @@ export default function ToolDetailPage() {
     if (!provider) return;
     setEditName(provider.name);
     setEditDescription(provider.description);
-    setEditUrl(String(provider.config.url ?? ""));
     setEditTags(provider.tags.join(", "));
     setEditing(true);
   }
@@ -286,16 +425,12 @@ export default function ToolDetailPage() {
     setSaving(true);
     setError(null);
     try {
-      const req: { name: string; description: string; url?: string; tags: string[] } = {
+      await updateResource(provider.id, {
         name: editName.trim(),
         description: editDescription.trim(),
         tags: editTags.split(",").map((t) => t.trim()).filter(Boolean),
-      };
-      if (editUrl.trim() !== String(provider.config.url ?? "")) {
-        req.url = editUrl.trim();
-      }
-      await updateProvider(provider.id, req);
-      const detail = await fetchProviderDetail(provider.id);
+      });
+      const detail = await fetchResource(provider.id);
       setProvider(detail);
       setEditing(false);
     } catch (err) {
@@ -314,8 +449,8 @@ export default function ToolDetailPage() {
     setError(null);
 
     try {
-      await refreshProvider(provider.id);
-      const detail = await fetchProviderDetail(provider.id);
+      await discoverTools(provider.id);
+      const detail = await fetchResource(provider.id);
       setProvider(detail);
     } catch (err) {
       setError(err instanceof Error ? err.message : "刷新失败");
@@ -338,7 +473,7 @@ export default function ToolDetailPage() {
     setError(null);
 
     try {
-      await deleteProvider(provider.id);
+      await deleteResource(provider.id);
       navigate("/tools");
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
@@ -381,8 +516,8 @@ export default function ToolDetailPage() {
     return null;
   }
 
-  const providerStyle = providerTypeStyles[provider.subtype as ToolProviderType] ?? providerTypeStyles.mcp;
-  const health = healthStyles[String(provider.config.health_status ?? "unknown") as ToolHealthStatus] ?? healthStyles.unknown;
+  const providerStyle = providerTypeStyles[provider.subtype] ?? providerTypeStyles.mcp;
+  const health = healthStyles[provider.status ?? "unknown"] ?? healthStyles.unknown;
   const Icon = providerStyle.icon;
 
   return (
@@ -429,7 +564,7 @@ export default function ToolDetailPage() {
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <CalendarClock className="h-4 w-4" />
-                <span>{formatDate((provider.config.last_checked_at as string) ?? null)}</span>
+                <span>{formatDate(provider.last_checked_at)}</span>
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <Activity className="h-4 w-4" />
@@ -451,13 +586,13 @@ export default function ToolDetailPage() {
               </p>
             )}
 
-            {!!provider.config.health_message && (
+            {!!provider.status_message && (
               <div className="mt-5 rounded-2xl border border-gray-800 bg-gray-950/70 px-4 py-3 text-sm text-gray-300">
                 <div className="flex items-center gap-2 text-gray-200">
                   <HeartPulse className="h-4 w-4 text-indigo-300" />
                   <span>健康检查信息</span>
                 </div>
-                <p className="mt-2 text-gray-400">{String(provider.config.health_message)}</p>
+                <p className="mt-2 text-gray-400">{provider.status_message}</p>
               </div>
             )}
           </div>
@@ -520,22 +655,7 @@ export default function ToolDetailPage() {
         <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4 md:col-span-2 xl:col-span-2">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">URL</p>
-            {editing ? (
-              <div>
-                <input
-                  type="url"
-                  value={editUrl}
-                  onChange={(e) => setEditUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className="mt-2 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
-                />
-                {provider.subtype === "http" && editUrl.trim() !== String(provider.config.url ?? "") && (
-                  <p className="mt-1 text-xs text-amber-400">URL 变更后将重新拉取 OpenAPI 文档并刷新工具列表</p>
-                )}
-              </div>
-            ) : (
-              <p className="mt-2 break-all text-sm text-gray-200">{String(provider.config.url ?? "")}</p>
-            )}
+            <p className="mt-2 break-all text-sm text-gray-200">{String(provider.config.url ?? "")}</p>
           </div>
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
             <p className="text-xs uppercase tracking-[0.18em] text-gray-500">创建时间</p>
@@ -591,7 +711,7 @@ export default function ToolDetailPage() {
         ) : (
           <div className="space-y-4">
             {provider.tools.map((tool) => (
-              <ToolSchemaCard key={tool.id} tool={tool} />
+              <ToolSchemaCard key={tool.id} tool={tool} resourceId={provider.id} />
             ))}
           </div>
         )}
