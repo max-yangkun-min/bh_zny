@@ -398,9 +398,8 @@ def resource_to_response(resource: Resource) -> dict[str, Any]:
 
     config = _safe_json_loads(resource.config_json)
     secrets = _safe_json_loads(resource.secrets_json)
-    masked_secrets = _mask_secret_value(secrets)
-    if isinstance(masked_secrets, dict):
-        config.update(masked_secrets)
+    # Merge plaintext secrets into config — frontend handles masking display
+    config.update(secrets)
 
     tags_raw = resource.tags
     tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []

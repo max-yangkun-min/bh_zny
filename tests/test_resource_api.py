@@ -84,9 +84,8 @@ def test_create_datasource(client: TestClient):
     assert body["subtype"] == "db"
     assert body["driver"] == "mysql"
     assert body["name"] == "Order MySQL"
-    # Password should be masked
-    assert "secret123456" not in json.dumps(body["config"])
-    assert "****" in body["config"]["password"]
+    # Password returned in plaintext (frontend handles masking display)
+    assert body["config"]["password"] == "secret123456"
     assert body["status"] == "unknown"
     assert "test_connection" in body["capabilities"]
 
@@ -106,8 +105,8 @@ def test_create_knowledgebase(client: TestClient):
     body = resp.json()
     assert body["type"] == "knowledgebase"
     assert body["subtype"] == "dify"
-    # apikey should be masked
-    assert "sk-secret-key" not in json.dumps(body["config"])
+    # apikey returned in plaintext (frontend handles masking display)
+    assert body["config"]["apikey"] == "sk-secret-key"
 
 
 def test_create_scenario(client: TestClient):

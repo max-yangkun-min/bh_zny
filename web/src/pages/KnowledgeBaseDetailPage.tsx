@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Brain, CalendarClock, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, Brain, CalendarClock, Eye, EyeOff, Pencil, Trash2 } from "lucide-react";
 import { fetchResource, deleteResource, updateResource, fetchTemplate } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
@@ -33,6 +33,7 @@ export default function KnowledgeBaseDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showSecrets, setShowSecrets] = useState(false);
   const [editForm, setEditForm] = useState({
     name: "",
     description: "",
@@ -357,7 +358,19 @@ export default function KnowledgeBaseDetailPage() {
       ) : (
         configEntries.length > 0 && (
           <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-            <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
+              {configEntries.some(([key]) => /password|secret|token|api_key|apikey|access_key/i.test(key)) && (
+                <button
+                  type="button"
+                  onClick={() => setShowSecrets(!showSecrets)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200"
+                >
+                  {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
+                </button>
+              )}
+            </div>
             <div className="mt-5 overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
               <table className="w-full text-left text-sm">
                 <thead>
@@ -367,14 +380,19 @@ export default function KnowledgeBaseDetailPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-800/60">
-                  {configEntries.map(([key, value]) => (
-                    <tr key={key} className="text-gray-300">
-                      <td className="whitespace-nowrap px-4 py-3 font-mono text-gray-100">{key}</td>
-                      <td className="px-4 py-3 text-gray-400 break-all">
-                        {typeof value === "string" ? value : JSON.stringify(value)}
-                      </td>
-                    </tr>
-                  ))}
+                  {configEntries.map(([key, value]) => {
+                    const sensitive = /password|secret|token|api_key|apikey|access_key/i.test(key);
+                    const str = typeof value === "string" ? value : JSON.stringify(value);
+                    const display = sensitive && !showSecrets
+                      ? (str.length <= 8 ? "••••••••" : str.slice(0, 4) + "••••" + str.slice(-4))
+                      : str;
+                    return (
+                      <tr key={key} className="text-gray-300">
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-gray-100">{key}</td>
+                        <td className="px-4 py-3 text-gray-400 break-all">{display}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

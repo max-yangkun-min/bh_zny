@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Circle,
   Database,
+  Eye,
+  EyeOff,
   FileText,
   Loader2,
   Mail,
@@ -70,14 +72,16 @@ const subtypeStyles: Record<string, string> = {
 
 const SENSITIVE_PATTERNS = /password|secret|token|api_key|apikey|access_key/i;
 
-function maskValue(key: string, value: unknown): string {
+function isSensitive(key: string): boolean {
+  return SENSITIVE_PATTERNS.test(key);
+}
+
+function formatValue(key: string, value: unknown, reveal: boolean): string {
   if (value === null || value === undefined) return "—";
   const str = String(value);
-  if (!SENSITIVE_PATTERNS.test(key)) {
-    if (typeof value === "boolean") return value ? "是" : "否";
-    if (Array.isArray(value)) return value.join(", ");
-    return str;
-  }
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) return value.join(", ");
+  if (!isSensitive(key) || reveal) return str;
   // mask sensitive
   if (str.length <= 8) return "••••••••";
   return str.slice(0, 4) + "••••" + str.slice(-4);
@@ -139,6 +143,7 @@ export default function DataSourceDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ActionResult | null>(null);
+  const [showSecrets, setShowSecrets] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -393,9 +398,21 @@ export default function DataSourceDetailPage() {
       {/* Config section */}
       {configEntries.length > 0 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Settings className="h-4 w-4 text-indigo-300" />
-            <span>连接配置</span>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+              <Settings className="h-4 w-4 text-indigo-300" />
+              <span>连接配置</span>
+            </div>
+            {configEntries.some(([key]) => isSensitive(key)) && (
+              <button
+                type="button"
+                onClick={() => setShowSecrets(!showSecrets)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200"
+              >
+                {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
+              </button>
+            )}
           </div>
 
           <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -406,7 +423,7 @@ export default function DataSourceDetailPage() {
               >
                 <p className="text-xs uppercase tracking-[0.18em] text-gray-500">{key}</p>
                 <p className="mt-2 break-all text-sm font-medium text-gray-200">
-                  {maskValue(key, value)}
+                  {formatValue(key, value, showSecrets)}
                 </p>
               </div>
             ))}
