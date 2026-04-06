@@ -94,12 +94,7 @@ class OpenAPIToolHandler(ConnectionMixin, DiscoveryMixin, SpecMixin, EndpointMix
         return ActionResult(
             success=True,
             message=f"已解析 {len(tools)} 个工具",
-            data={
-                "items": tools,
-                "_update_extra": True,
-                "_update_config": True,
-                "server_url": server_url,
-            },
+            data={"items": tools, "server_url": server_url},
         )
 
     async def get_spec(self, config: dict, secrets: dict, extra: dict, params: dict) -> ActionResult:

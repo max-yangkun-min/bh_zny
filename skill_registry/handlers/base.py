@@ -172,9 +172,6 @@ class ResourceHandler(ABC):
             kwargs["extra"] = extra
         if "params" in param_names:
             kwargs["params"] = params
-        # Support direct param extraction (e.g. query(config, secrets, sql))
-        if "sql" in param_names:
-            kwargs["sql"] = params.get("sql", "")
 
         result = await method(**kwargs)
 

@@ -88,7 +88,7 @@ class QueryMixin:
             ),
         ]
 
-    async def query(self, config: dict, secrets: dict, sql: str) -> ActionResult:
+    async def query(self, config: dict, secrets: dict, params: dict) -> ActionResult:
         raise NotImplementedError
 
     async def get_schema(self, config: dict, secrets: dict) -> ActionResult:

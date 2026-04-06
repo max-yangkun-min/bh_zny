@@ -39,7 +39,10 @@ class MySQLHandler(ConnectionMixin, QueryMixin, ResourceHandler):
             elapsed = round((time.monotonic() - start) * 1000, 1)
             return ActionResult(success=False, message=str(e), latency_ms=elapsed)
 
-    async def query(self, config: dict, secrets: dict, sql: str) -> ActionResult:
+    async def query(self, config: dict, secrets: dict, params: dict) -> ActionResult:
+        sql = params.get("sql", "")
+        if not sql:
+            return ActionResult(success=False, message="Missing 'sql' parameter")
         merged = {**config, **secrets}
         try:
             rows = await asyncio.to_thread(self._sync_query, merged, sql)

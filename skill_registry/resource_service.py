@@ -264,11 +264,6 @@ async def execute_action(
 
     # Determine effects: runtime override > action definition
     effects = result.effects if result.effects is not None else action_def.effects
-    # Also honor legacy _update_extra/_update_config flags in result.data
-    if result.data.pop("_update_extra", False):
-        effects = {**effects, "update_extra": True}
-    if result.data.pop("_update_config", False):
-        effects = {**effects, "update_config": True}
 
     dirty = False
 
