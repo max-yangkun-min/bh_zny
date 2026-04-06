@@ -8,24 +8,10 @@ action dispatch, and template serving.
 
 from __future__ import annotations
 
-import enum
 import inspect
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
-
-
-# ---------------------------------------------------------------------------
-# Capability enum – DEPRECATED, kept for backward compatibility
-# ---------------------------------------------------------------------------
-
-class Capability(str, enum.Enum):
-    TEST_CONNECTION = "test_connection"
-    DISCOVER = "discover"
-    QUERY = "query"
-    GET_SCHEMA = "get_schema"
-    ENDPOINT_TEST = "endpoint_test"
-    LIST_FILES = "list_files"
 
 
 # ---------------------------------------------------------------------------
@@ -96,9 +82,6 @@ class ResourceHandler(ABC):
     driver: ClassVar[str | None] = None   # "mysql" | "s3" | None
     display_name: ClassVar[str] = ""
     description: ClassVar[str] = ""
-
-    # --- DEPRECATED: old capabilities set (derived from actions now) -----
-    capabilities: ClassVar[set[Capability]] = set()
 
     # --- Config template -------------------------------------------------
 
