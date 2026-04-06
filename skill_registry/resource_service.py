@@ -286,9 +286,9 @@ async def execute_action(
     if effects.get("sync_tools") and result.success:
         items = result.data.get("items", [])
         await _sync_discovered_tools(resource, items, session)
-        current_extra = _safe_json_loads(resource.extra_json)
-        current_extra["tool_count"] = len(items)
-        resource.extra_json = json.dumps(current_extra)
+        # Use the handler-mutated extra dict (not the stale DB value)
+        extra["tool_count"] = len(items)
+        resource.extra_json = json.dumps(extra)
         dirty = True
 
     if dirty:
