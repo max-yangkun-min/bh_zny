@@ -43,18 +43,37 @@ class OpenAPIToolHandler(ConnectionMixin, DiscoveryMixin, SpecMixin, EndpointMix
             return ActionResult(success=False, message=str(e), latency_ms=elapsed)
 
     async def discover(self, config: dict, secrets: dict, extra: dict) -> list[dict]:
-        spec = await self._fetch_spec(config)
-        # Cache the raw spec text in extra
-        extra["openapi_spec_cache"] = json.dumps(spec)
+        # Try fetching spec from URL first; fall back to cached spec
+        try:
+            spec = await self._fetch_spec(config)
+            extra["openapi_spec_cache"] = json.dumps(spec)
+        except Exception:
+            # URL fetch failed — use cached spec if available
+            cache = extra.get("openapi_spec_cache")
+            if not cache:
+                raise  # No cache, re-raise the original error
+            spec = self._parse_spec_text(cache, "")
         return self._parse_tools(spec)
 
     async def health_check(self, config: dict, secrets: dict, extra: dict) -> bool:
         try:
+            # Try OpenAPI spec URL first
             url = self._resolve_openapi_url(config)
             await self._http_get(url)
             return True
         except Exception:
-            return False
+            pass
+        try:
+            # Fall back to base URL connectivity check (any response = alive)
+            base_url = str(extra.get("normalized_url") or config.get("url", "")).rstrip("/")
+            if base_url:
+                timeout = httpx.Timeout(10)
+                async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
+                    await client.get(base_url)  # any response (even 404) means server is up
+                return True
+        except Exception:
+            pass
+        return False
 
     async def on_create(self, config: dict, secrets: dict, extra: dict) -> dict:
         from ..base import normalize_provider_url
