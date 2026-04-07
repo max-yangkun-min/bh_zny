@@ -16,6 +16,7 @@ class RedisHandler(ConnectionMixin, ResourceHandler):
     driver = "redis"
     display_name = "Redis"
     description = "Redis in-memory store"
+    official_skill_id = "data_source/redis数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

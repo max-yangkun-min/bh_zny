@@ -17,6 +17,7 @@ class MySQLHandler(ConnectionMixin, QueryMixin, ResourceHandler):
     driver = "mysql"
     display_name = "MySQL"
     description = "MySQL 5.7+ database"
+    official_skill_id = "data_source/mysql数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

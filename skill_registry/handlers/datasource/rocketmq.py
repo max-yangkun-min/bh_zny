@@ -16,6 +16,7 @@ class RocketMQHandler(ConnectionMixin, ResourceHandler):
     driver = "rocketmq"
     display_name = "RocketMQ"
     description = "Apache RocketMQ messaging"
+    official_skill_id = "data_source/rocketmq数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Brain, CalendarClock, Eye, EyeOff, Pencil, Trash2 } from "lucide-react";
-import { fetchResource, deleteResource, updateResource, fetchTemplate } from "../api/resourceClient";
+import { ArrowLeft, Brain, CalendarClock, Eye, EyeOff, Pencil, Trash2, Plug, Loader2 } from "lucide-react";
+import { fetchResource, deleteResource, updateResource, fetchTemplate, executeAction } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
 
@@ -34,6 +34,8 @@ export default function KnowledgeBaseDetailPage() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [editForm, setEditForm] = useState({
     name: "",
     description: "",
@@ -90,6 +92,20 @@ export default function KnowledgeBaseDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
       setDeleting(false);
+    }
+  }
+
+  async function handleTestConnection() {
+    if (!item || testing) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const result = await executeAction(item.id, "test_connection");
+      setTestResult({ success: result.success, message: result.message });
+    } catch (err) {
+      setTestResult({ success: false, message: err instanceof Error ? err.message : "测试失败" });
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -248,14 +264,25 @@ export default function KnowledgeBaseDetailPage() {
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
             {!editing && (
-              <button
-                type="button"
-                onClick={handleEdit}
-                className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
-              >
-                <Pencil className="h-4 w-4" />
-                <span>编辑</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleTestConnection}
+                  disabled={testing}
+                  className="inline-flex items-center gap-2 rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-2.5 text-sm font-medium text-green-300 transition-colors hover:bg-green-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plug className="h-4 w-4" />}
+                  <span>{testing ? "测试中..." : "测试连接"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEdit}
+                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+                >
+                  <Pencil className="h-4 w-4" />
+                  <span>编辑</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -268,6 +295,12 @@ export default function KnowledgeBaseDetailPage() {
             </button>
           </div>
         </div>
+
+        {testResult && (
+          <div className={`mt-4 rounded-xl border px-4 py-3 text-sm ${testResult.success ? "border-green-800 bg-green-950/40 text-green-200" : "border-red-800 bg-red-950/40 text-red-200"}`}>
+            {testResult.success ? "连接成功" : `连接失败: ${testResult.message}`}
+          </div>
+        )}
 
         <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">

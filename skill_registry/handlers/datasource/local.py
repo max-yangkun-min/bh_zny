@@ -16,6 +16,7 @@ class LocalHandler(ConnectionMixin, ResourceHandler):
     driver = "local"
     display_name = "本地目录"
     description = "Local filesystem directory"
+    official_skill_id = "data_source/local数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

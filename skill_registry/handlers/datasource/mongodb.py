@@ -16,6 +16,7 @@ class MongoDBHandler(ConnectionMixin, ResourceHandler):
     driver = "mongodb"
     display_name = "MongoDB"
     description = "MongoDB NoSQL database"
+    official_skill_id = "data_source/mongodb数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

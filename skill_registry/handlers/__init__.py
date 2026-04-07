@@ -55,6 +55,7 @@ def _auto_discover() -> None:
     from .datasource import kafka, rabbitmq, rocketmq  # noqa: F401
     from .tool import mcp, openapi  # noqa: F401
     from .knowledgebase import dify  # noqa: F401
+    from .agent import dify as agent_dify  # noqa: F401
     from .scenario import default  # noqa: F401
 
 

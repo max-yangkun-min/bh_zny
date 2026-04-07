@@ -16,6 +16,7 @@ class DorisHandler(ConnectionMixin, ResourceHandler):
     driver = "doris"
     display_name = "Doris"
     description = "Apache Doris OLAP database"
+    official_skill_id = "data_source/doris数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

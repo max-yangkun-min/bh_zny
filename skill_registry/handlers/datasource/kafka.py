@@ -16,6 +16,7 @@ class KafkaHandler(ConnectionMixin, ResourceHandler):
     driver = "kafka"
     display_name = "Kafka"
     description = "Apache Kafka message broker"
+    official_skill_id = "data_source/kafka数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

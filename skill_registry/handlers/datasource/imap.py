@@ -16,6 +16,7 @@ class IMAPHandler(ConnectionMixin, ResourceHandler):
     driver = "imap"
     display_name = "IMAP"
     description = "IMAP email protocol"
+    official_skill_id = "data_source/imap数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

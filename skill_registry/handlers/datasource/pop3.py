@@ -16,6 +16,7 @@ class POP3Handler(ConnectionMixin, ResourceHandler):
     driver = "pop3"
     display_name = "POP3"
     description = "POP3 email protocol"
+    official_skill_id = "data_source/pop3数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

@@ -28,6 +28,9 @@ export default function Layout({ children }: { children: ReactNode }) {
               <Link to="/knowledge-bases" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 知识库
               </Link>
+              <Link to="/agents" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                智能体
+              </Link>
               <Link to="/scenarios" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 场景
               </Link>

@@ -66,6 +66,7 @@ class ResourceResponse(BaseModel):
     status_message: str | None = None
     last_checked_at: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
+    official_skill_id: str | None = None
     capabilities: list[str] = Field(default_factory=list)  # backward compat
     actions: list[ActionDefResponse] = Field(default_factory=list)
     created_at: str
@@ -127,6 +128,7 @@ class TemplateResponse(BaseModel):
     driver: str | None = None
     display_name: str
     description: str
+    official_skill_id: str | None = None
     capabilities: list[str]  # backward compat
     actions: list[ActionDefResponse] = Field(default_factory=list)
     fields: list[ConfigFieldResponse]

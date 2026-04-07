@@ -16,6 +16,7 @@ class S3Handler(ConnectionMixin, FileMixin, ResourceHandler):
     driver = "s3"
     display_name = "S3"
     description = "AWS S3 / S3-compatible object storage"
+    official_skill_id = "data_source/s3数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [
