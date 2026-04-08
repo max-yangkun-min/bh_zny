@@ -73,10 +73,8 @@ export default function AgentDetailPage() {
       setError(null);
 
       try {
-        const [data, tmpl] = await Promise.all([
-          fetchResource(numId),
-          fetchTemplate("agent", "dify").catch(() => null),
-        ]);
+        const data = await fetchResource(numId);
+        const tmpl = await fetchTemplate("agent", data.subtype).catch(() => null);
         if (!cancelled) {
           setItem(data);
           setTemplate(tmpl);
@@ -515,7 +513,8 @@ export default function AgentDetailPage() {
               <button
                 type="button"
                 onClick={handleNewConversation}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200"
+                disabled={chatSending}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>新对话</span>

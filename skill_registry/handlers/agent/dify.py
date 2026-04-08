@@ -112,6 +112,8 @@ class DifyAgentHandler(ChatMixin, ConnectionMixin, ResourceHandler):
                     conversation_id_out = ""
                     message_id_out = ""
                     metadata: dict = {}
+                    got_end = False
+                    sse_error: str | None = None
 
                     async for line in resp.aiter_lines():
                         if not line.startswith("data: "):
@@ -128,12 +130,22 @@ class DifyAgentHandler(ChatMixin, ConnectionMixin, ResourceHandler):
                         if evt_type == "agent_message":
                             answer_parts.append(event.get("answer", ""))
                         elif evt_type == "message_end":
+                            got_end = True
                             conversation_id_out = event.get("conversation_id", "")
                             message_id_out = event.get("id", "") or event.get("message_id", "")
                             metadata = event.get("metadata", {})
+                        elif evt_type == "error":
+                            sse_error = event.get("message", "") or event.get("code", "unknown error")
+                            break
 
             elapsed = round((time.monotonic() - start) * 1000, 1)
+
+            if sse_error:
+                return ActionResult(success=False, message=f"Dify error: {sse_error}", latency_ms=elapsed)
+
             answer = "".join(answer_parts)
+            if not got_end and not answer:
+                return ActionResult(success=False, message="Stream ended without response", latency_ms=elapsed)
 
             return ActionResult(
                 success=True,

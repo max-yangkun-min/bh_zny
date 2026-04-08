@@ -59,10 +59,8 @@ export default function KnowledgeBaseDetailPage() {
       setError(null);
 
       try {
-        const [data, tmpl] = await Promise.all([
-          fetchResource(numId),
-          fetchTemplate("knowledgebase", "dify").catch(() => null),
-        ]);
+        const data = await fetchResource(numId);
+        const tmpl = await fetchTemplate("knowledgebase", data.subtype).catch(() => null);
         if (!cancelled) {
           setItem(data);
           setTemplate(tmpl);

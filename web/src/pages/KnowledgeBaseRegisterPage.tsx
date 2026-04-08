@@ -95,7 +95,7 @@ export default function KnowledgeBaseRegisterPage() {
           }
         }
       } catch {
-        // silently fall back
+        if (!cancelled) setError("无法加载知识库类型，请检查后端服务是否正常");
       } finally {
         if (!cancelled) setTemplatesLoading(false);
       }
