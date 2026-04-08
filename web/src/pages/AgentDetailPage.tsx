@@ -199,7 +199,7 @@ export default function AgentDetailPage() {
       });
 
       if (result.success) {
-        const answer = result.data?.answer ?? result.message ?? "";
+        const answer = String(result.data?.answer ?? result.message ?? "");
         const newConvId = (result.data?.conversation_id as string) ?? conversationId;
         setConversationId(newConvId);
         setChatMessages((prev) => [
