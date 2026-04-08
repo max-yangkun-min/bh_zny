@@ -65,15 +65,17 @@ async def lifespan(app: FastAPI):
     await init_db()
     search_engine.init_embedding()
 
+    import asyncio
+    _loop = asyncio.get_running_loop()
+
     def _on_registry_change(event):
         search_engine.update(event, registry.skills)
-        # Re-validate skill bindings when skills are added/removed
-        import asyncio
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_revalidate_skill_bindings())
-        except RuntimeError:
-            pass
+        # Re-validate skill bindings when skills are added/removed.
+        # This callback may run from the watchdog thread, so use
+        # call_soon_threadsafe to schedule the coroutine on the main loop.
+        _loop.call_soon_threadsafe(
+            _loop.create_task, _revalidate_skill_bindings()
+        )
 
     registry.on_change(_on_registry_change)
     registry.scan_all()
