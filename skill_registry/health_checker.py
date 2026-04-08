@@ -93,6 +93,10 @@ class HealthChecker:
                 if resource is None:
                     raise LookupError(f"Resource not found: {resource_id}")
 
+                # Skip resources marked unavailable due to missing official skill
+                if resource.status == "unavailable":
+                    return resource
+
                 handler = get_handler(resource.type, resource.subtype, resource.driver)
                 config = safe_json_loads(resource.config_json)
                 secrets = safe_json_loads(resource.secrets_json)

@@ -16,6 +16,7 @@ class ClickHouseHandler(ConnectionMixin, ResourceHandler):
     driver = "clickhouse"
     display_name = "ClickHouse"
     description = "ClickHouse column-store database"
+    official_skill_id = "data_source/clickhouse数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

@@ -82,6 +82,7 @@ class ResourceHandler(ABC):
     driver: ClassVar[str | None] = None   # "mysql" | "s3" | None
     display_name: ClassVar[str] = ""
     description: ClassVar[str] = ""
+    official_skill_id: ClassVar[str | None] = None  # e.g. "data_source/mysql数据接入"
 
     # --- Config template -------------------------------------------------
 

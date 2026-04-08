@@ -16,6 +16,7 @@ class HiveHandler(ConnectionMixin, ResourceHandler):
     driver = "hive"
     display_name = "Hive"
     description = "Apache Hive data warehouse"
+    official_skill_id = "data_source/hive数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

@@ -16,6 +16,7 @@ class PostgreSQLHandler(ConnectionMixin, ResourceHandler):
     driver = "postgresql"
     display_name = "PostgreSQL"
     description = "PostgreSQL 10+ database"
+    official_skill_id = "data_source/postgresql数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

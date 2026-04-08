@@ -16,6 +16,7 @@ class HDFSHandler(ConnectionMixin, ResourceHandler):
     driver = "hdfs"
     display_name = "HDFS"
     description = "Hadoop Distributed File System"
+    official_skill_id = "data_source/hdfs数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

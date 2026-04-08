@@ -187,3 +187,33 @@ class FileMixin:
 
     async def list_files(self, config: dict, secrets: dict, params: dict) -> ActionResult:
         raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# ChatMixin – chat
+# ---------------------------------------------------------------------------
+
+class ChatMixin:
+    """Adds ``chat`` action for conversational agents."""
+
+    @classmethod
+    def _chat_actions(cls) -> list[ActionDef]:
+        return [
+            ActionDef(
+                key="chat",
+                label="对话",
+                group="chat",
+                description="向智能体发送消息并获取回复",
+                params_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "用户消息"},
+                        "conversation_id": {"type": "string", "description": "会话 ID（可选，用于多轮对话）"},
+                    },
+                    "required": ["query"],
+                },
+            ),
+        ]
+
+    async def chat(self, config: dict, secrets: dict, params: dict) -> ActionResult:
+        raise NotImplementedError

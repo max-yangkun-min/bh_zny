@@ -15,6 +15,7 @@ from .database import init_db
 from .health_checker import HealthChecker
 from .registry import registry
 from .resource_models import DiscoveredTool, Resource
+from .resource_service import validate_skill_bindings
 from .routers.resources import router as resources_router
 from .routers.skills import router as skills_router
 from .search.document import discovered_tool_to_document
@@ -46,6 +47,17 @@ async def _load_tool_search_documents(session) -> list:
     return docs
 
 
+async def _revalidate_skill_bindings():
+    """Re-validate official skill bindings after runtime skill changes."""
+    try:
+        async with database.async_session_factory() as session:
+            count = await validate_skill_bindings(session)
+            if count:
+                logger.warning("%d resource(s) marked unavailable after skill change", count)
+    except Exception:
+        logger.exception("Error revalidating skill bindings")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
@@ -53,10 +65,28 @@ async def lifespan(app: FastAPI):
     await init_db()
     search_engine.init_embedding()
 
-    registry.on_change(lambda event: search_engine.update(event, registry.skills))
+    import asyncio
+    _loop = asyncio.get_running_loop()
+
+    def _on_registry_change(event):
+        search_engine.update(event, registry.skills)
+        # Re-validate skill bindings when skills are added/removed.
+        # This callback may run from the watchdog thread, so use
+        # call_soon_threadsafe to schedule the coroutine on the main loop.
+        _loop.call_soon_threadsafe(
+            _loop.create_task, _revalidate_skill_bindings()
+        )
+
+    registry.on_change(_on_registry_change)
     registry.scan_all()
     async with database.async_session_factory() as session:
         search_engine.update_tools(await _load_tool_search_documents(session))
+
+    # Validate official skill bindings for all resources
+    async with database.async_session_factory() as session:
+        unavailable_count = await validate_skill_bindings(session)
+        if unavailable_count:
+            logger.warning("%d resource(s) marked unavailable due to missing official skills", unavailable_count)
 
     watcher = SkillWatcher()
     watcher.start()

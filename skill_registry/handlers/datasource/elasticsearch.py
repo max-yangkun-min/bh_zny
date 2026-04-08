@@ -16,6 +16,7 @@ class ElasticsearchHandler(ConnectionMixin, ResourceHandler):
     driver = "elasticsearch"
     display_name = "Elasticsearch"
     description = "Elasticsearch search engine"
+    official_skill_id = "data_source/elasticsearch数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

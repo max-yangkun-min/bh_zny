@@ -13,6 +13,7 @@ class DifyKBHandler(ConnectionMixin, ResourceHandler):
     driver = None
     display_name = "Dify"
     description = "Dify knowledge base integration"
+    official_skill_id = "data_source/dify知识库接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [
@@ -39,7 +40,8 @@ class DifyKBHandler(ConnectionMixin, ResourceHandler):
                 resp.raise_for_status()
             return ActionResult(success=True, message="连接成功")
         except Exception as e:
-            return ActionResult(success=False, message=str(e))
+            msg = str(e) or f"{type(e).__name__}: 无法连接到 Dify 服务"
+            return ActionResult(success=False, message=msg)
 
 
 register_handler(DifyKBHandler())

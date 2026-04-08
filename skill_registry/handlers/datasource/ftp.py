@@ -16,6 +16,7 @@ class FTPHandler(ConnectionMixin, ResourceHandler):
     driver = "ftp"
     display_name = "FTP/SFTP"
     description = "FTP or SFTP file transfer"
+    official_skill_id = "data_source/ftp数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

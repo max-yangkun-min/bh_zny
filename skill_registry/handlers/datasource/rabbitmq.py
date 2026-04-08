@@ -16,6 +16,7 @@ class RabbitMQHandler(ConnectionMixin, ResourceHandler):
     driver = "rabbitmq"
     display_name = "RabbitMQ"
     description = "RabbitMQ message queue"
+    official_skill_id = "data_source/rabbitmq数据接入"
 
     def config_fields(self) -> list[ConfigField]:
         return [

@@ -85,6 +85,11 @@ async def create_resource(
     config, secrets = _split_secrets(request_config, handler.secret_keys())
     extra = dict(request_extra)
 
+    # Strip system-managed keys from user-supplied extra; bind official skill
+    extra.pop("official_skill_id", None)
+    if handler.official_skill_id:
+        extra["official_skill_id"] = handler.official_skill_id
+
     resource = Resource(
         type=request_type,
         subtype=request_subtype,
@@ -102,6 +107,9 @@ async def create_resource(
     try:
         await session.flush()  # get resource.id without committing
         extra = await handler.on_create(config, secrets, extra)
+        # Re-inject official_skill_id in case hook replaced extra dict
+        if handler.official_skill_id:
+            extra["official_skill_id"] = handler.official_skill_id
         resource.extra_json = json.dumps(extra)
         await session.commit()
     except IntegrityError as exc:
@@ -185,6 +193,8 @@ async def update_resource(
 
     if extra is not None:
         existing_extra = _safe_json_loads(resource.extra_json)
+        # Strip system-managed keys from user-supplied extra
+        extra.pop("official_skill_id", None)
         existing_extra.update(extra)
         resource.extra_json = json.dumps(existing_extra)
         changed_fields.add("extra")
@@ -196,6 +206,9 @@ async def update_resource(
     current_secrets = _safe_json_loads(resource.secrets_json)
     current_extra = _safe_json_loads(resource.extra_json)
     updated_extra = await handler.on_update(current_config, current_secrets, current_extra, changed_fields)
+    # Re-inject official_skill_id in case hook replaced extra dict
+    if handler.official_skill_id and "official_skill_id" not in updated_extra:
+        updated_extra["official_skill_id"] = handler.official_skill_id
     resource.extra_json = json.dumps(updated_extra)
 
     try:
@@ -275,7 +288,7 @@ async def execute_action(
         resource.config_json = json.dumps(config)
         dirty = True
 
-    if effects.get("update_status"):
+    if effects.get("update_status") and resource.status != "unavailable":
         resource.status = "healthy" if result.success else "unhealthy"
         resource.status_message = result.message
         resource.last_checked_at = utcnow_iso()
@@ -429,6 +442,57 @@ async def _refresh_tool_search_docs(resource: Resource, session) -> None:
 # Response helpers
 # ---------------------------------------------------------------------------
 
+async def validate_skill_bindings(session) -> int:
+    """Check all resources with official_skill_id bindings.
+
+    If the bound skill doesn't exist in the registry, mark the resource
+    as unavailable.  Also backfills official_skill_id for pre-existing
+    resources whose handler now declares one.
+
+    Returns count of resources marked unavailable.
+    """
+    from .registry import registry
+
+    resources = (await session.exec(select(Resource))).all()
+    unavailable = 0
+    for resource in resources:
+        extra = _safe_json_loads(resource.extra_json)
+        skill_id = extra.get("official_skill_id")
+
+        # Reconcile: ensure stored value matches handler's current declaration
+        try:
+            handler = get_handler(resource.type, resource.subtype, resource.driver or None)
+        except ValueError:
+            continue
+        if handler.official_skill_id:
+            if skill_id != handler.official_skill_id:
+                skill_id = handler.official_skill_id
+                extra["official_skill_id"] = skill_id
+                resource.extra_json = json.dumps(extra)
+        elif skill_id:
+            # Handler no longer declares a skill — remove stale binding
+            extra.pop("official_skill_id", None)
+            resource.extra_json = json.dumps(extra)
+            skill_id = None
+
+        if not skill_id:
+            continue
+
+        if registry.get(skill_id) is None:
+            resource.status = "unavailable"
+            resource.status_message = f"官方技能 {skill_id} 未找到"
+            resource.updated_at = utcnow_iso()
+            unavailable += 1
+        elif resource.status == "unavailable":
+            # Skill is now available — restore resource
+            resource.status = "unknown"
+            resource.status_message = None
+            resource.updated_at = utcnow_iso()
+
+    await session.commit()
+    return unavailable
+
+
 def resource_to_response(resource: Resource) -> dict[str, Any]:
     """Convert a Resource model to a response dict."""
     handler = get_handler(resource.type, resource.subtype, resource.driver)
@@ -456,6 +520,7 @@ def resource_to_response(resource: Resource) -> dict[str, Any]:
         "status_message": resource.status_message,
         "last_checked_at": resource.last_checked_at,
         "extra": extra,
+        "official_skill_id": extra.get("official_skill_id"),
         "capabilities": [a.key for a in handler.list_actions()],
         "actions": [
             {
