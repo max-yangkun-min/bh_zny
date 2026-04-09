@@ -1,10 +1,18 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-import { Moon, Sun } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { LogOut, Moon, Sun } from "lucide-react";
+import { useAuth } from "../AuthContext";
 import { useTheme } from "../ThemeContext";
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
+  const navigate = useNavigate();
+  const { authEnabled, user, logout } = useAuth();
+
+  function handleLogout() {
+    logout();
+    navigate("/login", { replace: true });
+  }
 
   return (
     <div className="min-h-screen bg-gray-950 flex flex-col">
@@ -36,7 +44,34 @@ export default function Layout({ children }: { children: ReactNode }) {
               </Link>
             </nav>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
+            {authEnabled && user && (
+              <div className="hidden items-center gap-3 rounded-full border border-gray-800 bg-gray-900 px-3 py-1.5 sm:flex">
+                {user.avatar_url ? (
+                  <img
+                    src={user.avatar_url}
+                    alt={user.username}
+                    className="h-8 w-8 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-300">
+                    {user.username.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="max-w-36 truncate text-sm font-medium text-gray-100">{user.username}</p>
+                  <p className="text-xs text-gray-500">已登录</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
+                  title="退出登录"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             <button
               onClick={toggle}
               className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"

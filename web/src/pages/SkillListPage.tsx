@@ -172,8 +172,6 @@ export default function SkillListPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   useEffect(() => {
-    setLoading(true);
-    setError(null);
     fetchSkills()
       .then((res) => setSkills(res.skills))
       .catch((err) => setError(err.message))

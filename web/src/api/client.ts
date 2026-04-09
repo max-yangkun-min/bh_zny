@@ -7,8 +7,7 @@ import type {
   VersionListResponse,
   UploadResponse,
 } from "./types";
-import { getAuthHeaders } from "./http";
-
+import { buildApiUrl, fetchJSON as requestJSON, getAuthHeaders } from "./http";
 const BASE = "/api";
 
 // Simple in-memory cache with TTL (#21)
@@ -16,19 +15,16 @@ const cache = new Map<string, { data: unknown; ts: number }>();
 const CACHE_TTL = 30_000; // 30 seconds
 
 async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
+  const resolvedUrl = buildApiUrl(url);
   if (useCache) {
-    const cached = cache.get(url);
+    const cached = cache.get(resolvedUrl);
     if (cached && Date.now() - cached.ts < CACHE_TTL) {
       return cached.data as T;
     }
   }
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`API error: ${res.status} ${res.statusText}`);
-  }
-  const data = await res.json();
+  const data = await requestJSON<T>(url);
   if (useCache) {
-    cache.set(url, { data, ts: Date.now() });
+    cache.set(resolvedUrl, { data, ts: Date.now() });
   }
   return data;
 }
@@ -107,8 +103,12 @@ export async function uploadSkillVersion(
   const form = new FormData();
   form.append("file", file);
   form.append("changelog", changelog || "");
-  const url = `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`;
-  const res = await fetch(url, { method: "POST", body: form });
+  const url = buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: form,
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = err.detail;
@@ -124,7 +124,7 @@ export async function uploadSkillVersion(
 
 export async function downloadSkillZip(org: string, name: string): Promise<Blob> {
   const res = await fetch(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`)
   );
   if (!res.ok) throw new Error("Download failed");
   return res.blob();
@@ -136,10 +136,10 @@ export async function setRelease(
   version: string
 ): Promise<{ message: string; release: string }> {
   const res = await fetch(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`,
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
       body: JSON.stringify({ version }),
     }
   );

@@ -10,6 +10,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
+from ..auth.deps import require_write_access
 from ..metadata import (
     load_metadata,
     resolve_active_version,
@@ -78,13 +79,7 @@ def _validate_path_component(value: str, param_name: str) -> str:
 
 # #33: API key authentication for write operations
 async def _require_api_key(request: Request) -> None:
-    if not settings.api_key:
-        return  # No auth configured
-    auth = request.headers.get("Authorization", "")
-    if auth == f"Bearer {settings.api_key}" or auth == settings.api_key:
-        return
-    logger.warning("Auth rejected: invalid or missing API key from %s", request.client.host if request.client else "unknown")
-    raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing API key")
+    await require_write_access(request)
 
 
 def _get_skill_dir(org: str, skill_name: str) -> Path:

@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 
@@ -5,6 +6,8 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -44,6 +47,18 @@ class Settings(BaseSettings):
     # #33: API key for write operations (empty = no auth)
     api_key: str = ""
 
+    # Auth
+    jwt_secret: str = DEFAULT_JWT_SECRET
+    auth_db_path: str = "./data/auth.db"
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    blade_agent_url: str = ""
+    blade_agent_client_id: str = ""
+    blade_agent_client_secret: str = ""
+    oauth_allowed_redirect_origins: list[str] = []
+    oauth_callback_base_url: str = ""
+    oauth_tls_verify: bool = True
+
     # #31/#46: Upload limits
     max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB
     max_zip_files: int = 500
@@ -80,6 +95,25 @@ class Settings(BaseSettings):
         if v < 0:
             raise ValueError("debounce_ms must be non-negative")
         return v
+
+    @field_validator("cors_origins", "oauth_allowed_redirect_origins", mode="before")
+    @classmethod
+    def _parse_origin_lists(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).rstrip("/") for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("Origin list JSON must decode to a list")
+                return [str(item).rstrip("/") for item in parsed if str(item).strip()]
+            return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+        return value
 
     @field_validator("health_check_interval", "health_check_timeout", "health_check_log_retain")
     @classmethod
@@ -120,6 +154,18 @@ class Settings(BaseSettings):
         if total <= 0:
             return 0.5, 0.5
         return self.bm25_weight / total, self.embedding_weight / total
+
+    def validate_auth_security(self, oauth_providers: list[str]) -> None:
+        if not oauth_providers:
+            return
+        if self.jwt_secret == DEFAULT_JWT_SECRET:
+            raise ValueError(
+                "SKILL_REGISTRY_JWT_SECRET must be explicitly set when OAuth providers are enabled"
+            )
+        if len(self.jwt_secret) < MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                f"SKILL_REGISTRY_JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters when OAuth providers are enabled"
+            )
 
 
 settings = Settings()

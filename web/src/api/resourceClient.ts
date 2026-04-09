@@ -10,7 +10,6 @@ import type {
 } from "./resourceTypes";
 
 const BASE = "/api";
-
 // --- Resources ---
 
 export async function fetchResources(
