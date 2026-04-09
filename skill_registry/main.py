@@ -86,6 +86,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starting skill registry...")
     configure_user_db(settings.auth_db_path)
     oauth_providers = register_providers()
+    settings.validate_auth_security(oauth_providers)
     await init_db()
 
     # Remote embedding (openai) init is fast — do it before scan so rebuild includes embeddings.

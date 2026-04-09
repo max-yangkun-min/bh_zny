@@ -13,7 +13,7 @@ from skill_registry.auth.db import OAuthUserInfo, close_user_db, configure_user_
 from skill_registry.auth.deps import require_write_access
 from skill_registry.auth.jwt import create_token
 from skill_registry.auth.routes import router as auth_router
-from skill_registry.config import settings
+from skill_registry.config import DEFAULT_JWT_SECRET, settings
 
 
 class _DummyOAuthClient:
@@ -225,6 +225,36 @@ def test_require_write_access_accepts_jwt_and_api_key(
     assert api_key_response.status_code == 200
 
 
+def test_require_write_access_rejects_deleted_jwt_user(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.deps as deps_module
+
+    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["blade-agent"])
+    user = user_db.find_or_create_oauth_user(
+        "blade-agent",
+        OAuthUserInfo(
+            provider_user_id="blade-deleted",
+            union_id="union-deleted",
+            username="ghost",
+            avatar_url=None,
+        ),
+    )
+    token = create_token(user)
+    user_db._conn.execute("DELETE FROM users WHERE id = ?", (user.id,))
+    user_db._conn.commit()
+
+    response = client.post(
+        "/protected",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Unauthorized"}
+
+
 def test_register_providers_enables_tls_verify_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -279,6 +309,24 @@ def test_register_providers_can_disable_tls_verify_for_dev(
         "token_endpoint_auth_method": "client_secret_post",
         "verify": False,
     }
+
+
+def test_validate_auth_security_rejects_default_secret_for_oauth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret", DEFAULT_JWT_SECRET)
+
+    with pytest.raises(ValueError, match="must be explicitly set"):
+        settings.validate_auth_security(["feishu"])
+
+
+def test_validate_auth_security_rejects_short_secret_for_oauth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret", "short-secret-value")
+
+    with pytest.raises(ValueError, match="at least 32 characters"):
+        settings.validate_auth_security(["feishu"])
 
 
 def test_require_write_access_keeps_legacy_open_mode(

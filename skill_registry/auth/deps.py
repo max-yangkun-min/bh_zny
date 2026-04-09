@@ -64,9 +64,10 @@ def get_current_user(request: Request) -> User:
 async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
     if token is not None:
-        payload = verify_token(token)
-        if payload is not None and isinstance(payload.get("sub"), str):
-            return payload["sub"]
+        try:
+            return get_current_user_id(request)
+        except HTTPException:
+            pass
 
     if _matches_api_key(request):
         return None

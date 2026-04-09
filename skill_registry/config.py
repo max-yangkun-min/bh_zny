@@ -6,6 +6,8 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 logger = logging.getLogger(__name__)
+DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -46,7 +48,7 @@ class Settings(BaseSettings):
     api_key: str = ""
 
     # Auth
-    jwt_secret: str = "skill-registry-dev-secret"
+    jwt_secret: str = DEFAULT_JWT_SECRET
     auth_db_path: str = "./data/auth.db"
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
@@ -152,6 +154,18 @@ class Settings(BaseSettings):
         if total <= 0:
             return 0.5, 0.5
         return self.bm25_weight / total, self.embedding_weight / total
+
+    def validate_auth_security(self, oauth_providers: list[str]) -> None:
+        if not oauth_providers:
+            return
+        if self.jwt_secret == DEFAULT_JWT_SECRET:
+            raise ValueError(
+                "SKILL_REGISTRY_JWT_SECRET must be explicitly set when OAuth providers are enabled"
+            )
+        if len(self.jwt_secret) < MIN_JWT_SECRET_LENGTH:
+            raise ValueError(
+                f"SKILL_REGISTRY_JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters when OAuth providers are enabled"
+            )
 
 
 settings = Settings()
