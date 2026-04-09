@@ -114,12 +114,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(skills_router)
-app.include_router(resources_router)
+app.include_router(skills_router, prefix="/api")
+app.include_router(resources_router, prefix="/api")
 
 
 # Health check
-@app.get("/health")
+@app.get("/api/health")
 async def health():
     async with database.async_session_factory() as session:
         # Count resources by type

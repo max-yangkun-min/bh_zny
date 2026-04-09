@@ -8,7 +8,7 @@ import type {
   UploadResponse,
 } from "./types";
 
-const BASE = "";
+const BASE = "/api";
 
 // Simple in-memory cache with TTL (#21)
 const cache = new Map<string, { data: unknown; ts: number }>();
