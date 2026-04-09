@@ -9,7 +9,7 @@ import type {
   UpdateResourceRequest,
 } from "./resourceTypes";
 
-const BASE = "";
+const BASE = "/api";
 
 // --- Resources ---
 

@@ -1,4 +1,4 @@
-"""Tests for tool provider resources via the unified /resources API."""
+"""Tests for tool provider resources via the unified /api/resources API."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def test_register_mcp_provider(client: TestClient, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
 
-    resp = client.post("/resources", headers=_auth_headers(), json={
+    resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Echo MCP",
@@ -153,7 +153,7 @@ def test_register_mcp_provider(client: TestClient, monkeypatch: pytest.MonkeyPat
     assert body["status"] == "healthy"
 
     # Check tools via detail endpoint
-    detail = client.get(f"/resources/{body['id']}")
+    detail = client.get(f"/api/resources/{body['id']}")
     assert detail.status_code == 200
     assert len(detail.json()["tools"]) == 1
     assert detail.json()["tools"][0]["tool_key"] == "echo"
@@ -171,7 +171,7 @@ def test_register_http_provider(
     service_app, _state = openapi_service
     _patch_openapi_http_client(monkeypatch, service_app)
 
-    resp = client.post("/resources", headers=_auth_headers(), json={
+    resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "http",
         "name": "OpenAPI Service",
@@ -186,7 +186,7 @@ def test_register_http_provider(
     assert body["subtype"] == "http"
     assert body["status"] == "healthy"
 
-    detail = client.get(f"/resources/{body['id']}")
+    detail = client.get(f"/api/resources/{body['id']}")
     assert detail.status_code == 200
     tool_keys = [t["tool_key"] for t in detail.json()["tools"]]
     assert "get:/users" in tool_keys
@@ -207,7 +207,7 @@ def test_tools_in_detail_response(client: TestClient, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
 
-    create_resp = client.post("/resources", headers=_auth_headers(), json={
+    create_resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Multi-Tool MCP",
@@ -215,7 +215,7 @@ def test_tools_in_detail_response(client: TestClient, monkeypatch: pytest.Monkey
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.get(f"/resources/{resource_id}")
+    resp = client.get(f"/api/resources/{resource_id}")
     assert resp.status_code == 200
     body = resp.json()
     assert len(body["tools"]) == 2
@@ -239,7 +239,7 @@ def test_action_test_connection(client: TestClient, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
     monkeypatch.setattr(MCPToolHandler, "test_connection", fake_test_connection)
 
-    create_resp = client.post("/resources", headers=_auth_headers(), json={
+    create_resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Test Connection MCP",
@@ -248,7 +248,7 @@ def test_action_test_connection(client: TestClient, monkeypatch: pytest.MonkeyPa
     resource_id = create_resp.json()["id"]
 
     resp = client.post(
-        f"/resources/{resource_id}/actions/test_connection",
+        f"/api/resources/{resource_id}/actions/test_connection",
         headers=_auth_headers(),
     )
     assert resp.status_code == 200
@@ -257,7 +257,7 @@ def test_action_test_connection(client: TestClient, monkeypatch: pytest.MonkeyPa
     assert body["message"] == "Connected"
 
     # Should have recorded a health log (visible in detail response)
-    detail = client.get(f"/resources/{resource_id}").json()
+    detail = client.get(f"/api/resources/{resource_id}").json()
     assert len(detail["health_check_logs"]) >= 1
 
 
@@ -273,7 +273,7 @@ def test_delete_provider_cascades(client: TestClient, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
 
-    create_resp = client.post("/resources", headers=_auth_headers(), json={
+    create_resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Delete Cascade",
@@ -287,7 +287,7 @@ def test_delete_provider_cascades(client: TestClient, monkeypatch: pytest.Monkey
     assert counts[1] >= 1  # tools
     assert counts[2] >= 1  # health logs (from discovery)
 
-    resp = client.delete(f"/resources/{resource_id}", headers=_auth_headers())
+    resp = client.delete(f"/api/resources/{resource_id}", headers=_auth_headers())
     assert resp.status_code == 204
 
     counts_after = _run(_session_counts())
@@ -309,7 +309,7 @@ def test_mcp_discovery_failure_marks_unhealthy(
 
     monkeypatch.setattr(MCPToolHandler, "discover", failing_discover)
 
-    resp = client.post("/resources", headers=_auth_headers(), json={
+    resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Broken MCP",
@@ -338,7 +338,7 @@ def test_upload_openapi_spec(
 
     monkeypatch.setattr(OpenAPIToolHandler, "discover", failing_discover)
 
-    create_resp = client.post("/resources", headers=_auth_headers(), json={
+    create_resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "http",
         "name": "Upload Later",
@@ -351,7 +351,7 @@ def test_upload_openapi_spec(
     # Upload a spec via action
     spec_yaml = "paths:\n  /status:\n    get:\n      operationId: checkStatus\n      summary: Check status\n"
     upload_resp = client.post(
-        f"/resources/{resource_id}/actions/upload_spec",
+        f"/api/resources/{resource_id}/actions/upload_spec",
         headers=_auth_headers(),
         json={"params": {"content": spec_yaml}},
     )
@@ -360,7 +360,7 @@ def test_upload_openapi_spec(
     assert body["success"] is True
 
     # Verify tools were discovered from upload (via detail response)
-    detail = client.get(f"/resources/{resource_id}").json()
+    detail = client.get(f"/api/resources/{resource_id}").json()
     assert detail["status"] == "healthy"
     tool_keys = [t["tool_key"] for t in detail["tools"]]
     assert "get:/status" in tool_keys
@@ -378,7 +378,7 @@ def test_health_logs_in_detail(client: TestClient, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(MCPToolHandler, "discover", fake_discover)
 
-    create_resp = client.post("/resources", headers=_auth_headers(), json={
+    create_resp = client.post("/api/resources", headers=_auth_headers(), json={
         "type": "tool",
         "subtype": "mcp",
         "name": "Logs MCP",
@@ -386,7 +386,7 @@ def test_health_logs_in_detail(client: TestClient, monkeypatch: pytest.MonkeyPat
     })
     resource_id = create_resp.json()["id"]
 
-    detail = client.get(f"/resources/{resource_id}").json()
+    detail = client.get(f"/api/resources/{resource_id}").json()
     logs = detail["health_check_logs"]
     # Discovery success should have recorded at least one health log
     assert len(logs) >= 1

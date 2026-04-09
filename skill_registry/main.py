@@ -58,12 +58,34 @@ async def _revalidate_skill_bindings():
         logger.exception("Error revalidating skill bindings")
 
 
+async def _init_embedding_background():
+    """Initialize embedding model and rebuild indexes in background thread."""
+    import asyncio
+    loop = asyncio.get_running_loop()
+    try:
+        # Run the blocking embedding init in a thread pool
+        await loop.run_in_executor(None, search_engine.init_embedding)
+        if search_engine.embedding_ready:
+            # Acquire the update lock to avoid racing with concurrent index mutations
+            def _locked_rebuild():
+                with search_engine._update_lock:
+                    search_engine.rebuild()
+            await loop.run_in_executor(None, _locked_rebuild)
+            logger.info("Background embedding initialization complete")
+    except Exception:
+        logger.warning("Background embedding initialization failed, BM25 only", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting skill registry...")
     await init_db()
-    search_engine.init_embedding()
+
+    # Remote embedding (openai) init is fast — do it before scan so rebuild includes embeddings.
+    # Local embedding (model loading) is slow — defer to background after startup.
+    if settings.embedding_provider != "local":
+        search_engine.init_embedding()
 
     import asyncio
     _loop = asyncio.get_running_loop()
@@ -94,7 +116,11 @@ async def lifespan(app: FastAPI):
     app.state.health_checker = health_checker
     health_checker.start()
 
-    logger.info("Startup complete: %d skills loaded", len(registry.skills))
+    if settings.embedding_provider == "local":
+        logger.info("Startup complete: %d skills loaded (BM25 ready, local embedding loading in background...)", len(registry.skills))
+        _loop.create_task(_init_embedding_background())
+    else:
+        logger.info("Startup complete: %d skills loaded", len(registry.skills))
 
     yield
 
@@ -114,12 +140,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(skills_router)
-app.include_router(resources_router)
+app.include_router(skills_router, prefix="/api")
+app.include_router(resources_router, prefix="/api")
 
 
 # Health check
-@app.get("/health")
+@app.get("/api/health")
 async def health():
     async with database.async_session_factory() as session:
         # Count resources by type
