@@ -93,7 +93,12 @@ def _validate_redirect_uri(request: Request, redirect_uri: str) -> str:
 
 def _append_query_params(url: str, **params: str | None) -> str:
     parts = urlsplit(url)
-    query_items = parse_qsl(parts.query, keep_blank_values=True)
+    keys_to_replace = {key for key, value in params.items() if value is not None}
+    query_items = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key not in keys_to_replace
+    ]
     for key, value in params.items():
         if value is not None:
             query_items.append((key, value))

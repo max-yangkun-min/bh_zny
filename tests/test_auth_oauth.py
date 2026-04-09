@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
@@ -193,6 +194,75 @@ def test_oauth_callback_issues_local_jwt(
     assert oauth_row == ("blade-agent", "blade-user-1", "union-1")
 
 
+def test_oauth_callback_overwrites_existing_token_query_param(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.routes as routes_module
+
+    dummy = _DummyOAuthClient(
+        {
+            "id": "blade-user-2",
+            "username": "alice",
+            "avatar_url": "https://example.com/avatar.png",
+            "union_id": "union-2",
+        }
+    )
+    monkeypatch.setattr(routes_module, "get_registered_providers", lambda: ["blade-agent"])
+    monkeypatch.setattr(routes_module.oauth, "create_client", lambda provider: dummy if provider == "blade-agent" else None)
+
+    authorize_response = client.get(
+        "/api/auth/oauth/blade-agent/authorize",
+        params={"redirect_uri": "http://localhost:6173/auth/callback/blade-agent?token=evil&next=%2Ftools"},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(authorize_response.headers["location"]).query)["state"][0]
+
+    callback_response = client.get(
+        f"/api/auth/oauth/blade-agent/callback?code=test-code&state={state}",
+        follow_redirects=False,
+    )
+
+    query = parse_qs(urlsplit(callback_response.headers["location"]).query)
+    assert query["next"] == ["/tools"]
+    assert "token" in query
+    assert query["token"] != ["evil"]
+    assert len(query["token"]) == 1
+
+
+def test_oauth_callback_overwrites_existing_error_query_param(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.routes as routes_module
+
+    class _FailingOAuthClient(_DummyOAuthClient):
+        async def authorize_access_token(self, request):
+            raise RuntimeError("boom")
+
+    dummy = _FailingOAuthClient({})
+    monkeypatch.setattr(routes_module, "get_registered_providers", lambda: ["blade-agent"])
+    monkeypatch.setattr(routes_module.oauth, "create_client", lambda provider: dummy if provider == "blade-agent" else None)
+
+    authorize_response = client.get(
+        "/api/auth/oauth/blade-agent/authorize",
+        params={"redirect_uri": "http://localhost:6173/auth/callback/blade-agent?error=evil&next=%2Ftools"},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(authorize_response.headers["location"]).query)["state"][0]
+
+    callback_response = client.get(
+        f"/api/auth/oauth/blade-agent/callback?code=test-code&state={state}",
+        follow_redirects=False,
+    )
+
+    query = parse_qs(urlsplit(callback_response.headers["location"]).query)
+    assert query["next"] == ["/tools"]
+    assert query["error"] == ["boom"]
+
+
 def test_require_write_access_accepts_jwt_and_api_key(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -253,6 +323,94 @@ def test_require_write_access_rejects_deleted_jwt_user(
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Unauthorized"}
+
+
+def test_find_or_create_oauth_user_recovers_missing_local_user(user_db) -> None:
+    original = user_db.find_or_create_oauth_user(
+        "blade-agent",
+        OAuthUserInfo(
+            provider_user_id="blade-stale",
+            union_id="union-stale",
+            username="stale-user",
+            avatar_url="https://example.com/stale.png",
+        ),
+    )
+    user_db._conn.execute("DELETE FROM users WHERE id = ?", (original.id,))
+    user_db._conn.commit()
+
+    recovered = user_db.find_or_create_oauth_user(
+        "blade-agent",
+        OAuthUserInfo(
+            provider_user_id="blade-stale",
+            union_id="union-stale",
+            username="stale-user",
+            avatar_url="https://example.com/recovered.png",
+        ),
+    )
+
+    row = user_db._conn.execute(
+        """
+        SELECT user_id, avatar_url
+        FROM oauth_accounts
+        WHERE provider = ? AND provider_user_id = ?
+        """,
+        ("blade-agent", "blade-stale"),
+    ).fetchone()
+
+    assert recovered.id != original.id
+    assert row == (recovered.id, "https://example.com/recovered.png")
+
+
+def test_find_or_create_oauth_user_relinks_stale_binding_to_existing_union_user(user_db) -> None:
+    active = user_db.find_or_create_oauth_user(
+        "feishu",
+        OAuthUserInfo(
+            provider_user_id="open-active",
+            union_id="union-shared-stale",
+            username="active-user",
+            avatar_url="https://example.com/active.png",
+        ),
+    )
+    user_db._conn.execute(
+        """
+        INSERT INTO oauth_accounts (
+            user_id, provider, provider_user_id, union_id, provider_username, avatar_url, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "missing-user-id",
+            "blade-agent",
+            "blade-stale-shared",
+            "union-shared-stale",
+            "stale-user",
+            "https://example.com/stale.png",
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    user_db._conn.commit()
+
+    recovered = user_db.find_or_create_oauth_user(
+        "blade-agent",
+        OAuthUserInfo(
+            provider_user_id="blade-stale-shared",
+            union_id="union-shared-stale",
+            username="active-user",
+            avatar_url="https://example.com/linked.png",
+        ),
+    )
+
+    row = user_db._conn.execute(
+        """
+        SELECT user_id, avatar_url
+        FROM oauth_accounts
+        WHERE provider = ? AND provider_user_id = ?
+        """,
+        ("blade-agent", "blade-stale-shared"),
+    ).fetchone()
+
+    assert recovered.id == active.id
+    assert row == (active.id, "https://example.com/linked.png")
 
 
 def test_register_providers_enables_tls_verify_by_default(

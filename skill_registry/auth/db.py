@@ -134,6 +134,38 @@ class UserDB:
         )
         self._conn.commit()
 
+    def _find_existing_user_id_by_union_id(self, union_id: str) -> str | None:
+        row = self._conn.execute(
+            """
+            SELECT oauth_accounts.user_id
+            FROM oauth_accounts
+            JOIN users ON users.id = oauth_accounts.user_id
+            WHERE oauth_accounts.union_id = ?
+            ORDER BY oauth_accounts.id ASC
+            LIMIT 1
+            """,
+            (union_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def _recover_missing_user_for_oauth(
+        self,
+        provider: str,
+        info: OAuthUserInfo,
+    ) -> str:
+        recovered_user_id: str | None = None
+        if info.union_id:
+            recovered_user_id = self._find_existing_user_id_by_union_id(info.union_id)
+
+        if recovered_user_id is None:
+            username = self.ensure_unique_username(info.username)
+            user = self.create_oauth_user(username, info.avatar_url)
+            recovered_user_id = user.id
+
+        self.link_oauth(recovered_user_id, provider, info)
+        self.update_avatar(recovered_user_id, info.avatar_url)
+        return recovered_user_id
+
     def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
         existing = self._conn.execute(
             """
@@ -147,10 +179,11 @@ class UserDB:
             self._conn.execute(
                 """
                 UPDATE oauth_accounts
-                SET union_id = ?, provider_username = ?, avatar_url = ?
+                SET user_id = ?, union_id = ?, provider_username = ?, avatar_url = ?
                 WHERE provider = ? AND provider_user_id = ?
                 """,
                 (
+                    user_id,
                     info.union_id,
                     info.username,
                     info.avatar_url,
@@ -198,27 +231,20 @@ class UserDB:
         ).fetchone()
         if row:
             existing_user_id = row[0]
-            self.link_oauth(existing_user_id, provider, info)
-            self.update_avatar(existing_user_id, info.avatar_url)
             user = self.get_by_id(existing_user_id)
             if user is None:
-                raise ValueError(f"User '{existing_user_id}' not found for OAuth account")
+                existing_user_id = self._recover_missing_user_for_oauth(provider, info)
+                user = self.get_by_id(existing_user_id)
+                if user is None:
+                    raise ValueError(f"User '{existing_user_id}' not found after OAuth recovery")
+                return user
+            self.link_oauth(existing_user_id, provider, info)
+            self.update_avatar(existing_user_id, info.avatar_url)
             return user
 
         user_id: str | None = None
         if info.union_id:
-            row = self._conn.execute(
-                """
-                SELECT user_id
-                FROM oauth_accounts
-                WHERE union_id = ?
-                ORDER BY id ASC
-                LIMIT 1
-                """,
-                (info.union_id,),
-            ).fetchone()
-            if row:
-                user_id = row[0]
+            user_id = self._find_existing_user_id_by_union_id(info.union_id)
 
         if user_id is None:
             username = self.ensure_unique_username(info.username)
