@@ -168,4 +168,6 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Delete failed: ${res.status}`);
   }
+  // Clear cached skill list so navigation shows updated results
+  cache.clear();
 }

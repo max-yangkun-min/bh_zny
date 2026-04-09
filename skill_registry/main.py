@@ -66,7 +66,11 @@ async def _init_embedding_background():
         # Run the blocking embedding init in a thread pool
         await loop.run_in_executor(None, search_engine.init_embedding)
         if search_engine.embedding_ready:
-            await loop.run_in_executor(None, search_engine.rebuild)
+            # Acquire the update lock to avoid racing with concurrent index mutations
+            def _locked_rebuild():
+                with search_engine._update_lock:
+                    search_engine.rebuild()
+            await loop.run_in_executor(None, _locked_rebuild)
             logger.info("Background embedding initialization complete")
     except Exception:
         logger.warning("Background embedding initialization failed, BM25 only", exc_info=True)
