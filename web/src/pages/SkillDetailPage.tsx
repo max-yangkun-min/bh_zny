@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Download,
   ChevronRight,
@@ -10,6 +10,7 @@ import {
   GitBranch,
   Pencil,
   Save,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -19,6 +20,7 @@ import {
   fetchVersions,
   fetchSkillVersion,
   setRelease,
+  deleteSkill,
 } from "../api/client";
 import type {
   SkillDetail,
@@ -37,7 +39,9 @@ type Tab = "readme" | "files";
 
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
+  const navigate = useNavigate();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<FileContentResponse | null>(
     null,
@@ -166,6 +170,22 @@ export default function SkillDetailPage() {
     setSelectedPath(null);
     // Clear cache and reload
     loadData();
+  };
+
+  const handleDelete = async () => {
+    if (!org || !name || deleting) return;
+    const confirmed = window.confirm(
+      `确认删除技能 "${skill?.name || name}" 吗？此操作会删除所有版本且不可恢复。`
+    );
+    if (!confirmed) return;
+    setDeleting(true);
+    try {
+      await deleteSkill(org, name);
+      navigate("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+      setDeleting(false);
+    }
   };
 
   // Get the effective content for editing (modified or original)
@@ -371,12 +391,20 @@ export default function SkillDetailPage() {
             </button>
           )}
           <a
-            href={`/skills/${org}/${name}/download`}
+            href={`/api/skills/${org}/${name}/download`}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
           >
             <Download className="w-4 h-4" />
             下载
           </a>
+          <button
+            onClick={handleDelete}
+            disabled={deleting}
+            className="flex items-center gap-2 px-4 py-2 bg-red-950/40 hover:bg-red-900/60 text-red-300 text-sm rounded-lg transition-colors border border-red-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Trash2 className="w-4 h-4" />
+            {deleting ? "删除中..." : "删除"}
+          </button>
         </div>
       </div>
 

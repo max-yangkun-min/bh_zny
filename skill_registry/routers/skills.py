@@ -427,6 +427,22 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
+@router.delete("/{org}/{skill_name}", status_code=204, dependencies=[Depends(_require_api_key)])
+async def delete_skill(org: str, skill_name: str):
+    """Delete an entire skill (all versions)."""
+    skill_dir = _get_skill_dir(org, skill_name)
+    skill_id = f"{org}/{skill_name}"
+
+    if not skill_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+    # Delete files first; if rmtree fails, skill remains usable.
+    # Then remove from registry (triggers search index update).
+    shutil.rmtree(skill_dir)
+    registry.remove(skill_dir)
+    logger.info("Deleted skill: %s", skill_id)
+
+
 # #48: File listing (read-only, no auth needed but validates paths)
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
 async def list_skill_files(org: str, skill_name: str):

@@ -7,6 +7,7 @@ import type {
   VersionListResponse,
   UploadResponse,
 } from "./types";
+import { getAuthHeaders } from "./http";
 
 const BASE = "/api";
 
@@ -153,4 +154,18 @@ export async function setRelease(
     throw new Error(detail || `Set release failed: ${res.status}`);
   }
   return res.json();
+}
+
+export async function deleteSkill(org: string, name: string): Promise<void> {
+  const res = await fetch(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
+    {
+      method: "DELETE",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Delete failed: ${res.status}`);
+  }
 }
