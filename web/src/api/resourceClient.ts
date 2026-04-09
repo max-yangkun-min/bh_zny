@@ -9,6 +9,7 @@ import type {
   UpdateResourceRequest,
 } from "./resourceTypes";
 
+const BASE = "/api";
 // --- Resources ---
 
 export async function fetchResources(
@@ -19,15 +20,15 @@ export async function fetchResources(
   if (type) params.set("type", type);
   if (subtype) params.set("subtype", subtype);
   const qs = params.toString();
-  return fetchJSON<ResourceListResponse>(`/resources${qs ? `?${qs}` : ""}`);
+  return fetchJSON<ResourceListResponse>(`${BASE}/resources${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchResource(id: number): Promise<ResourceDetail> {
-  return fetchJSON<ResourceDetail>(`/resources/${id}`);
+  return fetchJSON<ResourceDetail>(`${BASE}/resources/${id}`);
 }
 
 export async function createResource(req: CreateResourceRequest): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>("/resources", {
+  return fetchJSON<ResourceItem>(`${BASE}/resources`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(req),
@@ -38,7 +39,7 @@ export async function updateResource(
   id: number,
   req: UpdateResourceRequest,
 ): Promise<ResourceItem> {
-  return fetchJSON<ResourceItem>(`/resources/${id}`, {
+  return fetchJSON<ResourceItem>(`${BASE}/resources/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify(req),
@@ -46,7 +47,7 @@ export async function updateResource(
 }
 
 export async function deleteResource(id: number): Promise<void> {
-  await fetchJSON(`/resources/${id}`, {
+  await fetchJSON(`${BASE}/resources/${id}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
@@ -57,7 +58,7 @@ export async function executeAction(
   action: string,
   params?: Record<string, unknown>,
 ): Promise<ActionResult> {
-  return fetchJSON<ActionResult>(`/resources/${id}/actions/${action}`, {
+  return fetchJSON<ActionResult>(`${BASE}/resources/${id}/actions/${action}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify({ params: params ?? {} }),
@@ -67,7 +68,7 @@ export async function executeAction(
 // --- Templates ---
 
 export async function fetchTemplates(): Promise<Record<string, TemplateInfo>> {
-  return fetchJSON<Record<string, TemplateInfo>>("/templates");
+  return fetchJSON<Record<string, TemplateInfo>>(`${BASE}/templates`);
 }
 
 export async function fetchTemplate(
@@ -79,7 +80,7 @@ export async function fetchTemplate(
   if (driver) params.set("driver", driver);
   const qs = params.toString();
   return fetchJSON<TemplateInfo>(
-    `/templates/${type}/${subtype}${qs ? `?${qs}` : ""}`,
+    `${BASE}/templates/${type}/${subtype}${qs ? `?${qs}` : ""}`,
   );
 }
 

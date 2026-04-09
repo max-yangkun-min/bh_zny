@@ -1,4 +1,4 @@
-"""Tests for the unified /resources API and /templates endpoints."""
+"""Tests for the unified /api/resources API and /api/templates endpoints."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def _auth() -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 def test_create_datasource(client: TestClient):
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "datasource",
         "subtype": "db",
         "driver": "mysql",
@@ -91,7 +91,7 @@ def test_create_datasource(client: TestClient):
 
 
 def test_create_knowledgebase(client: TestClient):
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "knowledgebase",
         "subtype": "dify",
         "name": "Product Docs",
@@ -110,7 +110,7 @@ def test_create_knowledgebase(client: TestClient):
 
 
 def test_create_scenario(client: TestClient):
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Test Scenario",
@@ -137,7 +137,7 @@ def test_create_scenario(client: TestClient):
 
 def test_list_resources_with_type_filter(client: TestClient):
     # Create a datasource
-    client.post("/resources", headers=_auth(), json={
+    client.post("/api/resources", headers=_auth(), json={
         "type": "datasource",
         "subtype": "db",
         "driver": "mysql",
@@ -145,27 +145,27 @@ def test_list_resources_with_type_filter(client: TestClient):
         "config": {"host": "h", "port": 3306, "user": "u", "password": "p", "database": "d"},
     })
     # Create a scenario
-    client.post("/resources", headers=_auth(), json={
+    client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Scenario 1",
     })
 
     # List all
-    resp = client.get("/resources")
+    resp = client.get("/api/resources")
     assert resp.status_code == 200
     assert resp.json()["total"] == 2
 
     # Filter by type
-    resp = client.get("/resources", params={"type": "datasource"})
+    resp = client.get("/api/resources", params={"type": "datasource"})
     assert resp.json()["total"] == 1
     assert resp.json()["items"][0]["type"] == "datasource"
 
-    resp = client.get("/resources", params={"type": "scenario"})
+    resp = client.get("/api/resources", params={"type": "scenario"})
     assert resp.json()["total"] == 1
     assert resp.json()["items"][0]["type"] == "scenario"
 
-    resp = client.get("/resources", params={"type": "tool"})
+    resp = client.get("/api/resources", params={"type": "tool"})
     assert resp.json()["total"] == 0
 
 
@@ -174,7 +174,7 @@ def test_list_resources_with_type_filter(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_get_resource_detail(client: TestClient):
-    create_resp = client.post("/resources", headers=_auth(), json={
+    create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Detail Test",
@@ -182,7 +182,7 @@ def test_get_resource_detail(client: TestClient):
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.get(f"/resources/{resource_id}")
+    resp = client.get(f"/api/resources/{resource_id}")
     assert resp.status_code == 200
     body = resp.json()
     assert body["name"] == "Detail Test"
@@ -191,12 +191,12 @@ def test_get_resource_detail(client: TestClient):
 
 
 def test_get_resource_not_found(client: TestClient):
-    resp = client.get("/resources/9999")
+    resp = client.get("/api/resources/9999")
     assert resp.status_code == 404
 
 
 def test_update_resource(client: TestClient):
-    create_resp = client.post("/resources", headers=_auth(), json={
+    create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Before Update",
@@ -205,7 +205,7 @@ def test_update_resource(client: TestClient):
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.put(f"/resources/{resource_id}", headers=_auth(), json={
+    resp = client.put(f"/api/resources/{resource_id}", headers=_auth(), json={
         "name": "After Update",
         "description": "Updated desc",
         "tags": ["v2"],
@@ -218,18 +218,18 @@ def test_update_resource(client: TestClient):
 
 
 def test_delete_resource(client: TestClient):
-    create_resp = client.post("/resources", headers=_auth(), json={
+    create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "To Delete",
     })
     resource_id = create_resp.json()["id"]
 
-    resp = client.delete(f"/resources/{resource_id}", headers=_auth())
+    resp = client.delete(f"/api/resources/{resource_id}", headers=_auth())
     assert resp.status_code == 204
 
     # Confirm it's gone
-    resp = client.get(f"/resources/{resource_id}")
+    resp = client.get(f"/api/resources/{resource_id}")
     assert resp.status_code == 404
 
 
@@ -238,7 +238,7 @@ def test_delete_resource(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_invalid_handler_returns_400(client: TestClient):
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "datasource",
         "subtype": "db",
         "driver": "oracle",
@@ -250,7 +250,7 @@ def test_invalid_handler_returns_400(client: TestClient):
 
 
 def test_missing_required_config_returns_400(client: TestClient):
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "datasource",
         "subtype": "db",
         "driver": "mysql",
@@ -266,12 +266,12 @@ def test_missing_required_config_returns_400(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_duplicate_name_returns_400(client: TestClient):
-    client.post("/resources", headers=_auth(), json={
+    client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Unique Name",
     })
-    resp = client.post("/resources", headers=_auth(), json={
+    resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Unique Name",
@@ -285,7 +285,7 @@ def test_duplicate_name_returns_400(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_list_templates(client: TestClient):
-    resp = client.get("/templates")
+    resp = client.get("/api/templates")
     assert resp.status_code == 200
     templates = resp.json()
     # Should have at least mysql, postgresql, mcp, http, dify, s3, scenario
@@ -300,7 +300,7 @@ def test_list_templates(client: TestClient):
 
 
 def test_get_specific_template(client: TestClient):
-    resp = client.get("/templates/datasource/db", params={"driver": "mysql"})
+    resp = client.get("/api/templates/datasource/db", params={"driver": "mysql"})
     assert resp.status_code == 200
     tpl = resp.json()
     assert tpl["type"] == "datasource"
@@ -310,7 +310,7 @@ def test_get_specific_template(client: TestClient):
 
 
 def test_get_template_not_found(client: TestClient):
-    resp = client.get("/templates/datasource/db", params={"driver": "oracle"})
+    resp = client.get("/api/templates/datasource/db", params={"driver": "oracle"})
     assert resp.status_code == 404
 
 
@@ -319,7 +319,7 @@ def test_get_template_not_found(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_health_endpoint(client: TestClient):
-    resp = client.get("/health")
+    resp = client.get("/api/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
@@ -332,7 +332,7 @@ def test_health_endpoint(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_create_requires_auth(client: TestClient):
-    resp = client.post("/resources", json={
+    resp = client.post("/api/resources", json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "No Auth",
@@ -342,22 +342,22 @@ def test_create_requires_auth(client: TestClient):
 
 
 def test_update_requires_auth(client: TestClient):
-    create_resp = client.post("/resources", headers=_auth(), json={
+    create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Test",
     })
     resource_id = create_resp.json()["id"]
-    resp = client.put(f"/resources/{resource_id}", json={"name": "Hacked"})
+    resp = client.put(f"/api/resources/{resource_id}", json={"name": "Hacked"})
     assert resp.status_code in (401, 403)
 
 
 def test_delete_requires_auth(client: TestClient):
-    create_resp = client.post("/resources", headers=_auth(), json={
+    create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Delete",
     })
     resource_id = create_resp.json()["id"]
-    resp = client.delete(f"/resources/{resource_id}")
+    resp = client.delete(f"/api/resources/{resource_id}")
     assert resp.status_code in (401, 403)

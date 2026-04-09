@@ -8,6 +8,7 @@ import type {
   UploadResponse,
 } from "./types";
 import { buildApiUrl, fetchJSON as requestJSON, getAuthHeaders } from "./http";
+const BASE = "/api";
 
 // Simple in-memory cache with TTL (#21)
 const cache = new Map<string, { data: unknown; ts: number }>();
@@ -29,7 +30,7 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
 }
 
 export function fetchSkills(): Promise<SkillListResponse> {
-  return fetchJSON(`/skills?limit=1000`, true);
+  return fetchJSON(`${BASE}/skills?limit=1000`, true);
 }
 
 // #12: Use backend search API
@@ -41,19 +42,19 @@ export function searchSkills(query: string, limit = 20, type?: string): Promise<
   if (type !== undefined) {
     params.set("type", type);
   }
-  return fetchJSON(`/skills/search?${params.toString()}`);
+  return fetchJSON(`${BASE}/skills/search?${params.toString()}`);
 }
 
 export function fetchSkillDetail(org: string, name: string): Promise<SkillDetail> {
   return fetchJSON(
-    `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
     true
   );
 }
 
 export function fetchSkillFiles(org: string, name: string): Promise<FileListResponse> {
   return fetchJSON(
-    `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files`,
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files`,
     true
   );
 }
@@ -69,7 +70,7 @@ export function fetchFileContent(
     .map((segment) => encodeURIComponent(segment))
     .join("/");
   return fetchJSON(
-    `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files/${encodedPath}`
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files/${encodedPath}`
   );
 }
 
@@ -77,18 +78,18 @@ export function fetchFileContent(
 
 export function fetchVersions(org: string, name: string): Promise<VersionListResponse> {
   return fetchJSON(
-    `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions`
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions`
   );
 }
 
 export function fetchSkillVersion(org: string, name: string, version: string): Promise<SkillDetail> {
   return fetchJSON(
-    `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`
   );
 }
 
 export function fetchOrgs(): Promise<{ orgs: string[] }> {
-  return fetchJSON("/skills/orgs", true);
+  return fetchJSON(`${BASE}/skills/orgs`, true);
 }
 
 export async function uploadSkillVersion(
@@ -102,7 +103,7 @@ export async function uploadSkillVersion(
   const form = new FormData();
   form.append("file", file);
   form.append("changelog", changelog || "");
-  const url = buildApiUrl(`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`);
+  const url = buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`);
   const res = await fetch(url, {
     method: "POST",
     headers: getAuthHeaders(),
@@ -123,7 +124,7 @@ export async function uploadSkillVersion(
 
 export async function downloadSkillZip(org: string, name: string): Promise<Blob> {
   const res = await fetch(
-    buildApiUrl(`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`)
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`)
   );
   if (!res.ok) throw new Error("Download failed");
   return res.blob();
@@ -135,7 +136,7 @@ export async function setRelease(
   version: string
 ): Promise<{ message: string; release: string }> {
   const res = await fetch(
-    buildApiUrl(`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
     {
       method: "PUT",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
@@ -153,4 +154,20 @@ export async function setRelease(
     throw new Error(detail || `Set release failed: ${res.status}`);
   }
   return res.json();
+}
+
+export async function deleteSkill(org: string, name: string): Promise<void> {
+  const res = await fetch(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
+    {
+      method: "DELETE",
+      headers: getAuthHeaders(),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Delete failed: ${res.status}`);
+  }
+  // Clear cached skill list so navigation shows updated results
+  cache.clear();
 }
