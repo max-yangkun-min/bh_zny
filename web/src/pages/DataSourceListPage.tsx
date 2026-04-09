@@ -106,37 +106,37 @@ function StatusBadge({ status }: { status: string | null }) {
 
 function getConnectionSummary(driver: string | null, config: Record<string, unknown>): string | null {
   if (!driver) return null;
-  const c = config as Record<string, any>;
+  const c = config as Record<string, unknown>;
   switch (driver) {
     case "mysql":
     case "postgresql":
     case "doris":
     case "clickhouse":
     case "hive":
-      return `${driverLabels[driver] ?? driver} \u00b7 ${c.host ?? ""}:${c.port ?? ""} \u00b7 ${c.database ?? ""}`;
+      return `${driverLabels[driver] ?? driver} \u00b7 ${String(c.host ?? "")}:${String(c.port ?? "")} \u00b7 ${String(c.database ?? "")}`;
     case "redis":
-      return `Redis \u00b7 ${c.host ?? ""}:${c.port ?? ""} \u00b7 DB ${c.db ?? 0}`;
+      return `Redis \u00b7 ${String(c.host ?? "")}:${String(c.port ?? "")} \u00b7 DB ${String(c.db ?? 0)}`;
     case "mongodb":
-      return `MongoDB \u00b7 ${c.database ?? ""}`;
+      return `MongoDB \u00b7 ${String(c.database ?? "")}`;
     case "elasticsearch":
       return `Elasticsearch \u00b7 ${Array.isArray(c.hosts) ? c.hosts.length : 0} \u8282\u70b9`;
     case "s3":
-      return `S3 \u00b7 ${c.bucket ?? ""}`;
+      return `S3 \u00b7 ${String(c.bucket ?? "")}`;
     case "ftp":
-      return `${(c.protocol as string)?.toUpperCase?.() ?? "FTP"} \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+      return `${typeof c.protocol === "string" ? c.protocol.toUpperCase() : "FTP"} \u00b7 ${String(c.host ?? "")}:${String(c.port ?? "")}`;
     case "hdfs":
-      return `HDFS \u00b7 ${c.namenode_url ?? ""}`;
+      return `HDFS \u00b7 ${String(c.namenode_url ?? "")}`;
     case "local":
-      return `Local \u00b7 ${c.base_path ?? ""}`;
+      return `Local \u00b7 ${String(c.base_path ?? "")}`;
     case "kafka":
       return `Kafka \u00b7 ${Array.isArray(c.bootstrap_servers) ? c.bootstrap_servers.length : 0} Broker`;
     case "rabbitmq":
-      return `RabbitMQ \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+      return `RabbitMQ \u00b7 ${String(c.host ?? "")}:${String(c.port ?? "")}`;
     case "rocketmq":
-      return `RocketMQ \u00b7 ${c.namesrv_addr ?? ""}`;
+      return `RocketMQ \u00b7 ${String(c.namesrv_addr ?? "")}`;
     case "imap":
     case "pop3":
-      return `${driver.toUpperCase()} \u00b7 ${c.host ?? ""}:${c.port ?? ""}`;
+      return `${driver.toUpperCase()} \u00b7 ${String(c.host ?? "")}:${String(c.port ?? "")}`;
     default:
       return null;
   }

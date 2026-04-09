@@ -8,7 +8,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import func, select
+from starlette.middleware.sessions import SessionMiddleware
 
+from .auth.db import configure_user_db
+from .auth.providers import register_providers
+from .auth.routes import router as auth_router
 from . import database
 from .config import settings
 from .database import init_db
@@ -62,6 +66,8 @@ async def _revalidate_skill_bindings():
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting skill registry...")
+    configure_user_db(settings.auth_db_path)
+    oauth_providers = register_providers()
     await init_db()
     search_engine.init_embedding()
 
@@ -94,7 +100,11 @@ async def lifespan(app: FastAPI):
     app.state.health_checker = health_checker
     health_checker.start()
 
-    logger.info("Startup complete: %d skills loaded", len(registry.skills))
+    logger.info(
+        "Startup complete: %d skills loaded, oauth providers=%s",
+        len(registry.skills),
+        oauth_providers,
+    )
 
     yield
 
@@ -106,6 +116,13 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
 
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.jwt_secret,
+    https_only=False,
+    same_site="lax",
+)
+
 # CORS origins from config
 app.add_middleware(
     CORSMiddleware,
@@ -116,6 +133,7 @@ app.add_middleware(
 
 app.include_router(skills_router)
 app.include_router(resources_router)
+app.include_router(auth_router)
 
 
 # Health check

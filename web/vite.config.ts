@@ -19,6 +19,7 @@ export default defineConfig({
   server: {
     port: 6173,
     proxy: {
+      '/api/auth': apiTarget,
       '/resources': { target: apiTarget, bypass: bypassHtmlRequests },
       '/templates': { target: apiTarget, bypass: bypassHtmlRequests },
       '/skills': { target: apiTarget, bypass: bypassHtmlRequests },

@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 
@@ -44,6 +45,18 @@ class Settings(BaseSettings):
     # #33: API key for write operations (empty = no auth)
     api_key: str = ""
 
+    # Auth
+    jwt_secret: str = "skill-registry-dev-secret"
+    auth_db_path: str = "./data/auth.db"
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    blade_agent_url: str = ""
+    blade_agent_client_id: str = ""
+    blade_agent_client_secret: str = ""
+    oauth_allowed_redirect_origins: list[str] = []
+    oauth_callback_base_url: str = ""
+    oauth_tls_verify: bool = True
+
     # #31/#46: Upload limits
     max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB
     max_zip_files: int = 500
@@ -80,6 +93,25 @@ class Settings(BaseSettings):
         if v < 0:
             raise ValueError("debounce_ms must be non-negative")
         return v
+
+    @field_validator("cors_origins", "oauth_allowed_redirect_origins", mode="before")
+    @classmethod
+    def _parse_origin_lists(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).rstrip("/") for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("Origin list JSON must decode to a list")
+                return [str(item).rstrip("/") for item in parsed if str(item).strip()]
+            return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+        return value
 
     @field_validator("health_check_interval", "health_check_timeout", "health_check_log_retain")
     @classmethod
