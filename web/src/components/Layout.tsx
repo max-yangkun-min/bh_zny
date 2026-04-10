@@ -20,8 +20,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2 text-gray-50 hover:text-indigo-400 transition-colors">
-              <img src="/logo.png" className="w-8 h-8" alt="BladeHub" />
-              <span className="text-xl font-semibold">BladeHub</span>
+              <img src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"} className="h-8" alt="Blade AI" />
             </Link>
             <nav className="hidden sm:flex items-center gap-4">
               <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
@@ -87,7 +86,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       </main>
       <footer className="border-t border-gray-800 py-6 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
-          <span>&copy; {new Date().getFullYear()} BladeHub</span>
+          <span>&copy; {new Date().getFullYear()} Blade AI</span>
           <div className="flex items-center gap-4">
             <a
               href="http://www.bladeai.com.cn/"
