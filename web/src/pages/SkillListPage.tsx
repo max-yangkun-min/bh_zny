@@ -8,7 +8,6 @@ type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
 import { Sparkles, List, LayoutGrid, Search, PackageOpen } from "lucide-react";
-import { useTheme } from "../ThemeContext";
 
 type ViewMode = "grid" | "list";
 type SearchResultType = ToolProviderType | "skill" | "tool";
@@ -163,7 +162,6 @@ function SearchResultCard({
 }
 
 export default function SkillListPage() {
-  const { theme } = useTheme();
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [query, setQuery] = useState("");
