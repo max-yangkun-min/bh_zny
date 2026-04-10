@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useAuth } from "../AuthContext";
@@ -10,25 +10,29 @@ export default function OAuthCallbackPage() {
   const { setToken } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
+  const token = searchParams.get("token");
+  const returnedError = searchParams.get("error");
+  const next = searchParams.get("next") || "/";
+
+  const setTokenRef = useRef(setToken);
+  setTokenRef.current = setToken;
+
   useEffect(() => {
     let cancelled = false;
 
     async function completeLogin() {
-      const next = searchParams.get("next") || "/";
-      const returnedError = searchParams.get("error");
       if (returnedError) {
         setError(returnedError);
         return;
       }
 
-      const token = searchParams.get("token");
       if (!token) {
         setError("回调缺少 token，无法完成登录。");
         return;
       }
 
       try {
-        await setToken(token);
+        await setTokenRef.current(token);
         if (cancelled) return;
         navigate(next, { replace: true });
       } catch (err) {
@@ -42,7 +46,7 @@ export default function OAuthCallbackPage() {
     return () => {
       cancelled = true;
     };
-  }, [navigate, searchParams, setToken]);
+  }, [token, returnedError, next, navigate]);
 
   if (!error) {
     return (
