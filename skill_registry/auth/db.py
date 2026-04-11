@@ -258,6 +258,29 @@ class UserDB:
             raise ValueError(f"User '{user_id}' not found after OAuth login")
         return user
 
+    def ensure_service_user(self, provider: str, username: str) -> User:
+        """Find or create a user for service-to-service auth (e.g. blade-agent).
+
+        Unlike find_or_create_oauth_user, this avoids calling link_oauth for
+        existing accounts so that union_id / avatar_url are never overwritten
+        with NULL.
+        """
+        row = self._conn.execute(
+            """
+            SELECT user_id
+            FROM oauth_accounts
+            WHERE provider = ? AND provider_user_id = ?
+            """,
+            (provider, username),
+        ).fetchone()
+        if row:
+            user = self.get_by_id(row[0])
+            if user is not None:
+                return user
+
+        info = OAuthUserInfo(provider_user_id=username, username=username)
+        return self.find_or_create_oauth_user(provider, info)
+
 
 _user_db: UserDB | None = None
 

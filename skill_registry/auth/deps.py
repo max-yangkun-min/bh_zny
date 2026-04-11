@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+import jwt as pyjwt
 from fastapi import HTTPException, Request, status
 
 from ..config import settings
@@ -10,6 +11,8 @@ from .jwt import verify_token
 from .providers import get_registered_providers
 
 logger = logging.getLogger(__name__)
+
+SERVICE_TOKEN_TYPE = "blade-agent-service"
 
 
 def _extract_bearer_value(request: Request) -> str | None:
@@ -26,6 +29,28 @@ def _matches_api_key(request: Request) -> bool:
     auth = request.headers.get("Authorization", "").strip()
     bearer_value = _extract_bearer_value(request)
     return auth == settings.api_key or bearer_value == settings.api_key
+
+
+def _verify_service_token(token: str) -> str | None:
+    """Verify a service JWT signed by blade-agent. Returns user_id or None."""
+    if not settings.service_secret:
+        return None
+    try:
+        payload = pyjwt.decode(
+            token,
+            settings.service_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
+    except pyjwt.InvalidTokenError:
+        return None
+    if payload.get("type") != SERVICE_TOKEN_TYPE:
+        return None
+    username = payload.get("sub")
+    if not isinstance(username, str) or not username:
+        return None
+    user = get_user_db().ensure_service_user("blade-agent", username)
+    return user.id
 
 
 def get_current_user_id(request: Request) -> str:
@@ -64,10 +89,15 @@ def get_current_user(request: Request) -> User:
 async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
     if token is not None:
+        # Try login JWT first
         try:
             return get_current_user_id(request)
         except HTTPException:
             pass
+        # Try service token (blade-agent → registry)
+        service_user_id = _verify_service_token(token)
+        if service_user_id is not None:
+            return service_user_id
 
     if _matches_api_key(request):
         return None
