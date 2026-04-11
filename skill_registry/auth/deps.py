@@ -36,7 +36,12 @@ def _verify_service_token(token: str) -> str | None:
     if not settings.service_secret:
         return None
     try:
-        payload = pyjwt.decode(token, settings.service_secret, algorithms=["HS256"])
+        payload = pyjwt.decode(
+            token,
+            settings.service_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
     except pyjwt.InvalidTokenError:
         return None
     if payload.get("type") != SERVICE_TOKEN_TYPE:
