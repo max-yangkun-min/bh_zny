@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Auth
     jwt_secret: str = DEFAULT_JWT_SECRET
     auth_db_path: str = "./data/auth.db"
+    # Service-to-service auth: blade-agent signs a JWT with this secret
+    service_secret: str = ""
     feishu_app_id: str = ""
     feishu_app_secret: str = ""
     blade_agent_url: str = ""
