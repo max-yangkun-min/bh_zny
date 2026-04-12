@@ -357,7 +357,7 @@ def test_oauth_callback_overwrites_existing_error_query_param(
 
     query = parse_qs(urlsplit(callback_response.headers["location"]).query)
     assert query["next"] == ["/tools"]
-    assert query["error"] == ["boom"]
+    assert query["error"] == ["登录失败，请重试"]
 
 
 def test_oauth_callback_uses_email_as_username_fallback(

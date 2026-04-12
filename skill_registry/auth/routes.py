@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -15,6 +16,8 @@ from .providers import get_registered_providers, oauth
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 _REDIRECT_URI_SESSION_PREFIX = "oauth_redirect_uri:"
+_OAUTH_CALLBACK_ERROR = "登录失败，请重试"
+logger = logging.getLogger(__name__)
 
 
 class ProvidersResponse(BaseModel):
@@ -188,7 +191,8 @@ async def callback(provider: str, request: Request):
             status_code=status.HTTP_302_FOUND,
         )
     except Exception as exc:  # pragma: no cover - exercised via redirects in tests
+        logger.exception("OIDC callback failed for provider %s", provider)
         return RedirectResponse(
-            _build_redirect_url(redirect_uri, error=str(exc)),
+            _build_redirect_url(redirect_uri, error=_OAUTH_CALLBACK_ERROR),
             status_code=status.HTTP_302_FOUND,
         )
