@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     oidc_issuer_url: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
-    oidc_allowed_audiences: list[str] = []
+    oidc_allowed_audiences: list[str] | str = []
     oidc_jwks_cache_ttl_seconds: int = 300
     oauth_allowed_redirect_origins: list[str] = []
     oauth_callback_base_url: str = ""

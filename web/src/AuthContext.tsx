@@ -1,12 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { fetchMe, fetchProviders } from "./api/authClient";
-import {
-  clearStoredAuthToken,
-  getStoredAuthToken,
-  hasConfiguredApiKey,
-  setStoredAuthToken,
-} from "./api/http";
+import { clearStoredAuthToken, getStoredAuthToken, setStoredAuthToken } from "./api/http";
 
 type AuthUser = {
   id: string;
@@ -25,7 +20,6 @@ interface AuthContextValue {
   refreshProviders: () => Promise<string[]>;
   setToken: (token: string) => Promise<void>;
   logout: () => void;
-  hasLegacyAccess: boolean;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -39,7 +33,6 @@ const AuthContext = createContext<AuthContextValue>({
   refreshProviders: async () => [],
   setToken: async () => {},
   logout: () => {},
-  hasLegacyAccess: false,
 });
 
 // eslint-disable-next-line react-refresh/only-export-components
@@ -147,7 +140,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshProviders,
         setToken,
         logout,
-        hasLegacyAccess: !providers.length && hasConfiguredApiKey(),
       }}
     >
       {children}

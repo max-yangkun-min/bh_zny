@@ -31,7 +31,7 @@ from ..resource_service import (
     update_resource,
 )
 from ..resource_models import DiscoveredTool, ResourceHealthLog
-from .skills import _require_api_key
+from .skills import _require_write_access
 
 from sqlmodel import select
 
@@ -42,7 +42,7 @@ router = APIRouter(tags=["resources"])
 # CRUD
 # ---------------------------------------------------------------------------
 
-@router.post("/resources", response_model=ResourceResponse, dependencies=[Depends(_require_api_key)])
+@router.post("/resources", response_model=ResourceResponse, dependencies=[Depends(_require_write_access)])
 async def create_resource_endpoint(request: CreateResourceRequest, session=Depends(get_session)):
     try:
         resource = await create_resource(
@@ -105,7 +105,7 @@ async def get_resource_endpoint(resource_id: int, session=Depends(get_session)):
     return resp
 
 
-@router.put("/resources/{resource_id}", response_model=ResourceResponse, dependencies=[Depends(_require_api_key)])
+@router.put("/resources/{resource_id}", response_model=ResourceResponse, dependencies=[Depends(_require_write_access)])
 async def update_resource_endpoint(
     resource_id: int,
     request: UpdateResourceRequest,
@@ -128,7 +128,7 @@ async def update_resource_endpoint(
     return resource_to_response(resource)
 
 
-@router.delete("/resources/{resource_id}", status_code=204, dependencies=[Depends(_require_api_key)])
+@router.delete("/resources/{resource_id}", status_code=204, dependencies=[Depends(_require_write_access)])
 async def delete_resource_endpoint(resource_id: int, session=Depends(get_session)):
     try:
         await delete_resource(resource_id, session)
@@ -140,7 +140,7 @@ async def delete_resource_endpoint(resource_id: int, session=Depends(get_session
 # Actions (unified — handler declares what it supports)
 # ---------------------------------------------------------------------------
 
-@router.post("/resources/{resource_id}/actions/{action}", response_model=ActionResultResponse, dependencies=[Depends(_require_api_key)])
+@router.post("/resources/{resource_id}/actions/{action}", response_model=ActionResultResponse, dependencies=[Depends(_require_write_access)])
 async def execute_action_endpoint(
     resource_id: int,
     action: str,

@@ -1,0 +1,15 @@
+services:
+  casdoor:
+    image: casbin/casdoor-all-in-one:latest
+    restart: unless-stopped
+    environment:
+      RUNNING_IN_DOCKER: "true"
+    ports:
+      - "9000:8000"
+    volumes:
+      - ./casdoor/app.conf:/conf/app.conf:ro
+      - ./casdoor/init_data.json:/init_data.json:ro
+      - casdoor_data:/var/lib/mysql
+
+volumes:
+  casdoor_data:

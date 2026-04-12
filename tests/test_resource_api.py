@@ -10,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from skill_registry import database, main
-from skill_registry.config import settings
 from skill_registry.database import get_session
 
 
@@ -45,7 +44,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
     monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
-    monkeypatch.setattr(main.settings, "api_key", "test-api-key")
 
     with TestClient(main.app) as test_client:
         yield test_client
@@ -55,7 +53,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
 
 
 def _auth() -> dict[str, str]:
-    return {"Authorization": "Bearer test-api-key"}
+    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -331,33 +329,41 @@ def test_health_endpoint(client: TestClient):
 # Auth required for write operations
 # ---------------------------------------------------------------------------
 
-def test_create_requires_auth(client: TestClient):
+def test_create_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.auth.deps as deps_module
+
+    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
     resp = client.post("/api/resources", json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "No Auth",
     })
-    # Without API key header, should get 401 or 403
-    assert resp.status_code in (401, 403)
+    assert resp.status_code == 401
 
 
-def test_update_requires_auth(client: TestClient):
+def test_update_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.auth.deps as deps_module
+
     create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Test",
     })
     resource_id = create_resp.json()["id"]
+    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
     resp = client.put(f"/api/resources/{resource_id}", json={"name": "Hacked"})
-    assert resp.status_code in (401, 403)
+    assert resp.status_code == 401
 
 
-def test_delete_requires_auth(client: TestClient):
+def test_delete_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    import skill_registry.auth.deps as deps_module
+
     create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Delete",
     })
     resource_id = create_resp.json()["id"]
+    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
     resp = client.delete(f"/api/resources/{resource_id}")
-    assert resp.status_code in (401, 403)
+    assert resp.status_code == 401

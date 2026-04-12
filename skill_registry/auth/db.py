@@ -26,7 +26,7 @@ class OAuthUserInfo(BaseModel):
 
 
 class UserDB:
-    """SQLite-backed user store for OAuth identities."""
+    """SQLite-backed user store for OIDC identities."""
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._owns_connection = conn is None
@@ -134,38 +134,6 @@ class UserDB:
         )
         self._conn.commit()
 
-    def _find_existing_user_id_by_union_id(self, union_id: str) -> str | None:
-        row = self._conn.execute(
-            """
-            SELECT oauth_accounts.user_id
-            FROM oauth_accounts
-            JOIN users ON users.id = oauth_accounts.user_id
-            WHERE oauth_accounts.union_id = ?
-            ORDER BY oauth_accounts.id ASC
-            LIMIT 1
-            """,
-            (union_id,),
-        ).fetchone()
-        return row[0] if row else None
-
-    def _recover_missing_user_for_oauth(
-        self,
-        provider: str,
-        info: OAuthUserInfo,
-    ) -> str:
-        recovered_user_id: str | None = None
-        if info.union_id:
-            recovered_user_id = self._find_existing_user_id_by_union_id(info.union_id)
-
-        if recovered_user_id is None:
-            username = self.ensure_unique_username(info.username)
-            user = self.create_oauth_user(username, info.avatar_url)
-            recovered_user_id = user.id
-
-        self.link_oauth(recovered_user_id, provider, info)
-        self.update_avatar(recovered_user_id, info.avatar_url)
-        return recovered_user_id
-
     def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
         existing = self._conn.execute(
             """
@@ -179,12 +147,11 @@ class UserDB:
             self._conn.execute(
                 """
                 UPDATE oauth_accounts
-                SET user_id = ?, union_id = ?, provider_username = ?, avatar_url = ?
+                SET user_id = ?, provider_username = ?, avatar_url = ?
                 WHERE provider = ? AND provider_user_id = ?
                 """,
                 (
                     user_id,
-                    info.union_id,
                     info.username,
                     info.avatar_url,
                     provider,
@@ -201,18 +168,16 @@ class UserDB:
                 user_id,
                 provider,
                 provider_user_id,
-                union_id,
                 provider_username,
                 avatar_url,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
                 provider,
                 info.provider_user_id,
-                info.union_id,
                 info.username,
                 info.avatar_url,
                 now,
@@ -233,53 +198,42 @@ class UserDB:
             existing_user_id = row[0]
             user = self.get_by_id(existing_user_id)
             if user is None:
-                existing_user_id = self._recover_missing_user_for_oauth(provider, info)
-                user = self.get_by_id(existing_user_id)
-                if user is None:
-                    raise ValueError(f"User '{existing_user_id}' not found after OAuth recovery")
+                username = self.ensure_unique_username(info.username)
+                user = self.create_oauth_user(username, info.avatar_url)
+                existing_user_id = user.id
+                self.link_oauth(existing_user_id, provider, info)
+                self.update_avatar(existing_user_id, info.avatar_url)
                 return user
             self.link_oauth(existing_user_id, provider, info)
             self.update_avatar(existing_user_id, info.avatar_url)
-            return user
+            refreshed_user = self.get_by_id(existing_user_id)
+            if refreshed_user is None:
+                raise ValueError(f"User '{existing_user_id}' not found after OIDC login")
+            return refreshed_user
 
-        user_id: str | None = None
-        if info.union_id:
-            user_id = self._find_existing_user_id_by_union_id(info.union_id)
+        username = self.ensure_unique_username(info.username)
+        user = self.create_oauth_user(username, info.avatar_url)
+        self.link_oauth(user.id, provider, info)
+        self.update_avatar(user.id, info.avatar_url)
+        refreshed_user = self.get_by_id(user.id)
+        if refreshed_user is None:
+            raise ValueError(f"User '{user.id}' not found after OIDC login")
+        return refreshed_user
 
-        if user_id is None:
-            username = self.ensure_unique_username(info.username)
-            user = self.create_oauth_user(username, info.avatar_url)
-            user_id = user.id
-
-        self.link_oauth(user_id, provider, info)
-        self.update_avatar(user_id, info.avatar_url)
-        user = self.get_by_id(user_id)
-        if user is None:
-            raise ValueError(f"User '{user_id}' not found after OAuth login")
-        return user
-
-    def ensure_service_user(self, provider: str, username: str) -> User:
-        """Find or create a user for service-to-service auth (e.g. blade-agent).
-
-        Unlike find_or_create_oauth_user, this avoids calling link_oauth for
-        existing accounts so that union_id / avatar_url are never overwritten
-        with NULL.
-        """
-        row = self._conn.execute(
-            """
-            SELECT user_id
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            (provider, username),
-        ).fetchone()
-        if row:
-            user = self.get_by_id(row[0])
-            if user is not None:
-                return user
-
-        info = OAuthUserInfo(provider_user_id=username, username=username)
-        return self.find_or_create_oauth_user(provider, info)
+    def ensure_casdoor_user(
+        self,
+        casdoor_sub: str,
+        username: str,
+        avatar_url: str | None = None,
+    ) -> User:
+        return self.find_or_create_oauth_user(
+            "casdoor",
+            OAuthUserInfo(
+                provider_user_id=casdoor_sub,
+                username=username,
+                avatar_url=avatar_url,
+            ),
+        )
 
 
 _user_db: UserDB | None = None

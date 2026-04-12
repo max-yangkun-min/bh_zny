@@ -62,7 +62,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
     monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
-    monkeypatch.setattr(main.settings, "api_key", "test-api-key")
 
     with TestClient(main.app) as test_client:
         yield test_client
@@ -114,7 +113,7 @@ def _patch_openapi_http_client(
 
 
 def _auth_headers() -> dict[str, str]:
-    return {"Authorization": "Bearer test-api-key"}
+    return {}
 
 
 # ---------------------------------------------------------------------------
