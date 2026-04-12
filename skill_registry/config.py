@@ -44,19 +44,14 @@ class Settings(BaseSettings):
     # #65: CORS origins (configurable)
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-    # #33: API key for write operations (empty = no auth)
-    api_key: str = ""
-
     # Auth
     jwt_secret: str = DEFAULT_JWT_SECRET
     auth_db_path: str = "./data/auth.db"
-    # Service-to-service auth: blade-agent signs a JWT with this secret
-    service_secret: str = ""
-    feishu_app_id: str = ""
-    feishu_app_secret: str = ""
-    blade_agent_url: str = ""
-    blade_agent_client_id: str = ""
-    blade_agent_client_secret: str = ""
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_allowed_audiences: list[str] = []
+    oidc_jwks_cache_ttl_seconds: int = 300
     oauth_allowed_redirect_origins: list[str] = []
     oauth_callback_base_url: str = ""
     oauth_tls_verify: bool = True
@@ -117,12 +112,51 @@ class Settings(BaseSettings):
             return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
         return value
 
-    @field_validator("health_check_interval", "health_check_timeout", "health_check_log_retain")
+    @field_validator("oidc_allowed_audiences", mode="before")
+    @classmethod
+    def _parse_oidc_audiences(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("OIDC audience JSON must decode to a list")
+                return [str(item).strip() for item in parsed if str(item).strip()]
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        return value
+
+    @field_validator(
+        "health_check_interval",
+        "health_check_timeout",
+        "health_check_log_retain",
+        "oidc_jwks_cache_ttl_seconds",
+    )
     @classmethod
     def _validate_positive_ints(cls, v: int) -> int:
         if v <= 0:
             raise ValueError("Value must be positive")
         return v
+
+    def oidc_enabled(self) -> bool:
+        return bool(
+            self.oidc_issuer_url.strip()
+            and self.oidc_client_id.strip()
+            and self.oidc_client_secret.strip()
+        )
+
+    def _oidc_field_values(self) -> dict[str, bool]:
+        return {
+            "SKILL_REGISTRY_OIDC_ISSUER_URL": bool(self.oidc_issuer_url.strip()),
+            "SKILL_REGISTRY_OIDC_CLIENT_ID": bool(self.oidc_client_id.strip()),
+            "SKILL_REGISTRY_OIDC_CLIENT_SECRET": bool(self.oidc_client_secret.strip()),
+            "SKILL_REGISTRY_OIDC_ALLOWED_AUDIENCES": bool(self.oidc_allowed_audiences),
+        }
 
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
@@ -158,8 +192,19 @@ class Settings(BaseSettings):
         return self.bm25_weight / total, self.embedding_weight / total
 
     def validate_auth_security(self, oauth_providers: list[str]) -> None:
+        oidc_fields = self._oidc_field_values()
+        configured_fields = [name for name, enabled in oidc_fields.items() if enabled]
+        if configured_fields and len(configured_fields) != len(oidc_fields):
+            missing_fields = [name for name, enabled in oidc_fields.items() if not enabled]
+            raise ValueError(
+                "Incomplete OIDC configuration; missing: " + ", ".join(sorted(missing_fields))
+            )
         if not oauth_providers:
             return
+        if not self.oidc_allowed_audiences:
+            raise ValueError(
+                "SKILL_REGISTRY_OIDC_ALLOWED_AUDIENCES must be configured when OIDC is enabled"
+            )
         if self.jwt_secret == DEFAULT_JWT_SECRET:
             raise ValueError(
                 "SKILL_REGISTRY_JWT_SECRET must be explicitly set when OAuth providers are enabled"
