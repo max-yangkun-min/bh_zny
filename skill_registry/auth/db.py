@@ -128,6 +128,8 @@ class UserDB:
                 return candidate
 
     def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
+        if avatar_url is None:
+            return
         self._conn.execute(
             "UPDATE users SET avatar_url = ? WHERE id = ?",
             (avatar_url, user_id),

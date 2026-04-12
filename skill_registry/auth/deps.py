@@ -191,7 +191,10 @@ def get_current_user(request: Request) -> User:
 
 
 async def _verify_casdoor_token(token: str) -> str | None:
-    return _oidc_token_verifier.verify_user_id(token)
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _oidc_token_verifier.verify_user_id, token)
 
 
 async def require_write_access(request: Request) -> str | None:
