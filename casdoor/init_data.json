@@ -546,7 +546,7 @@
       "organization": "blade-hq",
       "cert": "admin/cert-jwt",
       "enablePassword": false,
-      "enableSignUp": false,
+      "enableSignUp": true,
       "disableSignin": false,
       "clientId": "<CASDOOR_SKILL_REGISTRY_CLIENT_ID>",
       "clientSecret": "<CASDOOR_SKILL_REGISTRY_CLIENT_SECRET>",

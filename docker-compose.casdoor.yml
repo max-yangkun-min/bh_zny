@@ -1,6 +1,6 @@
 services:
   casdoor:
-    image: casbin/casdoor:latest
+    image: ghcr.io/blade-hq/casdoor-offline:latest
     restart: unless-stopped
     ports:
       - "9000:8000"
