@@ -24,14 +24,26 @@ from skill_registry.config import DEFAULT_JWT_SECRET, settings
 class _DummyOAuthClient:
     def __init__(self, userinfo: dict[str, str | None]):
         self._userinfo = userinfo
+        self.authorize_calls: list[dict[str, object]] = []
+        self.callback_calls: list[dict[str, object]] = []
 
-    async def authorize_redirect(self, request, redirect_uri: str, state: str):
+    async def authorize_redirect(self, request, redirect_uri: str, state: str, **kwargs):
+        del request
+        self.authorize_calls.append(
+            {
+                "redirect_uri": redirect_uri,
+                "state": state,
+                "kwargs": kwargs,
+            }
+        )
         return RedirectResponse(
             f"https://provider.example.test/oauth?redirect_uri={quote(redirect_uri)}&state={state}",
             status_code=307,
         )
 
-    async def authorize_access_token(self, request):
+    async def authorize_access_token(self, request, **kwargs):
+        del request
+        self.callback_calls.append(kwargs)
         return {"userinfo": self._userinfo}
 
 
@@ -188,7 +200,7 @@ def test_find_or_create_oauth_user_ignores_union_id_for_linking(user_db) -> None
     ).fetchall()
 
     assert first.id != second.id
-    assert rows == [("casdoor-1", None), ("casdoor-2", None)]
+    assert rows == [("casdoor-1", "union-shared"), ("casdoor-2", "union-shared")]
 
 
 def test_authorize_rejects_untrusted_redirect_uri(
@@ -214,6 +226,43 @@ def test_authorize_rejects_untrusted_redirect_uri(
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Untrusted redirect_uri"}
+
+
+def test_authorize_does_not_forward_resource_param(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.routes as routes_module
+
+    del user_db
+    dummy = _DummyOAuthClient({"sub": "user-1", "preferred_username": "alice", "picture": None})
+    monkeypatch.setattr(routes_module, "get_registered_providers", lambda: ["casdoor"])
+    monkeypatch.setattr(
+        routes_module.oauth,
+        "create_client",
+        lambda provider: dummy if provider == "casdoor" else None,
+    )
+    monkeypatch.setattr(
+        settings,
+        "oauth_callback_base_url",
+        "http://localhost:8765",
+    )
+
+    response = client.get(
+        "/api/auth/oauth/casdoor/authorize",
+        params={"redirect_uri": "http://localhost:6173/auth/callback/casdoor"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 307
+    assert dummy.authorize_calls == [
+        {
+            "redirect_uri": "http://localhost:8765/api/auth/oauth/casdoor/callback",
+            "state": dummy.authorize_calls[0]["state"],
+            "kwargs": {},
+        }
+    ]
 
 
 def test_oauth_callback_issues_local_jwt(
@@ -261,6 +310,7 @@ def test_oauth_callback_issues_local_jwt(
     assert parsed.netloc == "localhost:6173"
     assert parsed.path == "/auth/callback/casdoor"
     assert query["next"] == ["/tools"]
+    assert dummy.callback_calls == [{}]
     token = query["token"][0]
 
     me_response = client.get(
@@ -401,6 +451,24 @@ def test_oauth_callback_uses_email_as_username_fallback(
 
     assert me_response.status_code == 200
     assert me_response.json()["username"] == "alice@example.com"
+
+
+def test_ensure_casdoor_user_refreshes_profile(user_db) -> None:
+    user = user_db.ensure_casdoor_user(
+        "casdoor-refresh",
+        "alice",
+        "https://example.com/old.png",
+    )
+
+    refreshed = user_db.ensure_casdoor_user(
+        "casdoor-refresh",
+        "alice@example.com",
+        None,
+    )
+
+    assert refreshed.id == user.id
+    assert refreshed.username == "alice@example.com"
+    assert refreshed.avatar_url is None
 
 
 def test_require_write_access_accepts_local_jwt_and_casdoor_token(
@@ -574,8 +642,8 @@ def test_ensure_casdoor_user_recovers_missing_local_user(user_db) -> None:
         ("casdoor", "casdoor-stale"),
     ).fetchone()
 
-    assert recovered.id != original.id
-    assert row == (recovered.id, "https://example.com/recovered.png")
+    assert recovered.id == original.id
+    assert row == (original.id, "https://example.com/recovered.png")
 
 
 def test_register_providers_registers_casdoor_with_discovery_and_tls_verify(

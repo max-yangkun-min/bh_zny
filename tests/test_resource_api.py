@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from skill_registry import database, main
+import skill_registry.auth.deps as auth_deps
 from skill_registry.database import get_session
 
 
@@ -44,6 +45,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
     monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
+    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
 
     with TestClient(main.app) as test_client:
         yield test_client

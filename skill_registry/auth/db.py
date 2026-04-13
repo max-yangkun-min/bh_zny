@@ -90,8 +90,14 @@ class UserDB:
             created_at=datetime.fromisoformat(row[3]),
         )
 
-    def create_oauth_user(self, username: str, avatar_url: str | None = None) -> User:
-        user_id = uuid.uuid4().hex[:12]
+    def create_oauth_user(
+        self,
+        username: str,
+        avatar_url: str | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> User:
+        resolved_user_id = user_id or uuid.uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
         try:
             self._conn.execute(
@@ -99,42 +105,57 @@ class UserDB:
                 INSERT INTO users (id, username, password_hash, avatar_url, created_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (user_id, username, "", avatar_url, now),
+                (resolved_user_id, username, "", avatar_url, now),
             )
             self._conn.commit()
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"Username '{username}' already exists") from exc
         return User(
-            id=user_id,
+            id=resolved_user_id,
             username=username,
             avatar_url=avatar_url,
             created_at=datetime.fromisoformat(now),
         )
 
-    def ensure_unique_username(self, base_name: str) -> str:
+    def ensure_unique_username(
+        self,
+        base_name: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> str:
         seed = base_name.strip() or "user"
-        if not self._conn.execute(
-            "SELECT 1 FROM users WHERE username = ?",
-            (seed,),
-        ).fetchone():
+        if not self._username_exists(seed, exclude_user_id=exclude_user_id):
             return seed
 
         while True:
             candidate = f"{seed}_{secrets.token_hex(2)}"
-            if not self._conn.execute(
-                "SELECT 1 FROM users WHERE username = ?",
-                (candidate,),
-            ).fetchone():
+            if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
                 return candidate
 
-    def update_avatar(self, user_id: str, avatar_url: str | None) -> None:
-        if avatar_url is None:
-            return
+    def sync_user_profile(
+        self,
+        user_id: str,
+        *,
+        username: str | None = None,
+        avatar_url: str | None = None,
+    ) -> User | None:
+        current = self.get_by_id(user_id)
+        if current is None:
+            return None
+
+        next_username = current.username
+        if username is not None and username.strip():
+            next_username = self.ensure_unique_username(
+                username,
+                exclude_user_id=user_id,
+            )
+
         self._conn.execute(
-            "UPDATE users SET avatar_url = ? WHERE id = ?",
-            (avatar_url, user_id),
+            "UPDATE users SET username = ?, avatar_url = ? WHERE id = ?",
+            (next_username, avatar_url, user_id),
         )
         self._conn.commit()
+        return self.get_by_id(user_id)
 
     def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
         existing = self._conn.execute(
@@ -149,11 +170,12 @@ class UserDB:
             self._conn.execute(
                 """
                 UPDATE oauth_accounts
-                SET user_id = ?, provider_username = ?, avatar_url = ?
+                SET user_id = ?, union_id = ?, provider_username = ?, avatar_url = ?
                 WHERE provider = ? AND provider_user_id = ?
                 """,
                 (
                     user_id,
+                    info.union_id,
                     info.username,
                     info.avatar_url,
                     provider,
@@ -166,23 +188,25 @@ class UserDB:
         now = datetime.now(timezone.utc).isoformat()
         self._conn.execute(
             """
-            INSERT INTO oauth_accounts (
-                user_id,
-                provider,
-                provider_user_id,
-                provider_username,
-                avatar_url,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                provider,
-                info.provider_user_id,
-                info.username,
-                info.avatar_url,
-                now,
+                INSERT INTO oauth_accounts (
+                    user_id,
+                    provider,
+                    provider_user_id,
+                    union_id,
+                    provider_username,
+                    avatar_url,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    provider,
+                    info.provider_user_id,
+                    info.union_id,
+                    info.username,
+                    info.avatar_url,
+                    now,
             ),
         )
         self._conn.commit()
@@ -200,27 +224,28 @@ class UserDB:
             existing_user_id = row[0]
             user = self.get_by_id(existing_user_id)
             if user is None:
-                username = self.ensure_unique_username(info.username)
-                user = self.create_oauth_user(username, info.avatar_url)
-                existing_user_id = user.id
-                self.link_oauth(existing_user_id, provider, info)
-                self.update_avatar(existing_user_id, info.avatar_url)
-                return user
+                user = self.create_oauth_user(
+                    self.ensure_unique_username(info.username),
+                    info.avatar_url,
+                    user_id=existing_user_id,
+                )
             self.link_oauth(existing_user_id, provider, info)
-            self.update_avatar(existing_user_id, info.avatar_url)
-            refreshed_user = self.get_by_id(existing_user_id)
-            if refreshed_user is None:
-                raise ValueError(f"User '{existing_user_id}' not found after OIDC login")
-            return refreshed_user
+            refreshed_user = self.sync_user_profile(
+                existing_user_id,
+                username=info.username,
+                avatar_url=info.avatar_url,
+            )
+            return refreshed_user or user
 
         username = self.ensure_unique_username(info.username)
         user = self.create_oauth_user(username, info.avatar_url)
         self.link_oauth(user.id, provider, info)
-        self.update_avatar(user.id, info.avatar_url)
-        refreshed_user = self.get_by_id(user.id)
-        if refreshed_user is None:
-            raise ValueError(f"User '{user.id}' not found after OIDC login")
-        return refreshed_user
+        refreshed_user = self.sync_user_profile(
+            user.id,
+            username=info.username,
+            avatar_url=info.avatar_url,
+        )
+        return refreshed_user or user
 
     def ensure_casdoor_user(
         self,
@@ -236,6 +261,24 @@ class UserDB:
                 avatar_url=avatar_url,
             ),
         )
+
+    def _username_exists(
+        self,
+        username: str,
+        *,
+        exclude_user_id: str | None = None,
+    ) -> bool:
+        if exclude_user_id is None:
+            row = self._conn.execute(
+                "SELECT 1 FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT 1 FROM users WHERE username = ? AND id != ?",
+                (username, exclude_user_id),
+            ).fetchone()
+        return row is not None
 
 
 _user_db: UserDB | None = None

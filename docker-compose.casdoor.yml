@@ -1,5 +1,7 @@
 services:
   casdoor:
+    build:
+      context: ./casdoor
     image: ghcr.io/blade-hq/casdoor-offline:latest
     restart: unless-stopped
     ports:
