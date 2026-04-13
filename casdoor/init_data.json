@@ -428,12 +428,12 @@
       "logo": "",
       "homepageUrl": "http://localhost:8927",
       "organization": "blade-hq",
-      "cert": "admin/cert-jwt",
+      "cert": "cert-built-in",
       "enablePassword": true,
       "enableSignUp": true,
       "disableSignin": false,
-      "clientId": "<CASDOOR_BLADE_AGENT_CLIENT_ID>",
-      "clientSecret": "<CASDOOR_BLADE_AGENT_CLIENT_SECRET>",
+      "clientId": "313e69d7a7f2d1bf5506",
+      "clientSecret": "4aea83f45fec62a27269f01ccaf338b9",
       "providers": [
         {
           "name": "provider-lark",
@@ -544,12 +544,12 @@
       "logo": "",
       "homepageUrl": "http://localhost:8000",
       "organization": "blade-hq",
-      "cert": "admin/cert-jwt",
+      "cert": "cert-built-in",
       "enablePassword": false,
       "enableSignUp": true,
       "disableSignin": false,
-      "clientId": "<CASDOOR_SKILL_REGISTRY_CLIENT_ID>",
-      "clientSecret": "<CASDOOR_SKILL_REGISTRY_CLIENT_SECRET>",
+      "clientId": "2e659b7324bc4fa20aeb",
+      "clientSecret": "1ca9deb9a0e1aad6524f175e9808263f",
       "providers": [
         {
           "name": "provider-lark",
@@ -645,7 +645,7 @@
         "refresh_token"
       ],
       "redirectUris": [
-        "http://localhost:8000/api/auth/oauth/casdoor/callback"
+        "http://localhost:8765/api/auth/oauth/casdoor/callback"
       ],
       "tokenFormat": "JWT-Standard",
       "tokenFields": [],
@@ -654,7 +654,26 @@
       "failedSigninFrozenTime": 15
     }
   ],
-  "users": [],
+  "users": [
+    {
+      "owner": "blade-hq",
+      "name": "admin",
+      "type": "normal-user",
+      "password": "blade123",
+      "displayName": "Admin",
+      "isAdmin": true,
+      "signupApplication": "blade-agent"
+    },
+    {
+      "owner": "blade-hq",
+      "name": "user",
+      "type": "normal-user",
+      "password": "blade123",
+      "displayName": "User",
+      "isAdmin": false,
+      "signupApplication": "blade-agent"
+    }
+  ],
   "providers": [
     {
       "owner": "admin",
@@ -662,8 +681,8 @@
       "displayName": "飞书登录",
       "category": "OAuth",
       "type": "Lark",
-      "clientId": "<FEISHU_APP_ID>",
-      "clientSecret": "<FEISHU_APP_SECRET>"
+      "clientId": "",
+      "clientSecret": ""
     }
   ],
   "certs": [
