@@ -38,6 +38,10 @@ class Resource(SQLModel, table=True):
     status_message: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     last_checked_at: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     extra_json: str = Field(default="{}", sa_column=sa.Column(sa.Text(), nullable=False))
+    owner_user_id: Optional[str] = Field(
+        default=None,
+        sa_column=sa.Column(sa.Text(), nullable=True, index=True),
+    )
     created_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
     updated_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
 
@@ -98,3 +102,21 @@ class ResourceHealthLog(SQLModel, table=True):
     checked_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
 
     resource: Optional["Resource"] = Relationship(back_populates="health_check_logs")
+
+
+class ResourceInstallation(SQLModel, table=True):
+    """Which users have installed which resources (scenarios etc.)."""
+    __tablename__ = "resource_installations"
+
+    user_id: str = Field(
+        sa_column=sa.Column(sa.Text(), primary_key=True, nullable=False, index=True)
+    )
+    resource_id: int = Field(
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("resources.id", ondelete="CASCADE"),
+            primary_key=True,
+            nullable=False,
+        )
+    )
+    created_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))

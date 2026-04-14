@@ -10,7 +10,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
-from ..auth.deps import require_write_access
+from ..auth.db import get_user_db
+from ..auth.deps import optional_user_id, require_write_access
 from ..metadata import (
     load_metadata,
     save_metadata,
@@ -102,16 +103,35 @@ async def list_skills(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
+    user_id: str | None = Depends(optional_user_id),
 ):
     skills = registry.all_skills()
     if org:
         skills = [s for s in skills if s.id.startswith(org + "/")]
     total = len(skills)
     page = skills[offset:offset + limit]
-    summaries = [
-        SkillSummary(id=s.id, name=s.name, description=s.description, created_at=s.created_at)
-        for s in page
-    ]
+
+    owned: set[tuple[str, str]] = set()
+    installed: set[tuple[str, str]] = set()
+    if user_id is not None:
+        user_db = get_user_db()
+        owned = set(user_db.list_owned_skills(user_id))
+        installed = set(user_db.list_installed_skills(user_id))
+
+    summaries: list[SkillSummary] = []
+    for s in page:
+        org_part, _, name_part = s.id.partition("/")
+        key = (org_part, name_part)
+        summaries.append(
+            SkillSummary(
+                id=s.id,
+                name=s.name,
+                description=s.description,
+                created_at=s.created_at,
+                is_owner=(key in owned) if user_id is not None else None,
+                is_installed=(key in installed) if user_id is not None else None,
+            )
+        )
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -189,15 +209,34 @@ async def get_skill_version(org: str, skill_name: str, version: str):
     )
 
 
-@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse,
-             dependencies=[Depends(_require_write_access)])
+@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
 async def upload_version(
     org: str, skill_name: str, version: str, file: UploadFile,
     changelog: str = Form(""), overwrite: bool = Query(False),
+    user_id: str | None = Depends(require_write_access),
 ):
     _validate_path_component(version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+
+    user_db = get_user_db()
+    existing_owner = user_db.get_skill_owner(org, skill_name)
+    if existing_owner is not None and existing_owner != user_id:
+        logger.warning(
+            "Upload rejected: %s owned by %s, requested by %s", skill_id, existing_owner, user_id
+        )
+        raise HTTPException(status_code=403, detail="Skill belongs to another user")
+
+    # Claim ownership up-front so concurrent first-time uploads for the same
+    # (org, skill_name) can't split-brain (FS of one user, owner row of another).
+    if existing_owner is None and user_id is not None:
+        user_db.record_skill_owner(org, skill_name, user_id)
+        actual_owner = user_db.get_skill_owner(org, skill_name)
+        if actual_owner != user_id:
+            logger.warning(
+                "Upload rejected: ownership race lost for %s (winner=%s)", skill_id, actual_owner
+            )
+            raise HTTPException(status_code=403, detail="Skill belongs to another user")
 
     # Auto-create skill directory if it doesn't exist
     created_skill_dir = not skill_dir.is_dir()
@@ -371,6 +410,9 @@ async def upload_version(
     # Reload skill if this version is the new active version
     registry.reload_skill(skill_id)
 
+    if user_id is not None:
+        user_db.install_skill(user_id, org, skill_name)
+
     logger.info("Upload completed: %s version=%s overwrite=%s", skill_id, version, overwrite)
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
 
@@ -420,19 +462,33 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
-@router.delete("/{org}/{skill_name}", status_code=204, dependencies=[Depends(_require_write_access)])
-async def delete_skill(org: str, skill_name: str):
-    """Delete an entire skill (all versions)."""
+@router.delete("/{org}/{skill_name}", status_code=204)
+async def delete_skill(
+    org: str, skill_name: str,
+    user_id: str | None = Depends(require_write_access),
+):
+    """Delete an entire skill (all versions).
+
+    Owner-only when ownership is recorded; legacy skills (no ownership row)
+    remain deletable by any authenticated user.
+    """
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
 
     if not skill_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
-    # Delete files first; if rmtree fails, skill remains usable.
-    # Then remove from registry (triggers search index update).
+    user_db = get_user_db()
+    owner = user_db.get_skill_owner(org, skill_name)
+    if owner is not None and owner != user_id:
+        logger.warning(
+            "Delete rejected: %s owned by %s, requested by %s", skill_id, owner, user_id
+        )
+        raise HTTPException(status_code=403, detail="Skill belongs to another user")
+
     shutil.rmtree(skill_dir)
     registry.remove(skill_dir)
+    user_db.delete_skill_entry(org, skill_name)
     logger.info("Deleted skill: %s", skill_id)
 
 

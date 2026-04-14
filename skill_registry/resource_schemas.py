@@ -71,6 +71,8 @@ class ResourceResponse(BaseModel):
     actions: list[ActionDefResponse] = Field(default_factory=list)
     created_at: str
     updated_at: str
+    is_owner: bool | None = None
+    is_installed: bool | None = None
 
 
 class ResourceListResponse(BaseModel):

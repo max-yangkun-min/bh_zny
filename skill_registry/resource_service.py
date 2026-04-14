@@ -77,6 +77,8 @@ async def create_resource(
     request_config: dict[str, Any],
     request_extra: dict[str, Any],
     session,
+    *,
+    owner_user_id: str | None = None,
 ) -> Resource:
     """Create a new resource."""
     handler = get_handler(request_type, request_subtype, request_driver)
@@ -100,6 +102,7 @@ async def create_resource(
         config_json=json.dumps(config),
         secrets_json=json.dumps(secrets),
         extra_json=json.dumps(extra),
+        owner_user_id=owner_user_id,
     )
     session.add(resource)
 

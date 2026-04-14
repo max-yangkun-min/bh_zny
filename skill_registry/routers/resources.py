@@ -30,9 +30,11 @@ from ..resource_service import (
     tool_to_response,
     update_resource,
 )
-from ..resource_models import DiscoveredTool, ResourceHealthLog
+from ..auth.deps import optional_user_id, require_write_access
+from ..resource_models import DiscoveredTool, Resource, ResourceHealthLog, ResourceInstallation
 from .skills import _require_write_access
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 router = APIRouter(tags=["resources"])
@@ -42,8 +44,12 @@ router = APIRouter(tags=["resources"])
 # CRUD
 # ---------------------------------------------------------------------------
 
-@router.post("/resources", response_model=ResourceResponse, dependencies=[Depends(_require_write_access)])
-async def create_resource_endpoint(request: CreateResourceRequest, session=Depends(get_session)):
+@router.post("/resources", response_model=ResourceResponse)
+async def create_resource_endpoint(
+    request: CreateResourceRequest,
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
     try:
         resource = await create_resource(
             request_type=request.type,
@@ -55,9 +61,21 @@ async def create_resource_endpoint(request: CreateResourceRequest, session=Depen
             request_config=request.config,
             request_extra=request.extra,
             session=session,
+            owner_user_id=user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # Auto-install for the creator so it surfaces in their personal view immediately.
+    if user_id is not None and resource.id is not None:
+        session.add(
+            ResourceInstallation(user_id=user_id, resource_id=resource.id)
+        )
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+
     return resource_to_response(resource)
 
 
@@ -68,14 +86,37 @@ async def list_resources_endpoint(
     limit: int = 200,
     offset: int = 0,
     session=Depends(get_session),
+    user_id: str | None = Depends(optional_user_id),
 ):
     items = await list_resources(session, type_filter=type, subtype_filter=subtype, limit=limit, offset=offset)
-    responses = [resource_to_response(r) for r in items]
+
+    installed_ids: set[int] = set()
+    if user_id is not None and items:
+        rows = (
+            await session.exec(
+                select(ResourceInstallation.resource_id).where(
+                    ResourceInstallation.user_id == user_id
+                )
+            )
+        ).all()
+        installed_ids = set(rows)
+
+    responses = []
+    for r in items:
+        resp = resource_to_response(r)
+        if user_id is not None:
+            resp["is_owner"] = r.owner_user_id == user_id
+            resp["is_installed"] = r.id in installed_ids
+        responses.append(resp)
     return ResourceListResponse(items=responses, total=len(responses))
 
 
 @router.get("/resources/{resource_id}", response_model=ResourceDetailResponse)
-async def get_resource_endpoint(resource_id: int, session=Depends(get_session)):
+async def get_resource_endpoint(
+    resource_id: int,
+    session=Depends(get_session),
+    user_id: str | None = Depends(optional_user_id),
+):
     try:
         resource = await get_resource(resource_id, session)
     except LookupError as exc:
@@ -102,6 +143,10 @@ async def get_resource_endpoint(resource_id: int, session=Depends(get_session)):
 
     resp["tools"] = [tool_to_response(t) for t in tools]
     resp["health_check_logs"] = [health_log_to_response(log) for log in logs]
+    if user_id is not None:
+        resp["is_owner"] = resource.owner_user_id == user_id
+        installed = await session.get(ResourceInstallation, (user_id, resource_id))
+        resp["is_installed"] = installed is not None
     return resp
 
 
@@ -128,8 +173,20 @@ async def update_resource_endpoint(
     return resource_to_response(resource)
 
 
-@router.delete("/resources/{resource_id}", status_code=204, dependencies=[Depends(_require_write_access)])
-async def delete_resource_endpoint(resource_id: int, session=Depends(get_session)):
+@router.delete("/resources/{resource_id}", status_code=204)
+async def delete_resource_endpoint(
+    resource_id: int,
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
+    resource = await session.get(Resource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail=f"Resource not found: {resource_id}")
+    if (
+        resource.owner_user_id is not None
+        and resource.owner_user_id != user_id
+    ):
+        raise HTTPException(status_code=403, detail="Resource belongs to another user")
     try:
         await delete_resource(resource_id, session)
     except LookupError as exc:

@@ -72,6 +72,34 @@ class UserDB:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS skill_ownership (
+                org TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                owner_user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (org, skill_name)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_ownership_owner ON skill_ownership(owner_user_id)"
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS skill_installations (
+                user_id TEXT NOT NULL,
+                org TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, org, skill_name)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_installations_user ON skill_installations(user_id)"
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -356,6 +384,86 @@ class UserDB:
             ),
             update_username=username is not None,
         )
+
+    # ------------------------------------------------------------------
+    # Skill ownership + installations
+    # ------------------------------------------------------------------
+
+    def record_skill_owner(self, org: str, skill_name: str, owner_user_id: str) -> None:
+        """Idempotently record ownership. First writer wins; subsequent calls are no-ops."""
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO skill_ownership (org, skill_name, owner_user_id, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (org, skill_name, owner_user_id, now),
+        )
+        self._conn.commit()
+
+    def get_skill_owner(self, org: str, skill_name: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT owner_user_id FROM skill_ownership WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        ).fetchone()
+        return row[0] if row else None
+
+    def delete_skill_entry(self, org: str, skill_name: str) -> None:
+        """Cascade-delete ownership + all installations for a skill."""
+        self._conn.execute(
+            "DELETE FROM skill_ownership WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        )
+        self._conn.execute(
+            "DELETE FROM skill_installations WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        )
+        self._conn.commit()
+
+    def install_skill(self, user_id: str, org: str, skill_name: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (user_id, org, skill_name, now),
+        )
+        self._conn.commit()
+
+    def uninstall_skill(self, user_id: str, org: str, skill_name: str) -> None:
+        self._conn.execute(
+            """
+            DELETE FROM skill_installations
+            WHERE user_id = ? AND org = ? AND skill_name = ?
+            """,
+            (user_id, org, skill_name),
+        )
+        self._conn.commit()
+
+    def is_skill_installed(self, user_id: str, org: str, skill_name: str) -> bool:
+        row = self._conn.execute(
+            """
+            SELECT 1 FROM skill_installations
+            WHERE user_id = ? AND org = ? AND skill_name = ?
+            """,
+            (user_id, org, skill_name),
+        ).fetchone()
+        return row is not None
+
+    def list_installed_skills(self, user_id: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT org, skill_name FROM skill_installations WHERE user_id = ? ORDER BY created_at",
+            (user_id,),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def list_owned_skills(self, user_id: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT org, skill_name FROM skill_ownership WHERE owner_user_id = ? ORDER BY created_at",
+            (user_id,),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
 
     def _username_exists(
         self,

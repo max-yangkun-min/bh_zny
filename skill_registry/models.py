@@ -49,6 +49,8 @@ class SkillSummary(BaseModel):
     name: str
     description: str
     created_at: str | None = None
+    is_owner: bool | None = None
+    is_installed: bool | None = None
 
 
 # #54: Pagination support

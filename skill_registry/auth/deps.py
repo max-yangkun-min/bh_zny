@@ -219,3 +219,32 @@ async def require_write_access(request: Request) -> str | None:
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized",
     )
+
+
+async def require_authenticated_user_id(request: Request) -> str:
+    """Strong-auth dependency for /me/* routes.
+
+    Unlike require_write_access, this refuses the no-OIDC downgrade path —
+    personal views require a real identity.
+    """
+    user_id = await require_write_access(request)
+    if user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    return user_id
+
+
+async def optional_user_id(request: Request) -> str | None:
+    """Resolve a user_id if a valid token is present, otherwise None.
+
+    Used by public endpoints that backfill per-user annotations (is_owner,
+    is_installed) when the caller happens to be authenticated.
+    """
+    if _extract_bearer_value(request) is None:
+        return None
+    try:
+        return await require_write_access(request)
+    except HTTPException:
+        return None
