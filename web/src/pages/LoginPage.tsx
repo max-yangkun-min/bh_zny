@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useAuth } from "../AuthContext";
@@ -12,10 +12,16 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { authEnabled, initialized, loading, providers, token, user } = useAuth();
+  const autoLoginStarted = useRef(false);
 
   const next = useMemo(() => {
     const searchParams = new URLSearchParams(location.search);
     return searchParams.get("next") || "/";
+  }, [location.search]);
+
+  const manualLogin = useMemo(() => {
+    const searchParams = new URLSearchParams(location.search);
+    return searchParams.get("manual_login") === "1";
   }, [location.search]);
 
   useEffect(() => {
@@ -29,13 +35,28 @@ export default function LoginPage() {
     }
   }, [authEnabled, initialized, loading, navigate, next, token, user]);
 
-  function handleLogin(provider: string) {
+  const handleLogin = useCallback((provider: string) => {
     const callbackUrl = new URL(`${window.location.origin}/auth/callback/${provider}`);
     if (next && next !== "/") {
       callbackUrl.searchParams.set("next", next);
     }
     window.location.assign(buildAuthorizeUrl(provider, callbackUrl.toString()));
-  }
+  }, [next]);
+
+  useEffect(() => {
+    if (!initialized || loading || autoLoginStarted.current || manualLogin) {
+      return;
+    }
+    if (token && user) {
+      return;
+    }
+    if (providers.length !== 1 || providers[0] !== "casdoor") {
+      return;
+    }
+
+    autoLoginStarted.current = true;
+    handleLogin("casdoor");
+  }, [handleLogin, initialized, loading, manualLogin, providers, token, user]);
 
   return (
     <div className="min-h-screen bg-gray-950 px-6 py-12">

@@ -16,9 +16,10 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from skill_registry.auth.db import OAuthUserInfo, close_user_db, configure_user_db
 from skill_registry.auth.deps import require_write_access
-from skill_registry.auth.jwt import create_token
+from skill_registry.auth.jwt import JWT_ALGORITHM, JWT_EXPIRY_HOURS, create_token
 from skill_registry.auth.routes import router as auth_router
 from skill_registry.config import DEFAULT_JWT_SECRET, settings
+from skill_registry.main import SESSION_MAX_AGE_SECONDS
 
 
 class _DummyOAuthClient:
@@ -226,6 +227,29 @@ def test_authorize_rejects_untrusted_redirect_uri(
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Untrusted redirect_uri"}
+
+
+def test_create_token_expires_in_one_week(user_db) -> None:
+    user = user_db.create_oauth_user("alice")
+
+    before = datetime.now(timezone.utc)
+    token = create_token(user)
+    payload = jwt.decode(
+        token,
+        settings.jwt_secret,
+        algorithms=[JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    after = datetime.now(timezone.utc)
+
+    assert isinstance(payload["exp"], (int, float))
+    expires_at = datetime.fromtimestamp(float(payload["exp"]), timezone.utc)
+    assert expires_at >= before + timedelta(hours=JWT_EXPIRY_HOURS) - timedelta(seconds=1)
+    assert expires_at <= after + timedelta(hours=JWT_EXPIRY_HOURS) + timedelta(seconds=1)
+
+
+def test_session_cookie_uses_one_week_max_age() -> None:
+    assert SESSION_MAX_AGE_SECONDS == 60 * 60 * 24 * 7
 
 
 def test_authorize_does_not_forward_resource_param(

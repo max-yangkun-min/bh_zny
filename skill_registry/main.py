@@ -31,6 +31,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(
 for _lib in ("jieba", "watchdog", "httpcore", "httpx", "openai"):
     logging.getLogger(_lib).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 
 
 async def _load_tool_search_documents(session) -> list:
@@ -152,6 +153,7 @@ app.add_middleware(
     secret_key=settings.jwt_secret,
     https_only=False,
     same_site="lax",
+    max_age=SESSION_MAX_AGE_SECONDS,
 )
 
 # CORS origins from config
