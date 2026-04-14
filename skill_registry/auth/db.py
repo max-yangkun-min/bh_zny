@@ -222,7 +222,7 @@ class UserDB:
     ) -> User:
         sync_username = info.username if update_username else None
 
-        def refresh_existing() -> User | None:
+        def lookup_existing_user_id() -> str | None:
             row = self._conn.execute(
                 """
                 SELECT user_id
@@ -231,36 +231,41 @@ class UserDB:
                 """,
                 (provider, info.provider_user_id),
             ).fetchone()
-            if not row:
-                return None
-            existing_user_id = row[0]
-            user = self.get_by_id(existing_user_id)
-            if user is None:
-                user = self.create_oauth_user(
-                    self.ensure_unique_username(info.username),
-                    info.avatar_url,
-                    user_id=existing_user_id,
-                )
-            if not update_username:
-                # Sparse token: don't churn oauth_accounts.provider_username with synthetic data.
-                return user
-            self.link_oauth(existing_user_id, provider, info)
-            refreshed = self.sync_user_profile(
-                existing_user_id,
-                username=sync_username,
-                avatar_url=info.avatar_url,
-            )
-            return refreshed or user
+            return row[0] if row else None
 
-        existing = refresh_existing()
-        if existing is not None:
-            return existing
+        # Read-only fast path: existing user with no profile sync needed.
+        # Avoids contending the provisioning lock on hot verifier reads.
+        if not update_username:
+            existing_user_id = lookup_existing_user_id()
+            if existing_user_id is not None:
+                user = self.get_by_id(existing_user_id)
+                if user is not None:
+                    return user
 
+        # All write paths serialize through one lock so cross-thread DB
+        # mutations on the shared sqlite connection don't interleave
+        # transaction state ("cannot start a transaction within a transaction").
         with self._provisioning_lock:
-            for attempt in range(3):
-                existing = refresh_existing()
-                if existing is not None:
-                    return existing
+            for _ in range(3):
+                existing_user_id = lookup_existing_user_id()
+                if existing_user_id is not None:
+                    user = self.get_by_id(existing_user_id)
+                    if user is None:
+                        user = self.create_oauth_user(
+                            self.ensure_unique_username(info.username),
+                            info.avatar_url,
+                            user_id=existing_user_id,
+                        )
+                    if not update_username:
+                        return user
+                    self.link_oauth(existing_user_id, provider, info)
+                    refreshed = self.sync_user_profile(
+                        existing_user_id,
+                        username=sync_username,
+                        avatar_url=info.avatar_url,
+                    )
+                    return refreshed or user
+
                 provisioned = self._provision_new_oauth_user(provider, info)
                 if provisioned is not None:
                     if update_username:
@@ -271,7 +276,7 @@ class UserDB:
                         )
                         return refreshed or provisioned
                     return provisioned
-                # provisioned is None → another writer claimed (provider, sub); retry refresh
+                # provisioned is None → another process claimed (provider, sub); loop re-fetches.
         raise RuntimeError("failed to provision OAuth user")
 
     def _provision_new_oauth_user(
