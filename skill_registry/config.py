@@ -1,9 +1,10 @@
 import json
 import logging
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
 DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
@@ -42,7 +43,7 @@ class Settings(BaseSettings):
     debounce_ms: int = 500
 
     # #65: CORS origins (configurable)
-    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     # Auth
     jwt_secret: str = DEFAULT_JWT_SECRET
@@ -52,7 +53,7 @@ class Settings(BaseSettings):
     oidc_client_secret: str = ""
     oidc_allowed_audiences: list[str] | str = []
     oidc_jwks_cache_ttl_seconds: int = 300
-    oauth_allowed_redirect_origins: list[str] = []
+    oauth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     oauth_callback_base_url: str = ""
     oauth_tls_verify: bool = True
 
