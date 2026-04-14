@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import logging
+import ssl
+import threading
+import time
+from typing import Any
 
+import httpx
 import jwt as pyjwt
 from fastapi import HTTPException, Request, status
+from jwt import PyJWKClient, PyJWKClientError
 
 from ..config import settings
 from .db import User, get_user_db
@@ -11,8 +17,6 @@ from .jwt import verify_token
 from .providers import get_registered_providers
 
 logger = logging.getLogger(__name__)
-
-SERVICE_TOKEN_TYPE = "blade-agent-service"
 
 
 def _extract_bearer_value(request: Request) -> str | None:
@@ -23,34 +27,133 @@ def _extract_bearer_value(request: Request) -> str | None:
     return token or None
 
 
-def _matches_api_key(request: Request) -> bool:
-    if not settings.api_key:
-        return False
-    auth = request.headers.get("Authorization", "").strip()
-    bearer_value = _extract_bearer_value(request)
-    return auth == settings.api_key or bearer_value == settings.api_key
+class _CasdoorTokenVerifier:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._settings_signature: tuple[Any, ...] | None = None
+        self._discovery_cache: dict[str, Any] | None = None
+        self._discovery_cache_expires_at: float = 0.0
+        self._jwks_uri: str | None = None
+        self._jwk_client: PyJWKClient | None = None
 
-
-def _verify_service_token(token: str) -> str | None:
-    """Verify a service JWT signed by blade-agent. Returns user_id or None."""
-    if not settings.service_secret:
-        return None
-    try:
-        payload = pyjwt.decode(
-            token,
-            settings.service_secret,
-            algorithms=["HS256"],
-            options={"require": ["exp"]},
+    def _current_signature(self) -> tuple[Any, ...]:
+        return (
+            settings.oidc_issuer_url.rstrip("/"),
+            tuple(settings.oidc_allowed_audiences),
+            settings.oidc_jwks_cache_ttl_seconds,
+            settings.oauth_tls_verify,
         )
-    except pyjwt.InvalidTokenError:
-        return None
-    if payload.get("type") != SERVICE_TOKEN_TYPE:
-        return None
-    username = payload.get("sub")
-    if not isinstance(username, str) or not username:
-        return None
-    user = get_user_db().ensure_service_user("blade-agent", username)
-    return user.id
+
+    def _reset_if_needed(self) -> None:
+        signature = self._current_signature()
+        with self._lock:
+            if signature == self._settings_signature:
+                return
+            self._settings_signature = signature
+            self._discovery_cache = None
+            self._discovery_cache_expires_at = 0.0
+            self._jwks_uri = None
+            self._jwk_client = None
+
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        if settings.oauth_tls_verify:
+            return None
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
+
+    def _fetch_discovery(self) -> dict[str, Any]:
+        response = httpx.get(
+            f"{settings.oidc_issuer_url.rstrip('/')}/.well-known/openid-configuration",
+            follow_redirects=True,
+            timeout=10.0,
+            verify=settings.oauth_tls_verify,
+        )
+        response.raise_for_status()
+        metadata = response.json()
+        if not isinstance(metadata, dict):
+            raise ValueError("OIDC discovery response must be a JSON object")
+        issuer = metadata.get("issuer")
+        jwks_uri = metadata.get("jwks_uri")
+        if not isinstance(issuer, str) or not issuer:
+            raise ValueError("OIDC discovery response is missing issuer")
+        if not isinstance(jwks_uri, str) or not jwks_uri:
+            raise ValueError("OIDC discovery response is missing jwks_uri")
+        return metadata
+
+    def _get_discovery(self) -> dict[str, Any]:
+        self._reset_if_needed()
+        with self._lock:
+            now = time.monotonic()
+            if self._discovery_cache is not None and now < self._discovery_cache_expires_at:
+                return self._discovery_cache
+            metadata = self._fetch_discovery()
+            self._discovery_cache = metadata
+            self._discovery_cache_expires_at = time.monotonic() + settings.oidc_jwks_cache_ttl_seconds
+            return metadata
+
+    def _get_jwk_client(self, jwks_uri: str) -> PyJWKClient:
+        self._reset_if_needed()
+        with self._lock:
+            if self._jwk_client is not None and self._jwks_uri == jwks_uri:
+                return self._jwk_client
+            client = PyJWKClient(
+                jwks_uri,
+                cache_jwk_set=True,
+                lifespan=settings.oidc_jwks_cache_ttl_seconds,
+                ssl_context=self._ssl_context(),
+            )
+            self._jwk_client = client
+            self._jwks_uri = jwks_uri
+            return client
+
+    def verify_user_id(self, token: str) -> str | None:
+        if not settings.oidc_enabled() or not settings.oidc_allowed_audiences:
+            return None
+
+        try:
+            discovery = self._get_discovery()
+            issuer = discovery["issuer"]
+            jwks_uri = discovery["jwks_uri"]
+            signing_key = self._get_jwk_client(jwks_uri).get_signing_key_from_jwt(token)
+            payload = pyjwt.decode(
+                token,
+                signing_key.key,
+                algorithms=["RS256"],
+                issuer=issuer,
+                audience=settings.oidc_allowed_audiences,
+                options={"require": ["exp", "nbf", "iss", "sub", "aud"]},
+            )
+        except (
+            KeyError,
+            ValueError,
+            TypeError,
+            httpx.HTTPError,
+            PyJWKClientError,
+            pyjwt.InvalidTokenError,
+        ) as exc:
+            logger.debug("Casdoor token verification failed: %s", exc)
+            return None
+
+        subject = payload.get("sub")
+        if not isinstance(subject, str) or not subject:
+            return None
+
+        username_claim = (
+            payload.get("preferred_username")
+            or payload.get("name")
+            or payload.get("email")
+        )
+        username = str(username_claim).strip() if username_claim else None
+        picture = payload.get("picture")
+        avatar_url = str(picture) if picture else None
+
+        user = get_user_db().ensure_casdoor_user(subject, username or None, avatar_url)
+        return user.id
+
+
+_oidc_token_verifier = _CasdoorTokenVerifier()
 
 
 def get_current_user_id(request: Request) -> str:
@@ -86,23 +189,26 @@ def get_current_user(request: Request) -> User:
     return user
 
 
+async def _verify_casdoor_token(token: str) -> str | None:
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _oidc_token_verifier.verify_user_id, token)
+
+
 async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
     if token is not None:
-        # Try login JWT first
         try:
             return get_current_user_id(request)
         except HTTPException:
             pass
-        # Try service token (blade-agent → registry)
-        service_user_id = _verify_service_token(token)
-        if service_user_id is not None:
-            return service_user_id
 
-    if _matches_api_key(request):
-        return None
+        casdoor_user_id = await _verify_casdoor_token(token)
+        if casdoor_user_id is not None:
+            return casdoor_user_id
 
-    if not settings.api_key and not get_registered_providers():
+    if not get_registered_providers():
         return None
 
     logger.warning(

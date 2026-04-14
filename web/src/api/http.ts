@@ -1,18 +1,5 @@
 export const AUTH_TOKEN_STORAGE_KEY = "skill_registry_auth_token";
 
-function getStoredApiKey(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-
-  return (
-    window.localStorage.getItem("bladehub_api_key") ??
-    window.localStorage.getItem("api_key") ??
-    import.meta.env.VITE_API_KEY ??
-    null
-  );
-}
-
 export function getApiBaseUrl(): string {
   return String(import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 }
@@ -43,10 +30,6 @@ export function clearStoredAuthToken(): void {
   window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
 }
 
-export function hasConfiguredApiKey(): boolean {
-  return !!getStoredApiKey();
-}
-
 export function getAuthHeaders(): HeadersInit {
   const token = getStoredAuthToken();
   if (token) {
@@ -54,15 +37,7 @@ export function getAuthHeaders(): HeadersInit {
       Authorization: `Bearer ${token}`,
     };
   }
-
-  const apiKey = getStoredApiKey();
-  if (!apiKey) {
-    return {};
-  }
-
-  return {
-    Authorization: apiKey.startsWith("Bearer ") ? apiKey : `Bearer ${apiKey}`,
-  };
+  return {};
 }
 
 export function safeParseJson(value: string): unknown {

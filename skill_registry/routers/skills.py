@@ -13,7 +13,6 @@ from fastapi.responses import StreamingResponse
 from ..auth.deps import require_write_access
 from ..metadata import (
     load_metadata,
-    resolve_active_version,
     save_metadata,
 )
 from ..models import (
@@ -77,8 +76,8 @@ def _validate_path_component(value: str, param_name: str) -> str:
     return value
 
 
-# #33: API key authentication for write operations
-async def _require_api_key(request: Request) -> None:
+# Write operations require authenticated access unless OIDC is disabled.
+async def _require_write_access(request: Request) -> None:
     await require_write_access(request)
 
 
@@ -190,9 +189,8 @@ async def get_skill_version(org: str, skill_name: str, version: str):
     )
 
 
-# #33: Write operations require API key
 @router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse,
-             dependencies=[Depends(_require_api_key)])
+             dependencies=[Depends(_require_write_access)])
 async def upload_version(
     org: str, skill_name: str, version: str, file: UploadFile,
     changelog: str = Form(""), overwrite: bool = Query(False),
@@ -377,7 +375,7 @@ async def upload_version(
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
 
 
-@router.put("/{org}/{skill_name}/release", dependencies=[Depends(_require_api_key)])
+@router.put("/{org}/{skill_name}/release", dependencies=[Depends(_require_write_access)])
 async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     _validate_path_component(body.version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
@@ -422,7 +420,7 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
-@router.delete("/{org}/{skill_name}", status_code=204, dependencies=[Depends(_require_api_key)])
+@router.delete("/{org}/{skill_name}", status_code=204, dependencies=[Depends(_require_write_access)])
 async def delete_skill(org: str, skill_name: str):
     """Delete an entire skill (all versions)."""
     skill_dir = _get_skill_dir(org, skill_name)

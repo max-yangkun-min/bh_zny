@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import logging
 import secrets
-from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -9,13 +9,15 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from ..config import settings
-from .db import OAuthUserInfo, User, get_user_db
+from .db import User, get_user_db
 from .deps import get_current_user
 from .jwt import create_token
 from .providers import get_registered_providers, oauth
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 _REDIRECT_URI_SESSION_PREFIX = "oauth_redirect_uri:"
+_OAUTH_CALLBACK_ERROR = "登录失败，请重试"
+logger = logging.getLogger(__name__)
 
 
 class ProvidersResponse(BaseModel):
@@ -26,40 +28,6 @@ class UserInfoResponse(BaseModel):
     id: str
     username: str
     avatar_url: str | None = None
-
-
-@dataclass(frozen=True)
-class UserInfoMapper:
-    provider: str
-
-    def map(self, info: dict) -> OAuthUserInfo:
-        if self.provider == "feishu":
-            return OAuthUserInfo(
-                provider_user_id=str(info["open_id"]),
-                union_id=str(info["union_id"]) if info.get("union_id") is not None else None,
-                username=str(info["name"]),
-                avatar_url=(
-                    str(info.get("picture"))
-                    if info.get("picture") is not None
-                    else str(info["avatar_url"])
-                    if info.get("avatar_url") is not None
-                    else None
-                ),
-            )
-        if self.provider == "blade-agent":
-            return OAuthUserInfo(
-                provider_user_id=str(info["id"]),
-                union_id=str(info["union_id"]) if info.get("union_id") is not None else None,
-                username=str(info["username"]),
-                avatar_url=str(info["avatar_url"]) if info.get("avatar_url") is not None else None,
-            )
-        raise KeyError(self.provider)
-
-
-USERINFO_MAPPERS = {
-    "feishu": UserInfoMapper("feishu"),
-    "blade-agent": UserInfoMapper("blade-agent"),
-}
 
 
 def _session_redirect_uri_key(provider: str, state: str) -> str:
@@ -150,6 +118,24 @@ def _user_to_response(user: User) -> UserInfoResponse:
     )
 
 
+def _map_oidc_userinfo(info: dict) -> tuple[str, str | None, str | None]:
+    """Return (subject, real_username_or_None, avatar_url_or_None).
+
+    Username is None when no real claim is present, so downstream code can
+    avoid rewriting an existing local username with the opaque subject ID.
+    """
+    subject = str(info["sub"])
+    username_claim = (
+        info.get("preferred_username")
+        or info.get("name")
+        or info.get("email")
+    )
+    real_username = str(username_claim).strip() if username_claim else None
+    picture = info.get("picture")
+    avatar_url = str(picture) if picture else None
+    return subject, real_username or None, avatar_url
+
+
 @router.get("/oauth/providers", response_model=ProvidersResponse)
 def list_providers() -> ProvidersResponse:
     return ProvidersResponse(providers=get_registered_providers())
@@ -192,19 +178,23 @@ async def callback(provider: str, request: Request):
         elif not isinstance(raw_userinfo, dict):
             raw_userinfo = dict(raw_userinfo)
 
-        mapper = USERINFO_MAPPERS.get(provider)
-        if mapper is None:
-            raise HTTPException(status_code=500, detail=f"No mapper for provider: {provider}")
+        if provider != "casdoor":
+            raise HTTPException(status_code=500, detail=f"Unsupported provider: {provider}")
 
-        oauth_user = mapper.map(raw_userinfo)
-        user = get_user_db().find_or_create_oauth_user(provider, oauth_user)
+        subject, real_username, avatar_url = _map_oidc_userinfo(raw_userinfo)
+        user = get_user_db().ensure_casdoor_user(
+            subject,
+            real_username,
+            avatar_url,
+        )
         jwt_token = create_token(user)
         return RedirectResponse(
             _build_redirect_url(redirect_uri, token=jwt_token),
             status_code=status.HTTP_302_FOUND,
         )
     except Exception as exc:  # pragma: no cover - exercised via redirects in tests
+        logger.exception("OIDC callback failed for provider %s", provider)
         return RedirectResponse(
-            _build_redirect_url(redirect_uri, error=str(exc)),
+            _build_redirect_url(redirect_uri, error=_OAUTH_CALLBACK_ERROR),
             status_code=status.HTTP_302_FOUND,
         )

@@ -5,14 +5,13 @@ import { useAuth } from "../AuthContext";
 import { buildAuthorizeUrl } from "../api/authClient";
 
 const providerLabels: Record<string, string> = {
-  feishu: "使用飞书登录",
-  "blade-agent": "使用 Blade Agent 登录",
+  casdoor: "登录",
 };
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { authEnabled, initialized, loading, providers, token, user, hasLegacyAccess } = useAuth();
+  const { authEnabled, initialized, loading, providers, token, user } = useAuth();
 
   const next = useMemo(() => {
     const searchParams = new URLSearchParams(location.search);
@@ -21,14 +20,14 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!initialized || loading) return;
-    if ((token && user) || (!authEnabled && hasLegacyAccess)) {
+    if (token && user) {
       navigate(next, { replace: true });
       return;
     }
     if (!authEnabled) {
       navigate("/", { replace: true });
     }
-  }, [authEnabled, hasLegacyAccess, initialized, loading, navigate, next, token, user]);
+  }, [authEnabled, initialized, loading, navigate, next, token, user]);
 
   function handleLogin(provider: string) {
     const callbackUrl = new URL(`${window.location.origin}/auth/callback/${provider}`);
@@ -50,20 +49,19 @@ export default function LoginPage() {
             登录 Skill Registry
           </h1>
           <p className="mt-4 max-w-xl text-base leading-7 text-gray-400">
-            通过统一身份接入 Skill Registry。当前支持直接走飞书 OAuth，
-            也支持通过 Blade Agent 作为 OAuth Provider 复用已有用户体系。
+            通过 Casdoor 统一身份进入 Skill Registry，浏览器会跳转到中心认证页完成授权。
           </p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2">
             <div className="rounded-2xl border border-gray-800 bg-black/20 p-5">
               <p className="text-sm font-medium text-gray-200">身份字段</p>
               <p className="mt-2 text-sm text-gray-500">
-                登录成功后会同步本地用户、头像和可选的 <code>union_id</code>。
+                登录成功后会同步本地用户、头像和 Casdoor 提供的统一身份信息。
               </p>
             </div>
             <div className="rounded-2xl border border-gray-800 bg-black/20 p-5">
-              <p className="text-sm font-medium text-gray-200">兼容旧流程</p>
+              <p className="text-sm font-medium text-gray-200">本地降级</p>
               <p className="mt-2 text-sm text-gray-500">
-                未启用 OAuth 时，系统仍保持现有 API Key 模式，不强制登录。
+                未启用 OIDC 时，前端不会强制登录，可直接返回首页继续本地开发。
               </p>
             </div>
           </div>
@@ -102,7 +100,7 @@ export default function LoginPage() {
 
             {!providers.length && (
               <div className="rounded-2xl border border-amber-900 bg-amber-950/30 px-5 py-4 text-sm text-amber-200">
-                当前未配置任何 OAuth provider。可以先返回首页继续使用现有兼容模式。
+                当前未配置任何 OIDC provider。可以先返回首页继续使用本地降级模式。
               </div>
             )}
           </div>

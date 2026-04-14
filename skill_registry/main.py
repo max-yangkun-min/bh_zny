@@ -85,8 +85,8 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting skill registry...")
     configure_user_db(settings.auth_db_path)
-    oauth_providers = register_providers()
-    settings.validate_auth_security(oauth_providers)
+    auth_providers = register_providers()
+    settings.validate_auth_security(auth_providers)
     await init_db()
 
     # Remote embedding (openai) init is fast — do it before scan so rebuild includes embeddings.
@@ -127,14 +127,14 @@ async def lifespan(app: FastAPI):
         logger.info(
             "Startup complete: %d skills loaded, oauth providers=%s (BM25 ready, local embedding loading in background...)",
             len(registry.skills),
-            oauth_providers,
+            auth_providers,
         )
         _loop.create_task(_init_embedding_background())
     else:
         logger.info(
             "Startup complete: %d skills loaded, oauth providers=%s",
             len(registry.skills),
-            oauth_providers,
+            auth_providers,
         )
 
     yield
