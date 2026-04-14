@@ -144,13 +144,12 @@ class _CasdoorTokenVerifier:
             payload.get("preferred_username")
             or payload.get("name")
             or payload.get("email")
-            or subject
         )
-        username = str(username_claim).strip() or subject
+        username = str(username_claim).strip() if username_claim else None
         picture = payload.get("picture")
         avatar_url = str(picture) if picture else None
 
-        user = get_user_db().ensure_casdoor_user(subject, username, avatar_url)
+        user = get_user_db().ensure_casdoor_user(subject, username or None, avatar_url)
         return user.id
 
 

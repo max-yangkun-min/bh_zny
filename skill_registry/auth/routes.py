@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from ..config import settings
-from .db import OAuthUserInfo, User, get_user_db
+from .db import User, get_user_db
 from .deps import get_current_user
 from .jwt import create_token
 from .providers import get_registered_providers, oauth
@@ -118,20 +118,22 @@ def _user_to_response(user: User) -> UserInfoResponse:
     )
 
 
-def _map_oidc_userinfo(info: dict) -> OAuthUserInfo:
+def _map_oidc_userinfo(info: dict) -> tuple[str, str | None, str | None]:
+    """Return (subject, real_username_or_None, avatar_url_or_None).
+
+    Username is None when no real claim is present, so downstream code can
+    avoid rewriting an existing local username with the opaque subject ID.
+    """
     subject = str(info["sub"])
     username_claim = (
         info.get("preferred_username")
         or info.get("name")
         or info.get("email")
-        or subject
     )
+    real_username = str(username_claim).strip() if username_claim else None
     picture = info.get("picture")
-    return OAuthUserInfo(
-        provider_user_id=subject,
-        username=str(username_claim).strip() or subject,
-        avatar_url=str(picture) if picture else None,
-    )
+    avatar_url = str(picture) if picture else None
+    return subject, real_username or None, avatar_url
 
 
 @router.get("/oauth/providers", response_model=ProvidersResponse)
@@ -179,11 +181,11 @@ async def callback(provider: str, request: Request):
         if provider != "casdoor":
             raise HTTPException(status_code=500, detail=f"Unsupported provider: {provider}")
 
-        oauth_user = _map_oidc_userinfo(raw_userinfo)
+        subject, real_username, avatar_url = _map_oidc_userinfo(raw_userinfo)
         user = get_user_db().ensure_casdoor_user(
-            oauth_user.provider_user_id,
-            oauth_user.username,
-            oauth_user.avatar_url,
+            subject,
+            real_username,
+            avatar_url,
         )
         jwt_token = create_token(user)
         return RedirectResponse(

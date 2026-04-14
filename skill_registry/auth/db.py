@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ class UserDB:
 
     def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
         self._owns_connection = conn is None
+        self._provisioning_lock = threading.Lock()
         if conn is not None:
             self._conn = conn
         else:
@@ -211,16 +213,26 @@ class UserDB:
         )
         self._conn.commit()
 
-    def find_or_create_oauth_user(self, provider: str, info: OAuthUserInfo) -> User:
-        row = self._conn.execute(
-            """
-            SELECT user_id
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            (provider, info.provider_user_id),
-        ).fetchone()
-        if row:
+    def find_or_create_oauth_user(
+        self,
+        provider: str,
+        info: OAuthUserInfo,
+        *,
+        update_username: bool = True,
+    ) -> User:
+        sync_username = info.username if update_username else None
+
+        def refresh_existing() -> User | None:
+            row = self._conn.execute(
+                """
+                SELECT user_id
+                FROM oauth_accounts
+                WHERE provider = ? AND provider_user_id = ?
+                """,
+                (provider, info.provider_user_id),
+            ).fetchone()
+            if not row:
+                return None
             existing_user_id = row[0]
             user = self.get_by_id(existing_user_id)
             if user is None:
@@ -229,37 +241,115 @@ class UserDB:
                     info.avatar_url,
                     user_id=existing_user_id,
                 )
+            if not update_username:
+                # Sparse token: don't churn oauth_accounts.provider_username with synthetic data.
+                return user
             self.link_oauth(existing_user_id, provider, info)
-            refreshed_user = self.sync_user_profile(
+            refreshed = self.sync_user_profile(
                 existing_user_id,
-                username=info.username,
+                username=sync_username,
                 avatar_url=info.avatar_url,
             )
-            return refreshed_user or user
+            return refreshed or user
 
-        username = self.ensure_unique_username(info.username)
-        user = self.create_oauth_user(username, info.avatar_url)
-        self.link_oauth(user.id, provider, info)
-        refreshed_user = self.sync_user_profile(
-            user.id,
-            username=info.username,
-            avatar_url=info.avatar_url,
-        )
-        return refreshed_user or user
+        existing = refresh_existing()
+        if existing is not None:
+            return existing
+
+        with self._provisioning_lock:
+            for attempt in range(3):
+                existing = refresh_existing()
+                if existing is not None:
+                    return existing
+                provisioned = self._provision_new_oauth_user(provider, info)
+                if provisioned is not None:
+                    if update_username:
+                        refreshed = self.sync_user_profile(
+                            provisioned.id,
+                            username=sync_username,
+                            avatar_url=info.avatar_url,
+                        )
+                        return refreshed or provisioned
+                    return provisioned
+                # provisioned is None → another writer claimed (provider, sub); retry refresh
+        raise RuntimeError("failed to provision OAuth user")
+
+    def _provision_new_oauth_user(
+        self,
+        provider: str,
+        info: OAuthUserInfo,
+    ) -> User | None:
+        """Atomically insert users + oauth_accounts in a single transaction.
+
+        Returns the new User on success. Returns None if (provider, provider_user_id)
+        was already claimed by another writer (so the caller should re-fetch).
+        """
+        user_id = uuid.uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        base_name = info.username.strip() or "user"
+
+        for _ in range(10):
+            username = self.ensure_unique_username(base_name)
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO users (id, username, password_hash, avatar_url, created_at)
+                    VALUES (?, ?, '', ?, ?)
+                    """,
+                    (user_id, username, info.avatar_url, now),
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO oauth_accounts (
+                        user_id, provider, provider_user_id, union_id,
+                        provider_username, avatar_url, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        provider,
+                        info.provider_user_id,
+                        info.union_id,
+                        info.username,
+                        info.avatar_url,
+                        now,
+                    ),
+                )
+                self._conn.commit()
+                return User(
+                    id=user_id,
+                    username=username,
+                    avatar_url=info.avatar_url,
+                    created_at=datetime.fromisoformat(now),
+                )
+            except sqlite3.IntegrityError:
+                # One INSERT failed → both rolled back atomically (single implicit txn).
+                self._conn.rollback()
+                claimed = self._conn.execute(
+                    "SELECT 1 FROM oauth_accounts WHERE provider = ? AND provider_user_id = ?",
+                    (provider, info.provider_user_id),
+                ).fetchone()
+                if claimed:
+                    return None
+                # Username collision under race; retry with a fresh suffix.
+                continue
+        raise RuntimeError("failed to find unique username after retries")
 
     def ensure_casdoor_user(
         self,
         casdoor_sub: str,
-        username: str,
+        username: str | None,
         avatar_url: str | None = None,
     ) -> User:
         return self.find_or_create_oauth_user(
             "casdoor",
             OAuthUserInfo(
                 provider_user_id=casdoor_sub,
-                username=username,
+                username=username or casdoor_sub,
                 avatar_url=avatar_url,
             ),
+            update_username=username is not None,
         )
 
     def _username_exists(

@@ -645,7 +645,7 @@
         "refresh_token"
       ],
       "redirectUris": [
-        "http://localhost:8765/api/auth/oauth/casdoor/callback"
+        "http://localhost:8010/api/auth/oauth/casdoor/callback"
       ],
       "tokenFormat": "JWT-Standard",
       "tokenFields": [],
