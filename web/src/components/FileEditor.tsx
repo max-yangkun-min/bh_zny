@@ -1,4 +1,5 @@
 import { FileCode } from "lucide-react";
+import { useTheme } from "../ThemeContext";
 
 interface Props {
   path: string;
@@ -7,6 +8,9 @@ interface Props {
 }
 
 export default function FileEditor({ path, content, onChange }: Props) {
+  const { theme } = useTheme();
+  const isLight = theme === "light";
+
   return (
     <div className="h-full flex flex-col">
       <div className="flex items-center px-4 py-2 bg-gray-800 border-b border-gray-700 text-sm text-gray-300 shrink-0">
@@ -19,7 +23,11 @@ export default function FileEditor({ path, content, onChange }: Props) {
         <textarea
           value={content}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full h-full p-4 bg-[#0d1117] text-gray-200 font-mono text-[0.8125rem] leading-relaxed resize-none focus:outline-none border-none"
+          className="w-full h-full p-4 font-mono text-[0.8125rem] leading-relaxed resize-none focus:outline-none border-none"
+          style={{
+            background: isLight ? "#ffffff" : "#0d1117",
+            color: isLight ? "#1f2937" : "#e5e7eb",
+          }}
           spellCheck={false}
         />
       </div>
