@@ -9,7 +9,7 @@ from ..config import settings
 from .db import User
 
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRY_HOURS = 24
+JWT_EXPIRY_HOURS = 24 * 7
 
 
 def create_token(user: User) -> str:

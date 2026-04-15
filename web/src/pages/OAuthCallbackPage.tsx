@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useAuth } from "../AuthContext";
@@ -13,9 +13,6 @@ export default function OAuthCallbackPage() {
   const token = searchParams.get("token");
   const returnedError = searchParams.get("error");
   const next = searchParams.get("next") || "/";
-
-  const setTokenRef = useRef(setToken);
-  setTokenRef.current = setToken;
 
   useEffect(() => {
     let cancelled = false;
@@ -32,7 +29,7 @@ export default function OAuthCallbackPage() {
       }
 
       try {
-        await setTokenRef.current(token);
+        await setToken(token);
         if (cancelled) return;
         navigate(next, { replace: true });
       } catch (err) {
@@ -46,7 +43,7 @@ export default function OAuthCallbackPage() {
     return () => {
       cancelled = true;
     };
-  }, [token, returnedError, next, navigate]);
+  }, [navigate, next, returnedError, setToken, token]);
 
   if (!error) {
     return (
