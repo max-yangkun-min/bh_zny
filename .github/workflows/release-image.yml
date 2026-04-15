@@ -16,7 +16,6 @@ env:
   IMAGE_NAME: skill-registry
   ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
   ALIYUN_NAMESPACE: bladeai
-  BUILD_RUNNER: blacksmith-4vcpu-ubuntu-2404
 
 jobs:
   prepare:
@@ -46,7 +45,7 @@ jobs:
     needs: prepare
     uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
     with:
-      runner: ${{ env.BUILD_RUNNER }}
+      runner: blacksmith-4vcpu-ubuntu-2404
       context: .
       file: ./Dockerfile
       artifact_name: ${{ needs.prepare.outputs.artifact_name }}

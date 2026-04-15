@@ -20,11 +20,10 @@ concurrency:
 
 env:
   IMAGE_NAME: casdoor-offline
-  GHCR_RUNNER: blacksmith-4vcpu-ubuntu-2404
 
 jobs:
   build-and-publish:
-    runs-on: ${{ env.GHCR_RUNNER }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
 
