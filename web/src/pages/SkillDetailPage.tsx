@@ -34,12 +34,32 @@ import FileViewer from "../components/FileViewer";
 import FileEditor from "../components/FileEditor";
 import MarkdownEditor from "../components/MarkdownEditor";
 import SaveVersionDialog from "../components/SaveVersionDialog";
+import WaveInstallButton from "../components/WaveInstallButton";
+import { useAuth } from "../AuthContext";
+import { useInstallState } from "../InstallContext";
 
 type Tab = "readme" | "files";
 
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
+  const { token } = useAuth();
+  const installApi = useInstallState();
+  const skillId = org && name ? `${org}/${name}` : "";
+  const installed = skillId ? installApi.isInstalled(skillId) : false;
+  const [installAnimating, setInstallAnimating] = useState(false);
+
+  async function handleInstall() {
+    if (!skillId || installAnimating) return;
+    setInstallAnimating(true);
+    try {
+      await new Promise<void>((res) => setTimeout(res, 900));
+      await installApi.install(skillId);
+    } finally {
+      setInstallAnimating(false);
+    }
+  }
+
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [files, setFiles] = useState<FileEntry[]>([]);
@@ -344,6 +364,15 @@ export default function SkillDetailPage() {
                   最新
                 </span>
               )}
+            {installed ? (
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                已安装
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-400">
+                未安装
+              </span>
+            )}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
@@ -366,45 +395,62 @@ export default function SkillDetailPage() {
               ))}
             </select>
           )}
-          {selectedVersion &&
-            releaseVersion !== selectedVersion &&
-            versions.length > 0 && (
+          {token && (
+            <WaveInstallButton
+              installed={installed}
+              busy={installAnimating}
+              selfAnimate
+              stopPropagation={false}
+              onInstall={handleInstall}
+              onUninstall={() => installApi.uninstall(skillId)}
+            />
+          )}
+          {/* Icon toolbar: management actions */}
+          <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
+            {selectedVersion &&
+              releaseVersion !== selectedVersion &&
+              versions.length > 0 && (
+                <button
+                  onClick={handleSetRelease}
+                  disabled={settingRelease}
+                  title="设为正式版"
+                  aria-label="设为正式版"
+                  className="flex items-center justify-center w-9 h-9 text-green-300 bg-green-500/10 border border-green-500/20 hover:bg-green-500/20 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  <Tag className="w-4 h-4" />
+                </button>
+              )}
+            {!editing && isActiveVersion && (
               <button
-                onClick={handleSetRelease}
-                disabled={settingRelease}
-                className="flex items-center gap-1 px-3 py-2 text-sm text-green-300 bg-green-500/10 border border-green-500/20 hover:bg-green-500/20 rounded-lg transition-colors disabled:opacity-50"
+                onClick={() => {
+                  setEditing(true);
+                  setActiveTab("files");
+                }}
+                title="编辑"
+                aria-label="编辑"
+                className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
               >
-                <Tag className="w-3.5 h-3.5" />
-                {settingRelease ? "设置中..." : "设为正式版"}
+                <Pencil className="w-4 h-4" />
               </button>
             )}
-          {!editing && isActiveVersion && (
-            <button
-              onClick={() => {
-                setEditing(true);
-                setActiveTab("files");
-              }}
-              className="flex items-center gap-2 px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-200 text-sm rounded-lg transition-colors border border-gray-700"
+            <a
+              href={`/api/skills/${org}/${name}/download`}
+              title="下载"
+              aria-label="下载"
+              className="flex items-center justify-center w-9 h-9 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors"
             >
-              <Pencil className="w-4 h-4" />
-              编辑
+              <Download className="w-4 h-4" />
+            </a>
+            <button
+              onClick={handleDelete}
+              disabled={deleting}
+              title={deleting ? "删除中..." : "删除"}
+              aria-label="删除"
+              className="flex items-center justify-center w-9 h-9 bg-red-950/40 hover:bg-red-900/60 text-red-300 rounded-lg transition-colors border border-red-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Trash2 className="w-4 h-4" />
             </button>
-          )}
-          <a
-            href={`/api/skills/${org}/${name}/download`}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            下载
-          </a>
-          <button
-            onClick={handleDelete}
-            disabled={deleting}
-            className="flex items-center gap-2 px-4 py-2 bg-red-950/40 hover:bg-red-900/60 text-red-300 text-sm rounded-lg transition-colors border border-red-800 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <Trash2 className="w-4 h-4" />
-            {deleting ? "删除中..." : "删除"}
-          </button>
+          </div>
         </div>
       </div>
 
