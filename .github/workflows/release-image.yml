@@ -1,0 +1,115 @@
+name: Release Image
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skill-registry-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: skill-registry
+  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
+  ALIYUN_NAMESPACE: bladeai
+  BUILD_RUNNER: blacksmith-4vcpu-ubuntu-2404
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      aliyun_image: ${{ steps.meta.outputs.aliyun_image }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      notify_enabled: ${{ steps.meta.outputs.notify_enabled }}
+    steps:
+      - name: Prepare image metadata
+        id: meta
+        shell: bash
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+        run: |
+          echo "aliyun_image=${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${GITHUB_REF_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "artifact_name=skill-registry-release-${GITHUB_RUN_ID}" >> "${GITHUB_OUTPUT}"
+          if [ -n "${FEISHU_WEBHOOK}" ]; then
+            echo "notify_enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "notify_enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  build-archive:
+    needs: prepare
+    uses: blade-hq/.github/.github/workflows/docker-build-archive.yml@main
+    with:
+      runner: ${{ env.BUILD_RUNNER }}
+      context: .
+      file: ./Dockerfile
+      artifact_name: ${{ needs.prepare.outputs.artifact_name }}
+      platforms: linux/amd64,linux/arm64
+
+  push-aliyun:
+    needs:
+      - prepare
+      - build-archive
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate Aliyun registry secrets
+        shell: bash
+        env:
+          ALIYUN_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+        run: |
+          if [ -z "${ALIYUN_USERNAME}" ] || [ -z "${ALIYUN_PASSWORD}" ]; then
+            echo "::error::Missing ALIYUN_REGISTRY_USERNAME or ALIYUN_REGISTRY_PASSWORD."
+            exit 1
+          fi
+
+      - name: Download OCI archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: /tmp
+
+      - name: Install skopeo
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Push image to Aliyun
+        shell: bash
+        env:
+          ALIYUN_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          ALIYUN_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          TARGET_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          ARTIFACT_NAME: ${{ needs.prepare.outputs.artifact_name }}
+        run: |
+          skopeo copy --all --retry-times 3 \
+            --dest-creds "${ALIYUN_USERNAME}:${ALIYUN_PASSWORD}" \
+            "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
+            "docker://${TARGET_IMAGE}:${RELEASE_TAG}"
+
+  notify:
+    needs:
+      - prepare
+      - push-aliyun
+    if: ${{ always() && needs.prepare.outputs.notify_enabled == 'true' }}
+    uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
+    with:
+      title: "【持续交付】skill-registry"
+      event_key: ${{ needs.push-aliyun.result == 'success' && 'release_succeeded' || needs.push-aliyun.result == 'cancelled' && 'workflow_cancelled' || 'release_failed' }}
+      status_text: ${{ needs.push-aliyun.result == 'success' && '发布成功' || needs.push-aliyun.result == 'cancelled' && '发布取消' || '发布失败' }}
+      color: ${{ needs.push-aliyun.result == 'success' && 'green' || needs.push-aliyun.result == 'cancelled' && 'yellow' || 'red' }}
+      summary: "release tag 只推阿里云；镜像先在 Blacksmith 构建，再由 GitHub 默认 runner 推到阿里云。"
+      details: "镜像：${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}"
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets:
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
