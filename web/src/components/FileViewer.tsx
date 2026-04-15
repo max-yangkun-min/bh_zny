@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
+import {
+  oneDark,
+  oneLight,
+} from "react-syntax-highlighter/dist/esm/styles/prism";
 import { FileCode, Copy, Check } from "lucide-react";
+import { useTheme } from "../ThemeContext";
 
 interface Props {
   path: string;
@@ -12,6 +16,8 @@ interface Props {
 // #24: Copy button
 export default function FileViewer({ path, content, language }: Props) {
   const [copied, setCopied] = useState(false);
+  const { theme } = useTheme();
+  const isLight = theme === "light";
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(content);
@@ -46,16 +52,19 @@ export default function FileViewer({ path, content, language }: Props) {
       <div className="flex-1 overflow-auto">
         <SyntaxHighlighter
           language={language}
-          style={oneDark}
+          style={isLight ? oneLight : oneDark}
           showLineNumbers
           customStyle={{
             margin: 0,
             borderRadius: 0,
             fontSize: "0.8125rem",
             minHeight: "100%",
-            background: "#0d1117",
+            background: isLight ? "#ffffff" : "#0d1117",
           }}
-          lineNumberStyle={{ color: "#484f58", minWidth: "3em" }}
+          lineNumberStyle={{
+            color: isLight ? "#6b7280" : "#6e7681",
+            minWidth: "3em",
+          }}
         >
           {content}
         </SyntaxHighlighter>
