@@ -109,6 +109,8 @@ jobs:
       color: ${{ needs.push-aliyun.result == 'success' && 'green' || needs.push-aliyun.result == 'cancelled' && 'yellow' || 'red' }}
       summary: "release tag 只推阿里云；镜像先在 Blacksmith 构建，再由 GitHub 默认 runner 推到阿里云。"
       details: "镜像：${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}"
+      button_label: "查看部署文档"
+      button_url: "https://da8nsjf46u4.feishu.cn/wiki/NprxwwkGciAc9mknlMGczSxcn7f?preview_comment_id=7628536539492912080"
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
       FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
