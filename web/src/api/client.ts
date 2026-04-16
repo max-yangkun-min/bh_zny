@@ -171,3 +171,62 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
   // Clear cached skill list so navigation shows updated results
   cache.clear();
 }
+
+// --- Org management APIs ---
+
+export async function createOrg(name: string): Promise<{ name: string }> {
+  const res = await fetch(buildApiUrl(`${BASE}/orgs`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Create org failed: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
+}
+
+export async function deleteOrg(name: string): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/orgs/${encodeURIComponent(name)}`),
+    { method: "DELETE", headers: getAuthHeaders() }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const detail = err.detail;
+    if (typeof detail === "object" && detail !== null && detail.blocking_skills) {
+      throw new Error(
+        `${detail.message || "删除失败"}：${(detail.blocking_skills as string[]).join("、")}`
+      );
+    }
+    throw new Error(typeof detail === "string" ? detail : `Delete org failed: ${res.status}`);
+  }
+  cache.clear();
+}
+
+// --- Fork API ---
+
+export async function forkSkill(
+  org: string,
+  name: string,
+  targetName: string,
+): Promise<{ id: string; org: string; name: string }> {
+  const res = await fetch(
+    buildApiUrl(
+      `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/fork`
+    ),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ target_name: targetName }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `创建副本失败: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
+}

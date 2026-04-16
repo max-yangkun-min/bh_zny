@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
-import { Upload, FolderOpen } from "lucide-react";
+import { Upload, FolderOpen, Plus } from "lucide-react";
 import JSZip from "jszip";
 import { uploadSkillVersion, setRelease, fetchOrgs } from "../api/client";
 import type { UploadResponse } from "../api/types";
+import { useAuth } from "../AuthContext";
+import OrgCreateDialog from "../components/OrgCreateDialog";
 
 interface FileEntry {
   file: File;
@@ -65,13 +67,19 @@ export default function UploadPage() {
   const [orgs, setOrgs] = useState<string[]>([]);
   const [org, setOrg] = useState("");
   const [slug, setSlug] = useState("");
+  const [showOrgDialog, setShowOrgDialog] = useState(false);
+  const { token } = useAuth();
 
-  useEffect(() => {
+  const reloadOrgs = useCallback(() => {
     fetchOrgs().then((res) => {
       setOrgs(res.orgs);
       if (res.orgs.length === 1) setOrg(res.orgs[0]);
     });
   }, []);
+
+  useEffect(() => {
+    reloadOrgs();
+  }, [reloadOrgs]);
   const [version, setVersion] = useState("1.0.0");
   const [markRelease, setMarkRelease] = useState(true);
   const [changelog, setChangelog] = useState("");
@@ -218,16 +226,29 @@ export default function UploadPage() {
             <label className="block text-xs font-medium text-gray-400 uppercase tracking-wide mb-1">
               组织
             </label>
-            <select
-              value={org}
-              onChange={(e) => setOrg(e.target.value)}
-              className="w-full rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-            >
-              {orgs.length !== 1 && <option value="">选择组织...</option>}
-              {orgs.map((o) => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
+            <div className="flex gap-2">
+              <select
+                value={org}
+                onChange={(e) => setOrg(e.target.value)}
+                className="flex-1 rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+              >
+                {orgs.length !== 1 && <option value="">选择组织...</option>}
+                {orgs.map((o) => (
+                  <option key={o} value={o}>{o}</option>
+                ))}
+              </select>
+              {token && (
+                <button
+                  type="button"
+                  onClick={() => setShowOrgDialog(true)}
+                  title="新建组织"
+                  className="flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-300 hover:bg-gray-700 hover:text-indigo-300 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>新建</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div>
@@ -350,6 +371,17 @@ export default function UploadPage() {
           {publishing ? publishStage : "发布 Skill"}
         </button>
       </div>
+
+      {showOrgDialog && (
+        <OrgCreateDialog
+          onClose={() => setShowOrgDialog(false)}
+          onCreated={(name) => {
+            setShowOrgDialog(false);
+            reloadOrgs();
+            setOrg(name);
+          }}
+        />
+      )}
     </div>
   );
 }
