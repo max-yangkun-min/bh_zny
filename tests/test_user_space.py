@@ -246,6 +246,36 @@ def test_me_skills_filters_stale_cross_user_install_rows(
     assert f"{bob.id}/secret" not in ids
 
 
+def test_upload_into_other_users_private_org_is_rejected(
+    client: TestClient, alice, bob, user_db, tmp_layout
+):
+    """First-time upload to another user's user_id/* must be blocked.
+
+    Without the private-space guard, attacker Alice could POST a zip to
+    /api/skills/<bob.id>/xyz/versions/1.0 (a name that doesn't exist yet in
+    Bob's space), auto-claim ownership via record_skill_owner, and lock Bob
+    out of that name forever.
+    """
+    import io
+    import zipfile
+
+    registry.ensure_user_space(bob.id)  # bob's space is registered
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("SKILL.md", "# planted\n")
+    buf.seek(0)
+
+    r = client.post(
+        f"/api/skills/{bob.id}/planted/versions/1.0",
+        headers=_auth(alice),
+        files={"file": ("skill.zip", buf, "application/zip")},
+        data={"changelog": ""},
+    )
+    assert r.status_code == 404
+    assert user_db.get_skill_owner(bob.id, "planted") is None
+
+
 def test_all_read_endpoints_404_for_other_users_private_skill(
     client: TestClient, alice, bob, tmp_layout
 ):

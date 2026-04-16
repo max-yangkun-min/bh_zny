@@ -386,6 +386,17 @@ async def upload_version(
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
 
+    # Private-space visibility: never let a caller write into another user's
+    # private org, even for a brand-new skill_name. This prevents planting
+    # skills in someone else's namespace (which would then lock them out via
+    # the owner-only rule on subsequent uploads).
+    if registry.is_user_org(org) and org != user_id:
+        logger.warning(
+            "Upload rejected: %s is in another user's private space (caller=%s)",
+            skill_id, user_id,
+        )
+        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
+
     user_db = get_user_db()
     existing_owner = user_db.get_skill_owner(org, skill_name)
     if existing_owner is not None and existing_owner != user_id:

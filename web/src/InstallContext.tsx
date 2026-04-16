@@ -4,20 +4,49 @@ import { useAuth } from "./AuthContext";
 import { fetchJSON } from "./api/http";
 import type { SkillListResponse } from "./api/types";
 
-const LOCAL_KEY = "skill_registry_installed_skills";
+const LOCAL_KEY_BASE = "skill_registry_installed_skills";
+const LOCAL_KEY_PREFIX = `${LOCAL_KEY_BASE}:`;
 
-function loadLocal(): Set<string> {
+function cacheKeyFor(userId: string | null): string | null {
+  if (!userId) return null;
+  return `${LOCAL_KEY_PREFIX}${userId}`;
+}
+
+function loadLocal(userId: string | null): Set<string> {
+  const key = cacheKeyFor(userId);
+  if (!key) return new Set();
   try {
-    const raw = window.localStorage.getItem(LOCAL_KEY);
+    const raw = window.localStorage.getItem(key);
     return new Set(raw ? (JSON.parse(raw) as string[]) : []);
   } catch {
     return new Set();
   }
 }
 
-function saveLocal(set: Set<string>): void {
+function saveLocal(userId: string | null, set: Set<string>): void {
+  const key = cacheKeyFor(userId);
+  if (!key) return;
   try {
-    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(Array.from(set)));
+    window.localStorage.setItem(key, JSON.stringify(Array.from(set)));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Remove every cache entry written by this context — both the legacy shared
+ * key and the per-user scoped keys. Used on logout so the next account on the
+ * same browser gets a clean slate.
+ */
+function clearAllLocal(): void {
+  try {
+    window.localStorage.removeItem(LOCAL_KEY_BASE); // legacy shared key
+    const keys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(LOCAL_KEY_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) window.localStorage.removeItem(k);
   } catch {
     /* ignore */
   }
@@ -50,19 +79,17 @@ export function useInstallState() {
 }
 
 export function InstallProvider({ children }: { children: ReactNode }) {
-  const { token } = useAuth();
-  const [installed, setInstalled] = useState<Set<string>>(() => loadLocal());
+  const { token, user } = useAuth();
+  // Initial render uses the per-user cache if the user id is already known,
+  // otherwise empty (NOT a shared key — that would leak state across accounts).
+  const [installed, setInstalled] = useState<Set<string>>(() => loadLocal(user?.id ?? null));
   const [ready, setReady] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!token) {
-      // Anonymous / post-logout: drop any cached per-user install state so
-      // badges don't leak across accounts on a shared browser.
-      try {
-        window.localStorage.removeItem(LOCAL_KEY);
-      } catch {
-        /* ignore */
-      }
+      // Anonymous / post-logout: drop EVERY cached install set (legacy shared
+      // key + any per-user scoped keys) so badges don't leak across sessions.
+      clearAllLocal();
       setInstalled(new Set());
       setReady(true);
       return;
@@ -70,15 +97,17 @@ export function InstallProvider({ children }: { children: ReactNode }) {
     try {
       const resp = await fetchJSON<SkillListResponse>("/api/me/skills");
       const next = new Set(resp.skills.map((s) => s.id));
-      saveLocal(next);
+      saveLocal(user?.id ?? null, next);
       setInstalled(next);
     } catch {
-      // API not deployed yet (different branch): fall back to local cache.
-      setInstalled(loadLocal());
+      // API unavailable: prefer showing an empty list over leaking another
+      // account's cached entries. Only fall back to the current user's own
+      // cache if we actually know who they are.
+      setInstalled(loadLocal(user?.id ?? null));
     } finally {
       setReady(true);
     }
-  }, [token]);
+  }, [token, user?.id]);
 
   useEffect(() => {
     void refresh();
@@ -86,10 +115,11 @@ export function InstallProvider({ children }: { children: ReactNode }) {
 
   const install = useCallback(
     async (skillId: string) => {
+      const userId = user?.id ?? null;
       setInstalled((prev) => {
         const next = new Set(prev);
         next.add(skillId);
-        saveLocal(next);
+        saveLocal(userId, next);
         return next;
       });
       if (!token) return;
@@ -103,15 +133,16 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // silently tolerated — local state still reflects the click.
       }
     },
-    [token],
+    [token, user?.id],
   );
 
   const uninstall = useCallback(
     async (skillId: string) => {
+      const userId = user?.id ?? null;
       setInstalled((prev) => {
         const next = new Set(prev);
         next.delete(skillId);
-        saveLocal(next);
+        saveLocal(userId, next);
         return next;
       });
       if (!token) return;
@@ -125,7 +156,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     },
-    [token],
+    [token, user?.id],
   );
 
   const isInstalled = useCallback((id: string) => installed.has(id), [installed]);
