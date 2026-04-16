@@ -244,3 +244,49 @@ def test_me_skills_filters_stale_cross_user_install_rows(
     assert r.status_code == 200
     ids = {s["id"] for s in r.json()["skills"]}
     assert f"{bob.id}/secret" not in ids
+
+
+def test_all_read_endpoints_404_for_other_users_private_skill(
+    client: TestClient, alice, bob, tmp_layout
+):
+    """Every read endpoint under /skills/{org}/{name}/* must apply the same guard.
+
+    Regression test for Codex PR#110 P1: previously only `get_skill` had the
+    private-space check — list_versions / get_skill_version / list_skill_files
+    / get_file_content / download all happily leaked bob's files to alice.
+    """
+    from skill_registry.metadata import save_metadata
+    from skill_registry.models import SkillMetadata, VersionInfo
+    from datetime import datetime, timezone
+
+    # Build bob's private skill with one real version on disk
+    bob_dir = tmp_layout / "users" / bob.id / "skills" / "secret"
+    version_dir = bob_dir / "versions" / "1.0.0"
+    version_dir.mkdir(parents=True)
+    (version_dir / "SKILL.md").write_text(
+        "---\nname: secret\ndescription: bob secret\n---\n# secret\n"
+    )
+    save_metadata(
+        bob_dir,
+        SkillMetadata(
+            latest="1.0.0",
+            release="1.0.0",
+            versions=[VersionInfo(version="1.0.0", created_at=datetime.now(timezone.utc).isoformat())],
+        ),
+    )
+    registry._org_map[bob.id] = tmp_layout / "users" / bob.id / "skills"
+    registry._user_orgs.add(bob.id)
+    registry.reload_skill(f"{bob.id}/secret")
+
+    headers = _auth(alice)
+    endpoints = [
+        f"/api/skills/{bob.id}/secret",
+        f"/api/skills/{bob.id}/secret/versions",
+        f"/api/skills/{bob.id}/secret/versions/1.0.0",
+        f"/api/skills/{bob.id}/secret/files",
+        f"/api/skills/{bob.id}/secret/files/SKILL.md",
+        f"/api/skills/{bob.id}/secret/download",
+    ]
+    for path in endpoints:
+        r = client.get(path, headers=headers)
+        assert r.status_code == 404, f"expected 404 at {path}, got {r.status_code}: {r.text}"

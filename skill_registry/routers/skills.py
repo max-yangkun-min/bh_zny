@@ -93,6 +93,17 @@ def _get_skill_dir(org: str, skill_name: str) -> Path:
     return skills_path / skill_name
 
 
+def _assert_org_visible(org: str, skill_id: str, user_id: str | None) -> None:
+    """Raise 404 if `org` is another user's private space.
+
+    Reused by every read/list/download route under /api/skills/{org}/{name}/*
+    so that enumeration, version listing, file reads, and zip downloads all
+    respect the same private-visibility rule as `get_skill`.
+    """
+    if registry.is_user_org(org) and org != user_id:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+
 def _fork_lineage_exclude_set(skill_id: str, meta) -> set[str]:
     """Build the set of skill ids related to `skill_id` through fork lineage.
 
@@ -289,8 +300,7 @@ async def get_skill(
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
     # Private-space visibility: only the owning user can see their own skills.
-    if registry.is_user_org(org) and org != user_id:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    _assert_org_visible(org, skill_id, user_id)
 
     skill_dir = _get_skill_dir(org, skill_name)
     meta = load_metadata(skill_dir)
@@ -319,7 +329,12 @@ async def get_skill(
 
 
 @router.get("/{org}/{skill_name}/versions", response_model=VersionListResponse)
-async def list_versions(org: str, skill_name: str):
+async def list_versions(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
+    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
     skill_dir = _get_skill_dir(org, skill_name)
     if not skill_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
@@ -332,8 +347,14 @@ async def list_versions(org: str, skill_name: str):
 
 
 @router.get("/{org}/{skill_name}/versions/{version}", response_model=SkillDetail)
-async def get_skill_version(org: str, skill_name: str, version: str):
+async def get_skill_version(
+    org: str,
+    skill_name: str,
+    version: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(version, "version")
+    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
     skill_dir = _get_skill_dir(org, skill_name)
     version_dir = skill_dir / "versions" / version
     if not version_dir.is_dir():
@@ -783,12 +804,17 @@ async def fork_skill(
     return ForkResponse(id=target_id, org=target_org, name=body.target_name)
 
 
-# #48: File listing (read-only, no auth needed but validates paths)
+# #48: File listing (read-only, validates paths + private-space visibility)
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
-async def list_skill_files(org: str, skill_name: str):
+async def list_skill_files(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -806,10 +832,16 @@ async def list_skill_files(org: str, skill_name: str):
 
 
 @router.get("/{org}/{skill_name}/files/{file_path:path}", response_model=FileContentResponse)
-async def get_file_content(org: str, skill_name: str, file_path: str):
+async def get_file_content(
+    org: str,
+    skill_name: str,
+    file_path: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -844,10 +876,15 @@ async def get_file_content(org: str, skill_name: str, file_path: str):
 
 # #32: Streaming zip download
 @router.get("/{org}/{skill_name}/download")
-async def download_skill(org: str, skill_name: str):
+async def download_skill(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
