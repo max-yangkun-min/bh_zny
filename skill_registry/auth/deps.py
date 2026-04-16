@@ -206,27 +206,40 @@ async def _verify_casdoor_token(token: str) -> str | None:
 
 async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
+    resolved_user_id: str | None = None
     if token is not None:
         try:
-            return get_current_user_id(request)
+            resolved_user_id = get_current_user_id(request)
         except HTTPException:
             pass
 
-        casdoor_user_id = await _verify_casdoor_token(token)
-        if casdoor_user_id is not None:
-            return casdoor_user_id
+        if resolved_user_id is None:
+            resolved_user_id = await _verify_casdoor_token(token)
 
-    if not get_registered_providers():
+    if resolved_user_id is None and not get_registered_providers():
         return None
 
-    logger.warning(
-        "Write auth rejected from %s",
-        request.client.host if request.client else "unknown",
-    )
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Unauthorized",
-    )
+    if resolved_user_id is None:
+        logger.warning(
+            "Write auth rejected from %s",
+            request.client.host if request.client else "unknown",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized",
+        )
+
+    # Ensure the caller's private skill space is registered before any write
+    # route resolves `_get_skill_dir` on `{user_id}/...`. Without this, a
+    # caller with a valid local JWT after a server restart would get
+    # 404 "Organization not found" on their own private org until some other
+    # endpoint happened to call ensure_user_space.
+    try:
+        from ..registry import registry as _registry
+        _registry.ensure_user_space(resolved_user_id)
+    except Exception:
+        logger.exception("Failed to ensure user space for %s", resolved_user_id)
+    return resolved_user_id
 
 
 async def require_authenticated_user_id(request: Request) -> str:

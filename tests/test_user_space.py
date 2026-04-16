@@ -299,17 +299,27 @@ def test_ensure_user_space_rejects_conflicting_existing_org(
 
 
 def test_create_org_rejects_name_colliding_with_user_id(
-    client: TestClient, alice, tmp_layout
+    client: TestClient, alice, bob, tmp_layout
 ):
     """POST /api/orgs must reject a name that collides with any existing
-    user id, closing the namespace-planting attack at the edge."""
+    user id, closing the namespace-planting attack at the edge.
+
+    Uses Alice trying to create an org named after Bob's user_id — Bob has
+    never logged in in this test process (so his user-space isn't in org_map
+    yet), which means the only thing that can block this is the user-table
+    collision check we added.
+    """
+    # Make sure bob has NOT had a user-space registered yet
+    assert bob.id not in registry.org_map
     r = client.post(
         "/api/orgs",
-        json={"name": alice.id},
+        json={"name": bob.id},
         headers=_auth(alice),
     )
     assert r.status_code == 409
-    assert "user" in r.json()["detail"].lower() or "private" in r.json()["detail"].lower()
+    # Bob's private space is still unregistered — the hijack was blocked
+    # before the victim ever logs in.
+    assert bob.id not in registry.org_map
 
 
 def test_dynamic_org_survives_registry_rescan(
@@ -348,6 +358,66 @@ def test_dynamic_org_survives_registry_rescan(
     )
     # Clean up so it doesn't bleed to other tests
     shutil.rmtree(tmp_layout / "persisted-org", ignore_errors=True)
+
+
+def test_list_skills_authed_response_is_no_store(
+    client: TestClient, alice, tmp_layout
+):
+    """Per-user list must include Cache-Control: no-store so intermediaries
+    and clients don't serve one user's annotated list to another."""
+    _seed_public_skill(tmp_layout, "x", "x")
+
+    r = client.get("/api/skills", headers=_auth(alice))
+    assert r.status_code == 200
+    assert "no-store" in r.headers.get("cache-control", "").lower()
+
+
+def test_list_skills_anonymous_response_is_cacheable(
+    client: TestClient, tmp_layout
+):
+    """Anonymous responses carry public data only and should be cacheable."""
+    _seed_public_skill(tmp_layout, "x", "x")
+
+    r = client.get("/api/skills")
+    assert r.status_code == 200
+    # No forced no-store; default FastAPI behavior leaves caching to the client
+    assert "no-store" not in r.headers.get("cache-control", "").lower()
+
+
+def test_upload_to_own_user_space_works_without_prior_me_call(
+    client: TestClient, alice, user_db, tmp_path, monkeypatch
+):
+    """After a restart, a caller with a valid local JWT can POST directly to
+    `/api/skills/{user_id}/.../versions/...` without first hitting /me/skills
+    to lazily register their user space. The write-auth dep must ensure
+    user-space registration on its own.
+    """
+    import io
+    import zipfile
+    from skill_registry.config import settings
+
+    # Reset registry state to simulate a fresh start.
+    monkeypatch.setattr(registry, "_org_map", {})
+    monkeypatch.setattr(registry, "_user_orgs", set())
+    monkeypatch.setattr(registry, "_skills", {})
+    # Point user_skill_path at tmp
+    monkeypatch.setattr(settings, "user_skill_path", str(tmp_path / "users"))
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("SKILL.md", "---\nname: direct\ndescription: direct\n---\n# direct\n")
+    buf.seek(0)
+
+    resp = client.post(
+        f"/api/skills/{alice.id}/direct/versions/1.0",
+        headers=_auth(alice),
+        files={"file": ("skill.zip", buf, "application/zip")},
+        data={"changelog": ""},
+    )
+    assert resp.status_code == 200, resp.text
+    # User space was auto-registered as part of the write-auth dep
+    assert alice.id in registry.org_map
+    assert alice.id in registry.user_orgs
 
 
 def test_no_auth_downgrade_allows_repeat_upload_and_delete(

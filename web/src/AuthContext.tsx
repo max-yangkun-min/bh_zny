@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { fetchMe, fetchProviders } from "./api/authClient";
+import { clearClientCache } from "./api/client";
 import { clearStoredAuthToken, getStoredAuthToken, setStoredAuthToken } from "./api/http";
 
 type AuthUser = {
@@ -55,6 +56,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function hydrateUser(nextToken: string): Promise<AuthUser> {
+    // Drop any previously-cached user-dependent responses from the API client
+    // before the new token takes effect, so a login right after a logout can't
+    // replay the previous account's cached data.
+    clearClientCache();
     setStoredAuthToken(nextToken);
     setTokenState(nextToken);
     const nextUser = await fetchMe();
@@ -70,6 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearStoredAuthToken();
       setTokenState(null);
       setUser(null);
+      clearClientCache();
       throw err;
     }
   }
@@ -79,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTokenState(null);
     setUser(null);
     setError(null);
+    clearClientCache();
   }
 
   useEffect(() => {

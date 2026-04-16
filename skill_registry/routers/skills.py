@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -207,11 +207,17 @@ async def list_orgs(user_id: str | None = Depends(optional_user_id)):
 # #54: Pagination support
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
+    response: Response,
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
     user_id: str | None = Depends(optional_user_id),
 ):
+    # The response depends on the caller (visibility filter + is_owner /
+    # is_installed annotations), so forbid any intermediary caching and keep
+    # clients from serving one user's list to another after account switch.
+    if user_id is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     skills = _visible_skills(user_id)
     if org:
         skills = [s for s in skills if s.id.startswith(org + "/")]
