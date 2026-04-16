@@ -68,7 +68,7 @@ export default function UploadPage() {
   const [org, setOrg] = useState("");
   const [slug, setSlug] = useState("");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
-  const { token } = useAuth();
+  const { token, user } = useAuth();
 
   const reloadOrgs = useCallback(() => {
     fetchOrgs().then((res) => {
@@ -234,7 +234,9 @@ export default function UploadPage() {
               >
                 {orgs.length !== 1 && <option value="">选择组织...</option>}
                 {orgs.map((o) => (
-                  <option key={o} value={o}>{o}</option>
+                  <option key={o} value={o}>
+                    {user?.id === o ? "我的" : o}
+                  </option>
                 ))}
               </select>
               {token && (
