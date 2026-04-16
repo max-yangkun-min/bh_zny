@@ -108,6 +108,15 @@ class UserDB:
             )
             """
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dynamic_orgs (
+                name TEXT PRIMARY KEY,
+                root_path TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -513,6 +522,32 @@ class UserDB:
             rows,
         )
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Dynamic orgs (#110): names of user-created orgs survive restart by
+    # being re-registered from the DB during startup scan_all.
+    # ------------------------------------------------------------------
+
+    def record_dynamic_org(self, name: str, root_path: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO dynamic_orgs (name, root_path, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (name, root_path, now),
+        )
+        self._conn.commit()
+
+    def forget_dynamic_org(self, name: str) -> None:
+        self._conn.execute("DELETE FROM dynamic_orgs WHERE name = ?", (name,))
+        self._conn.commit()
+
+    def list_dynamic_orgs(self) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT name, root_path FROM dynamic_orgs ORDER BY created_at"
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
 
     def _username_exists(
         self,

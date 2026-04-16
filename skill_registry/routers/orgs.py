@@ -71,6 +71,14 @@ async def create_org(
     name = _validate_org_name(body.name)
     if name in registry.org_map:
         raise HTTPException(status_code=409, detail=f"org already exists: {name}")
+    # Prevent squatting on any user's private-space namespace. User ids are
+    # opaque hex strings, syntactically indistinguishable from legitimate org
+    # names, so we have to check the user table.
+    if get_user_db().get_by_id(name) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"org name {name!r} collides with a user's private space",
+        )
     org_root = _resolve_new_org_root(name)
     if org_root.exists() and any(org_root.iterdir()):
         # Directory exists from a previous run; block to avoid colliding with
@@ -83,6 +91,11 @@ async def create_org(
         registry.add_org(name, org_root)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # Persist so the org survives a server restart.
+    try:
+        get_user_db().record_dynamic_org(name, str(org_root))
+    except Exception:
+        logger.exception("Failed to persist dynamic org %r (in-memory only)", name)
     logger.info("User %s created org %r at %s", user_id, name, org_root)
     return OrgResponse(name=name)
 
@@ -130,5 +143,11 @@ async def delete_org(
     # Remove the whole org directory (including the `skills/` child).
     if org_root.exists():
         shutil.rmtree(org_root, ignore_errors=True)
+
+    # Forget the persisted entry so it doesn't resurrect on restart.
+    try:
+        user_db.forget_dynamic_org(name)
+    except Exception:
+        logger.exception("Failed to forget dynamic org %r from DB", name)
 
     logger.info("User %s deleted org %r", user_id, name)

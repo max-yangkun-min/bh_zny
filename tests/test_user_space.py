@@ -16,6 +16,7 @@ from skill_registry.config import settings
 from skill_registry.models import SkillInfo
 from skill_registry.registry import registry
 from skill_registry.routers.me import router as me_router
+from skill_registry.routers.orgs import router as orgs_router
 from skill_registry.routers.skills import router as skills_router
 
 
@@ -69,6 +70,7 @@ def app(user_db, tmp_layout) -> FastAPI:
     app = FastAPI()
     app.include_router(skills_router, prefix="/api")
     app.include_router(me_router, prefix="/api")
+    app.include_router(orgs_router, prefix="/api")
     return app
 
 
@@ -244,6 +246,78 @@ def test_me_skills_filters_stale_cross_user_install_rows(
     assert r.status_code == 200
     ids = {s["id"] for s in r.json()["skills"]}
     assert f"{bob.id}/secret" not in ids
+
+
+def test_ensure_user_space_rejects_conflicting_existing_org(
+    tmp_layout, alice, monkeypatch
+):
+    """If `alice.id` is already registered as a public org at a different path,
+    ensure_user_space must refuse to hijack it — protects against namespace
+    collision attacks where someone pre-registers a public org with the
+    victim's user_id before the victim logs in."""
+    # Pre-register `alice.id` as a PUBLIC dynamic org at a different location
+    public_dir = tmp_layout / "public-collision" / "skills"
+    public_dir.mkdir(parents=True)
+    registry._org_map[alice.id] = public_dir  # NOT in _user_orgs
+
+    with pytest.raises(ValueError, match="another location"):
+        registry.ensure_user_space(alice.id)
+
+    # The attacker's org is unchanged; alice has no private space yet.
+    assert registry.org_map[alice.id] == public_dir
+    assert alice.id not in registry.user_orgs
+
+
+def test_create_org_rejects_name_colliding_with_user_id(
+    client: TestClient, alice, tmp_layout
+):
+    """POST /api/orgs must reject a name that collides with any existing
+    user id, closing the namespace-planting attack at the edge."""
+    r = client.post(
+        "/api/orgs",
+        json={"name": alice.id},
+        headers=_auth(alice),
+    )
+    assert r.status_code == 409
+    assert "user" in r.json()["detail"].lower() or "private" in r.json()["detail"].lower()
+
+
+def test_dynamic_org_survives_registry_rescan(
+    client: TestClient, alice, user_db, tmp_layout, monkeypatch
+):
+    """After POST /api/orgs, the new org must come back after a scan_all."""
+    import shutil
+    from skill_registry.config import settings
+
+    # Point skill_paths at a tmp layout so scan_all works
+    default_root = tmp_layout / "default" / "skills"
+    monkeypatch.setattr(settings, "skill_paths", [str(default_root)])
+
+    # Create org via API
+    r = client.post(
+        "/api/orgs",
+        json={"name": "persisted-org"},
+        headers=_auth(alice),
+    )
+    assert r.status_code == 201
+
+    # Simulate a restart: clear in-memory registry then scan_all
+    old_org_map = dict(registry._org_map)
+    registry._org_map.clear()
+    registry._user_orgs.clear()
+    registry._skills.clear()
+    try:
+        registry.scan_all()
+    except Exception:
+        # If scan_all fails (tmp layout missing bits), restore and bail
+        registry._org_map.update(old_org_map)
+        raise
+
+    assert "persisted-org" in registry.org_map, (
+        f"dynamic org did not survive restart; got {list(registry.org_map.keys())}"
+    )
+    # Clean up so it doesn't bleed to other tests
+    shutil.rmtree(tmp_layout / "persisted-org", ignore_errors=True)
 
 
 def test_upload_into_other_users_private_org_is_rejected(
