@@ -174,6 +174,36 @@ def test_list_dedups_by_name_and_description_preferring_user_copy(
     assert ids == [f"{alice.id}/doris"]
 
 
+def test_list_does_not_collapse_two_distinct_public_skills(
+    client: TestClient, alice, tmp_layout
+):
+    """Two different PUBLIC skills with colliding (name, description) must
+    both remain visible to a logged-in user. Only user-vs-public collapsing
+    is intended; public-vs-public is not."""
+    # Pretend there are two public orgs with a same-named skill
+    default_root = tmp_layout / "default" / "skills"
+    other_root = tmp_layout / "other" / "skills"
+    other_root.mkdir(parents=True)
+    registry._org_map["other"] = other_root
+
+    _seed_public_skill(tmp_layout, "dup", "shared desc")
+    # Manually seed a second public one in `other`
+    other_skill_dir = other_root / "dup"
+    other_skill_dir.mkdir()
+    from skill_registry.models import SkillInfo
+    registry._skills["other/dup"] = SkillInfo(
+        id="other/dup", name="dup", description="shared desc", content="",
+        path=other_skill_dir,
+    )
+
+    r = client.get("/api/skills", headers=_auth(alice))
+    assert r.status_code == 200
+    ids = {s["id"] for s in r.json()["skills"]}
+    # Both public entries remain — only user-copy vs public is collapsed
+    assert "default/dup" in ids
+    assert "other/dup" in ids
+
+
 def test_detail_404_for_other_users_private_skill(
     client: TestClient, alice, bob, tmp_layout
 ):

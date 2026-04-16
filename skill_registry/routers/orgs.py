@@ -110,9 +110,25 @@ async def delete_org(
     if skills_dir is None:
         raise HTTPException(status_code=404, detail=f"org not found: {name}")
 
+    # Only orgs created via this API (i.e. tracked in `dynamic_orgs`) may be
+    # deleted here. Statically configured orgs from `SKILL_REGISTRY_SKILL_PATHS`
+    # (and private user spaces) are off-limits — no matter who owns the skills
+    # inside, wiping their filesystem root is a system-admin concern.
+    user_db = get_user_db()
+    if registry.is_user_org(name):
+        raise HTTPException(
+            status_code=403,
+            detail="私人空间不能通过此接口删除",
+        )
+    persisted = {row[0] for row in user_db.list_dynamic_orgs()}
+    if name not in persisted:
+        raise HTTPException(
+            status_code=403,
+            detail=f"org {name!r} 是系统静态配置的组织，不能通过此接口删除",
+        )
+
     # Must own every skill under the org (or it must be empty). Preset skills
     # (no ownership row) count as "not owned by caller".
-    user_db = get_user_db()
     skills_in_org = [s for s in registry.all_skills() if s.id.startswith(f"{name}/")]
     blocking: list[str] = []
     for info in skills_in_org:

@@ -203,6 +203,24 @@ def test_delete_nonexistent_org_404(client: TestClient, alice):
     assert r.status_code == 404
 
 
+def test_delete_statically_configured_org_is_rejected(
+    client: TestClient, alice, tmp_skill_paths
+):
+    """`default` comes from SKILL_REGISTRY_SKILL_PATHS (static). Even if it
+    happens to be empty, the dynamic-org endpoint must not wipe its root.
+
+    Previously delete_org only gated on ownership of contained skills; an
+    authenticated user could DELETE /api/orgs/default when the org had no
+    owned skills, and shutil.rmtree would wipe the system directory.
+    """
+    assert "default" in registry.org_map  # seeded by tmp_skill_paths fixture
+    r = client.delete("/api/orgs/default", headers=_auth(alice))
+    assert r.status_code == 403
+    # Static org survived the rejection
+    assert "default" in registry.org_map
+    assert (tmp_skill_paths / "default" / "skills").is_dir()
+
+
 def test_delete_org_requires_auth(client: TestClient):
     r = client.delete("/api/orgs/default")
     assert r.status_code == 401

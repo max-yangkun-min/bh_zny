@@ -149,8 +149,11 @@ def _visible_skills(user_id: str | None) -> list:
       Other users' private spaces are hidden.
     - Anonymous: only public-org skills.
 
-    Then dedup by (name, description); if both a public-org skill and a
-    user-owned copy collide, keep the user's copy.
+    Dedup is applied only between the caller's own copy and a public-org
+    skill sharing the same (name, description) — so a forked-then-edited
+    copy hides its source. Two distinct PUBLIC skills that happen to share
+    name + description are both kept; logged-in users must see everything
+    that anonymous users can see.
     """
     all_skills = registry.all_skills()
     user_orgs = registry.user_orgs
@@ -167,31 +170,21 @@ def _visible_skills(user_id: str | None) -> list:
     if user_id is None:
         return visible
 
-    # Dedup: (name, description) → prefer user-org copy
-    by_key: dict[tuple[str, str], object] = {}
+    # Collect (name, description) keys that the caller has a personal copy for.
+    # A public entry is hidden IFF it collides with one of those keys.
+    mine_keys: set[tuple[str, str]] = set()
     for s in visible:
-        key = (s.name, s.description)
-        current = by_key.get(key)
-        if current is None:
-            by_key[key] = s
-            continue
-        cur_org = current.id.partition("/")[0]
-        new_org = s.id.partition("/")[0]
-        cur_is_mine = cur_org == user_id
-        new_is_mine = new_org == user_id
-        if new_is_mine and not cur_is_mine:
-            by_key[key] = s
-        # Otherwise keep the first one seen
-    # Preserve original order
-    seen = set()
+        if s.id.partition("/")[0] == user_id:
+            mine_keys.add((s.name, s.description))
+
     deduped = []
     for s in visible:
+        org_part = s.id.partition("/")[0]
         key = (s.name, s.description)
-        winner = by_key[key]
-        if winner.id in seen:
+        # Hide public-org entries that the caller already has a private copy of
+        if org_part != user_id and key in mine_keys:
             continue
-        seen.add(winner.id)
-        deduped.append(winner)
+        deduped.append(s)
     return deduped
 
 
