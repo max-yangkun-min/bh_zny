@@ -350,6 +350,110 @@ def test_dynamic_org_survives_registry_rescan(
     shutil.rmtree(tmp_layout / "persisted-org", ignore_errors=True)
 
 
+def test_no_auth_downgrade_allows_repeat_upload_and_delete(
+    client: TestClient, tmp_layout, user_db
+):
+    """No-OIDC deployments let `require_write_access` return None (downgrade
+    mode). In that setting the preset/owner guards must NOT fire — otherwise
+    a first anonymous upload creates an ownerless skill and every subsequent
+    upload/delete on it is 403'd because `owner is None` looks like a preset.
+    """
+    import io
+    import zipfile
+
+    # Build a minimal zip
+    def _zip(content: str) -> io.BytesIO:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("SKILL.md", content)
+        buf.seek(0)
+        return buf
+
+    # First upload (no auth header at all → downgrade)
+    r1 = client.post(
+        "/api/skills/default/anon-skill/versions/1.0",
+        files={"file": ("skill.zip", _zip("# anon\nv1\n"), "application/zip")},
+        data={"changelog": ""},
+    )
+    assert r1.status_code == 200, r1.text
+    # No ownership row is written in downgrade mode (consistent with pre-refactor)
+    assert user_db.get_skill_owner("default", "anon-skill") is None
+
+    # Second upload (overwrite) must not be blocked by preset guard
+    r2 = client.post(
+        "/api/skills/default/anon-skill/versions/2.0",
+        files={"file": ("skill.zip", _zip("# anon\nv2\n"), "application/zip")},
+        data={"changelog": ""},
+    )
+    assert r2.status_code == 200, r2.text
+
+    # Delete must also succeed (no owner, but downgrade mode → trusted)
+    r3 = client.delete("/api/skills/default/anon-skill")
+    assert r3.status_code == 204
+
+
+def test_fork_concurrent_file_exists_preserves_winner_owner(
+    client: TestClient, alice, user_db, tmp_layout, monkeypatch
+):
+    """Simulates a double-submit race: request A already forked and wrote both
+    files + owner/install rows. Request B claims ownership (idempotent no-op
+    since owner already == alice), then copytree raises FileExistsError
+    because A's directory is already on disk. B must NOT blast A's owner row.
+    """
+    import shutil as _shutil
+    from skill_registry.metadata import save_metadata
+    from skill_registry.models import SkillMetadata, VersionInfo
+    from datetime import datetime, timezone
+
+    # Seed a public source skill
+    _seed_public_skill(tmp_layout, "srcname", "some skill")
+    src_dir = tmp_layout / "default" / "skills" / "srcname"
+    src_ver = src_dir / "versions" / "1.0.0"
+    src_ver.mkdir(parents=True, exist_ok=True)
+    (src_ver / "SKILL.md").write_text("---\nname: srcname\ndescription: some skill\n---\n# src\n")
+    save_metadata(
+        src_dir,
+        SkillMetadata(
+            latest="1.0.0",
+            release="1.0.0",
+            versions=[VersionInfo(version="1.0.0", created_at=datetime.now(timezone.utc).isoformat())],
+        ),
+    )
+
+    # Pretend request A already won: alice's space has the fork + owner row
+    registry.ensure_user_space(alice.id)
+    winner_dir = tmp_layout / "users" / alice.id / "skills" / "mine"
+    winner_dir.mkdir(parents=True)
+    (winner_dir / "versions").mkdir()
+    (winner_dir / "versions" / "1.0.0").mkdir()
+    (winner_dir / "versions" / "1.0.0" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: winner\n---\n# winner\n"
+    )
+    user_db.record_skill_owner(alice.id, "mine", alice.id)
+    user_db.install_skill(alice.id, alice.id, "mine")
+
+    # Monkey-patch copytree to simulate a losing concurrent fork
+    import skill_registry.routers.skills as skills_router_module
+
+    def _boom(_src, _dst):
+        raise FileExistsError(_dst)
+
+    monkeypatch.setattr(skills_router_module.shutil, "copytree", _boom)
+
+    r = client.post(
+        "/api/skills/default/srcname/fork",
+        json={"target_name": "mine"},
+        headers=_auth(alice),
+    )
+    # Second request hits FileExistsError from copytree
+    assert r.status_code == 409
+    # Winner's data is untouched
+    assert user_db.get_skill_owner(alice.id, "mine") == alice.id
+    assert (alice.id, "mine") in set(user_db.list_installed_skills(alice.id))
+    assert (winner_dir / "versions" / "1.0.0" / "SKILL.md").is_file()
+    _shutil.rmtree(winner_dir, ignore_errors=True)
+
+
 def test_upload_into_other_users_private_org_is_rejected(
     client: TestClient, alice, bob, user_db, tmp_layout
 ):

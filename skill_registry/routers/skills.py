@@ -401,7 +401,12 @@ async def upload_version(
     # A skill directory that already exists WITHOUT an ownership row is a
     # system-preset skill — nobody may claim it via upload. Only genuine first
     # uploads (skill_dir does not exist yet) may auto-claim ownership.
-    if existing_owner is None and skill_dir.is_dir():
+    #
+    # Exception: no-auth downgrade mode (`user_id is None` because no OAuth
+    # providers are configured) is a fully-trusted-writer environment where
+    # ownership rows are never created. Enforcing the preset guard there
+    # would make every anonymously-created skill immutable after first write.
+    if user_id is not None and existing_owner is None and skill_dir.is_dir():
         logger.warning(
             "Upload rejected: preset skill %s is read-only (no owner record)", skill_id
         )
@@ -647,11 +652,12 @@ async def set_release(
     user_db = get_user_db()
     owner = user_db.get_skill_owner(org, skill_name)
     if owner is None:
-        raise HTTPException(
-            status_code=403,
-            detail="预设 Skill 为系统只读，不能切换正式版。",
-        )
-    if owner != user_id:
+        if user_id is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="预设 Skill 为系统只读，不能切换正式版。",
+            )
+    elif owner != user_id:
         raise HTTPException(status_code=403, detail="Skill belongs to another user")
 
     meta = load_metadata(skill_dir)
@@ -710,12 +716,18 @@ async def delete_skill(
     user_db = get_user_db()
     owner = user_db.get_skill_owner(org, skill_name)
     if owner is None:
-        logger.warning("Delete rejected: %s is preset/read-only", skill_id)
-        raise HTTPException(
-            status_code=403,
-            detail="预设 Skill 为系统只读，不可删除。",
-        )
-    if owner != user_id:
+        # Ownerless skill: blocked for logged-in users (system-preset / read-only)
+        # but allowed in no-auth downgrade mode where caller is None (trusted-
+        # writer environment with no OAuth providers configured).
+        if user_id is not None:
+            logger.warning("Delete rejected: %s is preset/read-only", skill_id)
+            raise HTTPException(
+                status_code=403,
+                detail="预设 Skill 为系统只读，不可删除。",
+            )
+    elif owner != user_id:
+        # Owned skill by someone else: reject always, including when caller is
+        # anonymous in downgrade mode — an explicit owner still has authority.
         logger.warning(
             "Delete rejected: %s owned by %s, requested by %s", skill_id, owner, user_id
         )
@@ -787,8 +799,23 @@ async def fork_skill(
 
     try:
         shutil.copytree(source_dir, target_dir)
+    except FileExistsError:
+        # A concurrent fork to the same target already finished and its files
+        # are on disk. The winner's ownership/install rows are authoritative —
+        # we must NOT strip them in our rollback (which would leave the
+        # on-disk fork orphaned as ownerless).
+        raise HTTPException(
+            status_code=409,
+            detail=f"你的空间里已经有同名 Skill：{body.target_name}，请换个名字",
+        )
     except Exception:
-        user_db.delete_skill_entry(target_org, body.target_name)
+        # Unknown filesystem failure. If the target dir is empty / partial,
+        # remove any leftovers and release the ownership row; if someone else
+        # populated it in the meantime, leave their state alone.
+        target_populated = target_dir.is_dir() and any(target_dir.iterdir())
+        if not target_populated:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            user_db.delete_skill_entry(target_org, body.target_name)
         raise
 
     # Record lineage (informational — similarity check is skipped for user-org
