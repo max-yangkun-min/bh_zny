@@ -390,3 +390,32 @@ def test_set_release_on_preset_is_rejected(
         json={"version": "1.0.0"},
     )
     assert resp.status_code == 403
+
+
+def test_failed_first_upload_rolls_back_ownership_claim(
+    client: TestClient, users, user_db, tmp_path, monkeypatch
+):
+    """Corrupt zip on first-ever upload must not leave the name squatted.
+
+    Without rollback, `record_skill_owner` fires before extraction and the
+    attacker keeps ownership of `acme/reserved` forever without a valid skill.
+    """
+    import io
+
+    alice = users["alice"]
+    org_root = tmp_path / "acme" / "skills"
+    org_root.mkdir(parents=True)
+    monkeypatch.setattr(registry, "_org_map", {"acme": org_root})
+
+    # Not a valid zip
+    buf = io.BytesIO(b"not a zip file")
+
+    resp = client.post(
+        "/api/skills/acme/reserved/versions/1.0",
+        headers=_auth_header(alice),
+        files={"file": ("skill.zip", buf, "application/zip")},
+        data={"changelog": ""},
+    )
+    assert resp.status_code == 400
+    # Ownership row reverted — anyone else can still try uploading this name
+    assert user_db.get_skill_owner("acme", "reserved") is None

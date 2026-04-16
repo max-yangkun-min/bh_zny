@@ -63,6 +63,10 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
         key = (org, name)
         if key not in installed_keys:
             continue
+        # Defense in depth: never surface another user's private skill even if
+        # a stale install row exists (from before the install-guard was added).
+        if registry.is_user_org(org) and org != user_id:
+            continue
         owner_user_id = user_db.get_skill_owner(org, name)
         summaries.append(
             SkillSummary(
@@ -92,6 +96,11 @@ async def install_skill(
 ):
     skill_id = f"{org}/{skill_name}"
     if registry.get(skill_id) is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    # Private-space visibility: don't accept installs for another user's
+    # private skill. Without this guard, /api/me/skills would later surface
+    # that entry back to the caller and leak the target's skill metadata.
+    if registry.is_user_org(org) and org != user_id:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
     get_user_db().install_skill(user_id, org, skill_name)
     logger.info("Skill installed: user=%s skill=%s", user_id, skill_id)

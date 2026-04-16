@@ -387,8 +387,10 @@ async def upload_version(
 
     # Claim ownership up-front so concurrent first-time uploads for the same
     # (org, skill_name) can't split-brain (FS of one user, owner row of another).
+    ownership_claimed_here = False
     if existing_owner is None and user_id is not None:
         user_db.record_skill_owner(org, skill_name, user_id)
+        ownership_claimed_here = True
         actual_owner = user_db.get_skill_owner(org, skill_name)
         if actual_owner != user_id:
             logger.warning(
@@ -403,14 +405,32 @@ async def upload_version(
         logger.info("Creating new skill directory: %s", skill_dir)
 
     def _cleanup_on_error() -> None:
-        """Remove auto-created skill directory if it's empty (no versions yet)."""
+        """Undo a failed first-time upload: remove empty skill dir and release
+        the ownership row we just claimed, so the caller doesn't squat on the
+        name without successfully publishing anything."""
+        dir_is_empty = True
         if created_skill_dir:
             try:
                 versions_dir = skill_dir / "versions"
                 if not versions_dir.exists() or not any(versions_dir.iterdir()):
                     shutil.rmtree(skill_dir, ignore_errors=True)
+                else:
+                    dir_is_empty = False
             except OSError:
                 pass
+        else:
+            # Pre-existing skill dir: only revert ownership if there are no
+            # successful versions on disk.
+            versions_dir = skill_dir / "versions"
+            if versions_dir.exists() and any(versions_dir.iterdir()):
+                dir_is_empty = False
+        if ownership_claimed_here and dir_is_empty:
+            try:
+                user_db.delete_skill_entry(org, skill_name)
+            except Exception:
+                logger.exception(
+                    "Failed to revert ownership claim for %s after upload failure", skill_id,
+                )
 
     version_dir = skill_dir / "versions" / version
     overwrite_backup: Path | None = None
@@ -712,6 +732,12 @@ async def fork_skill(
 
     source_dir = _get_skill_dir(org, skill_name)
     if not source_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
+
+    # Private-space visibility: you can only fork your own private skills or
+    # public-org skills. Forking from another user's private space would read
+    # files you aren't allowed to see.
+    if registry.is_user_org(org) and org != user_id:
         raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
 
     # Make sure the user has a private space; then target into it.

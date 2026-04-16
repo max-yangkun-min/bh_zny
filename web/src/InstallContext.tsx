@@ -56,8 +56,14 @@ export function InstallProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     if (!token) {
-      const local = loadLocal();
-      setInstalled(local);
+      // Anonymous / post-logout: drop any cached per-user install state so
+      // badges don't leak across accounts on a shared browser.
+      try {
+        window.localStorage.removeItem(LOCAL_KEY);
+      } catch {
+        /* ignore */
+      }
+      setInstalled(new Set());
       setReady(true);
       return;
     }

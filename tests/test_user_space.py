@@ -200,3 +200,47 @@ def test_orgs_endpoint_filters_by_caller(
     assert "default" in anon_orgs
     assert alice.id not in anon_orgs
     assert bob.id not in anon_orgs
+
+
+def test_fork_from_other_users_private_skill_is_404(
+    client: TestClient, alice, bob, tmp_layout
+):
+    """Forking another user's private skill must not leak its files."""
+    _seed_user_skill(tmp_layout, bob.id, "secret", "bob secret")
+    r = client.post(
+        f"/api/skills/{bob.id}/secret/fork",
+        json={"target_name": "stolen"},
+        headers=_auth(alice),
+    )
+    assert r.status_code == 404
+    # Alice did not get a copy on disk
+    stolen = tmp_layout / "users" / alice.id / "skills" / "stolen"
+    assert not stolen.exists()
+
+
+def test_install_rejects_other_users_private_skill(
+    client: TestClient, alice, bob, user_db, tmp_layout
+):
+    """Install on another user's private skill must return 404 and not write a row."""
+    _seed_user_skill(tmp_layout, bob.id, "secret", "bob secret")
+
+    r = client.post(
+        f"/api/me/skills/{bob.id}/secret/install",
+        headers=_auth(alice),
+    )
+    assert r.status_code == 404
+    assert (bob.id, "secret") not in set(user_db.list_installed_skills(alice.id))
+
+
+def test_me_skills_filters_stale_cross_user_install_rows(
+    client: TestClient, alice, bob, user_db, tmp_layout
+):
+    """Even if a stale install row exists, /me/skills must not leak it."""
+    _seed_user_skill(tmp_layout, bob.id, "secret", "bob secret")
+    # Simulate pre-existing stale row (written before the install guard)
+    user_db.install_skill(alice.id, bob.id, "secret")
+
+    r = client.get("/api/me/skills", headers=_auth(alice))
+    assert r.status_code == 200
+    ids = {s["id"] for s in r.json()["skills"]}
+    assert f"{bob.id}/secret" not in ids
