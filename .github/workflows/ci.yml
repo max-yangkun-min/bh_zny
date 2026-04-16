@@ -1,11 +1,9 @@
-name: Build And Publish Image
+name: Main Image GHCR
 
 on:
   push:
     branches:
       - main
-    tags:
-      - "v[0-9]*.[0-9]*.[0-9]*"
     paths:
       - ".github/workflows/ci.yml"
       - ".dockerignore"
@@ -21,172 +19,63 @@ permissions:
   packages: write
 
 concurrency:
-  group: image-build-${{ github.ref }}
+  group: skill-registry-main-image-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  ALIYUN_REGISTRY: registry.cn-beijing.aliyuncs.com
-  ALIYUN_NAMESPACE: bladeai
   IMAGE_NAME: skill-registry
-  CACHE_SCOPE: skill-registry-image
 
 jobs:
-  build-and-publish:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      ghcr_image: ${{ steps.meta.outputs.ghcr_image }}
+      main_tag: ${{ steps.meta.outputs.main_tag }}
     steps:
-      - uses: actions/checkout@v4
-
       - name: Prepare image metadata
-        id: prep
+        id: meta
         shell: bash
         run: |
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
-          aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
+          echo "ghcr_image=ghcr.io/${owner}/${IMAGE_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "main_tag=main-${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
 
-          # tag 触发：使用 git tag 名称，构建双架构
-          # branch 触发：使用 branch-runNumber，仅构建 amd64
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            tag="${GITHUB_REF_NAME}"
-            platforms="linux/amd64,linux/arm64"
-          else
-            branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
-            tag="${branch}-${GITHUB_RUN_NUMBER}"
-            platforms="linux/amd64"
-          fi
+  build-ghcr:
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    uses: blade-hq/.github/.github/workflows/docker-build-publish.yml@main
+    with:
+      runner: blacksmith-4vcpu-ubuntu-2404
+      context: .
+      file: ./Dockerfile
+      registry: ghcr.io
+      registry_username: ${{ github.actor }}
+      tags: |
+        ${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.main_tag }}
+      platforms: linux/amd64
+      push: true
+    secrets:
+      registry_password: ${{ secrets.GITHUB_TOKEN }}
 
-          {
-            echo "tag=${tag}"
-            echo "ghcr_image=${ghcr_image}"
-            echo "aliyun_image=${aliyun_image}"
-            echo "platforms=${platforms}"
-          } >> "${GITHUB_OUTPUT}"
-
-      - uses: docker/setup-qemu-action@v3
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Validate Aliyun ACR secrets
-        shell: bash
-        env:
-          ALIYUN_REGISTRY_USERNAME: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-        run: |
-          if [ -z "${ALIYUN_REGISTRY_USERNAME}" ] || [ -z "${ALIYUN_REGISTRY_PASSWORD}" ]; then
-            echo "::error::Missing Aliyun ACR credentials. Please set ALIYUN_REGISTRY_USERNAME and ALIYUN_REGISTRY_PASSWORD in GitHub Secrets."
-            exit 1
-          fi
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Aliyun ACR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.ALIYUN_REGISTRY }}
-          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
-          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
-
-      - name: Build and push image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ steps.prep.outputs.platforms }}
-          push: true
-          tags: |
-            ${{ steps.prep.outputs.ghcr_image }}:${{ steps.prep.outputs.tag }}
-            ${{ steps.prep.outputs.aliyun_image }}:${{ steps.prep.outputs.tag }}
-          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
-          cache-to: type=gha,scope=${{ env.CACHE_SCOPE }},mode=max
+# codex verify main+release workflow
 
   notify:
-    needs: build-and-publish
-    runs-on: ubuntu-latest
+    needs:
+      - prepare
+      - build-ghcr
     if: always()
-    steps:
-      - name: Send Feishu notification
-        shell: bash
-        env:
-          BUILD_STATUS: ${{ needs.build-and-publish.result }}
-          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-        run: |
-          [ -z "${FEISHU_WEBHOOK}" ] && echo "No Feishu webhook configured, skipping." && exit 0
-
-          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          ghcr_image="ghcr.io/${owner}/${IMAGE_NAME}"
-          aliyun_image="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}/${IMAGE_NAME}"
-
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            tag="${GITHUB_REF_NAME}"
-          else
-            branch="$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed 's#[^a-z0-9._/-]#-#g; s#/#-#g; s#--*#-#g; s#^-##; s#-$##')"
-            tag="${branch}-${GITHUB_RUN_NUMBER}"
-          fi
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
-          commit_sha="${GITHUB_SHA:0:7}"
-
-          if [ "${BUILD_STATUS}" = "success" ]; then
-            status_text="✅ 构建成功"
-            color="green"
-          else
-            status_text="❌ 构建失败"
-            color="red"
-          fi
-
-          curl -sfS -X POST "${FEISHU_WEBHOOK}" \
-            -H "Content-Type: application/json" \
-            -d @- <<BODY
-          {
-            "msg_type": "interactive",
-            "card": {
-              "header": {
-                "title": {
-                  "tag": "plain_text",
-                  "content": "【持续交付】${IMAGE_NAME} ${status_text}"
-                },
-                "template": "${color}"
-              },
-              "elements": [
-                {
-                  "tag": "div",
-                  "fields": [
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发人：**${GITHUB_ACTOR}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发事件：**${GITHUB_REF_NAME} (${GITHUB_REF_TYPE})" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**触发时间：**${trigger_time}" } },
-                    { "is_short": true, "text": { "tag": "lark_md", "content": "**提交：**${commit_sha}" } }
-                  ]
-                },
-                {
-                  "tag": "div",
-                  "text": {
-                    "tag": "lark_md",
-                    "content": "**镜像：**${aliyun_image}:${tag}\n**备用 GHCR：**${ghcr_image}:${tag}"
-                  }
-                },
-                {
-                  "tag": "div",
-                  "text": {
-                    "tag": "lark_md",
-                    "content": "**启动命令：**\n\`\`\`\ndocker run --rm -p 8010:8010 \\\\\n  ${aliyun_image}:${tag}\n\`\`\`"
-                  }
-                },
-                {
-                  "tag": "action",
-                  "actions": [
-                    {
-                      "tag": "button",
-                      "text": { "tag": "plain_text", "content": "查看详情" },
-                      "url": "${run_url}",
-                      "type": "primary"
-                    }
-                  ]
-                }
-              ]
-            }
-          }
-          BODY
+    uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
+    with:
+      title: "【持续交付】skill-registry"
+      event_key: ${{ needs.build-ghcr.result == 'success' && 'main_image_succeeded' || needs.build-ghcr.result == 'cancelled' && 'workflow_cancelled' || 'main_image_failed' }}
+      status_text: ${{ needs.build-ghcr.result == 'success' && '构建成功' || needs.build-ghcr.result == 'cancelled' && '构建取消' || '构建失败' }}
+      color: ${{ needs.build-ghcr.result == 'success' && 'green' || needs.build-ghcr.result == 'cancelled' && 'yellow' || 'red' }}
+      summary: ${{ needs.build-ghcr.result == 'success' && 'main 分支镜像已推送到 GHCR。' || needs.build-ghcr.result == 'cancelled' && 'main 分支镜像构建已取消。' || 'main 分支镜像构建失败。' }}
+      details: "镜像：${{ needs.prepare.outputs.ghcr_image }}:${{ needs.prepare.outputs.main_tag }}"
+      button_label: ${{ needs.build-ghcr.result == 'failure' && '查看流水线' || '' }}
+      button_url: ${{ needs.build-ghcr.result == 'failure' && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) || '' }}
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets:
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
