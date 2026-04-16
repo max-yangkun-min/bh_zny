@@ -280,3 +280,72 @@ def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 2
+
+
+def test_search_installed_only_narrows_to_user_skills(monkeypatch: pytest.MonkeyPatch):
+    """installed_only=true limits search results to skills the user has installed."""
+    import sqlite3
+    from skill_registry.auth.deps import optional_user_id
+    from skill_registry.auth.db import UserDB
+
+    engine = SearchEngine()
+    installed_skill = _skill("acme/installed", "Installed Skill", "My skill", "My installed skill")
+    other_skill = _skill("acme/other", "Other Skill", "Other skill", "Some other skill")
+    engine.rebuild({s.id: s for s in [installed_skill, other_skill]})
+
+    monkeypatch.setattr(skills_router_module, "search_engine", engine)
+
+    app = FastAPI()
+    app.include_router(skills_router)
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    user_db = UserDB(Path("/tmp/unused"), conn=conn)
+    user_db.install_skill("test-user", "acme", "installed")
+    monkeypatch.setattr(skills_router_module, "get_user_db", lambda: user_db)
+
+    async def _fake_user_id():
+        return "test-user"
+
+    app.dependency_overrides[optional_user_id] = _fake_user_id
+
+    with TestClient(app) as tc:
+        resp = tc.get("/skills/search", params={"q": "skill", "installed_only": "true"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 1
+    assert body["results"][0]["id"] == "acme/installed"
+
+    with TestClient(app) as tc:
+        resp = tc.get("/skills/search", params={"q": "skill", "installed_only": "false"})
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 2
+
+    app.dependency_overrides.clear()
+    conn.close()
+
+
+def test_search_installed_only_without_auth_returns_all(monkeypatch: pytest.MonkeyPatch):
+    """installed_only=true without a logged-in user falls back to full search."""
+    from skill_registry.auth.deps import optional_user_id
+
+    engine = SearchEngine()
+    s1 = _skill("acme/a", "Weather Forecast", "weather forecasts", "weather forecasts for cities")
+    s2 = _skill("acme/b", "Weather Alert", "weather alerts", "weather alerts for storms")
+    engine.rebuild({s.id: s for s in [s1, s2]})
+
+    monkeypatch.setattr(skills_router_module, "search_engine", engine)
+
+    app = FastAPI()
+    app.include_router(skills_router)
+
+    async def _no_user():
+        return None
+
+    app.dependency_overrides[optional_user_id] = _no_user
+
+    with TestClient(app) as tc:
+        resp = tc.get("/skills/search", params={"q": "weather", "installed_only": "true"})
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 2
+
+    app.dependency_overrides.clear()

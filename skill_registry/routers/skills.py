@@ -141,10 +141,16 @@ async def search_skills(
     limit: int = Query(10, ge=1, le=100),
     candidates: list[str] | None = Query(None),
     type: str | None = Query(None),
+    installed_only: bool = Query(False),
+    user_id: str | None = Depends(optional_user_id),
 ):
     candidate_set = set(candidates) if candidates else None
+    if installed_only and user_id:
+        installed = get_user_db().list_installed_skills(user_id)
+        installed_ids = {f"{org}/{name}" for org, name in installed}
+        candidate_set = candidate_set & installed_ids if candidate_set else installed_ids
     results = search_engine.search(q, top_k=limit, candidates=candidate_set, doc_type=type)
-    logger.debug("Search: q=%r limit=%d type=%r results=%d", q, limit, type, len(results))
+    logger.debug("Search: q=%r limit=%d type=%r installed_only=%s results=%d", q, limit, type, installed_only, len(results))
     return SearchResponse(results=results, total=len(results))
 
 
