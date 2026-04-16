@@ -649,6 +649,10 @@ async def set_release(
     _validate_path_component(body.version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+    # Private-space visibility: never leak "skill exists" to a non-owner via a
+    # 403 response. Apply the same 404 guard as read/upload/fork/install so
+    # that private skill names can't be enumerated through this endpoint.
+    _assert_org_visible(org, skill_id, user_id)
     logger.info("Set release requested: %s version=%s by user=%s", skill_id, body.version, user_id)
 
     if not skill_dir.is_dir():
@@ -715,6 +719,9 @@ async def delete_skill(
     """
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+    # Private-space visibility: return 404 uniformly for another user's private
+    # skill rather than leaking existence via the 403/404 distinction.
+    _assert_org_visible(org, skill_id, user_id)
 
     if not skill_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")

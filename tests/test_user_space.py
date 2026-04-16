@@ -384,6 +384,66 @@ def test_list_skills_anonymous_response_is_cacheable(
     assert "no-store" not in r.headers.get("cache-control", "").lower()
 
 
+def test_write_routes_404_uniformly_for_other_users_private_skill(
+    client: TestClient, alice, bob, user_db, tmp_layout
+):
+    """set_release and delete on another user's private skill must return 404
+    the same way read routes do — a 403 would leak that the skill exists."""
+    from skill_registry.metadata import save_metadata
+    from skill_registry.models import SkillMetadata, VersionInfo
+    from datetime import datetime, timezone
+
+    # Bob has a private skill
+    bob_dir = tmp_layout / "users" / bob.id / "skills" / "secret"
+    version_dir = bob_dir / "versions" / "1.0.0"
+    version_dir.mkdir(parents=True)
+    (version_dir / "SKILL.md").write_text(
+        "---\nname: secret\ndescription: bob secret\n---\n# secret\n"
+    )
+    save_metadata(
+        bob_dir,
+        SkillMetadata(
+            latest="1.0.0",
+            release="1.0.0",
+            versions=[VersionInfo(version="1.0.0", created_at=datetime.now(timezone.utc).isoformat())],
+        ),
+    )
+    registry._org_map[bob.id] = tmp_layout / "users" / bob.id / "skills"
+    registry._user_orgs.add(bob.id)
+    registry.reload_skill(f"{bob.id}/secret")
+    user_db.record_skill_owner(bob.id, "secret", bob.id)
+
+    # Alice tries to PUT release on Bob's private skill
+    r1 = client.put(
+        f"/api/skills/{bob.id}/secret/release",
+        json={"version": "1.0.0"},
+        headers=_auth(alice),
+    )
+    assert r1.status_code == 404
+
+    # Alice tries to DELETE Bob's private skill
+    r2 = client.delete(
+        f"/api/skills/{bob.id}/secret",
+        headers=_auth(alice),
+    )
+    assert r2.status_code == 404
+
+    # Same request against a non-existent skill in Bob's private space also
+    # returns 404 — the response shape is indistinguishable from "exists but
+    # you aren't owner", so Alice cannot enumerate private skill names.
+    r3 = client.put(
+        f"/api/skills/{bob.id}/not-real/release",
+        json={"version": "1.0.0"},
+        headers=_auth(alice),
+    )
+    assert r3.status_code == 404
+    r4 = client.delete(
+        f"/api/skills/{bob.id}/not-real",
+        headers=_auth(alice),
+    )
+    assert r4.status_code == 404
+
+
 def test_write_auth_rejects_when_user_space_registration_fails(
     client: TestClient, alice, tmp_layout
 ):
