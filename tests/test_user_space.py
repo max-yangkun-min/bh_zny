@@ -384,6 +384,42 @@ def test_list_skills_anonymous_response_is_cacheable(
     assert "no-store" not in r.headers.get("cache-control", "").lower()
 
 
+def test_write_auth_rejects_when_user_space_registration_fails(
+    client: TestClient, alice, tmp_layout
+):
+    """If ensure_user_space raises (e.g. colliding public org occupies the
+    user_id), write auth must reject rather than continue in a half-registered
+    state that could let writes land in the wrong namespace."""
+    import io
+    import zipfile
+
+    # Pre-plant a PUBLIC org at alice.id (NOT in _user_orgs). This simulates
+    # the case where an attacker (or prior admin) registered a dynamic org
+    # with a colliding name before alice ever logged in.
+    public_dir = tmp_layout / "attacker-org" / "skills"
+    public_dir.mkdir(parents=True)
+    registry._org_map[alice.id] = public_dir
+    # Deliberately NOT added to _user_orgs
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("SKILL.md", "# planted\n")
+    buf.seek(0)
+
+    # Alice tries to upload into what she thinks is her own private org
+    r = client.post(
+        f"/api/skills/{alice.id}/anything/versions/1.0",
+        headers=_auth(alice),
+        files={"file": ("skill.zip", buf, "application/zip")},
+        data={"changelog": ""},
+    )
+    # Write auth must fail with 4xx/5xx (not silently write into the
+    # attacker's org)
+    assert r.status_code in (409, 503), r.status_code
+    # The attacker's org remains unchanged; nothing was created in it
+    assert not (public_dir / "anything").exists()
+
+
 def test_upload_to_own_user_space_works_without_prior_me_call(
     client: TestClient, alice, user_db, tmp_path, monkeypatch
 ):

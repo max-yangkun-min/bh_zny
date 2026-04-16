@@ -234,11 +234,35 @@ async def require_write_access(request: Request) -> str | None:
     # caller with a valid local JWT after a server restart would get
     # 404 "Organization not found" on their own private org until some other
     # endpoint happened to call ensure_user_space.
+    #
+    # If registration FAILS (e.g. a public dynamic org has colliding name),
+    # reject the request — continuing would let `{user_id}/...` paths resolve
+    # against a non-private org, bypassing the is_user_org guard and writing
+    # into the wrong namespace.
     try:
         from ..registry import registry as _registry
         _registry.ensure_user_space(resolved_user_id)
+    except ValueError as exc:
+        logger.error(
+            "Refusing write auth for %s: user-space registration failed (%s)",
+            resolved_user_id, exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "User private space is unavailable (namespace collision); "
+                "cannot safely authorize writes."
+            ),
+        ) from exc
     except Exception:
-        logger.exception("Failed to ensure user space for %s", resolved_user_id)
+        logger.exception(
+            "Refusing write auth for %s: user-space registration errored",
+            resolved_user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User private space is temporarily unavailable.",
+        )
     return resolved_user_id
 
 
@@ -278,5 +302,14 @@ async def optional_user_id(request: Request) -> str | None:
             from ..registry import registry as _registry
             _registry.ensure_user_space(user_id)
         except Exception:
-            logger.exception("Failed to ensure user space for %s", user_id)
+            # A read path can safely degrade to anonymous if the user's
+            # private space cannot be registered (e.g. namespace collision);
+            # returning the user_id here would let per-user annotations leak
+            # against a non-private colliding org.
+            logger.exception(
+                "Optional-auth: user-space registration failed for %s; "
+                "downgrading to anonymous for this request",
+                user_id,
+            )
+            return None
     return user_id
