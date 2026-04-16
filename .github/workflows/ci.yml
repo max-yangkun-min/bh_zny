@@ -58,3 +58,5 @@ jobs:
       push: true
     secrets:
       registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+# codex verify main+release workflow
