@@ -1,0 +1,202 @@
+"""Tests for the per-user private skill space."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import skill_registry.auth.deps as auth_deps
+from skill_registry.auth.db import User, close_user_db, configure_user_db
+from skill_registry.auth.jwt import create_token
+from skill_registry.config import settings
+from skill_registry.models import SkillInfo
+from skill_registry.registry import registry
+from skill_registry.routers.me import router as me_router
+from skill_registry.routers.skills import router as skills_router
+
+
+@pytest.fixture
+def user_db(monkeypatch: pytest.MonkeyPatch):
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    db = configure_user_db("/tmp/test-user-space.db", conn=conn)
+    monkeypatch.setattr(settings, "jwt_secret", "test-jwt-secret-with-32-plus-chars")
+    monkeypatch.setattr(settings, "oidc_issuer_url", "")
+    monkeypatch.setattr(settings, "oidc_client_id", "")
+    monkeypatch.setattr(settings, "oidc_client_secret", "")
+    monkeypatch.setattr(settings, "oidc_allowed_audiences", [])
+    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
+    try:
+        yield db
+    finally:
+        close_user_db()
+        conn.close()
+
+
+@pytest.fixture
+def alice(user_db) -> User:
+    alice = user_db.create_oauth_user("alice", user_id="alice-id")
+    user_db.mark_presets_bootstrapped(alice.id)
+    return alice
+
+
+@pytest.fixture
+def bob(user_db) -> User:
+    bob = user_db.create_oauth_user("bob", user_id="bob-id")
+    user_db.mark_presets_bootstrapped(bob.id)
+    return bob
+
+
+@pytest.fixture
+def tmp_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Set up a tmp layout: one public org + configured user_skill_path."""
+    default_root = tmp_path / "default" / "skills"
+    default_root.mkdir(parents=True)
+    user_root = tmp_path / "users"
+    user_root.mkdir()
+    monkeypatch.setattr(settings, "user_skill_path", str(user_root))
+    monkeypatch.setattr(registry, "_org_map", {"default": default_root})
+    monkeypatch.setattr(registry, "_user_orgs", set())
+    monkeypatch.setattr(registry, "_skills", {})
+    yield tmp_path
+
+
+@pytest.fixture
+def app(user_db, tmp_layout) -> FastAPI:
+    app = FastAPI()
+    app.include_router(skills_router, prefix="/api")
+    app.include_router(me_router, prefix="/api")
+    return app
+
+
+@pytest.fixture
+def client(app: FastAPI) -> TestClient:
+    with TestClient(app) as c:
+        yield c
+
+
+def _auth(user: User) -> dict[str, str]:
+    return {"Authorization": f"Bearer {create_token(user)}"}
+
+
+def _seed_public_skill(tmp_layout: Path, name: str, desc: str) -> SkillInfo:
+    """Create a skill in the public `default` org and register it."""
+    skill_dir = tmp_layout / "default" / "skills" / name
+    skill_dir.mkdir(parents=True)
+    info = SkillInfo(
+        id=f"default/{name}",
+        name=name,
+        description=desc,
+        content="",
+        path=skill_dir,
+    )
+    registry._skills[info.id] = info
+    return info
+
+
+def _seed_user_skill(
+    tmp_layout: Path, user_id: str, name: str, desc: str
+) -> SkillInfo:
+    user_skills = tmp_layout / "users" / user_id / "skills"
+    user_skills.mkdir(parents=True, exist_ok=True)
+    skill_dir = user_skills / name
+    skill_dir.mkdir()
+    info = SkillInfo(
+        id=f"{user_id}/{name}",
+        name=name,
+        description=desc,
+        content="",
+        path=skill_dir,
+    )
+    registry._skills[info.id] = info
+    registry._org_map[user_id] = user_skills
+    registry._user_orgs.add(user_id)
+    return info
+
+
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_user_space_is_idempotent(tmp_layout, alice):
+    first = registry.ensure_user_space(alice.id)
+    second = registry.ensure_user_space(alice.id)
+    assert first == second
+    assert first.is_dir()
+    assert alice.id in registry.org_map
+    assert registry.is_user_org(alice.id)
+
+
+def test_public_list_hides_other_users_private_skills(
+    client: TestClient, alice, bob, tmp_layout
+):
+    """Alice's /api/skills must not include bob/*."""
+    _seed_public_skill(tmp_layout, "public-a", "public desc")
+    _seed_user_skill(tmp_layout, bob.id, "private-b", "bob's private")
+    _seed_user_skill(tmp_layout, alice.id, "private-a", "alice's private")
+
+    r = client.get("/api/skills", headers=_auth(alice))
+    assert r.status_code == 200
+    ids = {s["id"] for s in r.json()["skills"]}
+    assert "default/public-a" in ids
+    assert f"{alice.id}/private-a" in ids
+    # Bob's private must not leak to Alice
+    assert f"{bob.id}/private-b" not in ids
+
+
+def test_anonymous_list_excludes_all_user_skills(
+    client: TestClient, alice, tmp_layout
+):
+    _seed_public_skill(tmp_layout, "public-a", "public desc")
+    _seed_user_skill(tmp_layout, alice.id, "private-a", "alice's private")
+
+    r = client.get("/api/skills")
+    assert r.status_code == 200
+    ids = {s["id"] for s in r.json()["skills"]}
+    assert ids == {"default/public-a"}
+
+
+def test_list_dedups_by_name_and_description_preferring_user_copy(
+    client: TestClient, alice, tmp_layout
+):
+    """Public source + user copy with same (name, description) → only user copy shown."""
+    _seed_public_skill(tmp_layout, "doris", "doris connector")
+    _seed_user_skill(tmp_layout, alice.id, "doris", "doris connector")
+
+    r = client.get("/api/skills", headers=_auth(alice))
+    assert r.status_code == 200
+    ids = [s["id"] for s in r.json()["skills"]]
+    # Only the user's own copy remains
+    assert ids == [f"{alice.id}/doris"]
+
+
+def test_detail_404_for_other_users_private_skill(
+    client: TestClient, alice, bob, tmp_layout
+):
+    _seed_user_skill(tmp_layout, bob.id, "secret", "bob secret")
+    r = client.get(f"/api/skills/{bob.id}/secret", headers=_auth(alice))
+    assert r.status_code == 404
+
+
+def test_orgs_endpoint_filters_by_caller(
+    client: TestClient, alice, bob, tmp_layout
+):
+    _seed_user_skill(tmp_layout, alice.id, "x", "x")
+    _seed_user_skill(tmp_layout, bob.id, "y", "y")
+
+    # Alice sees default + her own id, not bob's
+    r = client.get("/api/skills/orgs", headers=_auth(alice))
+    assert r.status_code == 200
+    alice_orgs = set(r.json()["orgs"])
+    assert "default" in alice_orgs
+    assert alice.id in alice_orgs
+    assert bob.id not in alice_orgs
+
+    # Anonymous sees only public orgs
+    r_anon = client.get("/api/skills/orgs")
+    anon_orgs = set(r_anon.json()["orgs"])
+    assert "default" in anon_orgs
+    assert alice.id not in anon_orgs
+    assert bob.id not in anon_orgs

@@ -100,6 +100,14 @@ class UserDB:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_skill_installations_user ON skill_installations(user_id)"
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_bootstrap (
+                user_id TEXT PRIMARY KEY,
+                presets_installed_at TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -464,6 +472,47 @@ class UserDB:
             (user_id,),
         ).fetchall()
         return [(r[0], r[1]) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Preset skill bootstrap (#110): a first-access hook inserts install
+    # rows for every preset skill (no owner) so users see them as installed
+    # by default. Runs exactly once per user; later uninstalls stick.
+    # ------------------------------------------------------------------
+
+    def has_bootstrapped_presets(self, user_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM user_bootstrap WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_presets_bootstrapped(self, user_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO user_bootstrap (user_id, presets_installed_at)
+            VALUES (?, ?)
+            """,
+            (user_id, now),
+        )
+        self._conn.commit()
+
+    def bulk_install_preset_skills(
+        self, user_id: str, preset_skill_ids: list[tuple[str, str]]
+    ) -> None:
+        """Idempotently install a batch of (org, skill_name) pairs for user."""
+        if not preset_skill_ids:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [(user_id, org, name, now) for org, name in preset_skill_ids]
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self._conn.commit()
 
     def _username_exists(
         self,

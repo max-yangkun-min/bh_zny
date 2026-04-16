@@ -21,6 +21,7 @@ from .registry import registry
 from .resource_models import DiscoveredTool, Resource
 from .resource_service import validate_skill_bindings
 from .routers.me import router as me_router
+from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
 from .routers.skills import router as skills_router
 from .search.document import discovered_tool_to_document
@@ -169,6 +170,7 @@ app.include_router(auth_router)
 app.include_router(skills_router, prefix="/api")
 app.include_router(resources_router, prefix="/api")
 app.include_router(me_router, prefix="/api")
+app.include_router(orgs_router, prefix="/api")
 
 
 # Health check

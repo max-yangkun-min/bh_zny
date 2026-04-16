@@ -45,8 +45,19 @@ def users(user_db):
 
     alice = user_db.create_oauth_user("alice", user_id="alice-id")
     bob = user_db.create_oauth_user("bob", user_id="bob-id")
+    # Pre-mark both users as preset-bootstrapped so /me/skills doesn't
+    # auto-install fixture skills. Tests that exercise bootstrap behavior
+    # use a different fixture (see `fresh_user`).
+    user_db.mark_presets_bootstrapped(alice.id)
+    user_db.mark_presets_bootstrapped(bob.id)
     del datetime, timezone
     return {"alice": alice, "bob": bob}
+
+
+@pytest.fixture
+def fresh_user(user_db):
+    """An un-bootstrapped user used to exercise preset auto-install."""
+    return user_db.create_oauth_user("charlie", user_id="charlie-id")
 
 
 @pytest.fixture
@@ -149,6 +160,51 @@ def test_me_requires_auth(client: TestClient):
 
 
 # ---------------------------------------------------------------------------
+# Preset skill auto-install (bootstrap)
+# ---------------------------------------------------------------------------
+
+
+def test_preset_bootstrap_auto_installs_for_fresh_user(client: TestClient, fresh_user, user_db):
+    """First /me/skills hit installs all preset skills (those without an owner)."""
+    assert not user_db.has_bootstrapped_presets(fresh_user.id)
+
+    r = client.get("/api/me/skills", headers=_auth_header(fresh_user))
+    assert r.status_code == 200
+    data = r.json()
+    ids = {s["id"] for s in data["skills"]}
+    # Both seeded skills have no owner → both auto-installed
+    assert ids == {"acme/hello", "acme/world"}
+    assert user_db.has_bootstrapped_presets(fresh_user.id)
+
+
+def test_preset_bootstrap_is_one_shot(client: TestClient, fresh_user, user_db):
+    """Uninstalling a preset doesn't get reverted by a later bootstrap run."""
+    # First call triggers bootstrap → both installed
+    client.get("/api/me/skills", headers=_auth_header(fresh_user))
+
+    # User explicitly uninstalls acme/hello
+    r = client.delete(
+        "/api/me/skills/acme/hello/install", headers=_auth_header(fresh_user)
+    )
+    assert r.status_code == 204
+
+    # Subsequent /me/skills calls must not re-install
+    r2 = client.get("/api/me/skills", headers=_auth_header(fresh_user))
+    ids = {s["id"] for s in r2.json()["skills"]}
+    assert ids == {"acme/world"}
+
+
+def test_preset_bootstrap_skips_owned_skills(client: TestClient, fresh_user, user_db):
+    """Skills with an owner are not auto-installed by bootstrap."""
+    # Give acme/hello an explicit owner (NOT the fresh_user)
+    user_db.record_skill_owner("acme", "hello", "someone-else")
+
+    r = client.get("/api/me/skills", headers=_auth_header(fresh_user))
+    ids = {s["id"] for s in r.json()["skills"]}
+    assert ids == {"acme/world"}  # only the preset was installed
+
+
+# ---------------------------------------------------------------------------
 # Public /api/skills annotates is_owner / is_installed when authenticated
 # ---------------------------------------------------------------------------
 
@@ -214,8 +270,10 @@ def test_delete_allowed_for_owner(client: TestClient, users, user_db, tmp_path, 
     assert user_db.list_installed_skills(alice.id) == []
 
 
-def test_delete_legacy_no_owner_any_user(client: TestClient, users, tmp_path, monkeypatch):
-    """Legacy skills with no ownership row: any logged-in user may delete."""
+def test_delete_preset_skill_is_rejected(
+    client: TestClient, users, tmp_path, monkeypatch
+):
+    """Skills with no ownership row are preset/system — nobody may delete them."""
     bob = users["bob"]
     org_root = tmp_path / "acme" / "skills"
     skill_dir = org_root / "hello"
@@ -223,8 +281,9 @@ def test_delete_legacy_no_owner_any_user(client: TestClient, users, tmp_path, mo
     monkeypatch.setattr(registry, "_org_map", {"acme": org_root})
 
     r = client.delete("/api/skills/acme/hello", headers=_auth_header(bob))
-    assert r.status_code == 204
-    assert not skill_dir.exists()
+    assert r.status_code == 403
+    # Directory survived the rejected delete
+    assert skill_dir.exists()
 
 
 def test_delete_owned_skill_blocks_anonymous(client: TestClient, users, user_db, tmp_path, monkeypatch):
@@ -269,3 +328,65 @@ def test_upload_claims_ownership_early(client: TestClient, users, user_db, tmp_p
     )
     assert resp.status_code == 200, resp.text
     assert user_db.get_skill_owner("acme", "fresh") == alice.id
+
+
+def test_upload_to_preset_skill_is_rejected(
+    client: TestClient, users, user_db, tmp_path, monkeypatch
+):
+    """A skill dir that exists WITHOUT ownership row is a preset — no upload allowed."""
+    import io
+    import zipfile
+
+    alice = users["alice"]
+    org_root = tmp_path / "acme" / "skills"
+    preset_dir = org_root / "preset"
+    preset_dir.mkdir(parents=True)
+    # No ownership recorded — this is a "preset"
+    monkeypatch.setattr(registry, "_org_map", {"acme": org_root})
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("SKILL.md", "# x\n\nhijack attempt.\n")
+    buf.seek(0)
+
+    resp = client.post(
+        "/api/skills/acme/preset/versions/2.0",
+        headers=_auth_header(alice),
+        files={"file": ("skill.zip", buf, "application/zip")},
+        data={"changelog": ""},
+    )
+    assert resp.status_code == 403
+    # Ownership must not be auto-claimed despite the hijack attempt
+    assert user_db.get_skill_owner("acme", "preset") is None
+
+
+def test_set_release_on_preset_is_rejected(
+    client: TestClient, users, tmp_path, monkeypatch
+):
+    """Preset skills (no ownership) cannot have their release changed by anyone."""
+    from skill_registry.metadata import save_metadata
+    from skill_registry.models import SkillMetadata, VersionInfo
+    from datetime import datetime, timezone
+
+    alice = users["alice"]
+    org_root = tmp_path / "acme" / "skills"
+    preset_dir = org_root / "preset"
+    version_dir = preset_dir / "versions" / "1.0.0"
+    version_dir.mkdir(parents=True)
+    (version_dir / "SKILL.md").write_text("# preset\n\nsys skill\n")
+    save_metadata(
+        preset_dir,
+        SkillMetadata(
+            latest="1.0.0",
+            release="1.0.0",
+            versions=[VersionInfo(version="1.0.0", created_at=datetime.now(timezone.utc).isoformat())],
+        ),
+    )
+    monkeypatch.setattr(registry, "_org_map", {"acme": org_root})
+
+    resp = client.put(
+        "/api/skills/acme/preset/release",
+        headers=_auth_header(alice),
+        json={"version": "1.0.0"},
+    )
+    assert resp.status_code == 403

@@ -34,6 +34,26 @@ router = APIRouter(prefix="/me", tags=["me"])
 @router.get("/skills", response_model=SkillListResponse)
 async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
     user_db = get_user_db()
+    # Safety net: ensure this user has a private skill space registered, in
+    # case the login callback path missed it (e.g. existing users mid-session).
+    try:
+        registry.ensure_user_space(user_id)
+    except Exception:
+        logger.exception("Failed to ensure user space for %s", user_id)
+
+    # One-time preset bootstrap: auto-install all skills that have no owner
+    # (i.e. preset/system skills) the first time this user hits /me/skills.
+    # Subsequent uninstalls persist because we only bootstrap once.
+    if not user_db.has_bootstrapped_presets(user_id):
+        presets: list[tuple[str, str]] = []
+        for skill in registry.all_skills():
+            org, _, name = skill.id.partition("/")
+            if user_db.get_skill_owner(org, name) is None:
+                presets.append((org, name))
+        user_db.bulk_install_preset_skills(user_id, presets)
+        user_db.mark_presets_bootstrapped(user_id)
+        logger.info("Bootstrapped %d preset skills for user %s", len(presets), user_id)
+
     installed_keys = set(user_db.list_installed_skills(user_id))
     owned_keys = set(user_db.list_owned_skills(user_id))
 
@@ -43,6 +63,7 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
         key = (org, name)
         if key not in installed_keys:
             continue
+        owner_user_id = user_db.get_skill_owner(org, name)
         summaries.append(
             SkillSummary(
                 id=skill.id,
@@ -51,6 +72,8 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
                 created_at=skill.created_at,
                 is_owner=(key in owned_keys),
                 is_installed=True,
+                owner_user_id=owner_user_id,
+                is_preset=(owner_user_id is None),
             )
         )
     return SkillListResponse(

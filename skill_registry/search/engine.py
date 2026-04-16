@@ -144,19 +144,28 @@ class SearchEngine:
             self._rebuild_indexes()
 
     def check_similarity(
-        self, text: str, exclude_id: str | None = None
+        self, text: str, exclude_id: str | set[str] | None = None
     ) -> list[tuple[str, float]]:
-        """Return similar skills above the configured threshold. Empty list if no embedding."""
+        """Return similar skills above the configured threshold. Empty list if no embedding.
+
+        `exclude_id` may be a single skill id (e.g. "org/name") or a set of them.
+        """
         threshold = settings.similarity_threshold
         logger.debug("check_similarity: text=%r, exclude_id=%s, threshold=%s, embedding=%s",
                       text[:80], exclude_id, threshold, self._embedding is not None)
         if threshold <= 0 or not self._embedding:
             logger.debug("check_similarity: skipped (threshold<=0 or no embedding)")
             return []
+        if isinstance(exclude_id, str):
+            embedding_excludes: str | set[str] | None = skill_document_id(exclude_id)
+        elif exclude_id is None:
+            embedding_excludes = None
+        else:
+            embedding_excludes = {skill_document_id(sid) for sid in exclude_id}
         try:
             results = self._embedding.find_similar(
                 text,
-                exclude_id=skill_document_id(exclude_id) if exclude_id else None,
+                exclude_id=embedding_excludes,
                 threshold=threshold,
             )
             skill_results = [

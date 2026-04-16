@@ -252,6 +252,13 @@ def test_search_api_passes_type_filter(monkeypatch: pytest.MonkeyPatch):
         )
     ])
 
+    # Keep registry in sync with search engine so visibility filter doesn't
+    # drop the skill.
+    from skill_registry.registry import registry
+    monkeypatch.setattr(registry, "_skills", {skill.id: skill})
+    monkeypatch.setattr(registry, "_org_map", {"acme": Path("/tmp/fake/acme/skills")})
+    monkeypatch.setattr(registry, "_user_orgs", set())
+
     monkeypatch.setattr(skills_router_module, "search_engine", engine)
     app = FastAPI()
     app.include_router(skills_router)
@@ -293,6 +300,11 @@ def test_search_installed_only_narrows_to_user_skills(monkeypatch: pytest.Monkey
     other_skill = _skill("acme/other", "Other Skill", "Other skill", "Some other skill")
     engine.rebuild({s.id: s for s in [installed_skill, other_skill]})
 
+    from skill_registry.registry import registry
+    monkeypatch.setattr(registry, "_skills", {s.id: s for s in [installed_skill, other_skill]})
+    monkeypatch.setattr(registry, "_org_map", {"acme": Path("/tmp/fake/acme/skills")})
+    monkeypatch.setattr(registry, "_user_orgs", set())
+
     monkeypatch.setattr(skills_router_module, "search_engine", engine)
 
     app = FastAPI()
@@ -332,6 +344,11 @@ def test_search_installed_only_without_auth_returns_all(monkeypatch: pytest.Monk
     s1 = _skill("acme/a", "Weather Forecast", "weather forecasts", "weather forecasts for cities")
     s2 = _skill("acme/b", "Weather Alert", "weather alerts", "weather alerts for storms")
     engine.rebuild({s.id: s for s in [s1, s2]})
+
+    from skill_registry.registry import registry
+    monkeypatch.setattr(registry, "_skills", {s.id: s for s in [s1, s2]})
+    monkeypatch.setattr(registry, "_org_map", {"acme": Path("/tmp/fake/acme/skills")})
+    monkeypatch.setattr(registry, "_user_orgs", set())
 
     monkeypatch.setattr(skills_router_module, "search_engine", engine)
 

@@ -150,6 +150,14 @@ class _CasdoorTokenVerifier:
         avatar_url = str(picture) if picture else None
 
         user = get_user_db().ensure_casdoor_user(subject, username or None, avatar_url)
+        # Register the user's private skill space (idempotent). Mirrors the
+        # login callback path so API-only callers (e.g. agent SDK) don't end up
+        # without a personal folder.
+        try:
+            from ..registry import registry as _registry
+            _registry.ensure_user_space(user.id)
+        except Exception:
+            logger.exception("Failed to ensure user space for %s", user.id)
         return user.id
 
 
@@ -241,10 +249,21 @@ async def optional_user_id(request: Request) -> str | None:
 
     Used by public endpoints that backfill per-user annotations (is_owner,
     is_installed) when the caller happens to be authenticated.
+
+    Also opportunistically ensures the user's private skill space is registered,
+    so restarts / local-JWT sessions don't leave `_user_orgs` out of sync with
+    on-disk state.
     """
     if _extract_bearer_value(request) is None:
         return None
     try:
-        return await require_write_access(request)
+        user_id = await require_write_access(request)
     except HTTPException:
         return None
+    if user_id is not None:
+        try:
+            from ..registry import registry as _registry
+            _registry.ensure_user_space(user_id)
+        except Exception:
+            logger.exception("Failed to ensure user space for %s", user_id)
+    return user_id
