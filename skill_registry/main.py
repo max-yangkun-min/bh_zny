@@ -7,6 +7,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlmodel import func, select
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -195,8 +196,22 @@ async def health():
 
 # Serve frontend static files (production build) — must be last
 _web_dist = Path(__file__).parent.parent / "web" / "dist"
+
+
+class _SPAStaticFiles(StaticFiles):
+    """StaticFiles with SPA fallback: serves index.html for unmatched routes."""
+
+    async def get_response(self, path: str, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as ex:
+            if ex.status_code == 404:
+                return await super().get_response("index.html", scope)
+            raise
+
+
 if _web_dist.is_dir():
-    app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="frontend")
+    app.mount("/", _SPAStaticFiles(directory=str(_web_dist), html=True), name="frontend")
 
 
 def cli():
