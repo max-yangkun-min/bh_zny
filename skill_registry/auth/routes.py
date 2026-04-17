@@ -187,6 +187,14 @@ async def callback(provider: str, request: Request):
             real_username,
             avatar_url,
         )
+        # Eagerly register the user's private skill space so subsequent API
+        # calls see it without a first-request latency spike. Failure here
+        # must not block login.
+        try:
+            from ..registry import registry as _registry
+            _registry.ensure_user_space(user.id)
+        except Exception:
+            logger.exception("Failed to ensure user space for %s", user.id)
         jwt_token = create_token(user)
         return RedirectResponse(
             _build_redirect_url(redirect_uri, token=jwt_token),

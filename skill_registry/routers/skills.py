@@ -7,10 +7,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
-from ..auth.deps import require_write_access
+from ..auth.db import get_user_db
+from ..auth.deps import optional_user_id, require_authenticated_user_id, require_write_access
 from ..metadata import (
     load_metadata,
     save_metadata,
@@ -91,27 +93,161 @@ def _get_skill_dir(org: str, skill_name: str) -> Path:
     return skills_path / skill_name
 
 
+def _assert_org_visible(org: str, skill_id: str, user_id: str | None) -> None:
+    """Raise 404 if `org` is another user's private space.
+
+    Reused by every read/list/download route under /api/skills/{org}/{name}/*
+    so that enumeration, version listing, file reads, and zip downloads all
+    respect the same private-visibility rule as `get_skill`.
+    """
+    if registry.is_user_org(org) and org != user_id:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+
+def _fork_lineage_exclude_set(skill_id: str, meta) -> set[str]:
+    """Build the set of skill ids related to `skill_id` through fork lineage.
+
+    Includes:
+    - `skill_id` itself (always excluded from its own similarity check)
+    - The forked-from source (if this skill is a fork)
+    - Sibling forks (other skills sharing the same `forked_from`)
+    - Descendant forks (skills whose `forked_from == skill_id`)
+
+    Non-fork skills simply get `{skill_id}` back.
+    """
+    excludes: set[str] = {skill_id}
+    source = getattr(meta, "forked_from", None)
+    if source:
+        excludes.add(source)
+
+    # Walk all other skills' metadata to find siblings and descendants.
+    for other in registry.all_skills():
+        if other.id == skill_id:
+            continue
+        org_part, _, name_part = other.id.partition("/")
+        other_dir = registry.skill_dir_for_id(other.id)
+        if other_dir is None:
+            continue
+        try:
+            other_meta = load_metadata(other_dir)
+        except Exception:
+            continue
+        other_source = other_meta.forked_from
+        if other_source == skill_id:
+            # Descendant fork of this skill
+            excludes.add(other.id)
+        if source and other_source == source:
+            # Sibling fork (shares the same source)
+            excludes.add(other.id)
+    return excludes
+
+
+def _visible_skills(user_id: str | None) -> list:
+    """Filter `registry.all_skills()` by caller visibility.
+
+    - Logged-in: keep public-org skills + the caller's own user-org skills.
+      Other users' private spaces are hidden.
+    - Anonymous: only public-org skills.
+
+    Dedup is applied only between the caller's own copy and a public-org
+    skill sharing the same (name, description) — so a forked-then-edited
+    copy hides its source. Two distinct PUBLIC skills that happen to share
+    name + description are both kept; logged-in users must see everything
+    that anonymous users can see.
+    """
+    all_skills = registry.all_skills()
+    user_orgs = registry.user_orgs
+    visible = []
+    for s in all_skills:
+        org_part, _, _ = s.id.partition("/")
+        if org_part in user_orgs:
+            # Only the caller's own private space is visible
+            if user_id is not None and org_part == user_id:
+                visible.append(s)
+        else:
+            visible.append(s)
+
+    if user_id is None:
+        return visible
+
+    # Collect (name, description) keys that the caller has a personal copy for.
+    # A public entry is hidden IFF it collides with one of those keys.
+    mine_keys: set[tuple[str, str]] = set()
+    for s in visible:
+        if s.id.partition("/")[0] == user_id:
+            mine_keys.add((s.name, s.description))
+
+    deduped = []
+    for s in visible:
+        org_part = s.id.partition("/")[0]
+        key = (s.name, s.description)
+        # Hide public-org entries that the caller already has a private copy of
+        if org_part != user_id and key in mine_keys:
+            continue
+        deduped.append(s)
+    return deduped
+
+
 @router.get("/orgs")
-async def list_orgs():
-    return {"orgs": sorted(registry.org_map.keys())}
+async def list_orgs(user_id: str | None = Depends(optional_user_id)):
+    """List visible orgs.
+
+    Logged-in users see public orgs + their own user_id (shown as "我的" in UI).
+    Anonymous users see only public orgs.
+    """
+    user_orgs = registry.user_orgs
+    all_orgs = registry.org_map.keys()
+    result = sorted(
+        o for o in all_orgs
+        if o not in user_orgs or (user_id is not None and o == user_id)
+    )
+    return {"orgs": result}
 
 
 # #54: Pagination support
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
+    response: Response,
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
+    user_id: str | None = Depends(optional_user_id),
 ):
-    skills = registry.all_skills()
+    # The response depends on the caller (visibility filter + is_owner /
+    # is_installed annotations), so forbid any intermediary caching and keep
+    # clients from serving one user's list to another after account switch.
+    if user_id is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    skills = _visible_skills(user_id)
     if org:
         skills = [s for s in skills if s.id.startswith(org + "/")]
     total = len(skills)
     page = skills[offset:offset + limit]
-    summaries = [
-        SkillSummary(id=s.id, name=s.name, description=s.description, created_at=s.created_at)
-        for s in page
-    ]
+
+    owned: set[tuple[str, str]] = set()
+    installed: set[tuple[str, str]] = set()
+    user_db = get_user_db()
+    if user_id is not None:
+        owned = set(user_db.list_owned_skills(user_id))
+        installed = set(user_db.list_installed_skills(user_id))
+
+    summaries: list[SkillSummary] = []
+    for s in page:
+        org_part, _, name_part = s.id.partition("/")
+        key = (org_part, name_part)
+        owner_user_id = user_db.get_skill_owner(org_part, name_part)
+        summaries.append(
+            SkillSummary(
+                id=s.id,
+                name=s.name,
+                description=s.description,
+                created_at=s.created_at,
+                is_owner=(key in owned) if user_id is not None else None,
+                is_installed=(key in installed) if user_id is not None else None,
+                owner_user_id=owner_user_id,
+                is_preset=(owner_user_id is None),
+            )
+        )
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -121,15 +257,39 @@ async def search_skills(
     limit: int = Query(10, ge=1, le=100),
     candidates: list[str] | None = Query(None),
     type: str | None = Query(None),
+    installed_only: bool = Query(False),
+    user_id: str | None = Depends(optional_user_id),
 ):
     candidate_set = set(candidates) if candidates else None
-    results = search_engine.search(q, top_k=limit, candidates=candidate_set, doc_type=type)
-    logger.debug("Search: q=%r limit=%d type=%r results=%d", q, limit, type, len(results))
-    return SearchResponse(results=results, total=len(results))
+    if installed_only and user_id:
+        installed = get_user_db().list_installed_skills(user_id)
+        installed_ids = {f"{org}/{name}" for org, name in installed}
+        candidate_set = candidate_set & installed_ids if candidate_set else installed_ids
+
+    # Over-fetch so we can post-filter by visibility (dedup + user-org hiding)
+    # without leaving the caller with fewer than `limit` skill results. Tools
+    # and other non-skill docs are not subject to this filter.
+    raw_results = search_engine.search(
+        q, top_k=max(limit * 3, 30), candidates=candidate_set, doc_type=type
+    )
+    visible_skill_ids = {s.id for s in _visible_skills(user_id)}
+    filtered = [
+        r for r in raw_results
+        if r.type != "skill" or r.id in visible_skill_ids
+    ][:limit]
+    logger.debug(
+        "Search: q=%r limit=%d type=%r installed_only=%s user=%s results=%d",
+        q, limit, type, installed_only, user_id, len(filtered),
+    )
+    return SearchResponse(results=filtered, total=len(filtered))
 
 
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)
-async def get_skill(org: str, skill_name: str):
+async def get_skill(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
@@ -138,8 +298,19 @@ async def get_skill(org: str, skill_name: str):
         logger.debug("Skill not found: %s", skill_id)
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
+    # Private-space visibility: only the owning user can see their own skills.
+    _assert_org_visible(org, skill_id, user_id)
+
     skill_dir = _get_skill_dir(org, skill_name)
     meta = load_metadata(skill_dir)
+
+    user_db = get_user_db()
+    owner_user_id = user_db.get_skill_owner(org, skill_name)
+    is_owner: bool | None = None
+    is_installed: bool | None = None
+    if user_id is not None:
+        is_owner = (owner_user_id == user_id)
+        is_installed = user_db.is_skill_installed(user_id, org, skill_name)
 
     return SkillDetail(
         id=skill.id,
@@ -149,11 +320,20 @@ async def get_skill(org: str, skill_name: str):
         version=skill.version,
         release=meta.release,
         latest=meta.latest,
+        owner_user_id=owner_user_id,
+        is_preset=(owner_user_id is None),
+        is_owner=is_owner,
+        is_installed=is_installed,
     )
 
 
 @router.get("/{org}/{skill_name}/versions", response_model=VersionListResponse)
-async def list_versions(org: str, skill_name: str):
+async def list_versions(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
+    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
     skill_dir = _get_skill_dir(org, skill_name)
     if not skill_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
@@ -166,8 +346,14 @@ async def list_versions(org: str, skill_name: str):
 
 
 @router.get("/{org}/{skill_name}/versions/{version}", response_model=SkillDetail)
-async def get_skill_version(org: str, skill_name: str, version: str):
+async def get_skill_version(
+    org: str,
+    skill_name: str,
+    version: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(version, "version")
+    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
     skill_dir = _get_skill_dir(org, skill_name)
     version_dir = skill_dir / "versions" / version
     if not version_dir.is_dir():
@@ -189,15 +375,64 @@ async def get_skill_version(org: str, skill_name: str, version: str):
     )
 
 
-@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse,
-             dependencies=[Depends(_require_write_access)])
+@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
 async def upload_version(
     org: str, skill_name: str, version: str, file: UploadFile,
     changelog: str = Form(""), overwrite: bool = Query(False),
+    user_id: str | None = Depends(require_write_access),
 ):
     _validate_path_component(version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+
+    # Private-space visibility: never let a caller write into another user's
+    # private org, even for a brand-new skill_name. This prevents planting
+    # skills in someone else's namespace (which would then lock them out via
+    # the owner-only rule on subsequent uploads).
+    if registry.is_user_org(org) and org != user_id:
+        logger.warning(
+            "Upload rejected: %s is in another user's private space (caller=%s)",
+            skill_id, user_id,
+        )
+        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
+
+    user_db = get_user_db()
+    existing_owner = user_db.get_skill_owner(org, skill_name)
+    if existing_owner is not None and existing_owner != user_id:
+        logger.warning(
+            "Upload rejected: %s owned by %s, requested by %s", skill_id, existing_owner, user_id
+        )
+        raise HTTPException(status_code=403, detail="Skill belongs to another user")
+
+    # A skill directory that already exists WITHOUT an ownership row is a
+    # system-preset skill — nobody may claim it via upload. Only genuine first
+    # uploads (skill_dir does not exist yet) may auto-claim ownership.
+    #
+    # Exception: no-auth downgrade mode (`user_id is None` because no OAuth
+    # providers are configured) is a fully-trusted-writer environment where
+    # ownership rows are never created. Enforcing the preset guard there
+    # would make every anonymously-created skill immutable after first write.
+    if user_id is not None and existing_owner is None and skill_dir.is_dir():
+        logger.warning(
+            "Upload rejected: preset skill %s is read-only (no owner record)", skill_id
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="预设 Skill 为系统只读，不能上传新版本。请先 fork 一份到你自己的空间。",
+        )
+
+    # Claim ownership up-front so concurrent first-time uploads for the same
+    # (org, skill_name) can't split-brain (FS of one user, owner row of another).
+    ownership_claimed_here = False
+    if existing_owner is None and user_id is not None:
+        user_db.record_skill_owner(org, skill_name, user_id)
+        ownership_claimed_here = True
+        actual_owner = user_db.get_skill_owner(org, skill_name)
+        if actual_owner != user_id:
+            logger.warning(
+                "Upload rejected: ownership race lost for %s (winner=%s)", skill_id, actual_owner
+            )
+            raise HTTPException(status_code=403, detail="Skill belongs to another user")
 
     # Auto-create skill directory if it doesn't exist
     created_skill_dir = not skill_dir.is_dir()
@@ -206,14 +441,32 @@ async def upload_version(
         logger.info("Creating new skill directory: %s", skill_dir)
 
     def _cleanup_on_error() -> None:
-        """Remove auto-created skill directory if it's empty (no versions yet)."""
+        """Undo a failed first-time upload: remove empty skill dir and release
+        the ownership row we just claimed, so the caller doesn't squat on the
+        name without successfully publishing anything."""
+        dir_is_empty = True
         if created_skill_dir:
             try:
                 versions_dir = skill_dir / "versions"
                 if not versions_dir.exists() or not any(versions_dir.iterdir()):
                     shutil.rmtree(skill_dir, ignore_errors=True)
+                else:
+                    dir_is_empty = False
             except OSError:
                 pass
+        else:
+            # Pre-existing skill dir: only revert ownership if there are no
+            # successful versions on disk.
+            versions_dir = skill_dir / "versions"
+            if versions_dir.exists() and any(versions_dir.iterdir()):
+                dir_is_empty = False
+        if ownership_claimed_here and dir_is_empty:
+            try:
+                user_db.delete_skill_entry(org, skill_name)
+            except Exception:
+                logger.exception(
+                    "Failed to revert ownership claim for %s after upload failure", skill_id,
+                )
 
     version_dir = skill_dir / "versions" / version
     overwrite_backup: Path | None = None
@@ -324,14 +577,22 @@ async def upload_version(
         _cleanup_on_error()
         raise HTTPException(status_code=500, detail="Failed to extract zip file")
 
-    # Similarity check: block if this version is the current release and similar skills exist
-    if settings.similarity_threshold > 0 and overwrite:
-        pre_meta = load_metadata(skill_dir)
+    # Similarity check: block if this version is the current release and similar
+    # skills exist. Skipped entirely for user-private orgs (copies/forks in a
+    # personal space are intentional derivatives). The fork lineage is still
+    # excluded for public-org uploads to avoid flagging parents/siblings.
+    pre_meta = load_metadata(skill_dir)
+    if (
+        settings.similarity_threshold > 0
+        and overwrite
+        and not registry.is_user_org(org)
+    ):
         if pre_meta.release == version:
             info = parse_skill_md(skill_dir, org, version=version)
             if info:
                 text = f"{info.name} {info.description}"
-                similar = search_engine.check_similarity(text, exclude_id=skill_id)
+                exclude_set = _fork_lineage_exclude_set(skill_id, pre_meta)
+                similar = search_engine.check_similarity(text, exclude_id=exclude_set)
                 if similar:
                     logger.info("Upload blocked by similarity: %s similar to %s", skill_id, [(sid, round(s, 4)) for sid, s in similar])
                     # Rollback: restore the backup
@@ -371,20 +632,43 @@ async def upload_version(
     # Reload skill if this version is the new active version
     registry.reload_skill(skill_id)
 
+    if user_id is not None:
+        user_db.install_skill(user_id, org, skill_name)
+
     logger.info("Upload completed: %s version=%s overwrite=%s", skill_id, version, overwrite)
     return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
 
 
-@router.put("/{org}/{skill_name}/release", dependencies=[Depends(_require_write_access)])
-async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
+@router.put("/{org}/{skill_name}/release")
+async def set_release(
+    org: str,
+    skill_name: str,
+    body: SetReleaseRequest,
+    user_id: str | None = Depends(require_write_access),
+):
     _validate_path_component(body.version, "version")
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
-    logger.info("Set release requested: %s version=%s", skill_id, body.version)
+    # Private-space visibility: never leak "skill exists" to a non-owner via a
+    # 403 response. Apply the same 404 guard as read/upload/fork/install so
+    # that private skill names can't be enumerated through this endpoint.
+    _assert_org_visible(org, skill_id, user_id)
+    logger.info("Set release requested: %s version=%s by user=%s", skill_id, body.version, user_id)
 
     if not skill_dir.is_dir():
         logger.warning("Set release rejected: skill not found %s", skill_id)
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+
+    user_db = get_user_db()
+    owner = user_db.get_skill_owner(org, skill_name)
+    if owner is None:
+        if user_id is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="预设 Skill 为系统只读，不能切换正式版。",
+            )
+    elif owner != user_id:
+        raise HTTPException(status_code=403, detail="Skill belongs to another user")
 
     meta = load_metadata(skill_dir)
     version_set = {v.version for v in meta.versions}
@@ -392,12 +676,14 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
         logger.warning("Set release rejected: version %s not found for %s", body.version, skill_id)
         raise HTTPException(status_code=404, detail=f"Version {body.version} does not exist")
 
-    # Similarity check before releasing
-    if settings.similarity_threshold > 0:
+    # Similarity check before releasing. Skipped for user-private orgs; fork
+    # lineage excluded for public orgs.
+    if settings.similarity_threshold > 0 and not registry.is_user_org(org):
         info = parse_skill_md(skill_dir, org, version=body.version)
         if info:
             text = f"{info.name} {info.description}"
-            similar = search_engine.check_similarity(text, exclude_id=skill_id)
+            exclude_set = _fork_lineage_exclude_set(skill_id, meta)
+            similar = search_engine.check_similarity(text, exclude_id=exclude_set)
             if similar:
                 logger.info("Set release blocked by similarity: %s version=%s", skill_id, body.version)
                 raise HTTPException(
@@ -420,28 +706,159 @@ async def set_release(org: str, skill_name: str, body: SetReleaseRequest):
     return {"message": f"Release set to {body.version}", "release": body.version}
 
 
-@router.delete("/{org}/{skill_name}", status_code=204, dependencies=[Depends(_require_write_access)])
-async def delete_skill(org: str, skill_name: str):
-    """Delete an entire skill (all versions)."""
+@router.delete("/{org}/{skill_name}", status_code=204)
+async def delete_skill(
+    org: str, skill_name: str,
+    user_id: str | None = Depends(require_write_access),
+):
+    """Delete an entire skill (all versions). Owner-only, strictly.
+
+    Preset skills (no ownership row) are treated as system read-only — no user
+    can delete them, even if authenticated. This prevents the old "legacy
+    fallback" from letting any logged-in user wipe system content.
+    """
     skill_dir = _get_skill_dir(org, skill_name)
     skill_id = f"{org}/{skill_name}"
+    # Private-space visibility: return 404 uniformly for another user's private
+    # skill rather than leaking existence via the 403/404 distinction.
+    _assert_org_visible(org, skill_id, user_id)
 
     if not skill_dir.is_dir():
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
-    # Delete files first; if rmtree fails, skill remains usable.
-    # Then remove from registry (triggers search index update).
+    user_db = get_user_db()
+    owner = user_db.get_skill_owner(org, skill_name)
+    if owner is None:
+        # Ownerless skill: blocked for logged-in users (system-preset / read-only)
+        # but allowed in no-auth downgrade mode where caller is None (trusted-
+        # writer environment with no OAuth providers configured).
+        if user_id is not None:
+            logger.warning("Delete rejected: %s is preset/read-only", skill_id)
+            raise HTTPException(
+                status_code=403,
+                detail="预设 Skill 为系统只读，不可删除。",
+            )
+    elif owner != user_id:
+        # Owned skill by someone else: reject always, including when caller is
+        # anonymous in downgrade mode — an explicit owner still has authority.
+        logger.warning(
+            "Delete rejected: %s owned by %s, requested by %s", skill_id, owner, user_id
+        )
+        raise HTTPException(status_code=403, detail="Skill belongs to another user")
+
     shutil.rmtree(skill_dir)
     registry.remove(skill_dir)
+    user_db.delete_skill_entry(org, skill_name)
     logger.info("Deleted skill: %s", skill_id)
 
 
-# #48: File listing (read-only, no auth needed but validates paths)
+class ForkRequest(BaseModel):
+    target_name: str
+
+
+class ForkResponse(BaseModel):
+    id: str
+    org: str
+    name: str
+
+
+@router.post("/{org}/{skill_name}/fork", response_model=ForkResponse, status_code=201)
+async def fork_skill(
+    org: str,
+    skill_name: str,
+    body: ForkRequest,
+    user_id: str = Depends(require_authenticated_user_id),
+):
+    """Create a copy of an existing skill in the caller's private space.
+
+    Target org is always the caller's `user_id`. The fork includes all versions,
+    metadata, and files of the source. The caller becomes the owner and has the
+    skill auto-installed. A skill with the same name in the user's space causes
+    a 409 so the client can prompt for a different name.
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _validate_path_component(body.target_name, "target_name")
+
+    source_dir = _get_skill_dir(org, skill_name)
+    if not source_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
+
+    # Private-space visibility: you can only fork your own private skills or
+    # public-org skills. Forking from another user's private space would read
+    # files you aren't allowed to see.
+    if registry.is_user_org(org) and org != user_id:
+        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
+
+    # Make sure the user has a private space; then target into it.
+    target_skills_dir = registry.ensure_user_space(user_id)
+    target_org = user_id
+    target_dir = target_skills_dir / body.target_name
+    target_id = f"{target_org}/{body.target_name}"
+    if target_dir.exists():
+        raise HTTPException(
+            status_code=409,
+            detail=f"你的空间里已经有同名 Skill：{body.target_name}，请换个名字",
+        )
+    if (target_org, body.target_name) == (org, skill_name):
+        raise HTTPException(status_code=400, detail="Target must differ from source")
+
+    user_db = get_user_db()
+    # Claim ownership first so a racing upload to the target loses cleanly.
+    user_db.record_skill_owner(target_org, body.target_name, user_id)
+    actual_owner = user_db.get_skill_owner(target_org, body.target_name)
+    if actual_owner != user_id:
+        raise HTTPException(status_code=409, detail="Ownership race lost for target")
+
+    try:
+        shutil.copytree(source_dir, target_dir)
+    except FileExistsError:
+        # A concurrent fork to the same target already finished and its files
+        # are on disk. The winner's ownership/install rows are authoritative —
+        # we must NOT strip them in our rollback (which would leave the
+        # on-disk fork orphaned as ownerless).
+        raise HTTPException(
+            status_code=409,
+            detail=f"你的空间里已经有同名 Skill：{body.target_name}，请换个名字",
+        )
+    except Exception:
+        # Unknown filesystem failure. If the target dir is empty / partial,
+        # remove any leftovers and release the ownership row; if someone else
+        # populated it in the meantime, leave their state alone.
+        target_populated = target_dir.is_dir() and any(target_dir.iterdir())
+        if not target_populated:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            user_db.delete_skill_entry(target_org, body.target_name)
+        raise
+
+    # Record lineage (informational — similarity check is skipped for user-org
+    # anyway). Useful for future "show source" UX and dedup-by-lineage.
+    try:
+        meta = load_metadata(target_dir)
+        meta.forked_from = f"{org}/{skill_name}"
+        save_metadata(target_dir, meta)
+    except Exception:
+        logger.exception("Failed to record forked_from for %s", target_id)
+
+    user_db.install_skill(user_id, target_org, body.target_name)
+    registry.reload_skill(target_id)
+    logger.info(
+        "Forked %s/%s -> %s by user %s", org, skill_name, target_id, user_id
+    )
+    return ForkResponse(id=target_id, org=target_org, name=body.target_name)
+
+
+# #48: File listing (read-only, validates paths + private-space visibility)
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
-async def list_skill_files(org: str, skill_name: str):
+async def list_skill_files(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -459,10 +876,16 @@ async def list_skill_files(org: str, skill_name: str):
 
 
 @router.get("/{org}/{skill_name}/files/{file_path:path}", response_model=FileContentResponse)
-async def get_file_content(org: str, skill_name: str, file_path: str):
+async def get_file_content(
+    org: str,
+    skill_name: str,
+    file_path: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -497,10 +920,15 @@ async def get_file_content(org: str, skill_name: str, file_path: str):
 
 # #32: Streaming zip download
 @router.get("/{org}/{skill_name}/download")
-async def download_skill(org: str, skill_name: str):
+async def download_skill(
+    org: str,
+    skill_name: str,
+    user_id: str | None = Depends(optional_user_id),
+):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     skill_id = f"{org}/{skill_name}"
+    _assert_org_visible(org, skill_id, user_id)
     skill = registry.get(skill_id)
     if not skill:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")

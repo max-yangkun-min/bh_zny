@@ -150,6 +150,14 @@ class _CasdoorTokenVerifier:
         avatar_url = str(picture) if picture else None
 
         user = get_user_db().ensure_casdoor_user(subject, username or None, avatar_url)
+        # Register the user's private skill space (idempotent). Mirrors the
+        # login callback path so API-only callers (e.g. agent SDK) don't end up
+        # without a personal folder.
+        try:
+            from ..registry import registry as _registry
+            _registry.ensure_user_space(user.id)
+        except Exception:
+            logger.exception("Failed to ensure user space for %s", user.id)
         return user.id
 
 
@@ -198,24 +206,110 @@ async def _verify_casdoor_token(token: str) -> str | None:
 
 async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
+    resolved_user_id: str | None = None
     if token is not None:
         try:
-            return get_current_user_id(request)
+            resolved_user_id = get_current_user_id(request)
         except HTTPException:
             pass
 
-        casdoor_user_id = await _verify_casdoor_token(token)
-        if casdoor_user_id is not None:
-            return casdoor_user_id
+        if resolved_user_id is None:
+            resolved_user_id = await _verify_casdoor_token(token)
 
-    if not get_registered_providers():
+    if resolved_user_id is None and not get_registered_providers():
         return None
 
-    logger.warning(
-        "Write auth rejected from %s",
-        request.client.host if request.client else "unknown",
-    )
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Unauthorized",
-    )
+    if resolved_user_id is None:
+        logger.warning(
+            "Write auth rejected from %s",
+            request.client.host if request.client else "unknown",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized",
+        )
+
+    # Ensure the caller's private skill space is registered before any write
+    # route resolves `_get_skill_dir` on `{user_id}/...`. Without this, a
+    # caller with a valid local JWT after a server restart would get
+    # 404 "Organization not found" on their own private org until some other
+    # endpoint happened to call ensure_user_space.
+    #
+    # If registration FAILS (e.g. a public dynamic org has colliding name),
+    # reject the request — continuing would let `{user_id}/...` paths resolve
+    # against a non-private org, bypassing the is_user_org guard and writing
+    # into the wrong namespace.
+    try:
+        from ..registry import registry as _registry
+        _registry.ensure_user_space(resolved_user_id)
+    except ValueError as exc:
+        logger.error(
+            "Refusing write auth for %s: user-space registration failed (%s)",
+            resolved_user_id, exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "User private space is unavailable (namespace collision); "
+                "cannot safely authorize writes."
+            ),
+        ) from exc
+    except Exception:
+        logger.exception(
+            "Refusing write auth for %s: user-space registration errored",
+            resolved_user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User private space is temporarily unavailable.",
+        )
+    return resolved_user_id
+
+
+async def require_authenticated_user_id(request: Request) -> str:
+    """Strong-auth dependency for /me/* routes.
+
+    Unlike require_write_access, this refuses the no-OIDC downgrade path —
+    personal views require a real identity.
+    """
+    user_id = await require_write_access(request)
+    if user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    return user_id
+
+
+async def optional_user_id(request: Request) -> str | None:
+    """Resolve a user_id if a valid token is present, otherwise None.
+
+    Used by public endpoints that backfill per-user annotations (is_owner,
+    is_installed) when the caller happens to be authenticated.
+
+    Also opportunistically ensures the user's private skill space is registered,
+    so restarts / local-JWT sessions don't leave `_user_orgs` out of sync with
+    on-disk state.
+    """
+    if _extract_bearer_value(request) is None:
+        return None
+    try:
+        user_id = await require_write_access(request)
+    except HTTPException:
+        return None
+    if user_id is not None:
+        try:
+            from ..registry import registry as _registry
+            _registry.ensure_user_space(user_id)
+        except Exception:
+            # A read path can safely degrade to anonymous if the user's
+            # private space cannot be registered (e.g. namespace collision);
+            # returning the user_id here would let per-user annotations leak
+            # against a non-private colliding org.
+            logger.exception(
+                "Optional-auth: user-space registration failed for %s; "
+                "downgrading to anonymous for this request",
+                user_id,
+            )
+            return None
+    return user_id

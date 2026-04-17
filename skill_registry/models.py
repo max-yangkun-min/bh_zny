@@ -16,6 +16,10 @@ class SkillDetail(BaseModel):
     version: str | None = None
     release: str | None = None
     latest: str | None = None
+    owner_user_id: str | None = None
+    is_preset: bool = False
+    is_owner: bool | None = None
+    is_installed: bool | None = None
 
 
 class SkillInfo(BaseModel):
@@ -49,6 +53,10 @@ class SkillSummary(BaseModel):
     name: str
     description: str
     created_at: str | None = None
+    is_owner: bool | None = None
+    is_installed: bool | None = None
+    owner_user_id: str | None = None
+    is_preset: bool = False
 
 
 # #54: Pagination support
@@ -88,6 +96,10 @@ class SkillMetadata(BaseModel):
     latest: str | None = None
     release: str | None = None
     versions: list[VersionInfo] = []
+    # Full skill id (`org/name`) this skill was forked from, if any.
+    # Set once at fork time, persisted in metadata.json. Used to skip similarity
+    # check on save/release since forks are intentional derivatives.
+    forked_from: str | None = None
 
 
 class UploadResponse(BaseModel):

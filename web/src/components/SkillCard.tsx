@@ -1,5 +1,11 @@
+import { useState } from "react";
+import { Check } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../AuthContext";
+import { useInstallState } from "../InstallContext";
 import type { SkillSummary } from "../api/types";
+import WaterOverlay from "./WaterOverlay";
+import WaveInstallButton from "./WaveInstallButton";
 
 function HighlightText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;
@@ -28,49 +34,113 @@ interface Props {
 
 export default function SkillCard({ skill, query = "", rank, listView }: Props) {
   const [org, name] = skill.id.split("/");
+  const { token, user } = useAuth();
+  const { isInstalled, install, uninstall } = useInstallState();
+  const installed = isInstalled(skill.id);
+  const [animating, setAnimating] = useState(false);
+  const orgLabel = user?.id === org ? "我的" : org;
+
+  async function handleInstall() {
+    if (animating) return;
+    setAnimating(true);
+    try {
+      // Play the rising-water animation across the whole card, then commit the
+      // install so the transition from water-full to installed-style is seamless.
+      await new Promise<void>((res) => setTimeout(res, 900));
+      await install(skill.id);
+    } finally {
+      setAnimating(false);
+    }
+  }
 
   if (listView) {
     return (
-      <Link
-        to={`/skills/${org}/${name}`}
-        className="flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group"
+      <div
+        className={`relative overflow-hidden flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group ${installed ? "bg-emerald-500/5 border-l-2 border-emerald-500/60" : ""}`}
       >
-        {rank != null && (
-          <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
-        )}
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-gray-50 font-medium truncate flex-1 min-w-0">
-              <HighlightText text={skill.name} query={query} />
-            </span>
-            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
-              {org}
-            </span>
+        <WaterOverlay active={animating} />
+        <Link to={`/skills/${org}/${name}`} className="flex items-center gap-4 flex-1 min-w-0 relative z-10">
+          {rank != null && (
+            <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
+          )}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-gray-50 font-medium truncate flex-1 min-w-0">
+                <HighlightText text={skill.name} query={query} />
+              </span>
+              {installed && (
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="已安装" />
+              )}
+              <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
+                user?.id === org
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : "bg-indigo-500/20 text-indigo-300"
+              }`}>
+                {orgLabel}
+              </span>
+            </div>
+            <p className="text-sm text-gray-400 truncate mt-0.5">
+              <HighlightText text={skill.description} query={query} />
+            </p>
           </div>
-          <p className="text-sm text-gray-400 truncate mt-0.5">
-            <HighlightText text={skill.description} query={query} />
-          </p>
-        </div>
-      </Link>
+        </Link>
+        {token && (
+          <div className="shrink-0 relative z-10">
+            <WaveInstallButton
+              variant="compact"
+              installed={installed}
+              busy={animating}
+              stopPropagation={false}
+              onInstall={handleInstall}
+              onUninstall={() => uninstall(skill.id)}
+            />
+          </div>
+        )}
+      </div>
     );
   }
 
   return (
-    <Link
-      to={`/skills/${org}/${name}`}
-      className="card-gradient-border block p-5 hover:scale-[1.02] transition-transform duration-200"
+    <div
+      className={`card-gradient-border relative overflow-hidden block p-5 hover:scale-[1.02] transition-transform duration-200 ${installed ? "is-installed" : ""}`}
     >
-      <div className="flex items-center gap-2 mb-2 min-w-0">
-        <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
-          <HighlightText text={skill.name} query={query} />
-        </h3>
-        <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 shrink-0">
-          {org}
-        </span>
-      </div>
-      <p className="text-sm text-gray-400 line-clamp-3">
-        <HighlightText text={skill.description} query={query} />
-      </p>
-    </Link>
+      <WaterOverlay active={animating} />
+      <Link to={`/skills/${org}/${name}`} className="block relative z-10">
+        <div className="flex items-center gap-2 mb-2 min-w-0">
+          <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
+            <HighlightText text={skill.name} query={query} />
+          </h3>
+          {installed && (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" aria-label="已安装" />
+          )}
+          <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
+            user?.id === org
+              ? "bg-emerald-500/20 text-emerald-300"
+              : "bg-indigo-500/20 text-indigo-300"
+          }`}>
+            {orgLabel}
+          </span>
+        </div>
+        <p className="text-sm text-gray-400 line-clamp-3 mb-8">
+          <HighlightText text={skill.description} query={query} />
+        </p>
+      </Link>
+      {token ? (
+        <div className="absolute bottom-3 right-3 z-20">
+          <WaveInstallButton
+            variant="compact"
+            installed={installed}
+            busy={animating}
+            stopPropagation={false}
+            onInstall={handleInstall}
+            onUninstall={() => uninstall(skill.id)}
+          />
+        </div>
+      ) : (
+        <div className="absolute bottom-3 right-3 z-10">
+          <span className="text-xs text-gray-500">未安装</span>
+        </div>
+      )}
+    </div>
   );
 }

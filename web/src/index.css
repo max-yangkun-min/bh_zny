@@ -65,3 +65,65 @@ body {
 [data-theme="light"] .card-gradient-border {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
+
+/* Installed state: swap the hover gradient to an always-on emerald glow. */
+.card-gradient-border.is-installed::before {
+  background: linear-gradient(135deg, #10b981, #34d399, #059669);
+  opacity: 1;
+}
+.card-gradient-border.is-installed {
+  box-shadow: 0 0 24px -6px rgba(16, 185, 129, 0.35);
+}
+[data-theme="light"] .card-gradient-border.is-installed {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+
+/* Wave install button: animated water rising from the bottom with two parallax waves. */
+.wave-install-btn.is-animating {
+  pointer-events: none;
+}
+.wave-install-water {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateY(100%);
+  animation: wave-rise 900ms cubic-bezier(0.25, 0.6, 0.4, 1) forwards;
+}
+.wave-install-water > * {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.wave-body {
+  top: 12px;
+  bottom: 0;
+  background: linear-gradient(to bottom, rgba(52, 211, 153, 0.78), rgba(16, 185, 129, 0.92));
+}
+.wave-crest {
+  top: 0;
+  height: 14px;
+  background-repeat: repeat-x;
+  background-size: 40px 14px;
+}
+.wave-crest.wave-a {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 14' preserveAspectRatio='none'><path d='M0 7 Q 10 0, 20 7 T 40 7 V 14 H 0 Z' fill='%2334d399' fill-opacity='0.85'/></svg>");
+  animation: wave-slide-a 1200ms linear infinite;
+}
+.wave-crest.wave-b {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 14' preserveAspectRatio='none'><path d='M0 9 Q 10 14, 20 9 T 40 9 V 14 H 0 Z' fill='%2310b981' fill-opacity='0.55'/></svg>");
+  animation: wave-slide-b 1600ms linear infinite;
+  top: 3px;
+}
+@keyframes wave-rise {
+  from { transform: translateY(100%); }
+  to   { transform: translateY(0); }
+}
+@keyframes wave-slide-a {
+  from { background-position-x: 0; }
+  to   { background-position-x: -40px; }
+}
+@keyframes wave-slide-b {
+  from { background-position-x: 0; }
+  to   { background-position-x: 40px; }
+}

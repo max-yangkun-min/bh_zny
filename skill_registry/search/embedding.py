@@ -77,13 +77,23 @@ class EmbeddingSearch:
             return list(self._doc_ids), self._embeddings
 
     def find_similar(
-        self, text: str, exclude_id: str | None = None, threshold: float = 0.9
+        self, text: str, exclude_id: str | set[str] | None = None, threshold: float = 0.9
     ) -> list[tuple[str, float]]:
-        """Return [(doc_id, score), ...] for documents above the similarity threshold."""
+        """Return [(doc_id, score), ...] for documents above the similarity threshold.
+
+        `exclude_id` can be a single doc_id or a set of doc_ids to skip.
+        """
         doc_ids, embeddings = self._snapshot()
         if embeddings is None or not doc_ids:
             logger.debug("find_similar: no embeddings or empty index")
             return []
+
+        if isinstance(exclude_id, str):
+            excludes: set[str] = {exclude_id}
+        elif exclude_id is None:
+            excludes = set()
+        else:
+            excludes = set(exclude_id)
 
         query_vec = self._provider.encode([text])
         norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
@@ -100,13 +110,13 @@ class EmbeddingSearch:
         top_indices = np.argsort(scores)[::-1][:5]
         for idx in top_indices:
             doc_id = doc_ids[idx]
-            if doc_id == exclude_id:
+            if doc_id in excludes:
                 continue
             logger.debug("find_similar: %s -> %.4f (threshold=%.2f)", doc_id, scores[idx], threshold)
 
         results: list[tuple[str, float]] = []
         for i, doc_id in enumerate(doc_ids):
-            if doc_id == exclude_id:
+            if doc_id in excludes:
                 continue
             if scores[i] >= threshold:
                 results.append((doc_id, float(scores[i])))

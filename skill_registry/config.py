@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     model_config = {"env_prefix": "SKILL_REGISTRY_", "env_file": ".env", "env_file_encoding": "utf-8"}
 
     skill_paths: list[str] = ["./data/skills"]
+    # Root directory for per-user private skill spaces. Each user's personal
+    # folder is created at `<user_skill_path>/<user_id>/skills/` on first login.
+    user_skill_path: str = "./data/users"
     port: int = 8010
     host: str = "0.0.0.0"
 

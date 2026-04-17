@@ -3,6 +3,10 @@ export interface SkillSummary {
   name: string;
   description: string;
   created_at?: string | null;
+  is_owner?: boolean | null;
+  is_installed?: boolean | null;
+  owner_user_id?: string | null;
+  is_preset?: boolean;
 }
 
 export interface SkillListResponse {
@@ -32,6 +36,10 @@ export interface SkillDetail {
   version?: string | null;
   release?: string | null;
   latest?: string | null;
+  owner_user_id?: string | null;
+  is_preset?: boolean;
+  is_owner?: boolean | null;
+  is_installed?: boolean | null;
 }
 
 export interface FileEntry {

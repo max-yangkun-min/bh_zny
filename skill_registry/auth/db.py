@@ -72,6 +72,51 @@ class UserDB:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
         )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS skill_ownership (
+                org TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                owner_user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (org, skill_name)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_ownership_owner ON skill_ownership(owner_user_id)"
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS skill_installations (
+                user_id TEXT NOT NULL,
+                org TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, org, skill_name)
+            )
+            """
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_skill_installations_user ON skill_installations(user_id)"
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_bootstrap (
+                user_id TEXT PRIMARY KEY,
+                presets_installed_at TEXT NOT NULL
+            )
+            """
+        )
+        self._conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dynamic_orgs (
+                name TEXT PRIMARY KEY,
+                root_path TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         self._conn.commit()
 
     def close(self) -> None:
@@ -356,6 +401,153 @@ class UserDB:
             ),
             update_username=username is not None,
         )
+
+    # ------------------------------------------------------------------
+    # Skill ownership + installations
+    # ------------------------------------------------------------------
+
+    def record_skill_owner(self, org: str, skill_name: str, owner_user_id: str) -> None:
+        """Idempotently record ownership. First writer wins; subsequent calls are no-ops."""
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO skill_ownership (org, skill_name, owner_user_id, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (org, skill_name, owner_user_id, now),
+        )
+        self._conn.commit()
+
+    def get_skill_owner(self, org: str, skill_name: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT owner_user_id FROM skill_ownership WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        ).fetchone()
+        return row[0] if row else None
+
+    def delete_skill_entry(self, org: str, skill_name: str) -> None:
+        """Cascade-delete ownership + all installations for a skill."""
+        self._conn.execute(
+            "DELETE FROM skill_ownership WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        )
+        self._conn.execute(
+            "DELETE FROM skill_installations WHERE org = ? AND skill_name = ?",
+            (org, skill_name),
+        )
+        self._conn.commit()
+
+    def install_skill(self, user_id: str, org: str, skill_name: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (user_id, org, skill_name, now),
+        )
+        self._conn.commit()
+
+    def uninstall_skill(self, user_id: str, org: str, skill_name: str) -> None:
+        self._conn.execute(
+            """
+            DELETE FROM skill_installations
+            WHERE user_id = ? AND org = ? AND skill_name = ?
+            """,
+            (user_id, org, skill_name),
+        )
+        self._conn.commit()
+
+    def is_skill_installed(self, user_id: str, org: str, skill_name: str) -> bool:
+        row = self._conn.execute(
+            """
+            SELECT 1 FROM skill_installations
+            WHERE user_id = ? AND org = ? AND skill_name = ?
+            """,
+            (user_id, org, skill_name),
+        ).fetchone()
+        return row is not None
+
+    def list_installed_skills(self, user_id: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT org, skill_name FROM skill_installations WHERE user_id = ? ORDER BY created_at",
+            (user_id,),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def list_owned_skills(self, user_id: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT org, skill_name FROM skill_ownership WHERE owner_user_id = ? ORDER BY created_at",
+            (user_id,),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Preset skill bootstrap (#110): a first-access hook inserts install
+    # rows for every preset skill (no owner) so users see them as installed
+    # by default. Runs exactly once per user; later uninstalls stick.
+    # ------------------------------------------------------------------
+
+    def has_bootstrapped_presets(self, user_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM user_bootstrap WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_presets_bootstrapped(self, user_id: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO user_bootstrap (user_id, presets_installed_at)
+            VALUES (?, ?)
+            """,
+            (user_id, now),
+        )
+        self._conn.commit()
+
+    def bulk_install_preset_skills(
+        self, user_id: str, preset_skill_ids: list[tuple[str, str]]
+    ) -> None:
+        """Idempotently install a batch of (org, skill_name) pairs for user."""
+        if not preset_skill_ids:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [(user_id, org, name, now) for org, name in preset_skill_ids]
+        self._conn.executemany(
+            """
+            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Dynamic orgs (#110): names of user-created orgs survive restart by
+    # being re-registered from the DB during startup scan_all.
+    # ------------------------------------------------------------------
+
+    def record_dynamic_org(self, name: str, root_path: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO dynamic_orgs (name, root_path, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (name, root_path, now),
+        )
+        self._conn.commit()
+
+    def forget_dynamic_org(self, name: str) -> None:
+        self._conn.execute("DELETE FROM dynamic_orgs WHERE name = ?", (name,))
+        self._conn.commit()
+
+    def list_dynamic_orgs(self) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT name, root_path FROM dynamic_orgs ORDER BY created_at"
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
 
     def _username_exists(
         self,

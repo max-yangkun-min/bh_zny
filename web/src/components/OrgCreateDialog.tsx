@@ -1,0 +1,100 @@
+import { useState } from "react";
+import { Loader2, X } from "lucide-react";
+import { createOrg } from "../api/client";
+
+interface Props {
+  onClose: () => void;
+  onCreated: (name: string) => void;
+}
+
+// Matches backend `_SAFE_NAME_RE` with re.UNICODE. (Org names usually ASCII,
+// but staying consistent with ForkDialog.)
+const NAME_RE = /^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u;
+
+export default function OrgCreateDialog({ onClose, onCreated }: Props) {
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const canSubmit = NAME_RE.test(name.trim());
+
+  const handleSubmit = async () => {
+    const trimmed = name.trim();
+    if (!NAME_RE.test(trimmed)) {
+      setError("名称只能包含字母、数字、下划线、点或连字符，首字符不能是点或连字符");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await createOrg(trimmed);
+      onCreated(res.name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+      <div className="bg-gray-900 border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-gray-50">新建组织</h2>
+          <button
+            onClick={onClose}
+            className="p-1 text-gray-400 hover:text-gray-200 transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm text-gray-400 mb-1">
+              组织名称
+            </label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如 my-team"
+              autoFocus
+              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && canSubmit && !saving) handleSubmit();
+              }}
+            />
+            <p className="mt-1 text-xs text-gray-500">
+              只能包含字母、数字、下划线、点或连字符。
+            </p>
+          </div>
+
+          {error && (
+            <div className="p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
+              {error}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 text-sm text-gray-300 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              onClick={handleSubmit}
+              disabled={saving || !canSubmit}
+              className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {saving ? "创建中..." : "创建"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

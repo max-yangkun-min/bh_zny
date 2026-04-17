@@ -1,13 +1,15 @@
 import { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Upload } from "lucide-react";
-import { fetchSkills, searchSkills } from "../api/client";
+import { deleteOrg, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { SearchResult, SkillSummary } from "../api/types";
+import { useAuth } from "../AuthContext";
+import OrgCreateDialog from "../components/OrgCreateDialog";
 type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, Search, PackageOpen } from "lucide-react";
+import { Sparkles, List, LayoutGrid, Search, PackageOpen, Plus, X } from "lucide-react";
 
 type ViewMode = "grid" | "list";
 type SearchResultType = ToolProviderType | "skill" | "tool";
@@ -163,6 +165,7 @@ function SearchResultCard({
 
 export default function SkillListPage() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [allOrgs, setAllOrgs] = useState<string[]>([]);
   const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -170,13 +173,42 @@ export default function SkillListPage() {
   const [error, setError] = useState<string | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
+  const [showOrgDialog, setShowOrgDialog] = useState(false);
+  const { token, user } = useAuth();
 
-  useEffect(() => {
+  const reloadSkills = useCallback(() => {
     fetchSkills()
       .then((res) => setSkills(res.skills))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
+    fetchOrgs()
+      .then((res) => setAllOrgs(res.orgs))
+      .catch(() => {
+        // Fall back to orgs derived from skills (below)
+      });
   }, []);
+
+  useEffect(() => {
+    reloadSkills();
+  }, [reloadSkills]);
+
+  const handleDeleteOrg = useCallback(
+    async (org: string) => {
+      if (!window.confirm(`确定要删除组织 "${org}" 吗？该组织下所有属于你的 Skill 都会被一并删除。`)) {
+        return;
+      }
+      try {
+        await deleteOrg(org);
+        if (orgFilter === org) {
+          setOrgFilter("all");
+        }
+        reloadSkills();
+      } catch (err) {
+        window.alert(err instanceof Error ? err.message : "删除失败");
+      }
+    },
+    [orgFilter, reloadSkills]
+  );
 
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
@@ -205,7 +237,8 @@ export default function SkillListPage() {
       .finally(() => setSearching(false));
   }, [skills]);
 
-  const orgs = [...new Set(skills.map((s) => s.id.split("/")[0]))].sort();
+  const orgsFromSkills = new Set(skills.map((s) => s.id.split("/")[0]));
+  const orgs = [...new Set([...allOrgs, ...orgsFromSkills])].sort();
   const showingSearchResults = searchResults !== null;
   const sortedSkills = orgFilter === "all"
     ? skills
@@ -246,17 +279,46 @@ export default function SkillListPage() {
             >
               全部
             </button>
-            {orgs.map((o) => (
+            {orgs.map((o) => {
+              const isMine = user?.id === o;
+              const label = isMine ? "我的" : o;
+              return (
+                <div key={o} className="flex items-center">
+                  <button
+                    onClick={() => setOrgFilter(o)}
+                    className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                      orgFilter === o
+                        ? isMine
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-indigo-500/20 text-indigo-300"
+                        : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                  {/* Delete only applies to public dynamic orgs, never to "我的" */}
+                  {token && !isMine && orgFilter === o && (
+                    <button
+                      onClick={() => handleDeleteOrg(o)}
+                      title={`删除组织 ${o}`}
+                      className="ml-1 p-1 text-gray-400 hover:text-red-400 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {token && (
               <button
-                key={o}
-                onClick={() => setOrgFilter(o)}
-                className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                  orgFilter === o ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
-                }`}
+                onClick={() => setShowOrgDialog(true)}
+                title="新建组织"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-gray-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition-colors"
               >
-                {o}
+                <Plus className="w-3.5 h-3.5" />
+                <span>新建组织</span>
               </button>
-            ))}
+            )}
           </div>
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
@@ -387,6 +449,17 @@ export default function SkillListPage() {
         <p className="text-center text-gray-600 text-sm mt-8">
           共 {skills.length} 个 Skill，当前显示 {sortedSkills.length} 个
         </p>
+      )}
+
+      {showOrgDialog && (
+        <OrgCreateDialog
+          onClose={() => setShowOrgDialog(false)}
+          onCreated={(name) => {
+            setShowOrgDialog(false);
+            setOrgFilter(name);
+            reloadSkills();
+          }}
+        />
       )}
     </div>
   );

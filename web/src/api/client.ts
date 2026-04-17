@@ -7,24 +7,45 @@ import type {
   VersionListResponse,
   UploadResponse,
 } from "./types";
-import { buildApiUrl, fetchJSON as requestJSON, getAuthHeaders } from "./http";
+import {
+  buildApiUrl,
+  fetchJSON as requestJSON,
+  getAuthHeaders,
+  getStoredAuthToken,
+} from "./http";
 const BASE = "/api";
 
-// Simple in-memory cache with TTL (#21)
+// Simple in-memory cache with TTL (#21).
+// Keyed by (URL, token-fingerprint) so cached personalized responses cannot
+// leak across accounts when someone logs out / switches users in the same tab.
 const cache = new Map<string, { data: unknown; ts: number }>();
 const CACHE_TTL = 30_000; // 30 seconds
 
+/** Cheap, stable-per-session identifier derived from the raw JWT; never sent
+ *  over the wire. Collisions across different tokens would only result in a
+ *  wrong cache hit, so we use the full token string as the key suffix. */
+function tokenFingerprint(): string {
+  return getStoredAuthToken() ?? "anon";
+}
+
+/** Drop every cached response; meant for auth transitions (login / logout /
+ *  token swap) so the next call always re-fetches fresh per-user data. */
+export function clearClientCache(): void {
+  cache.clear();
+}
+
 async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
   const resolvedUrl = buildApiUrl(url);
+  const cacheKey = `${resolvedUrl}::${tokenFingerprint()}`;
   if (useCache) {
-    const cached = cache.get(resolvedUrl);
+    const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL) {
       return cached.data as T;
     }
   }
   const data = await requestJSON<T>(url);
   if (useCache) {
-    cache.set(resolvedUrl, { data, ts: Date.now() });
+    cache.set(cacheKey, { data, ts: Date.now() });
   }
   return data;
 }
@@ -170,4 +191,63 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
   }
   // Clear cached skill list so navigation shows updated results
   cache.clear();
+}
+
+// --- Org management APIs ---
+
+export async function createOrg(name: string): Promise<{ name: string }> {
+  const res = await fetch(buildApiUrl(`${BASE}/orgs`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Create org failed: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
+}
+
+export async function deleteOrg(name: string): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/orgs/${encodeURIComponent(name)}`),
+    { method: "DELETE", headers: getAuthHeaders() }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const detail = err.detail;
+    if (typeof detail === "object" && detail !== null && detail.blocking_skills) {
+      throw new Error(
+        `${detail.message || "删除失败"}：${(detail.blocking_skills as string[]).join("、")}`
+      );
+    }
+    throw new Error(typeof detail === "string" ? detail : `Delete org failed: ${res.status}`);
+  }
+  cache.clear();
+}
+
+// --- Fork API ---
+
+export async function forkSkill(
+  org: string,
+  name: string,
+  targetName: string,
+): Promise<{ id: string; org: string; name: string }> {
+  const res = await fetch(
+    buildApiUrl(
+      `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/fork`
+    ),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      body: JSON.stringify({ target_name: targetName }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `创建副本失败: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
 }
