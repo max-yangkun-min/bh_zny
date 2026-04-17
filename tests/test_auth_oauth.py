@@ -252,12 +252,16 @@ def test_session_cookie_uses_one_week_max_age() -> None:
     assert SESSION_MAX_AGE_SECONDS == 60 * 60 * 24 * 7
 
 
-def test_authorize_does_not_forward_resource_param(
+def test_authorize_forwards_resource_audience_param(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     user_db,
 ) -> None:
+    """authorize_redirect must pass the configured `resource` so Casdoor
+    sets the token's `aud` to the product-level audience value (not the
+    client_id). See issue #114."""
     import skill_registry.auth.routes as routes_module
+    from skill_registry.config import DEFAULT_OIDC_RESOURCE_AUDIENCE
 
     del user_db
     dummy = _DummyOAuthClient({"sub": "user-1", "preferred_username": "alice", "picture": None})
@@ -284,7 +288,7 @@ def test_authorize_does_not_forward_resource_param(
         {
             "redirect_uri": "http://localhost:8765/api/auth/oauth/casdoor/callback",
             "state": dummy.authorize_calls[0]["state"],
-            "kwargs": {},
+            "kwargs": {"resource": DEFAULT_OIDC_RESOURCE_AUDIENCE},
         }
     ]
 

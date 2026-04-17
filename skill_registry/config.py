@@ -9,6 +9,11 @@ from pydantic_settings import BaseSettings, NoDecode
 logger = logging.getLogger(__name__)
 DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
 MIN_JWT_SECRET_LENGTH = 32
+# Product-level contract between blade-agent and skill-registry. Both sides
+# default to this audience so a clean deployment works without any env config.
+# Override via SKILL_REGISTRY_OIDC_RESOURCE_AUDIENCE if a different value is
+# needed (e.g. different API gateway prefix).
+DEFAULT_OIDC_RESOURCE_AUDIENCE = "https://blade-hq.internal/api"
 
 
 class Settings(BaseSettings):
@@ -54,7 +59,14 @@ class Settings(BaseSettings):
     oidc_issuer_url: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
-    oidc_allowed_audiences: list[str] | str = []
+    # Product-level audience contract with blade-agent. Hardcoded default so
+    # a clean deployment works without env config. Set this env var only if the
+    # audience value needs to differ from DEFAULT_OIDC_RESOURCE_AUDIENCE.
+    oidc_allowed_audiences: list[str] | str = [DEFAULT_OIDC_RESOURCE_AUDIENCE]
+    # The `resource` parameter passed to Casdoor during OAuth authorize, which
+    # determines the `aud` claim in the resulting token. Must match the
+    # audience whitelist above.
+    oidc_resource_audience: str = DEFAULT_OIDC_RESOURCE_AUDIENCE
     oidc_jwks_cache_ttl_seconds: int = 300
     oauth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     oauth_callback_base_url: str = ""
