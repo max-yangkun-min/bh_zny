@@ -114,7 +114,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
     } finally {
       setReady(true);
     }
-  }, [initialized, loading, user, user?.id]);
+  }, [initialized, loading, user]);
 
   useEffect(() => {
     void refresh();
@@ -140,7 +140,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // silently tolerated — local state still reflects the click.
       }
     },
-    [user, user?.id],
+    [user],
   );
 
   const uninstall = useCallback(
@@ -163,7 +163,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     },
-    [user, user?.id],
+    [user],
   );
 
   const isInstalled = useCallback((id: string) => installed.has(id), [installed]);
