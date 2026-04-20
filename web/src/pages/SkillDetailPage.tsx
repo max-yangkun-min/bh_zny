@@ -46,7 +46,7 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
   const installed = skillId ? installApi.isInstalled(skillId) : false;
@@ -419,7 +419,7 @@ export default function SkillDetailPage() {
               ))}
             </select>
           )}
-          {token && (
+          {user && (
             <WaveInstallButton
               installed={installed}
               busy={installAnimating}
@@ -460,7 +460,7 @@ export default function SkillDetailPage() {
                 <Pencil className="w-4 h-4" />
               </button>
             )}
-            {token && !editing && skill?.is_owner !== true && (
+            {user && !editing && skill?.is_owner !== true && (
               <button
                 onClick={() => setShowForkDialog(true)}
                 title="创建副本到我的空间"

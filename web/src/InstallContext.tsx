@@ -79,14 +79,21 @@ export function useInstallState() {
 }
 
 export function InstallProvider({ children }: { children: ReactNode }) {
-  const { token, user } = useAuth();
+  const { user, initialized, loading } = useAuth();
   // Initial render uses the per-user cache if the user id is already known,
   // otherwise empty (NOT a shared key — that would leak state across accounts).
   const [installed, setInstalled] = useState<Set<string>>(() => loadLocal(user?.id ?? null));
   const [ready, setReady] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (!token) {
+    const userId = user?.id ?? null;
+
+    if (!user) {
+      if (!initialized || loading) {
+        // Auth is still hydrating. Keep any per-user cache intact so a
+        // cookie-only session can recover it once `/api/auth/me` resolves.
+        return;
+      }
       // Anonymous / post-logout: drop EVERY cached install set (legacy shared
       // key + any per-user scoped keys) so badges don't leak across sessions.
       clearAllLocal();
@@ -97,17 +104,17 @@ export function InstallProvider({ children }: { children: ReactNode }) {
     try {
       const resp = await fetchJSON<SkillListResponse>("/api/me/skills");
       const next = new Set(resp.skills.map((s) => s.id));
-      saveLocal(user?.id ?? null, next);
+      saveLocal(userId, next);
       setInstalled(next);
     } catch {
       // API unavailable: prefer showing an empty list over leaking another
       // account's cached entries. Only fall back to the current user's own
       // cache if we actually know who they are.
-      setInstalled(loadLocal(user?.id ?? null));
+      setInstalled(loadLocal(userId));
     } finally {
       setReady(true);
     }
-  }, [token, user?.id]);
+  }, [initialized, loading, user]);
 
   useEffect(() => {
     void refresh();
@@ -122,7 +129,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         saveLocal(userId, next);
         return next;
       });
-      if (!token) return;
+      if (!user) return;
       const [org, name] = splitId(skillId);
       try {
         await fetchJSON(
@@ -133,7 +140,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // silently tolerated — local state still reflects the click.
       }
     },
-    [token, user?.id],
+    [user],
   );
 
   const uninstall = useCallback(
@@ -145,7 +152,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         saveLocal(userId, next);
         return next;
       });
-      if (!token) return;
+      if (!user) return;
       const [org, name] = splitId(skillId);
       try {
         await fetchJSON(
@@ -156,7 +163,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     },
-    [token, user?.id],
+    [user],
   );
 
   const isInstalled = useCallback((id: string) => installed.has(id), [installed]);

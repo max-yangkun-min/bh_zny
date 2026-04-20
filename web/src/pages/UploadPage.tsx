@@ -68,7 +68,7 @@ export default function UploadPage() {
   const [org, setOrg] = useState("");
   const [slug, setSlug] = useState("");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
-  const { token, user } = useAuth();
+  const { user } = useAuth();
 
   const reloadOrgs = useCallback(() => {
     fetchOrgs().then((res) => {
@@ -239,7 +239,7 @@ export default function UploadPage() {
                   </option>
                 ))}
               </select>
-              {token && (
+              {user && (
                 <button
                   type="button"
                   onClick={() => setShowOrgDialog(true)}

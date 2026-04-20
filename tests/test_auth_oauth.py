@@ -106,6 +106,12 @@ def client(app: FastAPI) -> TestClient:
 
 
 @pytest.fixture
+def https_client(app: FastAPI) -> TestClient:
+    with TestClient(app, base_url="https://testserver") as test_client:
+        yield test_client
+
+
+@pytest.fixture
 def oidc_keys():
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return private_key, private_key.public_key()
@@ -331,6 +337,7 @@ def test_oauth_callback_issues_local_jwt(
 
     assert callback_response.status_code == 302
     callback_location = callback_response.headers["location"]
+    set_cookie = callback_response.headers["set-cookie"]
     parsed = urlsplit(callback_location)
     query = parse_qs(parsed.query)
 
@@ -340,6 +347,13 @@ def test_oauth_callback_issues_local_jwt(
     assert query["next"] == ["/tools"]
     assert dummy.callback_calls == [{}]
     token = query["token"][0]
+    lowered_cookie = set_cookie.lower()
+    assert f"blade_token={token}" in set_cookie
+    assert "httponly" in lowered_cookie
+    assert "samesite=lax" in lowered_cookie
+    assert "path=/" in lowered_cookie
+    assert "secure" not in lowered_cookie
+    assert "domain=" not in lowered_cookie
 
     me_response = client.get(
         "/api/auth/me",
@@ -360,6 +374,63 @@ def test_oauth_callback_issues_local_jwt(
         (body["id"],),
     ).fetchone()
     assert oauth_row == ("casdoor", "casdoor-user-1", None)
+
+
+def test_logout_clears_blade_token_cookie(client: TestClient) -> None:
+    response = client.post("/api/auth/logout")
+
+    assert response.status_code == 204
+    set_cookie = response.headers["set-cookie"].lower()
+    assert "blade_token=" in set_cookie
+    assert "max-age=0" in set_cookie
+    assert "path=/" in set_cookie
+    assert "secure" not in set_cookie
+
+
+def test_oauth_callback_sets_secure_cookie_for_https_requests(
+    https_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.routes as routes_module
+
+    dummy = _DummyOAuthClient(
+        {
+            "sub": "casdoor-user-https",
+            "preferred_username": "alice",
+            "picture": "https://example.com/avatar.png",
+        }
+    )
+    monkeypatch.setattr(routes_module, "get_registered_providers", lambda: ["casdoor"])
+    monkeypatch.setattr(
+        routes_module.oauth,
+        "create_client",
+        lambda provider: dummy if provider == "casdoor" else None,
+    )
+
+    authorize_response = https_client.get(
+        "/api/auth/oauth/casdoor/authorize",
+        params={"redirect_uri": "https://localhost:6173/auth/callback/casdoor"},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(authorize_response.headers["location"]).query)["state"][0]
+
+    callback_response = https_client.get(
+        f"/api/auth/oauth/casdoor/callback?code=test-code&state={state}",
+        follow_redirects=False,
+    )
+
+    assert callback_response.status_code == 302
+    assert "secure" in callback_response.headers["set-cookie"].lower()
+
+
+def test_logout_sets_secure_cookie_attribute_for_https_requests(
+    https_client: TestClient,
+) -> None:
+    response = https_client.post("/api/auth/logout")
+
+    assert response.status_code == 204
+    assert "secure" in response.headers["set-cookie"].lower()
 
 
 def test_oauth_callback_overwrites_existing_token_query_param(
@@ -479,6 +550,100 @@ def test_oauth_callback_uses_email_as_username_fallback(
 
     assert me_response.status_code == 200
     assert me_response.json()["username"] == "alice@example.com"
+
+
+def test_auth_me_accepts_blade_token_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("cookie-alice")
+    token = create_token(user)
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Cookie": f"blade_token={token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == user.id
+
+
+def test_auth_me_lazily_provisions_local_user_from_shared_jwt(
+    user_db,
+    client: TestClient,
+) -> None:
+    issued_user = user_db.create_oauth_user("shared-alice", user_id="shared-user-1")
+    token = create_token(issued_user)
+    user_db._conn.execute("DELETE FROM users WHERE id = ?", (issued_user.id,))
+    user_db._conn.commit()
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    provisioned = user_db.get_by_id(issued_user.id)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": issued_user.id,
+        "username": "shared-alice",
+        "avatar_url": None,
+    }
+    assert provisioned is not None
+    assert provisioned.username == "shared-alice"
+
+
+def test_auth_me_rejects_shared_jwt_when_username_conflicts(
+    user_db,
+    client: TestClient,
+) -> None:
+    existing = user_db.create_oauth_user("taken-name")
+    token = jwt.encode(
+        {
+            "sub": "shared-user-conflict",
+            "username": existing.username,
+            "type": "login",
+            "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRY_HOURS),
+        },
+        settings.jwt_secret,
+        algorithm=JWT_ALGORITHM,
+    )
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "User not found"}
+    assert user_db.get_by_id("shared-user-conflict") is None
+
+
+def test_require_write_access_accepts_blade_token_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("cookie-bob")
+    token = create_token(user)
+
+    response = client.post(
+        "/protected",
+        headers={"Cookie": f"blade_token={token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
+def test_bearer_token_takes_priority_over_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("priority-alice")
+    token = create_token(user)
+
+    response = client.get(
+        "/api/auth/me",
+        headers={
+            "Authorization": "Bearer definitely-invalid",
+            "Cookie": f"blade_token={token}",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid access token"}
 
 
 def test_ensure_casdoor_user_refreshes_profile(user_db) -> None:
@@ -624,7 +789,7 @@ def test_oidc_discovery_refresh_is_serialized(
     ]
 
 
-def test_require_write_access_rejects_deleted_local_jwt_user(
+def test_require_write_access_lazily_provisions_deleted_local_jwt_user(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     user_db,
@@ -642,8 +807,12 @@ def test_require_write_access_rejects_deleted_local_jwt_user(
         headers={"Authorization": f"Bearer {token}"},
     )
 
-    assert response.status_code == 401
-    assert response.json() == {"detail": "Unauthorized"}
+    provisioned = user_db.get_by_id(user.id)
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert provisioned is not None
+    assert provisioned.username == "ghost"
 
 
 def test_ensure_casdoor_user_recovers_missing_local_user(user_db) -> None:

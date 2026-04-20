@@ -1,8 +1,15 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { fetchMe, fetchProviders } from "./api/authClient";
+import { fetchMe, fetchProviders, logout as requestLogout } from "./api/authClient";
 import { clearClientCache } from "./api/client";
-import { clearStoredAuthToken, getStoredAuthToken, setStoredAuthToken } from "./api/http";
+import {
+  ApiError,
+  clearStoredAuthIdentity,
+  clearStoredAuthToken,
+  getStoredAuthToken,
+  setStoredAuthIdentity,
+  setStoredAuthToken,
+} from "./api/http";
 
 type AuthUser = {
   id: string;
@@ -20,7 +27,7 @@ interface AuthContextValue {
   error: string | null;
   refreshProviders: () => Promise<string[]>;
   setToken: (token: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue>({
@@ -33,7 +40,7 @@ const AuthContext = createContext<AuthContextValue>({
   error: null,
   refreshProviders: async () => [],
   setToken: async () => {},
-  logout: () => {},
+  logout: async () => {},
 });
 
 // eslint-disable-next-line react-refresh/only-export-components
@@ -55,14 +62,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return response.providers;
   }
 
-  async function hydrateUser(nextToken: string): Promise<AuthUser> {
+  function applyAuthenticatedUser(nextUser: AuthUser, nextToken: string | null): AuthUser {
     // Drop any previously-cached user-dependent responses from the API client
     // before the new token takes effect, so a login right after a logout can't
     // replay the previous account's cached data.
     clearClientCache();
-    setStoredAuthToken(nextToken);
+    if (nextToken) {
+      setStoredAuthToken(nextToken);
+    } else {
+      clearStoredAuthToken();
+    }
+    setStoredAuthIdentity(nextUser.id);
     setTokenState(nextToken);
+    setUser(nextUser);
+    setError(null);
+    return nextUser;
+  }
+
+  async function hydrateUser(nextToken: string): Promise<AuthUser> {
+    clearClientCache();
+    setStoredAuthToken(nextToken);
     const nextUser = await fetchMe();
+    setStoredAuthIdentity(nextUser.id);
+    setTokenState(nextToken);
     setUser(nextUser);
     setError(null);
     return nextUser;
@@ -73,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await hydrateUser(tokenValue);
     } catch (err) {
       clearStoredAuthToken();
+      clearStoredAuthIdentity();
       setTokenState(null);
       setUser(null);
       clearClientCache();
@@ -80,8 +103,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function logout() {
+  async function logout() {
+    await requestLogout();
     clearStoredAuthToken();
+    clearStoredAuthIdentity();
     setTokenState(null);
     setUser(null);
     setError(null);
@@ -99,22 +124,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setProviders(response.providers);
 
         const storedToken = getStoredAuthToken();
+
+        try {
+          const sessionUser = await fetchMe({ skipAuth: true });
+          if (cancelled) return;
+          const sessionToken = typeof sessionUser.token === "string" && sessionUser.token
+            ? sessionUser.token
+            : null;
+          applyAuthenticatedUser(sessionUser, sessionToken);
+          return;
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.status !== 401) {
+            throw err;
+          }
+        }
+
         if (!storedToken) {
+          clearStoredAuthIdentity();
           setUser(null);
+          setTokenState(null);
+          setError(null);
           return;
         }
 
         try {
           const nextUser = await fetchMe();
           if (cancelled) return;
-          setTokenState(storedToken);
-          setUser(nextUser);
-          setError(null);
+          const nextToken = typeof nextUser.token === "string" && nextUser.token
+            ? nextUser.token
+            : storedToken;
+          applyAuthenticatedUser(nextUser, nextToken);
         } catch (err) {
           if (cancelled) return;
           clearStoredAuthToken();
+          clearStoredAuthIdentity();
           setTokenState(null);
           setUser(null);
+          clearClientCache();
           setError(err instanceof Error ? err.message : "登录态已失效");
         }
       } catch (err) {
