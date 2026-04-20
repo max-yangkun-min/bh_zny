@@ -106,6 +106,12 @@ def client(app: FastAPI) -> TestClient:
 
 
 @pytest.fixture
+def https_client(app: FastAPI) -> TestClient:
+    with TestClient(app, base_url="https://testserver") as test_client:
+        yield test_client
+
+
+@pytest.fixture
 def oidc_keys():
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return private_key, private_key.public_key()
@@ -346,6 +352,7 @@ def test_oauth_callback_issues_local_jwt(
     assert "httponly" in lowered_cookie
     assert "samesite=lax" in lowered_cookie
     assert "path=/" in lowered_cookie
+    assert "secure" not in lowered_cookie
     assert "domain=" not in lowered_cookie
 
     me_response = client.get(
@@ -377,6 +384,53 @@ def test_logout_clears_blade_token_cookie(client: TestClient) -> None:
     assert "blade_token=" in set_cookie
     assert "max-age=0" in set_cookie
     assert "path=/" in set_cookie
+    assert "secure" not in set_cookie
+
+
+def test_oauth_callback_sets_secure_cookie_for_https_requests(
+    https_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+) -> None:
+    import skill_registry.auth.routes as routes_module
+
+    dummy = _DummyOAuthClient(
+        {
+            "sub": "casdoor-user-https",
+            "preferred_username": "alice",
+            "picture": "https://example.com/avatar.png",
+        }
+    )
+    monkeypatch.setattr(routes_module, "get_registered_providers", lambda: ["casdoor"])
+    monkeypatch.setattr(
+        routes_module.oauth,
+        "create_client",
+        lambda provider: dummy if provider == "casdoor" else None,
+    )
+
+    authorize_response = https_client.get(
+        "/api/auth/oauth/casdoor/authorize",
+        params={"redirect_uri": "https://localhost:6173/auth/callback/casdoor"},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlsplit(authorize_response.headers["location"]).query)["state"][0]
+
+    callback_response = https_client.get(
+        f"/api/auth/oauth/casdoor/callback?code=test-code&state={state}",
+        follow_redirects=False,
+    )
+
+    assert callback_response.status_code == 302
+    assert "secure" in callback_response.headers["set-cookie"].lower()
+
+
+def test_logout_sets_secure_cookie_attribute_for_https_requests(
+    https_client: TestClient,
+) -> None:
+    response = https_client.post("/api/auth/logout")
+
+    assert response.status_code == 204
+    assert "secure" in response.headers["set-cookie"].lower()
 
 
 def test_oauth_callback_overwrites_existing_token_query_param(

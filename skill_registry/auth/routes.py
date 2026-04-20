@@ -95,13 +95,31 @@ def _build_redirect_url(
     return redirect_uri
 
 
-def _set_auth_cookie(response: RedirectResponse, token: str) -> RedirectResponse:
+def _use_secure_auth_cookie(request: Request) -> bool:
+    return request.url.scheme == "https"
+
+
+def _set_auth_cookie(
+    response: RedirectResponse,
+    request: Request,
+    token: str,
+) -> RedirectResponse:
     response.set_cookie(
         key=_AUTH_COOKIE_NAME,
         value=token,
         httponly=True,
         samesite="lax",
         path="/",
+        secure=_use_secure_auth_cookie(request),
+    )
+    return response
+
+
+def _delete_auth_cookie(response: Response, request: Request) -> Response:
+    response.delete_cookie(
+        _AUTH_COOKIE_NAME,
+        path="/",
+        secure=_use_secure_auth_cookie(request),
     )
     return response
 
@@ -217,7 +235,7 @@ async def callback(provider: str, request: Request):
             _build_redirect_url(redirect_uri, token=jwt_token),
             status_code=status.HTTP_302_FOUND,
         )
-        return _set_auth_cookie(response, jwt_token)
+        return _set_auth_cookie(response, request, jwt_token)
     except Exception as exc:  # pragma: no cover - exercised via redirects in tests
         logger.exception("OIDC callback failed for provider %s", provider)
         return RedirectResponse(
@@ -227,7 +245,6 @@ async def callback(provider: str, request: Request):
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout():
+def logout(request: Request):
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    response.delete_cookie(_AUTH_COOKIE_NAME, path="/")
-    return response
+    return _delete_auth_cookie(response, request)
