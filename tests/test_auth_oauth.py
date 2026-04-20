@@ -565,6 +565,58 @@ def test_auth_me_accepts_blade_token_cookie(user_db, client: TestClient) -> None
     assert response.json()["id"] == user.id
 
 
+def test_auth_me_lazily_provisions_local_user_from_shared_jwt(
+    user_db,
+    client: TestClient,
+) -> None:
+    issued_user = user_db.create_oauth_user("shared-alice", user_id="shared-user-1")
+    token = create_token(issued_user)
+    user_db._conn.execute("DELETE FROM users WHERE id = ?", (issued_user.id,))
+    user_db._conn.commit()
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    provisioned = user_db.get_by_id(issued_user.id)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": issued_user.id,
+        "username": "shared-alice",
+        "avatar_url": None,
+    }
+    assert provisioned is not None
+    assert provisioned.username == "shared-alice"
+
+
+def test_auth_me_rejects_shared_jwt_when_username_conflicts(
+    user_db,
+    client: TestClient,
+) -> None:
+    existing = user_db.create_oauth_user("taken-name")
+    token = jwt.encode(
+        {
+            "sub": "shared-user-conflict",
+            "username": existing.username,
+            "type": "login",
+            "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRY_HOURS),
+        },
+        settings.jwt_secret,
+        algorithm=JWT_ALGORITHM,
+    )
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "User not found"}
+    assert user_db.get_by_id("shared-user-conflict") is None
+
+
 def test_require_write_access_accepts_blade_token_cookie(user_db, client: TestClient) -> None:
     user = user_db.create_oauth_user("cookie-bob")
     token = create_token(user)
@@ -737,7 +789,7 @@ def test_oidc_discovery_refresh_is_serialized(
     ]
 
 
-def test_require_write_access_rejects_deleted_local_jwt_user(
+def test_require_write_access_lazily_provisions_deleted_local_jwt_user(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     user_db,
@@ -755,8 +807,12 @@ def test_require_write_access_rejects_deleted_local_jwt_user(
         headers={"Authorization": f"Bearer {token}"},
     )
 
-    assert response.status_code == 401
-    assert response.json() == {"detail": "Unauthorized"}
+    provisioned = user_db.get_by_id(user.id)
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    assert provisioned is not None
+    assert provisioned.username == "ghost"
 
 
 def test_ensure_casdoor_user_recovers_missing_local_user(user_db) -> None:

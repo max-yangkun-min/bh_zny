@@ -402,6 +402,42 @@ class UserDB:
             update_username=username is not None,
         )
 
+    def ensure_local_user_from_claims(
+        self,
+        user_id: str,
+        username: str | None,
+        avatar_url: str | None = None,
+    ) -> User | None:
+        existing = self.get_by_id(user_id)
+        if existing is not None:
+            return existing
+
+        base_name = (username or "").strip() or user_id
+        now = datetime.now(timezone.utc).isoformat()
+
+        # Serialize sqlite writes on the shared connection. Unlike OIDC
+        # provisioning, local shared-JWT SSO must not silently rename on
+        # username collisions: same user_id race is recoverable; unrelated
+        # username conflicts should surface as auth failure to the caller.
+        with self._provisioning_lock:
+            existing = self.get_by_id(user_id)
+            if existing is not None:
+                return existing
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO users (id, username, password_hash, avatar_url, created_at)
+                    VALUES (?, ?, '', ?, ?)
+                    """,
+                    (user_id, base_name, avatar_url, now),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                return self.get_by_id(user_id)
+
+        return self.get_by_id(user_id)
+
     # ------------------------------------------------------------------
     # Skill ownership + installations
     # ------------------------------------------------------------------

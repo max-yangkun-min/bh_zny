@@ -177,6 +177,20 @@ class _CasdoorTokenVerifier:
 _oidc_token_verifier = _CasdoorTokenVerifier()
 
 
+def _resolve_local_user_from_token_payload(payload: dict[str, Any]) -> User | None:
+    subject = payload.get("sub")
+    if not isinstance(subject, str) or not subject:
+        return None
+
+    user = get_user_db().get_by_id(subject)
+    if user is not None:
+        return user
+
+    username_claim = payload.get("username")
+    username = str(username_claim).strip() if username_claim is not None else None
+    return get_user_db().ensure_local_user_from_claims(subject, username or None)
+
+
 def get_current_user_id(request: Request) -> str:
     token = _extract_token(request)
     if token is None:
@@ -190,7 +204,7 @@ def get_current_user_id(request: Request) -> str:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid access token",
         )
-    user = get_user_db().get_by_id(payload["sub"])
+    user = _resolve_local_user_from_token_payload(payload)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
