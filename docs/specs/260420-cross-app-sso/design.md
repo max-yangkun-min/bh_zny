@@ -23,7 +23,7 @@
 
 ## 变更文件清单
 
-### 仓库 1: `box-configs`（当前仓库）
+### 仓库 1: `box-configs`（配置中心）
 
 | 文件 | 改动 |
 |---|---|
@@ -46,7 +46,7 @@
 前端：
 | 文件 | 改动 |
 |---|---|
-| `web/src/AuthContext.tsx` | 新增"启动预检"：`useEffect` 初次渲染调 `GET /api/me` with `credentials: "include"`；200 → 填充 user + 把返回的 token 写回 localStorage 兼容 Bearer 链路；401 → 正常显示登录页 |
+| `web/src/AuthContext.tsx` | 新增"启动预检"：`useEffect` 初次渲染调 `GET /api/me` with `credentials: "include"`；200 → 只填充内存 user state，**不把 token 写回 localStorage**（cookie-hydrated 会话随 cookie 生命周期，跨 app 登出才能生效）；401 → 正常显示登录页 |
 | `web/src/api/http.ts` | axios 全局 `withCredentials: true`；Bearer 已有的 interceptor 不动 |
 | `web/src/pages/OAuthCallbackPage.tsx` | query 里的 `?token=` 继续存 localStorage（兼容），无需其他改动（cookie 由后端 set） |
 
@@ -62,7 +62,7 @@
 前端：
 | 文件 | 改动 |
 |---|---|
-| `web/packages/core/src/stores/auth-store.ts` | 新增 `hydrateFromCookie()`：调 `/api/me` with credentials；成功则写入 store |
+| `web/packages/core/src/stores/auth-store.ts` | 新增 `hydrateFromCookie()`：调 `/api/me` with credentials；成功只更新内存 user state，**不持久化到 localStorage**。OAuth callback / 密码登录等主动登录链路保留 localStorage 持久化 |
 | `web/apps/web/src/App.tsx` | mount 时先 `await hydrateFromCookie()`；期间渲染 loading |
 | `web/packages/core/src/api/client.ts` | axios `withCredentials: true` |
 

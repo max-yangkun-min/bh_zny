@@ -17,8 +17,8 @@
 - **D-04 Cookie 属性**：`Path=/; HttpOnly; SameSite=Lax`；生产环境加 `Secure`（box-configs 决定）。**不设 Max-Age**（session cookie 也可接受；或设置与现有 JWT TTL 一致的 7 天）
 - **D-05 三个应用共享同一个 HS256 secret**：由 box-configs 统一渲染 `jwt_secret` 字段到 blade-agent 和 skill_registry 的 env。secret 泄露影响面扩大，但本地开发/内网部署场景可接受
 - **D-06 后端 auth 依赖改双路**：优先读 `Authorization: Bearer`，无则 fallback 读 `blade_token` cookie。`localStorage` 现有行为保留，不破坏 Postman / 移动端等场景
-- **D-07 前端启动预检**：`App.tsx` 在渲染路由前先 `GET /api/me`。200 → 直接进应用（同时把 token 写入 `localStorage` 以便 Bearer 链路沿用）；401 → 显示登录页
-- **D-08 登出链路**：`POST /api/auth/logout` 必须同时清 `localStorage`（前端）和 `blade_token` cookie（后端返回 `Set-Cookie: blade_token=; Max-Age=0`）
+- **D-07 前端启动预检**：`App.tsx` 在渲染路由前先 `GET /api/me` with `credentials: "include"`。200 → 直接进应用，**只更新内存 user state，不把 token 写 localStorage**（避免跨 app 登出不生效，详见 D-08）；401 → 显示登录页。OAuth callback / 密码登录等用户主动登录链路继续写 localStorage 以兼容 Bearer
+- **D-08 登出链路**：`POST /api/auth/logout` 后端 `delete_cookie("blade_token")`；前端同步清 localStorage。关键约束：cookie-hydrated 的 session 不写入 localStorage，所以 A 端清 cookie 后 B 端下次请求 cookie 为空 → 401 → 跨 app 同步下线
 - **D-09 blade-os 本轮不纳入**：它采用服务端 session + opaque `blade_session` cookie，机制差异较大。两个冒烟测试（技能发布、连接技能商店）只涉及 blade-agent ↔ skill_registry，blade-os 仅作门户打开外链，不影响核心链路
 
 ## 验收标准
