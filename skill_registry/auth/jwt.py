@@ -28,6 +28,6 @@ def verify_token(token: str) -> dict[str, Any] | None:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[JWT_ALGORITHM])
     except jwt.InvalidTokenError:
         return None
-    if payload.get("type") not in {None, "login"}:
+    if payload.get("type") not in {None, "login", "provider"}:
         return None
     return payload
