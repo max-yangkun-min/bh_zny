@@ -104,11 +104,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
-    try {
-      await requestLogout();
-    } catch {
-      // Best-effort server logout; local state still gets cleared.
-    }
+    await requestLogout();
     clearStoredAuthToken();
     clearStoredAuthIdentity();
     setTokenState(null);

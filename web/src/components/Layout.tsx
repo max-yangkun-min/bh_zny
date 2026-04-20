@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { LogOut, Moon, Sun } from "lucide-react";
@@ -8,10 +9,20 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   async function handleLogout() {
-    await logout();
-    navigate("/login", { replace: true });
+    setLogoutError(null);
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setLogoutError(err instanceof Error ? err.message : "退出登录失败，请重试");
+    } finally {
+      setLoggingOut(false);
+    }
   }
 
   return (
@@ -64,6 +75,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={handleLogout}
+                  disabled={loggingOut}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
                   title="退出登录"
                 >
@@ -80,6 +92,13 @@ export default function Layout({ children }: { children: ReactNode }) {
             </button>
           </div>
         </div>
+        {logoutError && (
+          <div className="border-t border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-200" role="alert">
+            <div className="mx-auto max-w-7xl sm:px-2 lg:px-4">
+              {logoutError}
+            </div>
+          </div>
+        )}
       </header>
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1 w-full">
         {children}
