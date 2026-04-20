@@ -331,6 +331,7 @@ def test_oauth_callback_issues_local_jwt(
 
     assert callback_response.status_code == 302
     callback_location = callback_response.headers["location"]
+    set_cookie = callback_response.headers["set-cookie"]
     parsed = urlsplit(callback_location)
     query = parse_qs(parsed.query)
 
@@ -340,6 +341,12 @@ def test_oauth_callback_issues_local_jwt(
     assert query["next"] == ["/tools"]
     assert dummy.callback_calls == [{}]
     token = query["token"][0]
+    lowered_cookie = set_cookie.lower()
+    assert f"blade_token={token}" in set_cookie
+    assert "httponly" in lowered_cookie
+    assert "samesite=lax" in lowered_cookie
+    assert "path=/" in lowered_cookie
+    assert "domain=" not in lowered_cookie
 
     me_response = client.get(
         "/api/auth/me",
@@ -360,6 +367,16 @@ def test_oauth_callback_issues_local_jwt(
         (body["id"],),
     ).fetchone()
     assert oauth_row == ("casdoor", "casdoor-user-1", None)
+
+
+def test_logout_clears_blade_token_cookie(client: TestClient) -> None:
+    response = client.post("/api/auth/logout")
+
+    assert response.status_code == 204
+    set_cookie = response.headers["set-cookie"].lower()
+    assert "blade_token=" in set_cookie
+    assert "max-age=0" in set_cookie
+    assert "path=/" in set_cookie
 
 
 def test_oauth_callback_overwrites_existing_token_query_param(

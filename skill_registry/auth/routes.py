@@ -5,7 +5,7 @@ import secrets
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel
 
 from ..config import settings
@@ -17,6 +17,7 @@ from .providers import get_registered_providers, oauth
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 _REDIRECT_URI_SESSION_PREFIX = "oauth_redirect_uri:"
 _OAUTH_CALLBACK_ERROR = "登录失败，请重试"
+_AUTH_COOKIE_NAME = "blade_token"
 logger = logging.getLogger(__name__)
 
 
@@ -92,6 +93,17 @@ def _build_redirect_url(
     if token is not None:
         return _append_query_params(redirect_uri, token=token)
     return redirect_uri
+
+
+def _set_auth_cookie(response: RedirectResponse, token: str) -> RedirectResponse:
+    response.set_cookie(
+        key=_AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return response
 
 
 def _require_client(provider: str):
@@ -201,13 +213,21 @@ async def callback(provider: str, request: Request):
         except Exception:
             logger.exception("Failed to ensure user space for %s", user.id)
         jwt_token = create_token(user)
-        return RedirectResponse(
+        response = RedirectResponse(
             _build_redirect_url(redirect_uri, token=jwt_token),
             status_code=status.HTTP_302_FOUND,
         )
+        return _set_auth_cookie(response, jwt_token)
     except Exception as exc:  # pragma: no cover - exercised via redirects in tests
         logger.exception("OIDC callback failed for provider %s", provider)
         return RedirectResponse(
             _build_redirect_url(redirect_uri, error=_OAUTH_CALLBACK_ERROR),
             status_code=status.HTTP_302_FOUND,
         )
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout():
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(_AUTH_COOKIE_NAME, path="/")
+    return response
