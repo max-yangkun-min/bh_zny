@@ -9,8 +9,8 @@ export default function Layout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
 
-  function handleLogout() {
-    logout();
+  async function handleLogout() {
+    await logout();
     navigate("/login", { replace: true });
   }
 

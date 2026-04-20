@@ -79,14 +79,14 @@ export function useInstallState() {
 }
 
 export function InstallProvider({ children }: { children: ReactNode }) {
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   // Initial render uses the per-user cache if the user id is already known,
   // otherwise empty (NOT a shared key — that would leak state across accounts).
   const [installed, setInstalled] = useState<Set<string>>(() => loadLocal(user?.id ?? null));
   const [ready, setReady] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (!token) {
+    if (!user) {
       // Anonymous / post-logout: drop EVERY cached install set (legacy shared
       // key + any per-user scoped keys) so badges don't leak across sessions.
       clearAllLocal();
@@ -107,7 +107,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
     } finally {
       setReady(true);
     }
-  }, [token, user?.id]);
+  }, [user, user?.id]);
 
   useEffect(() => {
     void refresh();
@@ -122,7 +122,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         saveLocal(userId, next);
         return next;
       });
-      if (!token) return;
+      if (!user) return;
       const [org, name] = splitId(skillId);
       try {
         await fetchJSON(
@@ -133,7 +133,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // silently tolerated — local state still reflects the click.
       }
     },
-    [token, user?.id],
+    [user, user?.id],
   );
 
   const uninstall = useCallback(
@@ -145,7 +145,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         saveLocal(userId, next);
         return next;
       });
-      if (!token) return;
+      if (!user) return;
       const [org, name] = splitId(skillId);
       try {
         await fetchJSON(
@@ -156,7 +156,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         // ignore
       }
     },
-    [token, user?.id],
+    [user, user?.id],
   );
 
   const isInstalled = useCallback((id: string) => installed.has(id), [installed]);

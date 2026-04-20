@@ -11,6 +11,7 @@ import {
   buildApiUrl,
   fetchJSON as requestJSON,
   getAuthHeaders,
+  getStoredAuthIdentity,
   getStoredAuthToken,
 } from "./http";
 const BASE = "/api";
@@ -25,7 +26,7 @@ const CACHE_TTL = 30_000; // 30 seconds
  *  over the wire. Collisions across different tokens would only result in a
  *  wrong cache hit, so we use the full token string as the key suffix. */
 function tokenFingerprint(): string {
-  return getStoredAuthToken() ?? "anon";
+  return getStoredAuthToken() ?? getStoredAuthIdentity() ?? "anon";
 }
 
 /** Drop every cached response; meant for auth transitions (login / logout /
@@ -127,6 +128,7 @@ export async function uploadSkillVersion(
   const url = buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`);
   const res = await fetch(url, {
     method: "POST",
+    credentials: "include",
     headers: getAuthHeaders(),
     body: form,
   });
@@ -145,7 +147,8 @@ export async function uploadSkillVersion(
 
 export async function downloadSkillZip(org: string, name: string): Promise<Blob> {
   const res = await fetch(
-    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`)
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`),
+    { credentials: "include" },
   );
   if (!res.ok) throw new Error("Download failed");
   return res.blob();
@@ -160,6 +163,7 @@ export async function setRelease(
     buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
     {
       method: "PUT",
+      credentials: "include",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
       body: JSON.stringify({ version }),
     }
@@ -179,9 +183,10 @@ export async function setRelease(
 
 export async function deleteSkill(org: string, name: string): Promise<void> {
   const res = await fetch(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`),
     {
       method: "DELETE",
+      credentials: "include",
       headers: getAuthHeaders(),
     }
   );
@@ -198,6 +203,7 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
 export async function createOrg(name: string): Promise<{ name: string }> {
   const res = await fetch(buildApiUrl(`${BASE}/orgs`), {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json", ...getAuthHeaders() },
     body: JSON.stringify({ name }),
   });
@@ -212,7 +218,7 @@ export async function createOrg(name: string): Promise<{ name: string }> {
 export async function deleteOrg(name: string): Promise<void> {
   const res = await fetch(
     buildApiUrl(`${BASE}/orgs/${encodeURIComponent(name)}`),
-    { method: "DELETE", headers: getAuthHeaders() }
+    { method: "DELETE", credentials: "include", headers: getAuthHeaders() }
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -240,6 +246,7 @@ export async function forkSkill(
     ),
     {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json", ...getAuthHeaders() },
       body: JSON.stringify({ target_name: targetName }),
     }

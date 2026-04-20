@@ -174,7 +174,7 @@ export default function SkillListPage() {
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
-  const { token, user } = useAuth();
+  const { user } = useAuth();
 
   const reloadSkills = useCallback(() => {
     fetchSkills()
@@ -297,7 +297,7 @@ export default function SkillListPage() {
                     {label}
                   </button>
                   {/* Delete only applies to public dynamic orgs, never to "我的" */}
-                  {token && !isMine && orgFilter === o && (
+                  {user && !isMine && orgFilter === o && (
                     <button
                       onClick={() => handleDeleteOrg(o)}
                       title={`删除组织 ${o}`}
@@ -309,7 +309,7 @@ export default function SkillListPage() {
                 </div>
               );
             })}
-            {token && (
+            {user && (
               <button
                 onClick={() => setShowOrgDialog(true)}
                 title="新建组织"

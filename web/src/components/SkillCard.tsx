@@ -34,7 +34,7 @@ interface Props {
 
 export default function SkillCard({ skill, query = "", rank, listView }: Props) {
   const [org, name] = skill.id.split("/");
-  const { token, user } = useAuth();
+  const { user } = useAuth();
   const { isInstalled, install, uninstall } = useInstallState();
   const installed = isInstalled(skill.id);
   const [animating, setAnimating] = useState(false);
@@ -84,7 +84,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             </p>
           </div>
         </Link>
-        {token && (
+        {user && (
           <div className="shrink-0 relative z-10">
             <WaveInstallButton
               variant="compact"
@@ -125,7 +125,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <HighlightText text={skill.description} query={query} />
         </p>
       </Link>
-      {token ? (
+      {user ? (
         <div className="absolute bottom-3 right-3 z-20">
           <WaveInstallButton
             variant="compact"

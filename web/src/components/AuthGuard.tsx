@@ -14,7 +14,7 @@ function LoadingState() {
 
 export default function AuthGuard() {
   const location = useLocation();
-  const { authEnabled, initialized, loading, token, user } = useAuth();
+  const { authEnabled, initialized, loading, user } = useAuth();
 
   if (!initialized || loading) {
     return <LoadingState />;
@@ -24,7 +24,7 @@ export default function AuthGuard() {
     return <Outlet />;
   }
 
-  if (token && user) {
+  if (user) {
     return <Outlet />;
   }
 

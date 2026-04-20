@@ -11,7 +11,7 @@ const providerLabels: Record<string, string> = {
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { authEnabled, initialized, loading, providers, token, user } = useAuth();
+  const { authEnabled, initialized, loading, providers, user } = useAuth();
   const autoLoginStarted = useRef(false);
 
   const next = useMemo(() => {
@@ -26,14 +26,14 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!initialized || loading) return;
-    if (token && user) {
+    if (user) {
       navigate(next, { replace: true });
       return;
     }
     if (!authEnabled) {
       navigate("/", { replace: true });
     }
-  }, [authEnabled, initialized, loading, navigate, next, token, user]);
+  }, [authEnabled, initialized, loading, navigate, next, user]);
 
   const handleLogin = useCallback((provider: string) => {
     const callbackUrl = new URL(`${window.location.origin}/auth/callback/${provider}`);
@@ -47,7 +47,7 @@ export default function LoginPage() {
     if (!initialized || loading || autoLoginStarted.current || manualLogin) {
       return;
     }
-    if (token && user) {
+    if (user) {
       return;
     }
     if (providers.length !== 1 || providers[0] !== "casdoor") {
@@ -56,7 +56,7 @@ export default function LoginPage() {
 
     autoLoginStarted.current = true;
     handleLogin("casdoor");
-  }, [handleLogin, initialized, loading, manualLogin, providers, token, user]);
+  }, [handleLogin, initialized, loading, manualLogin, providers, user]);
 
   return (
     <div className="min-h-screen bg-gray-950 px-6 py-12">
