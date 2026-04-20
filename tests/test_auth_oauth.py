@@ -498,6 +498,48 @@ def test_oauth_callback_uses_email_as_username_fallback(
     assert me_response.json()["username"] == "alice@example.com"
 
 
+def test_auth_me_accepts_blade_token_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("cookie-alice")
+    token = create_token(user)
+
+    response = client.get(
+        "/api/auth/me",
+        headers={"Cookie": f"blade_token={token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == user.id
+
+
+def test_require_write_access_accepts_blade_token_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("cookie-bob")
+    token = create_token(user)
+
+    response = client.post(
+        "/protected",
+        headers={"Cookie": f"blade_token={token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
+def test_bearer_token_takes_priority_over_cookie(user_db, client: TestClient) -> None:
+    user = user_db.create_oauth_user("priority-alice")
+    token = create_token(user)
+
+    response = client.get(
+        "/api/auth/me",
+        headers={
+            "Authorization": "Bearer definitely-invalid",
+            "Cookie": f"blade_token={token}",
+        },
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid access token"}
+
+
 def test_ensure_casdoor_user_refreshes_profile(user_db) -> None:
     user = user_db.ensure_casdoor_user(
         "casdoor-refresh",

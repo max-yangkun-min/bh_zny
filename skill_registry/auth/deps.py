@@ -17,6 +17,7 @@ from .jwt import verify_token
 from .providers import get_registered_providers
 
 logger = logging.getLogger(__name__)
+_AUTH_COOKIE_NAME = "blade_token"
 
 
 def _extract_bearer_value(request: Request) -> str | None:
@@ -25,6 +26,18 @@ def _extract_bearer_value(request: Request) -> str | None:
         return None
     token = auth[7:].strip()
     return token or None
+
+
+def _extract_cookie_value(request: Request) -> str | None:
+    token = request.cookies.get(_AUTH_COOKIE_NAME, "").strip()
+    return token or None
+
+
+def _extract_token(request: Request) -> str | None:
+    bearer_token = _extract_bearer_value(request)
+    if bearer_token is not None:
+        return bearer_token
+    return _extract_cookie_value(request)
 
 
 class _CasdoorTokenVerifier:
@@ -165,7 +178,7 @@ _oidc_token_verifier = _CasdoorTokenVerifier()
 
 
 def get_current_user_id(request: Request) -> str:
-    token = _extract_bearer_value(request)
+    token = _extract_token(request)
     if token is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -205,7 +218,7 @@ async def _verify_casdoor_token(token: str) -> str | None:
 
 
 async def require_write_access(request: Request) -> str | None:
-    token = _extract_bearer_value(request)
+    token = _extract_token(request)
     resolved_user_id: str | None = None
     if token is not None:
         try:
@@ -291,7 +304,7 @@ async def optional_user_id(request: Request) -> str | None:
     so restarts / local-JWT sessions don't leave `_user_orgs` out of sync with
     on-disk state.
     """
-    if _extract_bearer_value(request) is None:
+    if _extract_token(request) is None:
         return None
     try:
         user_id = await require_write_access(request)
