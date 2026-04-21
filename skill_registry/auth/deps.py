@@ -134,7 +134,10 @@ class _CasdoorTokenVerifier:
                 signing_key.key,
                 algorithms=["RS256"],
                 issuer=issuer,
-                options={"require": ["exp", "nbf", "iss", "sub"]},
+                options={
+                    "require": ["exp", "nbf", "iss", "sub"],
+                    "verify_aud": False,
+                },
             )
         except (
             KeyError,

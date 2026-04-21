@@ -25,7 +25,12 @@ def create_token(user: User) -> str:
 
 def verify_token(token: str) -> dict[str, Any] | None:
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_aud": False},
+        )
     except jwt.InvalidTokenError:
         return None
     return payload

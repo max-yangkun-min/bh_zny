@@ -43,6 +43,11 @@ def test_verify_accepts_blade_agent_provider_token():
     assert verify_token(token) is not None
 
 
+def test_verify_accepts_token_with_aud_claim():
+    token = _encode({"sub": "u1", "username": "a", "aud": "blade-agent"})
+    assert verify_token(token) is not None
+
+
 def test_verify_rejects_bad_signature():
     token = pyjwt.encode(
         {"sub": "u1", "exp": datetime.now(timezone.utc) + timedelta(hours=1)},

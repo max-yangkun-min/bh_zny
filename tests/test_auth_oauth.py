@@ -120,6 +120,7 @@ def _make_casdoor_token(
     private_key,
     *,
     sub: str = "casdoor-user-1",
+    aud: str | list[str] | None = None,
     preferred_username: str | None = "alice",
     name: str | None = None,
     picture: str | None = "https://example.com/avatar.png",
@@ -133,6 +134,8 @@ def _make_casdoor_token(
     }
     if include_nbf:
         payload["nbf"] = now - timedelta(seconds=1)
+    if aud is not None:
+        payload["aud"] = aud
     if preferred_username is not None:
         payload["preferred_username"] = preferred_username
     if name is not None:
@@ -241,7 +244,7 @@ def test_create_token_expires_in_one_week(user_db) -> None:
         token,
         settings.jwt_secret,
         algorithms=[JWT_ALGORITHM],
-        options={"verify_exp": False},
+        options={"verify_exp": False, "verify_aud": False},
     )
     after = datetime.now(timezone.utc)
 
@@ -699,6 +702,44 @@ def test_require_write_access_accepts_local_jwt_and_casdoor_token(
         ("casdoor", "casdoor-user-2"),
     ).fetchone()
     assert oauth_row == ("casdoor", "casdoor-user-2")
+
+
+def test_require_write_access_accepts_casdoor_token_with_aud_claim(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    user_db,
+    oidc_keys,
+) -> None:
+    import skill_registry.auth.deps as deps_module
+
+    private_key, public_key = oidc_keys
+    _patch_oidc_verifier(monkeypatch, public_key)
+    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
+
+    token = _make_casdoor_token(
+        private_key,
+        sub="casdoor-user-aud",
+        aud="blade-agent",
+        preferred_username="oidc-aud",
+        picture=None,
+    )
+
+    response = client.post(
+        "/protected",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+    oauth_row = user_db._conn.execute(
+        """
+        SELECT provider, provider_user_id
+        FROM oauth_accounts
+        WHERE provider = ? AND provider_user_id = ?
+        """,
+        ("casdoor", "casdoor-user-aud"),
+    ).fetchone()
+    assert oauth_row == ("casdoor", "casdoor-user-aud")
 
 
 def test_require_write_access_rejects_invalid_casdoor_claims(
