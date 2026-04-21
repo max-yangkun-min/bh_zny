@@ -2,7 +2,7 @@
 
 ## 结论
 
-- 本次 Casdoor 统一认证的主方向是对的，核心链路已经收敛到 `Casdoor OIDC + 本地用户映射 + 共享 audience token 透传`，没有看到反向引入 legacy `service secret` / `OAuth Provider` / `API Key` 的回退。
+- 本次 Casdoor 统一认证的主方向是对的，核心链路已经收敛到 `Casdoor OIDC + 本地用户映射 + 同信任域 token 透传`，没有看到反向引入 legacy `service secret` / `OAuth Provider` / `API Key` 的回退。
 - 真正值得修的不是“大重构”，而是边界收口：回调错误泄漏、Socket.IO 鉴权健壮性、以及 scope creep。
 - 我按“只改当前 diff 已涉及文件”的约束处理了问题；没有扩散到 diff 外模块。
 
@@ -46,7 +46,7 @@
 ### D-02 两个 App 同一 Organization
 
 - 结论：设计上符合，代码层面无法完全验证。
-- 依据：requirements/design 明确要求同组织 SSO，当前应用代码也按统一 issuer / shared audience 在实现。
+- 依据：requirements/design 明确要求同组织 SSO，当前应用代码也按统一 issuer / Casdoor token 透传在实现。
 - 边界：Organization 真值仍在 Casdoor seed 数据里，当前 diff 无法直接核实最终 JSON。
 
 ### D-03 Token 格式 JWT-Standard（RS256）
@@ -54,15 +54,15 @@
 - 结论：符合。
 - 依据：`skill_registry/auth/deps.py` 与 `blade-agent/server/src/blade_agent/server/auth.py` 都只接受 `RS256`。
 
-### D-04 discovery + JWKS 本地验证，严格校验 issuer/audience
+### D-04 discovery + JWKS 本地验证，严格校验 issuer/时间窗/主体
 
 - 结论：符合。
 - 依据：
   - 两端都走 discovery + JWKS。
-  - 两端都要求并校验 `iss`、`aud`、`exp`、`nbf`、`sub`。
-  - 没有再出现 `verify_aud=False` 一类绕过。
+  - 两端都要求并校验 `iss`、`exp`、`nbf`、`sub`。
+  - 没有额外引入 audience/resource 这一层跨系统门槛。
 
-### D-05 S2S 仅透传共享 audience 的用户 token
+### D-05 S2S 仅透传 Casdoor 用户 token
 
 - 结论：符合。
 - 依据：

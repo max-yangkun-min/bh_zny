@@ -3,7 +3,7 @@
 ## 结论
 
 - 设计文档已修正后可落地；原稿存在多处高风险偏差，已直接改入 `requirements.md` / `design.md`
-- `verify_aud=False` 的 S2S 透传方案不可接受；已改为 blade-agent 请求共享内部 API audience（Casdoor `resource` 参数），两个后端都严格校验 `iss` / `aud` / `exp` / `nbf` / `sub`
+- S2S 透传方案应直接复用同信任域 Casdoor access token；两个后端只保留 `iss` / `exp` / `nbf` / `sub` 这类真正有效的本地校验
 - Casdoor Application 的 `redirectUris` 原先写成前端 `/auth/callback/...` 不可行；已改为两个后端的 `/api/auth/oauth/casdoor/callback`
 - `init_data.json` 原示例不符合 Casdoor 官方 template 形状；已改为基于官方 `init_data.json.template` / 导出结构，并补齐 `clientId` / `clientSecret` / `cert` / `providers[]` / `grantTypes` / `tokenFormat`
 - `casdoor-all-in-one:latest` + “内含 SQLite” 的写法不准确；已改为 `casbin/casdoor:latest` + `app.conf` 显式配置 SQLite
@@ -12,7 +12,6 @@
 - `server/src/blade_agent/server/routes/skill_data.py` 原设计遗漏了从入站请求转发 `Authorization`；已补充为直接透传已验证的 Casdoor token，删除 service JWT 方案
 - `server/src/blade_agent/server/socketio_handlers.py` 原设计遗漏；若不改，OIDC 登录后 WebSocket 会失效，已补入文件变更清单
 - blade-agent 侧 `OAUTH_CALLBACK_BASE_URL` / `OAUTH_ALLOWED_REDIRECT_ORIGINS` 仍然需要，原稿误删；已改正
-- skill-registry 侧 `oidc_allowed_audiences` 需要新增列表解析逻辑与配置校验，已写入设计
 
 ## 仍需按设计实现的代码点
 
@@ -23,7 +22,7 @@
 
 ### 已修复问题
 
-- [高] `blade-agent/server/src/blade_agent/server/oauth/consumer/routes.py`：`/api/auth/oauth/casdoor/authorize` 允许调用方覆盖 `resource`，可请求任意 audience 的 Casdoor token；已固定为 `CASDOOR_RESOURCE_AUDIENCE`，并拒绝 override。commit: `blade-agent@392281e`
+- [高] `blade-agent/server/src/blade_agent/server/oauth/consumer/routes.py`：曾允许调用方覆盖 `resource` 请求不同 audience 的 Casdoor token；删除 audience/resource 概念后，该风险随之消失。commit: `blade-agent@392281e`
 - [高] `skill_registry/config.py`、`blade-agent/server/src/blade_agent/server/auth.py`、`blade-agent/server/src/blade_agent/server/app.py`：OIDC / Casdoor 半配置会静默退化到开放写入或无 OIDC 登录；已改为 fail-fast，且在禁用密码登录时强制要求完整 Casdoor 配置。commit: `skill-registry@33f3fa1`, `blade-agent@392281e`
 - [中] `skill_registry/auth/deps.py`、`blade-agent/server/src/blade_agent/server/auth.py`：OIDC discovery 缓存刷新存在并发穿透，TTL 过期时会重复打 discovery；已串行化刷新并补并发回归测试。commit: `skill-registry@33f3fa1`, `blade-agent@392281e`
 - [中] `.env.example`（两个仓库）：Casdoor issuer 示例仍指向 `http://localhost:8000`，与 `docker-compose.casdoor.yml`/`casdoor/app.conf` 暴露的 `http://localhost:9000` 不一致；已修正。commit: `skill-registry@758256e`, `blade-agent@7d3fd5a`

@@ -185,15 +185,10 @@ async def authorize(provider: str, request: Request, redirect_uri: str):
     validated_redirect_uri = _validate_redirect_uri(request, redirect_uri)
     state = secrets.token_urlsafe(16)
     request.session[_session_redirect_uri_key(provider, state)] = validated_redirect_uri
-    # Pass the `resource` parameter so Casdoor sets `aud` in the token to
-    # our canonical audience value, not the client_id. This aligns with
-    # blade-agent's CASDOOR_RESOURCE_AUDIENCE and lets the whitelist contain
-    # a single well-known value instead of coupling to Casdoor's client_id.
     return await client.authorize_redirect(
         request,
         _callback_url(request, provider),
         state=state,
-        resource=settings.oidc_resource_audience,
     )
 
 

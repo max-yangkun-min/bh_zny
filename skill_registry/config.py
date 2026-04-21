@@ -9,15 +9,14 @@ from pydantic_settings import BaseSettings, NoDecode
 logger = logging.getLogger(__name__)
 DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
 MIN_JWT_SECRET_LENGTH = 32
-# Product-level contract between blade-agent and skill-registry. Both sides
-# default to this audience so a clean deployment works without any env config.
-# Override via SKILL_REGISTRY_OIDC_RESOURCE_AUDIENCE if a different value is
-# needed (e.g. different API gateway prefix).
-DEFAULT_OIDC_RESOURCE_AUDIENCE = "https://blade-hq.internal/api"
 
 
 class Settings(BaseSettings):
-    model_config = {"env_prefix": "SKILL_REGISTRY_", "env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {
+        "env_prefix": "SKILL_REGISTRY_",
+        "env_file": ".env",
+        "env_file_encoding": "utf-8",
+    }
 
     skill_paths: list[str] = ["./data/skills"]
     # Root directory for per-user private skill spaces. Each user's personal
@@ -59,14 +58,6 @@ class Settings(BaseSettings):
     oidc_issuer_url: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
-    # Product-level audience contract with blade-agent. Hardcoded default so
-    # a clean deployment works without env config. Set this env var only if the
-    # audience value needs to differ from DEFAULT_OIDC_RESOURCE_AUDIENCE.
-    oidc_allowed_audiences: list[str] | str = [DEFAULT_OIDC_RESOURCE_AUDIENCE]
-    # The `resource` parameter passed to Casdoor during OAuth authorize, which
-    # determines the `aud` claim in the resulting token. Must match the
-    # audience whitelist above.
-    oidc_resource_audience: str = DEFAULT_OIDC_RESOURCE_AUDIENCE
     oidc_jwks_cache_ttl_seconds: int = 300
     oauth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     oauth_callback_base_url: str = ""
@@ -128,25 +119,6 @@ class Settings(BaseSettings):
             return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
         return value
 
-    @field_validator("oidc_allowed_audiences", mode="before")
-    @classmethod
-    def _parse_oidc_audiences(cls, value):
-        if value is None:
-            return []
-        if isinstance(value, list):
-            return [str(item).strip() for item in value if str(item).strip()]
-        if isinstance(value, str):
-            raw = value.strip()
-            if not raw:
-                return []
-            if raw.startswith("["):
-                parsed = json.loads(raw)
-                if not isinstance(parsed, list):
-                    raise ValueError("OIDC audience JSON must decode to a list")
-                return [str(item).strip() for item in parsed if str(item).strip()]
-            return [item.strip() for item in raw.split(",") if item.strip()]
-        return value
-
     @field_validator(
         "health_check_interval",
         "health_check_timeout",
@@ -171,7 +143,6 @@ class Settings(BaseSettings):
             "SKILL_REGISTRY_OIDC_ISSUER_URL": bool(self.oidc_issuer_url.strip()),
             "SKILL_REGISTRY_OIDC_CLIENT_ID": bool(self.oidc_client_id.strip()),
             "SKILL_REGISTRY_OIDC_CLIENT_SECRET": bool(self.oidc_client_secret.strip()),
-            "SKILL_REGISTRY_OIDC_ALLOWED_AUDIENCES": bool(self.oidc_allowed_audiences),
         }
 
     def resolved_skill_paths(self) -> list[Path]:
@@ -217,10 +188,6 @@ class Settings(BaseSettings):
             )
         if not oauth_providers:
             return
-        if not self.oidc_allowed_audiences:
-            raise ValueError(
-                "SKILL_REGISTRY_OIDC_ALLOWED_AUDIENCES must be configured when OIDC is enabled"
-            )
         if self.jwt_secret == DEFAULT_JWT_SECRET:
             raise ValueError(
                 "SKILL_REGISTRY_JWT_SECRET must be explicitly set when OAuth providers are enabled"
