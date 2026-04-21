@@ -20,7 +20,6 @@
 └───────────────┬────────────────────────────┘
                 │
         Casdoor access token
-        aud = OIDC_SHARED_RESOURCE_AUDIENCE
                 │
      ┌──────────┴──────────┐
      ▼                     ▼
@@ -28,14 +27,14 @@
 │blade-agent │      │skill-registry│
 │OIDC Client │      │OIDC Client    │
 │API Accepts │      │API Accepts    │
-│shared aud  │      │shared aud     │
+│same token  │      │same token     │
 └────────────┘      └──────────────┘
 ```
 
 关键点：
 
 - Casdoor Application 的 `redirectUris` 指向两个后端的 callback 路径，而不是前端 `/auth/callback/...`
-- blade-agent 的 OIDC 登录额外请求共享内部 API audience（`resource` 参数），这样同一个 Casdoor token 才能安全透传给 skill-registry
+- blade-agent 与 skill-registry 处于同一 Casdoor 租户 / client_id / 用户池，Casdoor token 在同信任域内直接透传
 - skill-registry 仍可继续给自己的前端签发本地 session JWT；blade-agent 的 OIDC 登录则直接把 Casdoor access token 交给前端使用
 
 ## Token 验证原则
@@ -45,20 +44,19 @@
 1. 通过 Casdoor OIDC discovery 拉取 `issuer`、`jwks_uri` 等元数据
 2. 缓存 discovery 结果和 JWKS，支持 TTL 失效与 `kid` miss 触发刷新
 3. 只接受 `RS256`（或配置允许的 Casdoor JWT 算法）
-4. 严格校验 `iss`、`aud`、`exp`、`nbf`、`sub`
-5. 不使用 `verify_aud=False` 绕过 audience 校验
+4. 严格校验 `iss`、`exp`、`nbf`、`sub`
+5. 不引入额外的 audience / resource 概念
 6. token 验证成功后，再在本地 DB 查找或创建用户
 
 ## S2S 技能发布主流程
 
 ```text
 用户在 blade-agent 用 Casdoor 登录
-  → blade-agent authorize 请求带 resource=OIDC_SHARED_RESOURCE_AUDIENCE
   → callback 返回 Casdoor access token 给前端
   → 前端后续调用 blade-agent API 都携带该 token
   → 调用 POST /api/sessions/{id}/skill-publish
   → blade-agent 直接转发原 Authorization header 给 skill-registry
-  → skill-registry 用 discovery + JWKS 校验 token，且 aud 必须命中共享 audience
+  → skill-registry 用 discovery + JWKS 校验 token
   → skill-registry 以 sub 作为统一用户标识落本地用户表
 ```
 
@@ -228,13 +226,11 @@ initDataNewOnly = true
 oidc_issuer_url: str = ""                  # e.g. http://localhost:8000
 oidc_client_id: str = ""
 oidc_client_secret: str = ""
-oidc_allowed_audiences: list[str] = []     # 至少包含 OIDC_SHARED_RESOURCE_AUDIENCE
 oidc_jwks_cache_ttl_seconds: int = 300
 ```
 
 实现细节：
 
-- `oidc_allowed_audiences` 需要像现有 `oauth_allowed_redirect_origins` 一样支持逗号分隔或 JSON 数组解析
 - `validate_auth_security()` 需要把“启用 OIDC 时必须显式配置 `jwt_secret` 且长度达标”的约束保留下来
 
 保留：
@@ -320,8 +316,7 @@ async def require_write_access(request: Request) -> str | None:
 - `jwt.decode()` 必须要求并校验：
   - `algorithms=["RS256"]`
   - `issuer=discovery["issuer"]`
-  - `audience=settings.oidc_allowed_audiences`
-  - `options={"require": ["exp", "nbf", "iss", "sub", "aud"]}`
+  - `options={"require": ["exp", "nbf", "iss", "sub"]}`
 
 ### 数据库 (`skill_registry/auth/db.py`)
 
@@ -368,7 +363,6 @@ def ensure_casdoor_user(
 SKILL_REGISTRY_OIDC_ISSUER_URL=http://localhost:8000
 SKILL_REGISTRY_OIDC_CLIENT_ID=
 SKILL_REGISTRY_OIDC_CLIENT_SECRET=
-SKILL_REGISTRY_OIDC_ALLOWED_AUDIENCES=https://blade-hq.internal/api
 SKILL_REGISTRY_OIDC_JWKS_CACHE_TTL_SECONDS=300
 SKILL_REGISTRY_JWT_SECRET=
 SKILL_REGISTRY_AUTH_DB_PATH=./data/auth.db
@@ -412,7 +406,6 @@ SKILL_REGISTRY_OAUTH_TLS_VERIFY=true
 CASDOOR_ISSUER_URL=http://localhost:8000
 CASDOOR_CLIENT_ID=
 CASDOOR_CLIENT_SECRET=
-CASDOOR_RESOURCE_AUDIENCE=https://blade-hq.internal/api
 CASDOOR_JWKS_CACHE_TTL_SECONDS=300
 ```
 
@@ -434,7 +427,6 @@ CASDOOR_JWKS_CACHE_TTL_SECONDS=300
 Casdoor JWT 验证要求：
 
 - discovery + JWKS 缓存
-- `audience=os.environ["CASDOOR_RESOURCE_AUDIENCE"]`
 - 成功后 `ensure_casdoor_user(sub, username, avatar_url)`，让本地用户表与 session/ownership 逻辑继续工作
 
 ### 用户库 (`server/src/blade_agent/server/auth.py`)
@@ -471,17 +463,7 @@ oauth.register(
 关键改造：
 
 - `providers` 返回值里 provider 名称变为 `casdoor`
-- `authorize` 调 Casdoor 时增加：
-
-```python
-return await client.authorize_redirect(
-    request,
-    backend_callback,
-    state=state,
-    resource=os.environ["CASDOOR_RESOURCE_AUDIENCE"],
-)
-```
-
+- `authorize` 直接走标准 `authorize_redirect`，不再附带额外 `resource` 参数
 - `callback` 从 Casdoor 标准 claims 构造 `OAuthUserInfo`
 - `callback` 成功后不再给 OIDC 登录重新签本地 JWT，而是直接把 Casdoor `access_token` 返回给前端
 - `request.session["user_id"]` 仍可保留，继续支持浏览器态的短链路/session fallback
@@ -566,7 +548,7 @@ else:
 ### blade-agent Casdoor 登录
 
 ```text
-1. 前端 → /api/auth/oauth/casdoor/authorize?resource=OIDC_SHARED_RESOURCE_AUDIENCE
+1. 前端 → /api/auth/oauth/casdoor/authorize
 2. Casdoor 回调到 blade-agent 后端 callback
 3. 后端校验并同步本地用户
 4. 后端把 Casdoor access token 原样回传前端
@@ -576,7 +558,7 @@ else:
 ### blade-agent → skill-registry 发布
 
 ```text
-1. 前端持有的 Bearer token 为 Casdoor access token（aud=OIDC_SHARED_RESOURCE_AUDIENCE）
+1. 前端持有的 Bearer token 为 Casdoor access token
 2. POST /api/sessions/{id}/skill-publish 时，该 token 先进入 blade-agent
 3. blade-agent 本地验证 token，并复用同一 Authorization 头调用 skill-registry
 4. skill-registry 验证相同 token，并将 sub 映射为本地用户
@@ -588,7 +570,7 @@ else:
 
 | 文件 | 操作 | 说明 |
 |------|------|------|
-| `skill_registry/config.py` | 修改 | 删除 legacy auth 配置，新增 OIDC audience/JWKS 缓存配置 |
+| `skill_registry/config.py` | 修改 | 删除 legacy auth 配置，新增 OIDC/JWKS 缓存配置 |
 | `skill_registry/auth/providers.py` | 重写 | 只注册 Casdoor OIDC |
 | `skill_registry/auth/routes.py` | 修改 | 删除 provider-specific mapper，改用 OIDC 标准 claims |
 | `skill_registry/auth/deps.py` | 修改 | 删除 service token / API key，新增 discovery + JWKS 校验 |
@@ -632,11 +614,11 @@ else:
 1. **Casdoor 单点故障**：未登录用户无法完成统一登录；已登录用户仍可依赖本地 session JWT（skill-registry）或已签发 Casdoor token（blade-agent）继续工作到 token 过期。
 2. **Token 过期**：Casdoor access token 默认较短，blade-agent OIDC 登录态会自然过期；refresh token 自动续期不在本次范围。
 3. **用户迁移**：两边历史 `provider=feishu` / `provider=blade-agent` / `union_id` 记录保留但不再新增，用户需要重新用 Casdoor 登录一次。
-4. **共享 audience 的边界**：只有明确持有 `OIDC_SHARED_RESOURCE_AUDIENCE` 的 token 才能跨系统透传；如果未来拆分为更多后端，需要重新规划 audience，而不是继续扩大 allowlist。
+4. **同信任域边界**：当前默认同一 Casdoor 租户 / client_id / 用户池内 token 可互通；如果未来接入不同 trust level 的服务，需要重新分层认证模型。
 
 ### 不在范围内
 
 - Refresh token 自动续期
 - Casdoor RBAC / 细粒度权限控制
 - 多 Organization / 多租户支持
-- 用 token exchange 替代共享 resource audience
+- 为不同 trust level 引入额外 token exchange / 服务隔离

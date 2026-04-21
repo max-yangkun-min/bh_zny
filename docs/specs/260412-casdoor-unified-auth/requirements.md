@@ -44,9 +44,9 @@
 
 ### R-06：S2S 技能发布
 
-- blade-agent 发布技能时，只透传面向内部 API audience 的 Casdoor access token 给 skill-registry
+- blade-agent 发布技能时，直接透传 Casdoor access token 给 skill-registry
 - skill-registry 通过 Casdoor OIDC discovery 暴露的 `jwks_uri` 本地验证 token，无需网络回调
-- 两端必须严格校验 `iss`、`aud`、`exp`、`nbf`、`sub`，不能通过关闭 audience 校验放行
+- 两端必须严格校验 `iss`、`exp`、`nbf`、`sub`
 - 不再需要 `SKILL_REGISTRY_SERVICE_SECRET`
 - blade-agent 处于密码登录（本地 JWT）模式时，不保证跨系统身份透传；仅在 skill-registry 关闭 OIDC 校验的本地开发场景下兼容
 
@@ -64,8 +64,8 @@
 | D-01 | Casdoor 用 SQLite，Docker 单容器 | 轻量，无额外 DB 依赖 |
 | D-02 | 两个 App 同一 Organization | 自动 SSO |
 | D-03 | Token 格式 JWT-Standard（RS256） | 标准 OIDC claims，JWKS 可验证 |
-| D-04 | OIDC discovery + JWKS 本地验证，严格校验 issuer/audience | 性能好，且不会为了兼容性牺牲安全性 |
-| D-05 | S2S 仅透传面向共享内部 API audience 的用户 token | 去掉 shared secret，同时保留严格 audience 校验 |
+| D-04 | OIDC discovery + JWKS 本地验证，严格校验 issuer/时间窗/主体 | 性能好，且不会为了兼容性牺牲正确性 |
+| D-05 | S2S 直接透传同信任域 Casdoor 用户 token | 去掉 shared secret，避免无效的 audience 配置漂移 |
 | D-06 | 保留密码登录作为开发模式 | 开发环境不依赖 Casdoor |
 | D-07 | skill-registry 保留无认证降级模式 | 本地开发兼容 |
 | D-08 | `init_data.json` 以官方 template / 导出文件为准 | 避免因字段缺失导致初始化后对象不可用 |

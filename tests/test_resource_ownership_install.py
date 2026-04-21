@@ -47,7 +47,6 @@ def user_db(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "oidc_issuer_url", "")
     monkeypatch.setattr(settings, "oidc_client_id", "")
     monkeypatch.setattr(settings, "oidc_client_secret", "")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", [])
     try:
         yield db
     finally:

@@ -52,7 +52,6 @@ class _CasdoorTokenVerifier:
     def _current_signature(self) -> tuple[Any, ...]:
         return (
             settings.oidc_issuer_url.rstrip("/"),
-            tuple(settings.oidc_allowed_audiences),
             settings.oidc_jwks_cache_ttl_seconds,
             settings.oauth_tls_verify,
         )
@@ -122,7 +121,7 @@ class _CasdoorTokenVerifier:
             return client
 
     def verify_user_id(self, token: str) -> str | None:
-        if not settings.oidc_enabled() or not settings.oidc_allowed_audiences:
+        if not settings.oidc_enabled():
             return None
 
         try:
@@ -135,8 +134,7 @@ class _CasdoorTokenVerifier:
                 signing_key.key,
                 algorithms=["RS256"],
                 issuer=issuer,
-                audience=settings.oidc_allowed_audiences,
-                options={"require": ["exp", "nbf", "iss", "sub", "aud"]},
+                options={"require": ["exp", "nbf", "iss", "sub"]},
             )
         except (
             KeyError,

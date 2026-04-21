@@ -71,7 +71,6 @@ def user_db(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "oidc_client_id", "skill-registry-client")
     monkeypatch.setattr(settings, "oidc_client_secret", "skill-registry-secret")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", ["https://blade-hq.internal/api"])
     monkeypatch.setattr(settings, "oidc_jwks_cache_ttl_seconds", 300)
     monkeypatch.setattr(settings, "oauth_tls_verify", True)
     try:
@@ -121,7 +120,6 @@ def _make_casdoor_token(
     private_key,
     *,
     sub: str = "casdoor-user-1",
-    aud: str = "https://blade-hq.internal/api",
     preferred_username: str | None = "alice",
     name: str | None = None,
     picture: str | None = "https://example.com/avatar.png",
@@ -130,7 +128,6 @@ def _make_casdoor_token(
     now = datetime.now(timezone.utc)
     payload: dict[str, object] = {
         "iss": settings.oidc_issuer_url.rstrip("/"),
-        "aud": aud,
         "sub": sub,
         "exp": now + timedelta(minutes=5),
     }
@@ -258,16 +255,12 @@ def test_session_cookie_uses_one_week_max_age() -> None:
     assert SESSION_MAX_AGE_SECONDS == 60 * 60 * 24 * 7
 
 
-def test_authorize_forwards_resource_audience_param(
+def test_authorize_redirect_passes_no_extra_oauth_params(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     user_db,
 ) -> None:
-    """authorize_redirect must pass the configured `resource` so Casdoor
-    sets the token's `aud` to the product-level audience value (not the
-    client_id). See issue #114."""
     import skill_registry.auth.routes as routes_module
-    from skill_registry.config import DEFAULT_OIDC_RESOURCE_AUDIENCE
 
     del user_db
     dummy = _DummyOAuthClient({"sub": "user-1", "preferred_username": "alice", "picture": None})
@@ -294,7 +287,7 @@ def test_authorize_forwards_resource_audience_param(
         {
             "redirect_uri": "http://localhost:8765/api/auth/oauth/casdoor/callback",
             "state": dummy.authorize_calls[0]["state"],
-            "kwargs": {"resource": DEFAULT_OIDC_RESOURCE_AUDIENCE},
+            "kwargs": {},
         }
     ]
 
@@ -722,7 +715,6 @@ def test_require_write_access_rejects_invalid_casdoor_claims(
 
     token = _make_casdoor_token(
         private_key,
-        aud="https://wrong-audience.example.test",
         include_nbf=False,
     )
 
@@ -742,7 +734,6 @@ def test_oidc_discovery_refresh_is_serialized(
 
     verifier = deps_module._oidc_token_verifier
     monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", ["https://blade-hq.internal/api"])
     monkeypatch.setattr(settings, "oidc_jwks_cache_ttl_seconds", 300)
     monkeypatch.setattr(settings, "oauth_tls_verify", True)
     monkeypatch.setattr(verifier, "_settings_signature", None, raising=False)
@@ -900,19 +891,6 @@ def test_register_providers_can_disable_tls_verify_for_dev(
     }
 
 
-def test_validate_auth_security_rejects_missing_audiences(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "test-jwt-secret-with-32-plus-chars")
-    monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
-    monkeypatch.setattr(settings, "oidc_client_id", "client-id")
-    monkeypatch.setattr(settings, "oidc_client_secret", "client-secret")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", [])
-
-    with pytest.raises(ValueError, match="OIDC_ALLOWED_AUDIENCES"):
-        settings.validate_auth_security(["casdoor"])
-
-
 def test_validate_auth_security_rejects_default_secret_for_oauth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -920,7 +898,6 @@ def test_validate_auth_security_rejects_default_secret_for_oauth(
     monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "oidc_client_id", "client-id")
     monkeypatch.setattr(settings, "oidc_client_secret", "client-secret")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", ["https://blade-hq.internal/api"])
 
     with pytest.raises(ValueError, match="must be explicitly set"):
         settings.validate_auth_security(["casdoor"])
@@ -933,7 +910,6 @@ def test_validate_auth_security_rejects_short_secret_for_oauth(
     monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "oidc_client_id", "client-id")
     monkeypatch.setattr(settings, "oidc_client_secret", "client-secret")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", ["https://blade-hq.internal/api"])
 
     with pytest.raises(ValueError, match="at least 32 characters"):
         settings.validate_auth_security(["casdoor"])
@@ -946,7 +922,6 @@ def test_validate_auth_security_rejects_partial_oidc_configuration(
     monkeypatch.setattr(settings, "oidc_issuer_url", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "oidc_client_id", "")
     monkeypatch.setattr(settings, "oidc_client_secret", "")
-    monkeypatch.setattr(settings, "oidc_allowed_audiences", ["https://blade-hq.internal/api"])
 
     with pytest.raises(ValueError, match="Incomplete OIDC configuration"):
         settings.validate_auth_security([])
