@@ -15,12 +15,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from skill_registry import database, main
-import skill_registry.auth.deps as auth_deps
 from skill_registry.auth.db import close_user_db, configure_user_db
-from skill_registry.auth.jwt import create_token
 from skill_registry.auth.db import User
-from skill_registry.config import settings
 from skill_registry.database import get_session
+from tests.auth_helpers import install_mock_auth
+
+_AUTH_HEADER_FACTORY = None
 
 
 class _DummyWatcher:
@@ -41,12 +41,10 @@ class _DummyHealthChecker:
 
 @pytest.fixture
 def user_db(monkeypatch: pytest.MonkeyPatch):
+    global _AUTH_HEADER_FACTORY
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     db = configure_user_db("/tmp/test-resource-ownership.db", conn=conn)
-    monkeypatch.setattr(settings, "jwt_secret", "test-jwt-secret-with-32-plus-chars")
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_client_secret", "")
+    _, _AUTH_HEADER_FACTORY = install_mock_auth(monkeypatch)
     try:
         yield db
     finally:
@@ -79,10 +77,6 @@ def client(monkeypatch: pytest.MonkeyPatch, user_db) -> Iterator[TestClient]:
     # Keep the in-memory UserDB set up by the user_db fixture — main's lifespan
     # would otherwise replace it with the on-disk default.
     monkeypatch.setattr(main, "configure_user_db", lambda *a, **kw: user_db)
-    # Pretend an OIDC provider is registered so require_authenticated_user_id
-    # accepts Bearer session JWTs from our fixture users.
-    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: ["casdoor"])
-
     with TestClient(main.app) as test_client:
         yield test_client
 
@@ -91,7 +85,8 @@ def client(monkeypatch: pytest.MonkeyPatch, user_db) -> Iterator[TestClient]:
 
 
 def _auth_header(user: User) -> dict[str, str]:
-    return {"Authorization": f"Bearer {create_token(user)}"}
+    assert _AUTH_HEADER_FACTORY is not None
+    return _AUTH_HEADER_FACTORY(user)
 
 
 def _create_scenario(client: TestClient, name: str, headers: dict[str, str]) -> int:

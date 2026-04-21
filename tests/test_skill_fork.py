@@ -14,12 +14,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import skill_registry.auth.deps as auth_deps
 from skill_registry.auth.db import User, close_user_db, configure_user_db
-from skill_registry.auth.jwt import create_token
 from skill_registry.config import settings
 from skill_registry.registry import registry
 from skill_registry.routers.skills import router as skills_router
+from tests.auth_helpers import install_mock_auth
+
+_AUTH_HEADER_FACTORY = None
 
 
 MINIMAL_SKILL_MD = """---
@@ -42,13 +43,10 @@ MINIMAL_METADATA = """{
 
 @pytest.fixture
 def user_db(monkeypatch: pytest.MonkeyPatch):
+    global _AUTH_HEADER_FACTORY
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     db = configure_user_db("/tmp/test-fork.db", conn=conn)
-    monkeypatch.setattr(settings, "jwt_secret", "test-jwt-secret-with-32-plus-chars")
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_client_secret", "")
-    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
+    _, _AUTH_HEADER_FACTORY = install_mock_auth(monkeypatch)
     try:
         yield db
     finally:
@@ -102,7 +100,8 @@ def client(app: FastAPI) -> TestClient:
 
 
 def _auth(user: User) -> dict[str, str]:
-    return {"Authorization": f"Bearer {create_token(user)}"}
+    assert _AUTH_HEADER_FACTORY is not None
+    return _AUTH_HEADER_FACTORY(user)
 
 
 # ---------------------------------------------------------------------------
