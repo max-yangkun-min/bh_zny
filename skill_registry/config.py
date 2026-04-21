@@ -16,7 +16,6 @@ class Settings(BaseSettings):
         "env_prefix": "SKILL_REGISTRY_",
         "env_file": ".env",
         "env_file_encoding": "utf-8",
-        "extra": "ignore",
     }
 
     skill_paths: list[str] = ["./data/skills"]
