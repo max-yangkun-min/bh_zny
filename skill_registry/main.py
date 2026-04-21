@@ -9,12 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlmodel import func, select
-from starlette.middleware.sessions import SessionMiddleware
 
-from .auth.db import configure_user_db
-from .auth.providers import register_providers
-from .auth.routes import router as auth_router
 from . import database
+from .auth import build_auth_router, close_auth_runtime
+from .auth.db import configure_user_db
 from .config import settings
 from .database import init_db
 from .health_checker import HealthChecker
@@ -34,7 +32,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(
 for _lib in ("jieba", "watchdog", "httpcore", "httpx", "openai"):
     logging.getLogger(_lib).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
-SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 
 
 async def _load_tool_search_documents(session) -> list:
@@ -89,8 +86,7 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting skill registry...")
     configure_user_db(settings.auth_db_path)
-    auth_providers = register_providers()
-    settings.validate_auth_security(auth_providers)
+    settings.validate_auth_security()
     await init_db()
 
     # Remote embedding (openai) init is fast — do it before scan so rebuild includes embeddings.
@@ -129,35 +125,28 @@ async def lifespan(app: FastAPI):
 
     if settings.embedding_provider == "local":
         logger.info(
-            "Startup complete: %d skills loaded, oauth providers=%s (BM25 ready, local embedding loading in background...)",
+            "Startup complete: %d skills loaded, auth_enabled=%s (BM25 ready, local embedding loading in background...)",
             len(registry.skills),
-            auth_providers,
+            settings.auth_enabled(),
         )
         _loop.create_task(_init_embedding_background())
     else:
         logger.info(
-            "Startup complete: %d skills loaded, oauth providers=%s",
+            "Startup complete: %d skills loaded, auth_enabled=%s",
             len(registry.skills),
-            auth_providers,
+            settings.auth_enabled(),
         )
 
     yield
 
     # Shutdown
+    await close_auth_runtime()
     await health_checker.stop()
     watcher.stop()
     logger.info("Skill registry shut down")
 
 
 app = FastAPI(title="Skill Registry", lifespan=lifespan)
-
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=settings.jwt_secret,
-    https_only=False,
-    same_site="lax",
-    max_age=SESSION_MAX_AGE_SECONDS,
-)
 
 # CORS origins from config
 app.add_middleware(
@@ -168,7 +157,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(auth_router)
+app.include_router(build_auth_router())
 app.include_router(skills_router, prefix="/api")
 app.include_router(resources_router, prefix="/api")
 app.include_router(me_router, prefix="/api")
