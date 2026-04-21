@@ -565,25 +565,25 @@ def generate_tools_py(group: GroupDef, tools_index: dict) -> str | None:
         lines.append('    async with httpx.AsyncClient(timeout=1800.0) as client:')
 
         if method == 'GET':
-            lines.append(f'        response = await client.get(')
+            lines.append('        response = await client.get(')
             lines.append(f'            {url_expr},')
             lines.append(f'            params={{{body_items}}},')
             lines.append(f'            headers={headers_literal},')
-            lines.append(f'        )')
+            lines.append('        )')
         elif method == 'POST':
             if content_type == 'application/json':
                 lines.append(f'        request_data = _hack_json_str_preprocess({{{body_items}}})')
-                lines.append(f'        response = await client.post(')
+                lines.append('        response = await client.post(')
                 lines.append(f'            {url_expr},')
-                lines.append(f'            json=request_data,')
+                lines.append('            json=request_data,')
                 lines.append(f'            headers={headers_literal},')
-                lines.append(f'        )')
+                lines.append('        )')
             elif content_type in ('application/x-www-form-urlencoded', 'multipart/form-data'):
-                lines.append(f'        response = await client.post(')
+                lines.append('        response = await client.post(')
                 lines.append(f'            {url_expr},')
                 lines.append(f'            data={{{body_items}}},')
                 lines.append(f'            headers={headers_literal},')
-                lines.append(f'        )')
+                lines.append('        )')
             else:
                 lines.append(f'        raise ValueError("Unsupported Content-Type: {content_type}")')
         else:
@@ -633,7 +633,7 @@ def convert_group(group: GroupDef, tools_index: dict, target_dir: Path,
 
     if dry_run:
         print(f"  [DRY-RUN] Would create: {skill_dir}/")
-        print(f"    SKILL.md" +
+        print("    SKILL.md" +
               (", tools.py" if tools_py else "") +
               f", {len(sub_files)} sub-agent .md files")
         if verbose and tools_py:

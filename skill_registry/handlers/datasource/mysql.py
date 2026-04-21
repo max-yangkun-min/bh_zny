@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
 
 from ..base import ActionResult, ConfigField, ResourceHandler
 from ..mixins import ConnectionMixin, QueryMixin
