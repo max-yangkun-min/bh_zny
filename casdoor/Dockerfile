@@ -1,5 +1,6 @@
-FROM casbin/casdoor:latest
+FROM alpine/git:latest AS static
+RUN git clone --depth 1 https://github.com/casbin/static.git /static \
+    && rm -rf /static/.git
 
-# 将 casbin/static 仓库的静态资源复制到镜像内，
-# 由 Casdoor 自身的 web server 托管，实现离线可用。
-COPY static/ /web/build/
+FROM casbin/casdoor:latest
+COPY --from=static /static/ /web/build/
