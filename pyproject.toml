@@ -59,4 +59,4 @@ skill-registry = "skill_registry.main:cli"
 asyncio_mode = "auto"
 
 [tool.uv.sources]
-blade-auth-client = { git = "https://github.com/blade-hq/blade-oauth.git", rev = "508c54b82146805fcac07e375318887e84d00edb", subdirectory = "sdk/python" }
+blade-auth-client = { git = "https://github.com/blade-hq/blade-oauth.git", rev = "2a8103e340c9eefb8e54c9f961b41fe337888e59", subdirectory = "sdk/python" }
