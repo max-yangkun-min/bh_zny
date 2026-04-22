@@ -7,12 +7,6 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
-# Product-level contract between blade-agent and skill-registry. Both sides
-# default to this audience so a clean deployment works without any env config.
-# Override via SKILL_REGISTRY_AUTH_SHARED_AUDIENCE if a different value is
-# needed (e.g. different API gateway prefix).
-DEFAULT_SHARED_AUDIENCE = "https://blade-hq.internal/api"
-DEFAULT_OIDC_RESOURCE_AUDIENCE = DEFAULT_SHARED_AUDIENCE
 
 
 class Settings(BaseSettings):
@@ -63,7 +57,6 @@ class Settings(BaseSettings):
     auth_casdoor_client_secret: str = ""
     auth_casdoor_organization: str = "blade-hq"
     auth_casdoor_application: str = "skill-registry"
-    auth_shared_audience: str = DEFAULT_SHARED_AUDIENCE
     auth_jwks_cache_ttl_seconds: int = 300
     auth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     auth_callback_base_url: str = ""
@@ -196,12 +189,6 @@ class Settings(BaseSettings):
             missing_fields = [name for name, enabled in auth_fields.items() if not enabled]
             raise ValueError(
                 "Incomplete auth configuration; missing: " + ", ".join(sorted(missing_fields))
-            )
-        if not self.auth_enabled():
-            return
-        if not self.auth_shared_audience.strip():
-            raise ValueError(
-                "SKILL_REGISTRY_AUTH_SHARED_AUDIENCE must be configured when auth is enabled"
             )
 
 

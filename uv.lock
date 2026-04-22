@@ -133,7 +133,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "/Users/yangliu35/code-space/blade-auth-client" }
 dependencies = [
     { name = "httpx" },

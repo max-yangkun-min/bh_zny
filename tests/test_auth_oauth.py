@@ -36,7 +36,6 @@ def user_db(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "auth_casdoor_client_secret", "skill-registry-secret")
     monkeypatch.setattr(settings, "auth_casdoor_organization", "blade-hq")
     monkeypatch.setattr(settings, "auth_casdoor_application", "skill-registry")
-    monkeypatch.setattr(settings, "auth_shared_audience", "blade-shared")
     monkeypatch.setattr(settings, "auth_callback_base_url", "http://testserver")
     monkeypatch.setattr(settings, "auth_allowed_redirect_origins", ["http://frontend.example.test"])
     monkeypatch.setattr(settings, "auth_cookie_secure", False)
@@ -117,7 +116,7 @@ def _issue_token(
     now = datetime.now(timezone.utc)
     payload: dict[str, object] = {
         "iss": "https://casdoor.example.test",
-        "aud": settings.auth_shared_audience,
+        "aud": settings.auth_casdoor_client_id,
         "sub": subject,
         "preferred_username": preferred_username,
         "exp": now + timedelta(minutes=5),
@@ -171,7 +170,6 @@ def test_login_redirects_to_casdoor_with_resource(
     parsed = urlparse(response.headers["location"])
     query = parse_qs(parsed.query)
     assert parsed.netloc == "casdoor.example.test"
-    assert query["resource"] == [settings.auth_shared_audience]
     assert query["redirect_uri"] == ["http://testserver/api/auth/callback"]
 
 
