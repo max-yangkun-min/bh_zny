@@ -142,7 +142,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.2.0"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -151,9 +151,9 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5f/db/6b811d2acf58225b5afc0814d569b69ed8262e282b50d6bed27fb660253c/blade_auth_client-0.2.0.tar.gz", hash = "sha256:655dd4d644ea6e5aef5fd932e018ae3447ad699928d54c5a577c86a740a012f4", size = 51163, upload-time = "2026-04-22T07:54:46.66Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/af/8f/1d837d79bc60f4f7bea6c4330b06a7ef7a570ea88a10ae054274bb406d43/blade_auth_client-0.2.1.tar.gz", hash = "sha256:f7ce2d30410d76573a006f8ba8978f93853c07bad75321536d9831ce63abe7a3", size = 51442, upload-time = "2026-04-22T09:36:45.571Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/41/ca1149a7af5b6f89f3ab277bb20a891dad69f6525de93899ec227c99114a/blade_auth_client-0.2.0-py3-none-any.whl", hash = "sha256:5e44781c1975ae36c7919bb8badd6b34ee496dbab519e6e20184aae0db10771d", size = 18032, upload-time = "2026-04-22T07:54:44.938Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/0d/2cb7e1901e64ee3d2f4a502178613f304ac6681da6d22d05fdab8e14ac78/blade_auth_client-0.2.1-py3-none-any.whl", hash = "sha256:07524ad4cd97bef5a60c0d775e8978d679e62f5695bf61f99c144dbd0a2b911b", size = 18362, upload-time = "2026-04-22T09:36:44.297Z" },
 ]
 
 [package.optional-dependencies]
@@ -2305,7 +2305,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.2.0,<0.3" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.2.1,<0.3" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },

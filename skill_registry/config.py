@@ -60,7 +60,6 @@ class Settings(BaseSettings):
     auth_internal_casdoor_endpoint: str = "http://127.0.0.1:19000"
     auth_public_casdoor_port: int = 19000
     auth_jwks_cache_ttl_seconds: int = 300
-    auth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     auth_callback_base_url: str = ""
     auth_cookie_secure: bool = False
     oauth_tls_verify: bool = True
@@ -102,7 +101,7 @@ class Settings(BaseSettings):
             raise ValueError("debounce_ms must be non-negative")
         return v
 
-    @field_validator("cors_origins", "auth_allowed_redirect_origins", mode="before")
+    @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_origin_lists(cls, value):
         if value is None:

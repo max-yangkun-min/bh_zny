@@ -36,7 +36,6 @@ def user_db(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "auth_casdoor_endpoint", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "auth_internal_casdoor_endpoint", "http://casdoor.internal:19000")
     monkeypatch.setattr(settings, "auth_public_casdoor_port", 19000)
-    monkeypatch.setattr(settings, "auth_allowed_redirect_origins", ["http://frontend.example.test"])
     monkeypatch.setattr(settings, "auth_cookie_secure", False)
     monkeypatch.setattr(settings, "auth_jwks_cache_ttl_seconds", 300)
     monkeypatch.setattr(settings, "oauth_tls_verify", True)
@@ -140,13 +139,13 @@ def test_oauth_providers_alias_returns_casdoor(client: TestClient) -> None:
 def test_authorize_alias_redirects_to_shared_login(client: TestClient) -> None:
     response = client.get(
         "/api/auth/oauth/casdoor/authorize",
-        params={"redirect_uri": "http://frontend.example.test/workbench"},
+        params={"redirect_uri": "http://testserver/workbench"},
         follow_redirects=False,
     )
 
     assert response.status_code == 307
     assert response.headers["location"] == (
-        "http://testserver/api/auth/login?next=http%3A%2F%2Ffrontend.example.test%2Fworkbench"
+        "http://testserver/api/auth/login?next=http%3A%2F%2Ftestserver%2Fworkbench"
     )
 
 
@@ -156,7 +155,7 @@ def test_login_redirects_to_casdoor_with_resource(
 ) -> None:
     response = client.get(
         "/api/auth/login",
-        params={"next": "http://frontend.example.test/workbench"},
+        params={"next": "http://testserver/workbench"},
         follow_redirects=False,
     )
 
@@ -184,7 +183,7 @@ def test_callback_sets_cookie_and_me_returns_session(
 
         login_response = client.get(
             "/api/auth/login",
-            params={"next": "http://frontend.example.test/workbench"},
+            params={"next": "http://testserver/workbench"},
             follow_redirects=False,
         )
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
@@ -195,7 +194,7 @@ def test_callback_sets_cookie_and_me_returns_session(
         )
 
     assert callback_response.status_code == 302
-    assert callback_response.headers["location"] == "http://frontend.example.test/workbench"
+    assert callback_response.headers["location"] == "http://testserver/workbench"
     assert f"blade_token={token}" in callback_response.headers["set-cookie"]
 
     me_response = client.get("/api/auth/me")

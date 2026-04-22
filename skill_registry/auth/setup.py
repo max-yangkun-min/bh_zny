@@ -64,7 +64,6 @@ def get_auth_runtime() -> AuthRuntime:
         settings.auth_casdoor_client_secret,
         settings.auth_internal_casdoor_endpoint,
         settings.auth_public_casdoor_port,
-        tuple(settings.auth_allowed_redirect_origins),
         settings.auth_cookie_secure,
         settings.auth_jwks_cache_ttl_seconds,
         settings.oauth_tls_verify,
@@ -100,7 +99,6 @@ def _build_auth_runtime() -> AuthRuntime:
         cookie_name="blade_token",
         cookie_secure=settings.auth_cookie_secure,
         jwks_cache_ttl_seconds=settings.auth_jwks_cache_ttl_seconds,
-        allowed_redirect_origins=list(settings.auth_allowed_redirect_origins),
         callback_base_url=settings.auth_callback_base_url.rstrip("/") or None,
     )
     http_client = httpx.AsyncClient(timeout=10.0, verify=settings.oauth_tls_verify)
