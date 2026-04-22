@@ -134,7 +134,7 @@ wheels = [
 [[package]]
 name = "blade-auth-client"
 version = "0.2.0"
-source = { editable = "/Users/yangliu35/code-space/blade-auth-client" }
+source = { editable = "third_party/blade_auth_client" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
@@ -2261,7 +2261,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", editable = "/Users/yangliu35/code-space/blade-auth-client" },
+    { name = "blade-auth-client", editable = "third_party/blade_auth_client" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },

@@ -170,7 +170,7 @@ def test_login_redirects_to_casdoor_with_resource(
     parsed = urlparse(response.headers["location"])
     query = parse_qs(parsed.query)
     assert parsed.netloc == "casdoor.example.test"
-    assert query["redirect_uri"] == ["http://testserver/api/auth/callback"]
+    assert query["redirect_uri"] == ["http://testserver/api/auth/oauth/casdoor/callback"]
 
 
 def test_callback_sets_cookie_and_me_returns_session(
@@ -198,7 +198,7 @@ def test_callback_sets_cookie_and_me_returns_session(
         )
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
         callback_response = client.get(
-            "/api/auth/callback",
+            "/api/auth/oauth/casdoor/callback",
             params={"code": "code-123", "state": state},
             follow_redirects=False,
         )

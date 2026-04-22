@@ -9,6 +9,7 @@ from fastapi import APIRouter
 
 from blade_auth_client import AuthConfig, OidcClient, TokenVerifier, create_auth_router
 from blade_auth_client.errors import UserProvisionError
+from blade_auth_client.fastapi import router as auth_router_module
 from blade_auth_client.users import CasdoorClaims
 from blade_auth_client.verifier import JwksCache
 
@@ -132,6 +133,10 @@ def _build_auth_runtime() -> AuthRuntime:
     )
 
 
+_ROUTER_PREFIX = "/api/auth"
+_FULL_CALLBACK_PATH = f"{_ROUTER_PREFIX}{auth_router_module.CALLBACK_PATH}"
+
+
 def _callback_url() -> str:
     base = settings.auth_callback_base_url.rstrip("/")
-    return f"{base}/api/auth/callback"
+    return f"{base}{_FULL_CALLBACK_PATH}"

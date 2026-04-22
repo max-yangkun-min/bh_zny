@@ -5,6 +5,8 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
+from blade_auth_client.fastapi import router as auth_router_module
+
 from .setup import get_auth_runtime
 
 
@@ -40,7 +42,7 @@ def build_auth_router() -> APIRouter:
 
         query = str(request.query_params)
         base = str(request.base_url).rstrip("/")
-        callback_url = f"{base}/api/auth/callback"
+        callback_url = f"{base}/api/auth{auth_router_module.CALLBACK_PATH}"
         if query:
             callback_url = f"{callback_url}?{query}"
         return RedirectResponse(callback_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
