@@ -137,9 +137,14 @@ class Settings(BaseSettings):
         return bool(
             self.auth_casdoor_client_id.strip()
             and self.auth_casdoor_client_secret.strip()
+            and self.auth_casdoor_organization.strip()
+            and self.auth_casdoor_application.strip()
         )
 
     def _auth_field_values(self) -> dict[str, bool]:
+        # 只把"无默认值、必须显式配"的字段纳入 partial 检测；organization / application
+        # 有合理默认值（blade-hq / skill-registry），运维通常不改。auth_enabled() 里额外
+        # 守护它们未被显式置空，避免 silent downgrade。
         return {
             "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_ID": bool(self.auth_casdoor_client_id.strip()),
             "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_SECRET": bool(self.auth_casdoor_client_secret.strip()),

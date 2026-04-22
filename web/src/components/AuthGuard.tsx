@@ -17,21 +17,16 @@ export default function AuthGuard() {
   const location = useLocation();
   const { authEnabled, initialized, loading, refreshSession, user } = useAuth();
 
+  // 只在路由切换时 silent refresh session，避免 user 进 deps 触发
+  // refresh → setUser（新对象） → effect 重跑 → 死循环。
+  // 其他条件（authEnabled / initialized / loading / user）在函数体内现读一次即可。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional narrow deps
   useEffect(() => {
     if (!authEnabled || !initialized || loading || !user) {
       return;
     }
     void refreshSession({ silent: true });
-  }, [
-    authEnabled,
-    initialized,
-    loading,
-    location.hash,
-    location.pathname,
-    location.search,
-    refreshSession,
-    user,
-  ]);
+  }, [location.pathname]);
 
   if (!initialized || loading) {
     return <LoadingState />;
