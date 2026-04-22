@@ -59,4 +59,4 @@ skill-registry = "skill_registry.main:cli"
 asyncio_mode = "auto"
 
 [tool.uv.sources]
-blade-auth-client = { path = "./third_party/blade_auth_client", editable = true }
+blade-auth-client = { git = "https://github.com/blade-hq/blade-oauth.git", rev = "508c54b82146805fcac07e375318887e84d00edb", subdirectory = "sdk/python" }

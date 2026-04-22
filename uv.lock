@@ -134,29 +134,13 @@ wheels = [
 [[package]]
 name = "blade-auth-client"
 version = "0.2.0"
-source = { editable = "third_party/blade_auth_client" }
+source = { git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=508c54b82146805fcac07e375318887e84d00edb#508c54b82146805fcac07e375318887e84d00edb" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", marker = "extra == 'fastapi'" },
-    { name = "httpx" },
-    { name = "pydantic", specifier = ">=2" },
-    { name = "pydantic-settings" },
-    { name = "pyjwt", extras = ["crypto"] },
-    { name = "pytest", marker = "extra == 'dev'" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'" },
-    { name = "python-socketio", marker = "extra == 'socketio'" },
-    { name = "respx", marker = "extra == 'dev'" },
-    { name = "ruff", marker = "extra == 'dev'" },
-    { name = "starlette", marker = "extra == 'fastapi'" },
-]
-provides-extras = ["fastapi", "socketio", "dev"]
 
 [[package]]
 name = "boto3"
@@ -2261,7 +2245,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", editable = "third_party/blade_auth_client" },
+    { name = "blade-auth-client", git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=508c54b82146805fcac07e375318887e84d00edb" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },
