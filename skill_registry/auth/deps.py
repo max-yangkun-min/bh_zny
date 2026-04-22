@@ -1,70 +1,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from fastapi import HTTPException, Request, Response, status
-from starlette.responses import Response as StarletteResponse
-
-from blade_auth_client.cookie import clear_session_cookie, read_session_token
-from blade_auth_client.errors import InvalidTokenError, JwksUnavailableError
-from blade_auth_client.users import CasdoorClaims
+from blade_auth_client import authenticate_request as sdk_authenticate_request
 
 from .db import User
 from .setup import get_auth_runtime
 
 logger = logging.getLogger(__name__)
-
-
-def _extract_token(request: Request) -> tuple[str | None, str | None]:
-    runtime = get_auth_runtime()
-    authorization = request.headers.get("authorization", "")
-    scheme, _, credentials = authorization.partition(" ")
-    if scheme.lower() == "bearer" and credentials:
-        return credentials, "bearer"
-
-    if runtime.config is None:
-        return None, None
-
-    cookie_token = read_session_token(request, runtime.config)
-    if cookie_token:
-        return cookie_token, "cookie"
-    return None, None
-
-
-def _build_claims(payload: dict[str, Any]) -> CasdoorClaims:
-    subject = payload.get("sub")
-    if not isinstance(subject, str) or not subject:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unauthorized",
-        )
-
-    return CasdoorClaims(
-        sub=subject,
-        email=_optional_string(payload.get("email")),
-        preferred_username=_optional_string(payload.get("preferred_username")),
-        name=_optional_string(payload.get("name")),
-        picture=_optional_string(payload.get("picture")),
-    )
-
-
-def _optional_string(value: Any) -> str | None:
-    if isinstance(value, str) and value:
-        return value
-    return None
-
-
-def _clear_cookie_headers(runtime) -> dict[str, str] | None:
-    if runtime.config is None:
-        return None
-
-    clear_cookie_response = StarletteResponse()
-    clear_session_cookie(clear_cookie_response, runtime.config)
-    set_cookie_header = clear_cookie_response.headers.get("set-cookie")
-    if set_cookie_header is None:
-        return None
-    return {"set-cookie": set_cookie_header}
 
 
 def _set_request_state(
@@ -85,27 +29,19 @@ async def _resolve_current_user(request: Request) -> User | None:
         _set_request_state(request, token=None, claims=None, user=None)
         return None
 
-    token, token_source = _extract_token(request)
-    if token is None:
+    if runtime.config is None:
         _set_request_state(request, token=None, claims=None, user=None)
         return None
-
-    try:
-        payload = await runtime.verifier.verify(token)
-    except InvalidTokenError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unauthorized",
-            headers=_clear_cookie_headers(runtime) if token_source == "cookie" else None,
-        ) from exc
-    except JwksUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="JWKS unavailable",
-        ) from exc
-
-    claims = _build_claims(payload)
-    user = await runtime.provisioner.ensure_user(claims)
+    authenticated = await sdk_authenticate_request(
+        request,
+        runtime.config,
+        runtime.verifier,
+        runtime.provisioner,
+    )
+    if authenticated is None:
+        _set_request_state(request, token=None, claims=None, user=None)
+        return None
+    user, claims, token = authenticated
     _set_request_state(request, token=token, claims=claims, user=user)
     return user
 
@@ -186,7 +122,9 @@ async def optional_user_id(request: Request) -> str | None:
     runtime = get_auth_runtime()
     if not runtime.enabled:
         return None
-    if _extract_token(request)[0] is None:
+    if runtime.config is None:
+        return None
+    if not request.headers.get("authorization") and not request.cookies.get(runtime.config.cookie_name):
         return None
     try:
         user_id = await require_write_access(request)

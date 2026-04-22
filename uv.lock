@@ -134,12 +134,13 @@ wheels = [
 [[package]]
 name = "blade-auth-client"
 version = "0.2.0"
-source = { git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=2a8103e340c9eefb8e54c9f961b41fe337888e59#2a8103e340c9eefb8e54c9f961b41fe337888e59" }
+source = { git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=0fc9c2bbcf6adf6e9a1b06dc4532596227f06731#0fc9c2bbcf6adf6e9a1b06dc4532596227f06731" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "sqlalchemy" },
 ]
 
 [[package]]
@@ -2245,7 +2246,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=2a8103e340c9eefb8e54c9f961b41fe337888e59" },
+    { name = "blade-auth-client", git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&rev=0fc9c2bbcf6adf6e9a1b06dc4532596227f06731" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },

@@ -9,7 +9,6 @@ from fastapi import APIRouter
 
 from blade_auth_client import AuthConfig, OidcClient, TokenVerifier, create_auth_router
 from blade_auth_client.errors import UserProvisionError
-from blade_auth_client.fastapi import router as auth_router_module
 from blade_auth_client.users import CasdoorClaims
 from blade_auth_client.verifier import JwksCache
 
@@ -63,10 +62,9 @@ def get_auth_runtime() -> AuthRuntime:
         settings.auth_casdoor_endpoint,
         settings.auth_casdoor_client_id,
         settings.auth_casdoor_client_secret,
-        settings.auth_casdoor_organization,
-        settings.auth_casdoor_application,
+        settings.auth_internal_casdoor_endpoint,
+        settings.auth_public_casdoor_port,
         tuple(settings.auth_allowed_redirect_origins),
-        settings.auth_callback_base_url,
         settings.auth_cookie_secure,
         settings.auth_jwks_cache_ttl_seconds,
         settings.oauth_tls_verify,
@@ -94,16 +92,16 @@ def _build_auth_runtime() -> AuthRuntime:
         return AuthRuntime(enabled=False)
 
     config = AuthConfig(
-        casdoor_endpoint=settings.auth_casdoor_endpoint.rstrip("/"),
+        casdoor_endpoint=settings.auth_casdoor_endpoint.rstrip("/") or None,
         casdoor_client_id=settings.auth_casdoor_client_id,
         casdoor_client_secret=settings.auth_casdoor_client_secret,
-        casdoor_organization=settings.auth_casdoor_organization,
-        casdoor_application=settings.auth_casdoor_application,
+        internal_casdoor_endpoint=settings.auth_internal_casdoor_endpoint.rstrip("/"),
+        public_casdoor_port=settings.auth_public_casdoor_port,
         cookie_name="blade_token",
         cookie_secure=settings.auth_cookie_secure,
         jwks_cache_ttl_seconds=settings.auth_jwks_cache_ttl_seconds,
         allowed_redirect_origins=list(settings.auth_allowed_redirect_origins),
-        callback_base_url=_callback_url(),
+        callback_base_url=settings.auth_callback_base_url.rstrip("/") or None,
     )
     http_client = httpx.AsyncClient(timeout=10.0, verify=settings.oauth_tls_verify)
     oidc_client = OidcClient(config, http_client=http_client)
@@ -112,7 +110,6 @@ def _build_auth_runtime() -> AuthRuntime:
         jwks_cache=JwksCache(
             config,
             http_client=http_client,
-            oidc_client=oidc_client,
         ),
     )
     provisioner = SkillRegistryProvisioner()
@@ -131,12 +128,3 @@ def _build_auth_runtime() -> AuthRuntime:
         router=router,
         http_client=http_client,
     )
-
-
-_ROUTER_PREFIX = "/api/auth"
-_FULL_CALLBACK_PATH = f"{_ROUTER_PREFIX}{auth_router_module.CALLBACK_PATH}"
-
-
-def _callback_url() -> str:
-    base = settings.auth_callback_base_url.rstrip("/")
-    return f"{base}{_FULL_CALLBACK_PATH}"

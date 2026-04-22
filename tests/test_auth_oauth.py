@@ -31,12 +31,11 @@ def reset_auth_runtime():
 def user_db(monkeypatch: pytest.MonkeyPatch):
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     db = configure_user_db("/tmp/test-auth.db", conn=conn)
-    monkeypatch.setattr(settings, "auth_casdoor_endpoint", "https://casdoor.example.test")
     monkeypatch.setattr(settings, "auth_casdoor_client_id", "skill-registry-client")
     monkeypatch.setattr(settings, "auth_casdoor_client_secret", "skill-registry-secret")
-    monkeypatch.setattr(settings, "auth_casdoor_organization", "blade-hq")
-    monkeypatch.setattr(settings, "auth_casdoor_application", "skill-registry")
-    monkeypatch.setattr(settings, "auth_callback_base_url", "http://testserver")
+    monkeypatch.setattr(settings, "auth_casdoor_endpoint", "https://casdoor.example.test")
+    monkeypatch.setattr(settings, "auth_internal_casdoor_endpoint", "http://casdoor.internal:19000")
+    monkeypatch.setattr(settings, "auth_public_casdoor_port", 19000)
     monkeypatch.setattr(settings, "auth_allowed_redirect_origins", ["http://frontend.example.test"])
     monkeypatch.setattr(settings, "auth_cookie_secure", False)
     monkeypatch.setattr(settings, "auth_jwks_cache_ttl_seconds", 300)
@@ -71,9 +70,9 @@ def oidc_discovery() -> dict[str, str]:
     return {
         "issuer": "https://casdoor.example.test",
         "authorization_endpoint": "https://casdoor.example.test/login/oauth/authorize",
-        "token_endpoint": "https://casdoor.example.test/api/login/oauth/access_token",
+        "token_endpoint": "http://casdoor.internal:19000/api/login/oauth/access_token",
         "userinfo_endpoint": "https://casdoor.example.test/api/userinfo",
-        "jwks_uri": "https://casdoor.example.test/certs",
+        "jwks_uri": "http://casdoor.internal:19000/.well-known/jwks",
     }
 
 
@@ -155,21 +154,16 @@ def test_login_redirects_to_casdoor_with_resource(
     client: TestClient,
     oidc_discovery: dict[str, str],
 ) -> None:
-    with respx.mock(assert_all_called=True) as router:
-        router.get(f"{settings.auth_casdoor_endpoint}/.well-known/openid-configuration").mock(
-            return_value=httpx.Response(200, json=oidc_discovery)
-        )
-
-        response = client.get(
-            "/api/auth/login",
-            params={"next": "http://frontend.example.test/workbench"},
-            follow_redirects=False,
-        )
+    response = client.get(
+        "/api/auth/login",
+        params={"next": "http://frontend.example.test/workbench"},
+        follow_redirects=False,
+    )
 
     assert response.status_code == 302
     parsed = urlparse(response.headers["location"])
     query = parse_qs(parsed.query)
-    assert parsed.netloc == "casdoor.example.test"
+    assert parsed.netloc == "testserver:19000"
     assert query["redirect_uri"] == ["http://testserver/api/auth/oauth/casdoor/callback"]
 
 
@@ -181,13 +175,10 @@ def test_callback_sets_cookie_and_me_returns_session(
     token = _issue_token(rsa_keypair["private_key"])
 
     with respx.mock(assert_all_called=True) as router:
-        router.get(f"{settings.auth_casdoor_endpoint}/.well-known/openid-configuration").mock(
-            return_value=httpx.Response(200, json=oidc_discovery)
-        )
-        router.post(oidc_discovery["token_endpoint"]).mock(
+        router.post("http://casdoor.internal:19000/api/login/oauth/access_token").mock(
             return_value=httpx.Response(200, json={"access_token": token})
         )
-        router.get(oidc_discovery["jwks_uri"]).mock(
+        router.get("http://casdoor.internal:19000/.well-known/jwks").mock(
             return_value=httpx.Response(200, json=rsa_keypair["jwks"])
         )
 
@@ -220,7 +211,7 @@ def test_logout_clears_blade_token_cookie(client: TestClient) -> None:
     response = client.post("/api/auth/logout")
 
     assert response.status_code == 200
-    assert response.json()["logout_url"] == "https://casdoor.example.test/logout"
+    assert response.json()["logout_url"] == "http://testserver:19000/logout"
     assert "blade_token=" in response.headers["set-cookie"]
 
 
@@ -242,10 +233,7 @@ def test_require_write_access_accepts_valid_bearer_token(
     token = _issue_token(rsa_keypair["private_key"], subject="writer-1", preferred_username="writer")
 
     with respx.mock(assert_all_called=True) as router:
-        router.get(f"{settings.auth_casdoor_endpoint}/.well-known/openid-configuration").mock(
-            return_value=httpx.Response(200, json=oidc_discovery)
-        )
-        router.get(oidc_discovery["jwks_uri"]).mock(
+        router.get("http://casdoor.internal:19000/.well-known/jwks").mock(
             return_value=httpx.Response(200, json=rsa_keypair["jwks"])
         )
 
@@ -267,10 +255,8 @@ def test_require_write_access_rejects_missing_token_when_auth_enabled(client: Te
 def test_validate_auth_security_rejects_partial_auth_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "auth_casdoor_endpoint", "https://casdoor.example.test")
-    monkeypatch.setattr(settings, "auth_casdoor_client_id", "")
+    monkeypatch.setattr(settings, "auth_casdoor_client_id", "skill-registry-client")
     monkeypatch.setattr(settings, "auth_casdoor_client_secret", "")
-    monkeypatch.setattr(settings, "auth_callback_base_url", "")
 
     with pytest.raises(ValueError, match="Incomplete auth configuration"):
         settings.validate_auth_security()
@@ -279,10 +265,8 @@ def test_validate_auth_security_rejects_partial_auth_configuration(
 def test_auth_disabled_routes_and_write_dependency_downgrade(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "auth_casdoor_endpoint", "")
     monkeypatch.setattr(settings, "auth_casdoor_client_id", "")
     monkeypatch.setattr(settings, "auth_casdoor_client_secret", "")
-    monkeypatch.setattr(settings, "auth_callback_base_url", "")
     asyncio.run(close_auth_runtime())
 
     app = FastAPI()

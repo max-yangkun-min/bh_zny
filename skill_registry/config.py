@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     auth_casdoor_client_secret: str = ""
     auth_casdoor_organization: str = "blade-hq"
     auth_casdoor_application: str = "skill-registry"
+    auth_internal_casdoor_endpoint: str = "http://127.0.0.1:19000"
+    auth_public_casdoor_port: int = 19000
     auth_jwks_cache_ttl_seconds: int = 300
     auth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
     auth_callback_base_url: str = ""
@@ -133,20 +135,14 @@ class Settings(BaseSettings):
 
     def auth_enabled(self) -> bool:
         return bool(
-            self.auth_casdoor_endpoint.strip()
-            and self.auth_casdoor_client_id.strip()
+            self.auth_casdoor_client_id.strip()
             and self.auth_casdoor_client_secret.strip()
-            and self.auth_casdoor_organization.strip()
-            and self.auth_casdoor_application.strip()
-            and self.auth_callback_base_url.strip()
         )
 
     def _auth_field_values(self) -> dict[str, bool]:
         return {
-            "SKILL_REGISTRY_AUTH_CASDOOR_ENDPOINT": bool(self.auth_casdoor_endpoint.strip()),
             "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_ID": bool(self.auth_casdoor_client_id.strip()),
             "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_SECRET": bool(self.auth_casdoor_client_secret.strip()),
-            "SKILL_REGISTRY_AUTH_CALLBACK_BASE_URL": bool(self.auth_callback_base_url.strip()),
         }
 
     def resolved_skill_paths(self) -> list[Path]:
