@@ -74,7 +74,6 @@ _TABLE_TYPE_MAP = {
 
 def resource_to_response(resource, resource_type: str | None = None):
     """Legacy response builder for old routers. Use resource_service.resource_to_response for new code."""
-    from sqlmodel import SQLModel
 
     table_name = getattr(resource, "__tablename__", "")
     rtype = resource_type or _TABLE_TYPE_MAP.get(table_name, table_name)

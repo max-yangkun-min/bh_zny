@@ -6,9 +6,7 @@ export interface AuthUser {
   avatar_url: string | null;
 }
 
-export interface AuthSessionResponse extends AuthUser {
-  token?: string | null;
-}
+export type AuthSessionResponse = AuthUser;
 
 export interface ProvidersResponse {
   providers: string[];
@@ -18,8 +16,8 @@ export function fetchProviders(): Promise<ProvidersResponse> {
   return fetchJSON("/api/auth/oauth/providers");
 }
 
-export function fetchMe(options?: { skipAuth?: boolean }): Promise<AuthSessionResponse> {
-  return fetchJSON("/api/auth/me", undefined, { skipAuth: options?.skipAuth });
+export function fetchMe(): Promise<AuthSessionResponse> {
+  return fetchJSON("/api/auth/me");
 }
 
 export function logout(): Promise<void> {

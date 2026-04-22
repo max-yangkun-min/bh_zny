@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 
 from skill_registry import database, main
-import skill_registry.auth.deps as auth_deps
 from skill_registry.database import get_session
+from tests.auth_helpers import install_mock_auth
 
 
 class _DummyWatcher:
@@ -45,7 +44,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
     monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
-    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
 
     with TestClient(main.app) as test_client:
         yield test_client
@@ -332,9 +330,7 @@ def test_health_endpoint(client: TestClient):
 # ---------------------------------------------------------------------------
 
 def test_create_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.auth.deps as deps_module
-
-    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
+    install_mock_auth(monkeypatch)
     resp = client.post("/api/resources", json={
         "type": "scenario",
         "subtype": "scenario",
@@ -344,28 +340,24 @@ def test_create_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatc
 
 
 def test_update_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.auth.deps as deps_module
-
     create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Test",
     })
     resource_id = create_resp.json()["id"]
-    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
+    install_mock_auth(monkeypatch)
     resp = client.put(f"/api/resources/{resource_id}", json={"name": "Hacked"})
     assert resp.status_code == 401
 
 
 def test_delete_requires_auth(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    import skill_registry.auth.deps as deps_module
-
     create_resp = client.post("/api/resources", headers=_auth(), json={
         "type": "scenario",
         "subtype": "scenario",
         "name": "Auth Delete",
     })
     resource_id = create_resp.json()["id"]
-    monkeypatch.setattr(deps_module, "get_registered_providers", lambda: ["casdoor"])
+    install_mock_auth(monkeypatch)
     resp = client.delete(f"/api/resources/{resource_id}")
     assert resp.status_code == 401

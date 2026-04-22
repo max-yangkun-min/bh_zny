@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import settings
-from .metadata import ensure_versioned, load_metadata, resolve_active_version
+from .metadata import ensure_versioned, resolve_active_version
 from .models import SkillInfo
 from .parser import parse_skill_md
 

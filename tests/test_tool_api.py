@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
 
@@ -15,7 +14,6 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from skill_registry import database, main
-import skill_registry.auth.deps as auth_deps
 from skill_registry.database import get_session
 from skill_registry.resource_models import DiscoveredTool, Resource, ResourceHealthLog
 
@@ -63,7 +61,6 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(main.registry, "on_change", lambda callback: None)
     monkeypatch.setattr(main, "SkillWatcher", _DummyWatcher)
     monkeypatch.setattr(main, "HealthChecker", _DummyHealthChecker)
-    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
 
     with TestClient(main.app) as test_client:
         yield test_client

@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from .handlers import get_handler, list_handlers
+from .handlers import get_handler
 from .handlers.base import ActionResult
 from .resource_models import DiscoveredTool, Resource, ResourceHealthLog
 from .utils import utcnow_iso

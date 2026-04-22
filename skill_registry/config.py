@@ -7,8 +7,6 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
-DEFAULT_JWT_SECRET = "skill-registry-dev-secret"
-MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -53,14 +51,17 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
     # Auth
-    jwt_secret: str = DEFAULT_JWT_SECRET
     auth_db_path: str = "./data/auth.db"
-    oidc_issuer_url: str = ""
-    oidc_client_id: str = ""
-    oidc_client_secret: str = ""
-    oidc_jwks_cache_ttl_seconds: int = 300
-    oauth_allowed_redirect_origins: Annotated[list[str], NoDecode] = []
-    oauth_callback_base_url: str = ""
+    auth_casdoor_endpoint: str = ""
+    auth_casdoor_client_id: str = ""
+    auth_casdoor_client_secret: str = ""
+    auth_casdoor_organization: str = "blade-hq"
+    auth_casdoor_application: str = "skill-registry"
+    auth_internal_casdoor_endpoint: str = "http://127.0.0.1:19000"
+    auth_public_casdoor_port: int = 19000
+    auth_jwks_cache_ttl_seconds: int = 300
+    auth_callback_base_url: str = ""
+    auth_cookie_secure: bool = False
     oauth_tls_verify: bool = True
 
     # #31/#46: Upload limits
@@ -100,7 +101,7 @@ class Settings(BaseSettings):
             raise ValueError("debounce_ms must be non-negative")
         return v
 
-    @field_validator("cors_origins", "oauth_allowed_redirect_origins", mode="before")
+    @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_origin_lists(cls, value):
         if value is None:
@@ -123,7 +124,7 @@ class Settings(BaseSettings):
         "health_check_interval",
         "health_check_timeout",
         "health_check_log_retain",
-        "oidc_jwks_cache_ttl_seconds",
+        "auth_jwks_cache_ttl_seconds",
     )
     @classmethod
     def _validate_positive_ints(cls, v: int) -> int:
@@ -131,18 +132,21 @@ class Settings(BaseSettings):
             raise ValueError("Value must be positive")
         return v
 
-    def oidc_enabled(self) -> bool:
+    def auth_enabled(self) -> bool:
         return bool(
-            self.oidc_issuer_url.strip()
-            and self.oidc_client_id.strip()
-            and self.oidc_client_secret.strip()
+            self.auth_casdoor_client_id.strip()
+            and self.auth_casdoor_client_secret.strip()
+            and self.auth_casdoor_organization.strip()
+            and self.auth_casdoor_application.strip()
         )
 
-    def _oidc_field_values(self) -> dict[str, bool]:
+    def _auth_field_values(self) -> dict[str, bool]:
+        # 只把"无默认值、必须显式配"的字段纳入 partial 检测；organization / application
+        # 有合理默认值（blade-hq / skill-registry），运维通常不改。auth_enabled() 里额外
+        # 守护它们未被显式置空，避免 silent downgrade。
         return {
-            "SKILL_REGISTRY_OIDC_ISSUER_URL": bool(self.oidc_issuer_url.strip()),
-            "SKILL_REGISTRY_OIDC_CLIENT_ID": bool(self.oidc_client_id.strip()),
-            "SKILL_REGISTRY_OIDC_CLIENT_SECRET": bool(self.oidc_client_secret.strip()),
+            "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_ID": bool(self.auth_casdoor_client_id.strip()),
+            "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_SECRET": bool(self.auth_casdoor_client_secret.strip()),
         }
 
     def resolved_skill_paths(self) -> list[Path]:
@@ -178,23 +182,13 @@ class Settings(BaseSettings):
             return 0.5, 0.5
         return self.bm25_weight / total, self.embedding_weight / total
 
-    def validate_auth_security(self, oauth_providers: list[str]) -> None:
-        oidc_fields = self._oidc_field_values()
-        configured_fields = [name for name, enabled in oidc_fields.items() if enabled]
-        if configured_fields and len(configured_fields) != len(oidc_fields):
-            missing_fields = [name for name, enabled in oidc_fields.items() if not enabled]
+    def validate_auth_security(self) -> None:
+        auth_fields = self._auth_field_values()
+        configured_fields = [name for name, enabled in auth_fields.items() if enabled]
+        if configured_fields and len(configured_fields) != len(auth_fields):
+            missing_fields = [name for name, enabled in auth_fields.items() if not enabled]
             raise ValueError(
-                "Incomplete OIDC configuration; missing: " + ", ".join(sorted(missing_fields))
-            )
-        if not oauth_providers:
-            return
-        if self.jwt_secret == DEFAULT_JWT_SECRET:
-            raise ValueError(
-                "SKILL_REGISTRY_JWT_SECRET must be explicitly set when OAuth providers are enabled"
-            )
-        if len(self.jwt_secret) < MIN_JWT_SECRET_LENGTH:
-            raise ValueError(
-                f"SKILL_REGISTRY_JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters when OAuth providers are enabled"
+                "Incomplete auth configuration; missing: " + ", ".join(sorted(missing_fields))
             )
 
 

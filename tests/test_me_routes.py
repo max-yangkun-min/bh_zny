@@ -9,28 +9,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import skill_registry.auth.deps as auth_deps
-from skill_registry.auth.db import close_user_db, configure_user_db
-from skill_registry.auth.jwt import create_token
 from skill_registry.auth.db import User
-from skill_registry.config import settings
+from skill_registry.auth.db import close_user_db, configure_user_db
 from skill_registry.models import SkillInfo
 from skill_registry.registry import registry
 from skill_registry.routers.me import router as me_router
 from skill_registry.routers.skills import router as skills_router
+from tests.auth_helpers import disabled_auth_runtime, install_mock_auth
+
+_AUTH_HEADER_FACTORY = None
 
 
 @pytest.fixture
 def user_db(monkeypatch: pytest.MonkeyPatch):
+    global _AUTH_HEADER_FACTORY
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     db = configure_user_db("/tmp/test-me-routes.db", conn=conn)
-    monkeypatch.setattr(settings, "jwt_secret", "test-jwt-secret-with-32-plus-chars")
-    # no OIDC configured — so require_authenticated_user_id rejects unsigned requests,
-    # but local session JWT (HS256) still works.
-    monkeypatch.setattr(settings, "oidc_issuer_url", "")
-    monkeypatch.setattr(settings, "oidc_client_id", "")
-    monkeypatch.setattr(settings, "oidc_client_secret", "")
-    # Isolate from other tests that may have populated the provider registry.
-    monkeypatch.setattr(auth_deps, "get_registered_providers", lambda: [])
+    _, _AUTH_HEADER_FACTORY = install_mock_auth(monkeypatch)
     try:
         yield db
     finally:
@@ -98,7 +93,8 @@ def client(app: FastAPI) -> TestClient:
 
 
 def _auth_header(user: User) -> dict[str, str]:
-    return {"Authorization": f"Bearer {create_token(user)}"}
+    assert _AUTH_HEADER_FACTORY is not None
+    return _AUTH_HEADER_FACTORY(user)
 
 
 # ---------------------------------------------------------------------------
@@ -295,8 +291,7 @@ def test_delete_owned_skill_blocks_anonymous(client: TestClient, users, user_db,
 
     user_db.record_skill_owner("acme", "hello", alice.id)
 
-    # No Authorization header and no OIDC providers configured: require_write_access
-    # returns None (downgrade mode), but ownership is set → must still 403.
+    monkeypatch.setattr(auth_deps, "get_auth_runtime", disabled_auth_runtime)
     r = client.delete("/api/skills/acme/hello")
     assert r.status_code == 403
     assert skill_dir.exists()
