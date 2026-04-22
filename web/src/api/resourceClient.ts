@@ -1,4 +1,4 @@
-import { fetchJSON, getAuthHeaders } from "./http";
+import { fetchJSON } from "./http";
 import type {
   ActionResult,
   CreateResourceRequest,
@@ -30,7 +30,7 @@ export async function fetchResource(id: number): Promise<ResourceDetail> {
 export async function createResource(req: CreateResourceRequest): Promise<ResourceItem> {
   return fetchJSON<ResourceItem>(`${BASE}/resources`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
   });
 }
@@ -41,7 +41,7 @@ export async function updateResource(
 ): Promise<ResourceItem> {
   return fetchJSON<ResourceItem>(`${BASE}/resources/${id}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
   });
 }
@@ -49,7 +49,6 @@ export async function updateResource(
 export async function deleteResource(id: number): Promise<void> {
   await fetchJSON(`${BASE}/resources/${id}`, {
     method: "DELETE",
-    headers: getAuthHeaders(),
   });
 }
 
@@ -60,7 +59,7 @@ export async function executeAction(
 ): Promise<ActionResult> {
   return fetchJSON<ActionResult>(`${BASE}/resources/${id}/actions/${action}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ params: params ?? {} }),
   });
 }

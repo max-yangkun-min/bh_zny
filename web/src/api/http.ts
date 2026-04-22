@@ -1,6 +1,10 @@
 export const AUTH_TOKEN_STORAGE_KEY = "skill_registry_auth_token";
 export const AUTH_IDENTITY_STORAGE_KEY = "skill_registry_auth_identity";
 
+type UnauthorizedHandler = () => void;
+
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -22,56 +26,27 @@ export function buildApiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
-export function getStoredAuthToken(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
-}
-
-export function setStoredAuthToken(token: string): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-}
-
-export function clearStoredAuthToken(): void {
+export function clearLegacyAuthStorage(): void {
   if (typeof window === "undefined") {
     return;
   }
   window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
-}
-
-export function getStoredAuthIdentity(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  return window.sessionStorage.getItem(AUTH_IDENTITY_STORAGE_KEY);
-}
-
-export function setStoredAuthIdentity(identity: string): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.sessionStorage.setItem(AUTH_IDENTITY_STORAGE_KEY, identity);
-}
-
-export function clearStoredAuthIdentity(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
   window.sessionStorage.removeItem(AUTH_IDENTITY_STORAGE_KEY);
 }
 
-export function getAuthHeaders(): HeadersInit {
-  const token = getStoredAuthToken();
-  if (token) {
-    return {
-      Authorization: `Bearer ${token}`,
-    };
+export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null): () => void {
+  unauthorizedHandler = handler;
+  return () => {
+    if (unauthorizedHandler === handler) {
+      unauthorizedHandler = null;
+    }
+  };
+}
+
+export function notifyUnauthorized(status: number): void {
+  if (status === 401) {
+    unauthorizedHandler?.();
   }
-  return {};
 }
 
 interface FetchJsonOptions {
@@ -99,14 +74,6 @@ export async function fetchJSON<T>(
   options?: FetchJsonOptions,
 ): Promise<T> {
   const headers = new Headers(init?.headers ?? {});
-  if (!options?.skipAuth) {
-    const authHeaders = getAuthHeaders();
-    for (const [key, value] of Object.entries(authHeaders)) {
-      if (!headers.has(key)) {
-        headers.set(key, value);
-      }
-    }
-  }
 
   const res = await fetch(buildApiUrl(url), {
     ...init,
@@ -124,6 +91,9 @@ export async function fetchJSON<T>(
       }
     } catch {
       // ignore
+    }
+    if (!options?.skipAuth) {
+      notifyUnauthorized(res.status);
     }
     throw new ApiError(message, res.status, detail);
   }

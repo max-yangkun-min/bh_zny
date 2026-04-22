@@ -10,24 +10,13 @@ import type {
 import {
   buildApiUrl,
   fetchJSON as requestJSON,
-  getAuthHeaders,
-  getStoredAuthIdentity,
-  getStoredAuthToken,
+  notifyUnauthorized,
 } from "./http";
 const BASE = "/api";
 
 // Simple in-memory cache with TTL (#21).
-// Keyed by (URL, token-fingerprint) so cached personalized responses cannot
-// leak across accounts when someone logs out / switches users in the same tab.
 const cache = new Map<string, { data: unknown; ts: number }>();
 const CACHE_TTL = 30_000; // 30 seconds
-
-/** Cheap, stable-per-session identifier derived from the raw JWT; never sent
- *  over the wire. Collisions across different tokens would only result in a
- *  wrong cache hit, so we use the full token string as the key suffix. */
-function tokenFingerprint(): string {
-  return getStoredAuthToken() ?? getStoredAuthIdentity() ?? "anon";
-}
 
 /** Drop every cached response; meant for auth transitions (login / logout /
  *  token swap) so the next call always re-fetches fresh per-user data. */
@@ -37,7 +26,7 @@ export function clearClientCache(): void {
 
 async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
   const resolvedUrl = buildApiUrl(url);
-  const cacheKey = `${resolvedUrl}::${tokenFingerprint()}`;
+  const cacheKey = resolvedUrl;
   if (useCache) {
     const cached = cache.get(cacheKey);
     if (cached && Date.now() - cached.ts < CACHE_TTL) {
@@ -129,10 +118,10 @@ export async function uploadSkillVersion(
   const res = await fetch(url, {
     method: "POST",
     credentials: "include",
-    headers: getAuthHeaders(),
     body: form,
   });
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = err.detail;
     if (typeof detail === "object" && detail !== null) {
@@ -150,7 +139,10 @@ export async function downloadSkillZip(org: string, name: string): Promise<Blob>
     buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`),
     { credentials: "include" },
   );
-  if (!res.ok) throw new Error("Download failed");
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    throw new Error("Download failed");
+  }
   return res.blob();
 }
 
@@ -159,16 +151,14 @@ export async function setRelease(
   name: string,
   version: string
 ): Promise<{ message: string; release: string }> {
-  const res = await fetch(
-    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
-    {
-      method: "PUT",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-      body: JSON.stringify({ version }),
-    }
-  );
+  const res = await fetch(buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`), {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version }),
+  });
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = err.detail;
     if (typeof detail === "object" && detail !== null) {
@@ -187,10 +177,10 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
     {
       method: "DELETE",
       credentials: "include",
-      headers: getAuthHeaders(),
     }
   );
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Delete failed: ${res.status}`);
   }
@@ -204,10 +194,11 @@ export async function createOrg(name: string): Promise<{ name: string }> {
   const res = await fetch(buildApiUrl(`${BASE}/orgs`), {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
   });
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `Create org failed: ${res.status}`);
   }
@@ -218,9 +209,10 @@ export async function createOrg(name: string): Promise<{ name: string }> {
 export async function deleteOrg(name: string): Promise<void> {
   const res = await fetch(
     buildApiUrl(`${BASE}/orgs/${encodeURIComponent(name)}`),
-    { method: "DELETE", credentials: "include", headers: getAuthHeaders() }
+    { method: "DELETE", credentials: "include" }
   );
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     const detail = err.detail;
     if (typeof detail === "object" && detail !== null && detail.blocking_skills) {
@@ -247,11 +239,12 @@ export async function forkSkill(
     {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target_name: targetName }),
     }
   );
   if (!res.ok) {
+    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `创建副本失败: ${res.status}`);
   }

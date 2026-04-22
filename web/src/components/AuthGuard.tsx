@@ -1,4 +1,5 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { useEffect } from "react";
 import { useAuth } from "../AuthContext";
 
 function LoadingState() {
@@ -14,7 +15,23 @@ function LoadingState() {
 
 export default function AuthGuard() {
   const location = useLocation();
-  const { authEnabled, initialized, loading, user } = useAuth();
+  const { authEnabled, initialized, loading, refreshSession, user } = useAuth();
+
+  useEffect(() => {
+    if (!authEnabled || !initialized || loading || !user) {
+      return;
+    }
+    void refreshSession({ silent: true });
+  }, [
+    authEnabled,
+    initialized,
+    loading,
+    location.hash,
+    location.pathname,
+    location.search,
+    refreshSession,
+    user,
+  ]);
 
   if (!initialized || loading) {
     return <LoadingState />;

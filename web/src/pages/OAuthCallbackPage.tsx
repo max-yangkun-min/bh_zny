@@ -7,29 +7,23 @@ export default function OAuthCallbackPage() {
   const navigate = useNavigate();
   const { provider } = useParams();
   const [searchParams] = useSearchParams();
-  const { setToken } = useAuth();
+  const { completeLogin } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
-  const token = searchParams.get("token");
   const returnedError = searchParams.get("error");
   const next = searchParams.get("next") || "/";
 
   useEffect(() => {
     let cancelled = false;
 
-    async function completeLogin() {
+    async function finalizeLogin() {
       if (returnedError) {
         setError(returnedError);
         return;
       }
 
-      if (!token) {
-        setError("回调缺少 token，无法完成登录。");
-        return;
-      }
-
       try {
-        await setToken(token);
+        await completeLogin();
         if (cancelled) return;
         navigate(next, { replace: true });
       } catch (err) {
@@ -39,11 +33,11 @@ export default function OAuthCallbackPage() {
       }
     }
 
-    void completeLogin();
+    void finalizeLogin();
     return () => {
       cancelled = true;
     };
-  }, [navigate, next, returnedError, setToken, token]);
+  }, [completeLogin, navigate, next, returnedError]);
 
   if (!error) {
     return (
@@ -54,7 +48,7 @@ export default function OAuthCallbackPage() {
             正在完成 {provider ?? "OAuth"} 登录
           </h1>
           <p className="mt-3 text-sm text-gray-500">
-            系统正在保存 token 并拉取当前用户信息，请稍候。
+            系统正在同步当前会话并拉取用户信息，请稍候。
           </p>
         </div>
       </div>
