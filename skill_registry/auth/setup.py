@@ -1,16 +1,19 @@
+"""BladeAuth facade wiring for skill-registry.
+
+接入指南见 blade-oauth/sdk/python/docs/接入指南.md。本模块把 SDK 的
+``BladeAuth`` 装配好:YAML 路径由 ``settings.oauth_config_yaml_path`` 给出,
+provisioner 把 OIDC claims 落到本地 auth.db 并顺手给用户建私有 skill space。
+
+``get_auth()`` 是进程级单例,运行时只构造一次;YAML 路径变化时丢弃重建。
+"""
+
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
 
-import httpx
-from fastapi import APIRouter
-
-from blade_auth_client import AuthConfig, OidcClient, TokenVerifier, create_auth_router
+from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisioner
 from blade_auth_client.errors import UserProvisionError
-from blade_auth_client.users import CasdoorClaims
-from blade_auth_client.verifier import JwksCache
 
 from ..config import settings
 from .db import User, get_user_db
@@ -18,8 +21,14 @@ from .db import User, get_user_db
 logger = logging.getLogger(__name__)
 
 
-class SkillRegistryProvisioner:
-    async def ensure_user(self, claims: CasdoorClaims) -> User:
+class SkillRegistryProvisioner(LazyProvisioner[User]):
+    """把 Casdoor claims 落到 skill-registry 的 auth.db。
+
+    ``provision_user`` 每个受保护请求都会被调一次(SDK 契约),所以这里只做
+    幂等 upsert + 确保用户私有 skill space。首次登录的重活不在这里做。
+    """
+
+    async def provision_user(self, claims: CasdoorClaims) -> User:
         username = claims.preferred_username or claims.name or claims.email
         try:
             user = get_user_db().ensure_casdoor_user(
@@ -40,89 +49,53 @@ class SkillRegistryProvisioner:
         return user
 
 
-@dataclass(slots=True)
-class AuthRuntime:
-    enabled: bool
-    config: AuthConfig | None = None
-    oidc_client: OidcClient | None = None
-    verifier: TokenVerifier | None = None
-    provisioner: SkillRegistryProvisioner | None = None
-    router: APIRouter | None = None
-    http_client: httpx.AsyncClient | None = None
+_auth: BladeAuth[User] | None = None
+_yaml_path_signature: str | None = None
 
 
-_runtime: AuthRuntime | None = None
-_runtime_signature: tuple[Any, ...] | None = None
+def get_auth() -> BladeAuth[User] | None:
+    """进程级单例。返回 ``None`` 表示 auth 未启用(YAML 文件不存在)。"""
+    global _auth, _yaml_path_signature
 
+    yaml_path = Path(settings.oauth_config_yaml_path)
+    signature = str(yaml_path.resolve()) if yaml_path.is_file() else None
 
-def get_auth_runtime() -> AuthRuntime:
-    global _runtime, _runtime_signature
+    if _auth is not None and signature == _yaml_path_signature:
+        return _auth
 
-    signature = (
-        settings.auth_casdoor_endpoint,
-        settings.auth_casdoor_client_id,
-        settings.auth_casdoor_client_secret,
-        settings.auth_internal_casdoor_endpoint,
-        settings.auth_public_casdoor_port,
-        settings.auth_cookie_secure,
-        settings.auth_jwks_cache_ttl_seconds,
-        settings.oauth_tls_verify,
+    # YAML 不存在或路径变了 → 丢弃缓存
+    _auth = None
+    _yaml_path_signature = signature
+
+    if signature is None:
+        logger.info(
+            "OAuth config yaml not found at %s; auth disabled",
+            yaml_path,
+        )
+        return None
+
+    try:
+        config = AuthConfig.from_yaml(yaml_path)
+    except Exception:
+        logger.exception(
+            "Failed to load OAuth config from %s; auth disabled",
+            yaml_path,
+        )
+        _yaml_path_signature = None
+        return None
+
+    _auth = BladeAuth(config, provisioner=SkillRegistryProvisioner())
+    logger.info(
+        "BladeAuth initialized from %s (mock=%s, deploy_mode=%s)",
+        yaml_path,
+        config.oauth.mock,
+        config.oauth.deploy_mode,
     )
-    if _runtime is not None and signature == _runtime_signature:
-        return _runtime
-
-    _runtime_signature = signature
-    _runtime = _build_auth_runtime()
-    return _runtime
+    return _auth
 
 
 async def close_auth_runtime() -> None:
-    global _runtime, _runtime_signature
-
-    runtime = _runtime
-    _runtime = None
-    _runtime_signature = None
-    if runtime is not None and runtime.http_client is not None:
-        await runtime.http_client.aclose()
-
-
-def _build_auth_runtime() -> AuthRuntime:
-    if not settings.auth_enabled():
-        return AuthRuntime(enabled=False)
-
-    config = AuthConfig(
-        casdoor_endpoint=settings.auth_casdoor_endpoint.rstrip("/") or None,
-        casdoor_client_id=settings.auth_casdoor_client_id,
-        casdoor_client_secret=settings.auth_casdoor_client_secret,
-        internal_casdoor_endpoint=settings.auth_internal_casdoor_endpoint.rstrip("/"),
-        public_casdoor_port=settings.auth_public_casdoor_port,
-        cookie_name="blade_token",
-        cookie_secure=settings.auth_cookie_secure,
-        jwks_cache_ttl_seconds=settings.auth_jwks_cache_ttl_seconds,
-        callback_base_url=settings.auth_callback_base_url.rstrip("/") or None,
-    )
-    http_client = httpx.AsyncClient(timeout=10.0, verify=settings.oauth_tls_verify)
-    oidc_client = OidcClient(config, http_client=http_client)
-    verifier = TokenVerifier(
-        config,
-        jwks_cache=JwksCache(
-            config,
-            http_client=http_client,
-        ),
-    )
-    provisioner = SkillRegistryProvisioner()
-    router = create_auth_router(
-        config,
-        verifier=verifier,
-        provisioner=provisioner,
-        oidc_client=oidc_client,
-    )
-    return AuthRuntime(
-        enabled=True,
-        config=config,
-        oidc_client=oidc_client,
-        verifier=verifier,
-        provisioner=provisioner,
-        router=router,
-        http_client=http_client,
-    )
+    """兼容旧 lifespan 调用点。BladeAuth 没有需要显式释放的 HTTP 资源。"""
+    global _auth, _yaml_path_signature
+    _auth = None
+    _yaml_path_signature = None

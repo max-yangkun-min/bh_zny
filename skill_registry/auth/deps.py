@@ -1,12 +1,28 @@
+"""FastAPI dependencies for auth gating.
+
+SDK 0.4+ 提供 ``BladeAuth.require()`` / ``BladeAuth.current()`` 直接用作
+``Depends``;这里保留 skill-registry 自己的 deps,因为写路径还要做
+``registry.ensure_user_space()`` 的 409/503 降级逻辑,不是纯鉴权。
+
+实现上调 ``BladeAuth.verify`` + ``BladeAuth.provision`` 走 SDK 的 token/JWKS
+代码路径,但把 HTTP 错误语义握在业务层。
+"""
+
 from __future__ import annotations
 
 import logging
 
-from fastapi import HTTPException, Request, Response, status
-from blade_auth_client import authenticate_request as sdk_authenticate_request
+from fastapi import HTTPException, Request, status
+
+from blade_auth_client import CasdoorClaims
+from blade_auth_client.errors import (
+    InvalidTokenError,
+    JwksUnavailableError,
+    UserProvisionError,
+)
 
 from .db import User
-from .setup import get_auth_runtime
+from .setup import get_auth
 
 logger = logging.getLogger(__name__)
 
@@ -14,40 +30,65 @@ logger = logging.getLogger(__name__)
 def _set_request_state(
     request: Request,
     *,
-    token: str | None,
-    claims: CasdoorClaims | None,
-    user: User | None,
+    token: str | None = None,
+    claims: CasdoorClaims | None = None,
+    user: User | None = None,
 ) -> None:
     request.state.blade_auth_token = token
     request.state.blade_auth_claims = claims
     request.state.blade_auth_user = user
 
 
+def _extract_token(request: Request, cookie_name: str) -> str | None:
+    authorization = request.headers.get("authorization", "")
+    scheme, _, credentials = authorization.partition(" ")
+    if scheme.lower() == "bearer" and credentials:
+        return credentials
+    cookie_value = request.cookies.get(cookie_name)
+    if cookie_value:
+        return cookie_value
+    return None
+
+
 async def _resolve_current_user(request: Request) -> User | None:
-    runtime = get_auth_runtime()
-    if not runtime.enabled or runtime.verifier is None or runtime.provisioner is None:
-        _set_request_state(request, token=None, claims=None, user=None)
+    """Verify JWT → provision user, populate request.state. Returns None if no token."""
+    auth = get_auth()
+    if auth is None:
+        _set_request_state(request)
         return None
 
-    if runtime.config is None:
-        _set_request_state(request, token=None, claims=None, user=None)
+    token = _extract_token(request, auth.config.cookie.name)
+    if token is None:
+        _set_request_state(request)
         return None
-    authenticated = await sdk_authenticate_request(
-        request,
-        runtime.config,
-        runtime.verifier,
-        runtime.provisioner,
-    )
-    if authenticated is None:
-        _set_request_state(request, token=None, claims=None, user=None)
-        return None
-    user, claims, token = authenticated
+
+    try:
+        claims = await auth.verify(token)
+    except InvalidTokenError as exc:
+        _set_request_state(request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized",
+        ) from exc
+    except JwksUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JWKS unavailable",
+        ) from exc
+
+    try:
+        user = await auth.provision(claims)
+    except UserProvisionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to provision user",
+        ) from exc
+
     _set_request_state(request, token=token, claims=claims, user=user)
     return user
 
 
-async def get_current_user(request: Request, response: Response | None = None) -> User:
-    del response
+async def get_current_user(request: Request) -> User:
     user = await _resolve_current_user(request)
     if user is None:
         raise HTTPException(
@@ -62,8 +103,8 @@ async def get_current_user_id(request: Request) -> str:
 
 
 async def require_write_access(request: Request) -> str | None:
-    runtime = get_auth_runtime()
-    if not runtime.enabled:
+    """写路径鉴权:未启用 auth 时放行(返回 None),否则必须登录且能拿到私有空间。"""
+    if get_auth() is None:
         return None
 
     user = await _resolve_current_user(request)
@@ -119,12 +160,13 @@ async def require_authenticated_user_id(request: Request) -> str:
 
 async def optional_user_id(request: Request) -> str | None:
     """Resolve a user_id if a valid token is present, otherwise None."""
-    runtime = get_auth_runtime()
-    if not runtime.enabled:
+    auth = get_auth()
+    if auth is None:
         return None
-    if runtime.config is None:
-        return None
-    if not request.headers.get("authorization") and not request.cookies.get(runtime.config.cookie_name):
+    if (
+        not request.headers.get("authorization")
+        and not request.cookies.get(auth.config.cookie.name)
+    ):
         return None
     try:
         user_id = await require_write_access(request)
