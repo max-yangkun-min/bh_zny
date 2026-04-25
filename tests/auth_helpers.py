@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,7 +24,7 @@ class MockVerifier:
 
 
 class MockProvisioner:
-    async def ensure_user(self, claims: CasdoorClaims) -> User:
+    async def provision_user(self, claims: CasdoorClaims) -> User:
         user_db = get_user_db()
         user = user_db.get_by_id(claims.sub)
         username = claims.preferred_username or claims.name or claims.email or claims.sub
@@ -46,29 +45,49 @@ class MockProvisioner:
         return created
 
 
-@dataclass(slots=True)
-class MockAuthRuntime:
-    enabled: bool
-    verifier: MockVerifier | None = None
-    provisioner: MockProvisioner | None = None
-    config: object | None = None
+class MockBladeAuth:
+    """模拟 SDK 0.4+ ``BladeAuth`` 的最小接口。
+
+    deps 只调 ``auth.config.cookie.name`` / ``auth.verify(token)`` /
+    ``auth.provision(claims)``;别的都不需要。
+    """
+
+    def __init__(
+        self,
+        verifier: MockVerifier,
+        provisioner: MockProvisioner,
+        cookie_name: str = "blade_token",
+    ) -> None:
+        self._verifier = verifier
+        self._provisioner = provisioner
+        self.config = SimpleNamespace(cookie=SimpleNamespace(name=cookie_name))
+
+    async def verify(self, token: str) -> CasdoorClaims:
+        payload = await self._verifier.verify(token)
+        return CasdoorClaims(
+            sub=str(payload["sub"]),
+            email=payload.get("email"),
+            preferred_username=payload.get("preferred_username"),
+            name=payload.get("name"),
+            picture=payload.get("picture"),
+        )
+
+    async def provision(self, claims: CasdoorClaims) -> User:
+        return await self._provisioner.provision_user(claims)
 
 
-def disabled_auth_runtime() -> MockAuthRuntime:
-    return MockAuthRuntime(enabled=False)
+def disabled_auth() -> None:
+    """``get_auth()`` 返回 ``None`` 即视为 auth 未启用,deps 直接放行。"""
+    return None
 
 
-def install_mock_auth(monkeypatch) -> tuple[MockAuthRuntime, callable]:
+def install_mock_auth(monkeypatch) -> tuple[MockBladeAuth, callable]:
+    """把 ``deps.get_auth`` 替换成返回 ``MockBladeAuth`` 的 lambda。"""
     import skill_registry.auth.deps as deps_module
 
     verifier = MockVerifier()
-    runtime = MockAuthRuntime(
-        enabled=True,
-        verifier=verifier,
-        provisioner=MockProvisioner(),
-        config=SimpleNamespace(cookie_name="blade_token"),
-    )
-    monkeypatch.setattr(deps_module, "get_auth_runtime", lambda: runtime)
+    auth = MockBladeAuth(verifier=verifier, provisioner=MockProvisioner())
+    monkeypatch.setattr(deps_module, "get_auth", lambda: auth)
 
     def auth_header_for(
         user: User,
@@ -89,4 +108,4 @@ def install_mock_auth(monkeypatch) -> tuple[MockAuthRuntime, callable]:
         )
         return {"Authorization": f"Bearer {token}"}
 
-    return runtime, auth_header_for
+    return auth, auth_header_for

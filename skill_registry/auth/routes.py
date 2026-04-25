@@ -1,3 +1,17 @@
+"""Auth router assembly.
+
+SDK 的 ``BladeAuth.router`` 会自动提供:
+  GET  /login
+  GET  /oauth/casdoor/callback
+  GET  /logout   POST /logout
+  GET  /me
+  GET  /providers
+
+本模块挂在 ``/api/auth`` 前缀下,同时补两条**前端仍在用的**老别名:
+  GET  /api/auth/oauth/providers              → {"providers": ["casdoor"]}
+  GET  /api/auth/oauth/{provider}/authorize   → 302 到 /api/auth/login
+"""
+
 from __future__ import annotations
 
 from urllib.parse import urlencode
@@ -5,27 +19,29 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
-from blade_auth_client.fastapi import router as auth_router_module
-
-from .setup import get_auth_runtime
+from .setup import get_auth
 
 
 def build_auth_router() -> APIRouter:
-    runtime = get_auth_runtime()
+    auth = get_auth()
     router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-    if runtime.enabled and runtime.router is not None:
-        router.include_router(runtime.router)
+    if auth is not None:
+        router.include_router(auth.router)
 
     @router.get("/oauth/providers")
-    async def list_oauth_providers() -> dict[str, list[str]]:
-        if not runtime.enabled:
+    async def list_oauth_providers_legacy() -> dict[str, list[str]]:
+        """前端 authClient.ts 用的老 shape,保留兼容。SDK 的 ``/providers``
+        返回的是富对象 shape,前端不吃,所以这里独立一条。"""
+        if auth is None:
             return {"providers": []}
         return {"providers": ["casdoor"]}
 
     @router.get("/oauth/{provider}/authorize")
-    async def authorize(provider: str, request: Request, redirect_uri: str) -> Response:
-        if provider != "casdoor" or not runtime.enabled:
+    async def authorize_legacy(provider: str, request: Request, redirect_uri: str) -> Response:
+        """前端 LoginPage.tsx 里 ``buildAuthorizeUrl`` 拼的是这个路径,保留兼容。
+        直接 302 到 SDK 的 ``/login?next=...``。"""
+        if provider != "casdoor" or auth is None:
             raise HTTPException(status_code=404, detail=f"Unknown provider: {provider}")
         if not redirect_uri:
             raise HTTPException(status_code=400, detail="Missing redirect_uri")
@@ -34,20 +50,8 @@ def build_auth_router() -> APIRouter:
         login_url = f"{base}/api/auth/login?{urlencode({'next': redirect_uri})}"
         return RedirectResponse(login_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
-    @router.get("/oauth/{provider}/callback", include_in_schema=False)
-    @router.get("/oauth/{provider}/callback/", include_in_schema=False)
-    async def callback_alias(provider: str, request: Request) -> Response:
-        if provider != "casdoor" or not runtime.enabled:
-            raise HTTPException(status_code=404, detail=f"Unknown provider: {provider}")
-
-        query = str(request.query_params)
-        base = str(request.base_url).rstrip("/")
-        callback_url = f"{base}/api/auth{auth_router_module.CALLBACK_PATH}"
-        if query:
-            callback_url = f"{callback_url}?{query}"
-        return RedirectResponse(callback_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
-
-    if not runtime.enabled:
+    if auth is None:
+        # auth 未启用时仍需 /logout + /me 响应,前端不至于白屏。
         @router.post("/logout")
         async def logout_disabled() -> Response:
             return Response(status_code=status.HTTP_204_NO_CONTENT)

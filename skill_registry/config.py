@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
@@ -52,17 +52,15 @@ class Settings(BaseSettings):
 
     # Auth
     auth_db_path: str = "./data/auth.db"
-    auth_casdoor_endpoint: str = ""
-    auth_casdoor_client_id: str = ""
-    auth_casdoor_client_secret: str = ""
-    auth_casdoor_organization: str = "blade-hq"
-    auth_casdoor_application: str = "skill-registry"
-    auth_internal_casdoor_endpoint: str = "http://127.0.0.1:19000"
-    auth_public_casdoor_port: int = 19000
-    auth_jwks_cache_ttl_seconds: int = 300
-    auth_callback_base_url: str = ""
-    auth_cookie_secure: bool = False
-    oauth_tls_verify: bool = True
+    # OAuth 配置统一由 blade-auth-client 从 YAML 读取,见
+    # blade-oauth/sdk/python/docs/接入指南.md。env 变量名跟 SDK 约定保持
+    # 一致(``OAUTH_CONFIG_YAML_PATH``,无 SKILL_REGISTRY_ 前缀),运维
+    # bind-mount 时跨服务共用一个路径变量。``alias=`` 让 pydantic-settings
+    # 直接认字面 env 名,不再套 SKILL_REGISTRY_ 前缀。
+    oauth_config_yaml_path: str = Field(
+        default="./configs/oauth_config.yaml",
+        alias="OAUTH_CONFIG_YAML_PATH",
+    )
 
     # #31/#46: Upload limits
     max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB
@@ -124,7 +122,6 @@ class Settings(BaseSettings):
         "health_check_interval",
         "health_check_timeout",
         "health_check_log_retain",
-        "auth_jwks_cache_ttl_seconds",
     )
     @classmethod
     def _validate_positive_ints(cls, v: int) -> int:
@@ -133,21 +130,7 @@ class Settings(BaseSettings):
         return v
 
     def auth_enabled(self) -> bool:
-        return bool(
-            self.auth_casdoor_client_id.strip()
-            and self.auth_casdoor_client_secret.strip()
-            and self.auth_casdoor_organization.strip()
-            and self.auth_casdoor_application.strip()
-        )
-
-    def _auth_field_values(self) -> dict[str, bool]:
-        # 只把"无默认值、必须显式配"的字段纳入 partial 检测；organization / application
-        # 有合理默认值（blade-hq / skill-registry），运维通常不改。auth_enabled() 里额外
-        # 守护它们未被显式置空，避免 silent downgrade。
-        return {
-            "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_ID": bool(self.auth_casdoor_client_id.strip()),
-            "SKILL_REGISTRY_AUTH_CASDOOR_CLIENT_SECRET": bool(self.auth_casdoor_client_secret.strip()),
-        }
+        return Path(self.oauth_config_yaml_path).is_file()
 
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
@@ -181,15 +164,5 @@ class Settings(BaseSettings):
         if total <= 0:
             return 0.5, 0.5
         return self.bm25_weight / total, self.embedding_weight / total
-
-    def validate_auth_security(self) -> None:
-        auth_fields = self._auth_field_values()
-        configured_fields = [name for name, enabled in auth_fields.items() if enabled]
-        if configured_fields and len(configured_fields) != len(auth_fields):
-            missing_fields = [name for name, enabled in auth_fields.items() if not enabled]
-            raise ValueError(
-                "Incomplete auth configuration; missing: " + ", ".join(sorted(missing_fields))
-            )
-
 
 settings = Settings()

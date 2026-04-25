@@ -25,6 +25,13 @@ COPY --from=frontend-build /app/web/dist ./web/dist
 # Create default skills data directory
 RUN mkdir -p /app/data/skills
 
+# 镜像内置兜底 oauth yaml（mock 模式 + 静态登录页）。
+# settings.oauth_config_yaml_path 默认值就是 ./configs/oauth_config.yaml，
+# 直接命中下面这个 COPY 进去的文件，裸 `docker run` 即可启动到 mock 登录页。
+# 运维要切真 Casdoor: bind mount /app/configs/oauth_config.yaml 或显式
+# 设 OAUTH_CONFIG_YAML_PATH 环境变量。
+COPY configs/oauth_config.mock.yaml /app/configs/oauth_config.yaml
+
 EXPOSE 8010
 
 ENTRYPOINT ["skill-registry"]
