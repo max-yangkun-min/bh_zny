@@ -15,7 +15,7 @@ from skill_registry.models import SkillInfo
 from skill_registry.registry import registry
 from skill_registry.routers.me import router as me_router
 from skill_registry.routers.skills import router as skills_router
-from tests.auth_helpers import disabled_auth_runtime, install_mock_auth
+from tests.auth_helpers import disabled_auth, install_mock_auth
 
 _AUTH_HEADER_FACTORY = None
 
@@ -291,7 +291,7 @@ def test_delete_owned_skill_blocks_anonymous(client: TestClient, users, user_db,
 
     user_db.record_skill_owner("acme", "hello", alice.id)
 
-    monkeypatch.setattr(auth_deps, "get_auth_runtime", disabled_auth_runtime)
+    monkeypatch.setattr(auth_deps, "get_auth", disabled_auth)
     r = client.delete("/api/skills/acme/hello")
     assert r.status_code == 403
     assert skill_dir.exists()

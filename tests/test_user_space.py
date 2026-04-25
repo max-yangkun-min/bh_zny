@@ -17,7 +17,7 @@ from skill_registry.registry import registry
 from skill_registry.routers.me import router as me_router
 from skill_registry.routers.orgs import router as orgs_router
 from skill_registry.routers.skills import router as skills_router
-from tests.auth_helpers import disabled_auth_runtime, install_mock_auth
+from tests.auth_helpers import disabled_auth, install_mock_auth
 
 _AUTH_HEADER_FACTORY = None
 
@@ -525,7 +525,7 @@ def test_no_auth_downgrade_allows_repeat_upload_and_delete(
     import io
     import zipfile
 
-    monkeypatch.setattr(auth_deps, "get_auth_runtime", disabled_auth_runtime)
+    monkeypatch.setattr(auth_deps, "get_auth", disabled_auth)
 
     # Build a minimal zip
     def _zip(content: str) -> io.BytesIO:
