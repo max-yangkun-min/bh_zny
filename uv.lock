@@ -142,8 +142,8 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.1"
-source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
+version = "0.4.3"
+source = { editable = "../blade-oauth/sdk/python" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
@@ -152,19 +152,35 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/21/57/bcc75b92dc894e6a9fdf54485870d3dacdab1596e0b505427890bdb021a5/blade_auth_client-0.4.1.tar.gz", hash = "sha256:99ec8a571b306b89bbc06f9d33fdf1484eb818f627c03380f305bdfcaec11dfc", size = 102006 }
-wheels = [
-    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/76/33/fad13d381753a4342b16c82194b688b6220f9992fa3a8e1a2b3dfc817437/blade_auth_client-0.4.1-py3-none-any.whl", hash = "sha256:73d987ee7ad4a67e14ed868acdfb1075727c5f83d6f04e435fc3017892322294", size = 33092 },
-]
 
 [package.optional-dependencies]
 fastapi = [
     { name = "fastapi" },
+    { name = "python-multipart" },
     { name = "starlette" },
 ]
 socketio = [
     { name = "python-socketio" },
 ]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", marker = "extra == 'fastapi'" },
+    { name = "httpx" },
+    { name = "pydantic", specifier = ">=2" },
+    { name = "pydantic-settings" },
+    { name = "pyjwt", extras = ["crypto"] },
+    { name = "pytest", marker = "extra == 'dev'" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'" },
+    { name = "python-multipart", marker = "extra == 'fastapi'" },
+    { name = "python-socketio", marker = "extra == 'socketio'" },
+    { name = "pyyaml" },
+    { name = "respx", marker = "extra == 'dev'" },
+    { name = "ruff", marker = "extra == 'dev'" },
+    { name = "sqlalchemy" },
+    { name = "starlette", marker = "extra == 'fastapi'" },
+]
+provides-extras = ["fastapi", "socketio", "dev"]
 
 [[package]]
 name = "boto3"
@@ -2306,7 +2322,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4,<0.5" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], editable = "../blade-oauth/sdk/python" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },

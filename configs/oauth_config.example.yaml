@@ -14,8 +14,8 @@
 #
 oauth:
   # application 的 client_id / secret，从 provider 管理台取
-  client_id: a1b2c3d4e5f6071829ab
-  client_secret: f9e8d7c6b5a49382716054e3d2c1b0a9
+  client_id: your-oauth-client-id
+  client_secret: your-oauth-client-secret
 
   # 服务端（SDK）→ Casdoor 的地址，浏览器不走这里。SDK 用它拉 JWKS 验签
   # 和 code→token 交换；业务调 Casdoor 管理 API 通常也复用。
@@ -38,12 +38,14 @@ oauth:
   # 详见 docs/设计-mock模式.md。
   # -----------------------------------------------------------------
   mock: false # 本地测试时候开启为true
+  mock_login_page: true            # 0.4.3+：渲染静态登录页，要求输用户名+密码
   mock_user:
     sub: local-dev                 # OAuth provider 侧稳定 id，provisioner 做绑定 key
     email: dev@local
     name: Local Dev
     preferred_username: dev
     picture: null
+    password: dev               # 0.4.3+：登录页校验用；不开 mock_login_page 时无所谓
 
   # -----------------------------------------------------------------
   # 公开 URL 推断开关
