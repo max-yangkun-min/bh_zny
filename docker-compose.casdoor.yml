@@ -1,5 +1,8 @@
 services:
   casdoor:
+    # 仅用于单独调试 Skill Registry 的本地 Casdoor。
+    # 与 Blade Agent 联调统一登录时，请使用 blade-agent/docker-compose.casdoor.yml，
+    # 避免两套 Casdoor 数据库导致登录态和用户不一致。
     build:
       context: ./casdoor
     image: ghcr.io/blade-hq/casdoor-offline:latest

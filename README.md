@@ -33,6 +33,25 @@ python -m skill_registry
 uv run python -m skill_registry --paths ./data/org_a/skills ./data/org_b/skills
 ```
 
+### 本地统一登录
+
+`skill_registry` 在没有 `configs/oauth_config.yaml` 时会自动禁用认证，方便单独开发和只读调试。需要与 Blade Agent 联调统一登录时，只启动一套 Casdoor：使用 `/Users/4paradigm/github/blade-agent/docker-compose.casdoor.yml`，不要同时启动本仓库的 Casdoor。
+
+```bash
+# 1. 在 blade-agent 仓库启动共享 Casdoor
+cd /Users/4paradigm/github/blade-agent
+CASDOOR_MACHINE_IP=localhost uv run python scripts/render_casdoor_bootstrap.py
+docker compose -f docker-compose.casdoor.yml up -d
+
+# 2. 在 skill_registry 仓库启用本地 OAuth 模板
+cd /Users/4paradigm/github/skill_registry
+OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m skill_registry
+```
+
+共享 Casdoor 默认监听 `http://localhost:9000`，预置用户为 `admin / blade123` 和 `user / blade123`。OAuth callback 始终走后端端口：Blade Agent 使用 `8020`，Skill Registry 使用 `8010`；前端开发端口 `5927/6173` 不需要写进 Casdoor。
+
+本仓库的 `docker-compose.casdoor.yml` 只适合单独调试 Skill Registry。两项目联调时如果各自启动一套 Casdoor，即使用户名密码相同，也不是同一个登录系统。
+
 ## 目录结构
 
 每个 skill 路径须指向名为 `skills` 的目录，其父目录名作为组织名：
