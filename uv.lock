@@ -142,7 +142,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.3"
+version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -152,9 +152,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0e/5c/f36002137218bd8c69bc5098d9bd766e15497f40165d08767b52db05ecdb/blade_auth_client-0.4.3.tar.gz", hash = "sha256:61924119b446b64acf6a599d720880fa96ac7af46d5a78d1e192cf6041ac1345", size = 107922 }
+sdist = { url = "https://files.pythonhosted.org/packages/11/cb/acb5f016bd09330390fee2758c000cb68c1c9659527afbd4b8841756696f/blade_auth_client-0.4.4.tar.gz", hash = "sha256:70bccc5f42a6676985894f8cce2a21a045f82810bba375c533d30ef2dd4dca2a", size = 111060 }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/20/de/07fd5c576200db45388854d2c21a27b2a753644a7df47ae66b55777fdf60/blade_auth_client-0.4.3-py3-none-any.whl", hash = "sha256:d681946d83f07bc60e525d16dd8f2f1c739a29dec15eae8ef95d74c0849829a7", size = 37864 },
+    { url = "https://files.pythonhosted.org/packages/84/95/e9c0752e1d1fed821bc7cd68c373a85bf17f906a218e7bd165467eb1708c/blade_auth_client-0.4.4-py3-none-any.whl", hash = "sha256:5f324c084c518377c4f625a36ef1868e2126280c702859076576528b08c2b7eb", size = 40185 },
 ]
 
 [package.optional-dependencies]
@@ -2307,7 +2307,7 @@ openai = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.3,<0.5" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.4,<0.5" },
     { name = "boto3", specifier = ">=1.42.82" },
     { name = "clickhouse-driver", specifier = ">=0.2.10" },
     { name = "elasticsearch", specifier = ">=9.3.0" },
