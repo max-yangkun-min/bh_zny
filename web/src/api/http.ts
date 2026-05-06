@@ -49,6 +49,36 @@ export function notifyUnauthorized(status: number): void {
   }
 }
 
+// SDK 0.4.4+：access JWT 过期时 POST 这里换新 access + refresh cookie。
+// SDK BladeAuth.router 在 server 侧挂在 /api/auth 前缀下。
+const REFRESH_PATH = "/api/auth/refresh";
+
+// 多个并发 401 同时进来共享一次 refresh：第一个发起，其它都 await 同一份 promise，
+// 避免一窝蜂打 /refresh。
+let inflightRefresh: Promise<boolean> | null = null;
+
+/** 尝试用 refresh cookie 换一对新 access + refresh cookie。返回是否成功。
+ *  exported 给 client.ts 里直 fetch 的几处（upload / download / mutating）也能复用。 */
+export async function tryRefreshAuth(): Promise<boolean> {
+  if (inflightRefresh) {
+    return inflightRefresh;
+  }
+  inflightRefresh = (async () => {
+    try {
+      const res = await fetch(buildApiUrl(REFRESH_PATH), {
+        method: "POST",
+        credentials: "include",
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+  return inflightRefresh;
+}
+
 interface FetchJsonOptions {
   skipAuth?: boolean;
 }
@@ -68,10 +98,11 @@ export function parseTags(value: string): string[] {
     .filter(Boolean);
 }
 
-export async function fetchJSON<T>(
+async function performJsonFetch<T>(
   url: string,
-  init?: RequestInit,
-  options?: FetchJsonOptions,
+  init: RequestInit | undefined,
+  options: FetchJsonOptions | undefined,
+  isRetry: boolean,
 ): Promise<T> {
   const headers = new Headers(init?.headers ?? {});
 
@@ -80,6 +111,14 @@ export async function fetchJSON<T>(
     credentials: init?.credentials ?? "include",
     headers,
   });
+
+  if (res.status === 401 && !isRetry && url !== REFRESH_PATH && !options?.skipAuth) {
+    const refreshed = await tryRefreshAuth();
+    if (refreshed) {
+      return performJsonFetch<T>(url, init, options, true);
+    }
+  }
+
   if (!res.ok) {
     let message = `API error: ${res.status} ${res.statusText}`;
     let detail: unknown = null;
@@ -103,4 +142,12 @@ export async function fetchJSON<T>(
   }
 
   return res.json() as Promise<T>;
+}
+
+export async function fetchJSON<T>(
+  url: string,
+  init?: RequestInit,
+  options?: FetchJsonOptions,
+): Promise<T> {
+  return performJsonFetch<T>(url, init, options, false);
 }
