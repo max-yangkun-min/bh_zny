@@ -13,6 +13,8 @@ class SkillDetail(BaseModel):
     name: str
     description: str
     content: str
+    org_display_name: str | None = None
+    org_is_mine: bool = False
     version: str | None = None
     release: str | None = None
     latest: str | None = None
@@ -52,6 +54,8 @@ class SkillSummary(BaseModel):
     id: str
     name: str
     description: str
+    org_display_name: str | None = None
+    org_is_mine: bool = False
     created_at: str | None = None
     is_owner: bool | None = None
     is_installed: bool | None = None

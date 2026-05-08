@@ -223,6 +223,12 @@ def test_orgs_endpoint_filters_by_caller(
     assert "default" in alice_orgs
     assert alice.id in alice_orgs
     assert bob.id not in alice_orgs
+    alice_options = {item["id"]: item for item in r.json()["org_options"]}
+    assert alice_options[alice.id]["display_name"] == "我的"
+    assert alice_options[alice.id]["kind"] == "personal"
+    assert alice_options[alice.id]["is_mine"] is True
+    assert alice_options["default"]["display_name"] == "default"
+    assert alice_options["default"]["is_mine"] is False
 
     # Anonymous sees only public orgs
     r_anon = client.get("/api/skills/orgs")
@@ -230,6 +236,9 @@ def test_orgs_endpoint_filters_by_caller(
     assert "default" in anon_orgs
     assert alice.id not in anon_orgs
     assert bob.id not in anon_orgs
+    anon_options = {item["id"]: item for item in r_anon.json()["org_options"]}
+    assert anon_options["default"]["display_name"] == "default"
+    assert anon_options["default"]["is_mine"] is False
 
 
 def test_fork_from_other_users_private_skill_is_404(
@@ -512,6 +521,15 @@ def test_upload_to_own_user_space_works_without_prior_me_call(
     # User space was auto-registered as part of the write-auth dep
     assert alice.id in registry.org_map
     assert alice.id in registry.user_orgs
+
+    version_resp = client.get(
+        f"/api/skills/{alice.id}/direct/versions/1.0",
+        headers=_auth(alice),
+    )
+    assert version_resp.status_code == 200, version_resp.text
+    version_detail = version_resp.json()
+    assert version_detail["org_display_name"] == "我的"
+    assert version_detail["org_is_mine"] is True
 
 
 def test_no_auth_downgrade_allows_repeat_upload_and_delete(

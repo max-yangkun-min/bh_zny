@@ -104,6 +104,14 @@ def _assert_org_visible(org: str, skill_id: str, user_id: str | None) -> None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
 
 
+def _org_display_name(org: str, user_id: str | None) -> str:
+    return "我的" if user_id is not None and org == user_id else org
+
+
+def _org_is_mine(org: str, user_id: str | None) -> bool:
+    return user_id is not None and org == user_id
+
+
 def _fork_lineage_exclude_set(skill_id: str, meta) -> set[str]:
     """Build the set of skill ids related to `skill_id` through fork lineage.
 
@@ -192,7 +200,7 @@ def _visible_skills(user_id: str | None) -> list:
 async def list_orgs(user_id: str | None = Depends(optional_user_id)):
     """List visible orgs.
 
-    Logged-in users see public orgs + their own user_id (shown as "我的" in UI).
+    Logged-in users see public orgs + their own user_id.
     Anonymous users see only public orgs.
     """
     user_orgs = registry.user_orgs
@@ -201,7 +209,18 @@ async def list_orgs(user_id: str | None = Depends(optional_user_id)):
         o for o in all_orgs
         if o not in user_orgs or (user_id is not None and o == user_id)
     )
-    return {"orgs": result}
+    return {
+        "orgs": result,
+        "org_options": [
+            {
+                "id": org,
+                "display_name": _org_display_name(org, user_id),
+                "kind": "personal" if org in user_orgs else "org",
+                "is_mine": _org_is_mine(org, user_id),
+            }
+            for org in result
+        ],
+    }
 
 
 # #54: Pagination support
@@ -241,6 +260,8 @@ async def list_skills(
                 id=s.id,
                 name=s.name,
                 description=s.description,
+                org_display_name=_org_display_name(org_part, user_id),
+                org_is_mine=_org_is_mine(org_part, user_id),
                 created_at=s.created_at,
                 is_owner=(key in owned) if user_id is not None else None,
                 is_installed=(key in installed) if user_id is not None else None,
@@ -317,6 +338,8 @@ async def get_skill(
         name=skill.name,
         description=skill.description,
         content=skill.content,
+        org_display_name=_org_display_name(org, user_id),
+        org_is_mine=_org_is_mine(org, user_id),
         version=skill.version,
         release=meta.release,
         latest=meta.latest,
@@ -369,6 +392,8 @@ async def get_skill_version(
         name=info.name,
         description=info.description,
         content=info.content,
+        org_display_name=_org_display_name(org, user_id),
+        org_is_mine=_org_is_mine(org, user_id),
         version=version,
         release=meta.release,
         latest=meta.latest,
