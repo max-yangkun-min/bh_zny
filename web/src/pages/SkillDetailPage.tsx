@@ -362,11 +362,11 @@ export default function SkillDetailPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
-              user?.id === org
+              skill?.org_is_mine
                 ? "bg-emerald-500/20 text-emerald-300"
                 : "bg-indigo-500/20 text-indigo-300"
             }`}>
-              {user?.id === org ? "我的" : org}
+              {skill?.org_display_name || org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
             {selectedVersion && (

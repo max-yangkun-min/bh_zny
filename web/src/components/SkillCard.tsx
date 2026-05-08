@@ -38,7 +38,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const { isInstalled, install, uninstall } = useInstallState();
   const installed = isInstalled(skill.id);
   const [animating, setAnimating] = useState(false);
-  const orgLabel = user?.id === org ? "我的" : org;
+  const orgLabel = skill.org_display_name || org;
+  const orgIsMine = Boolean(skill.org_is_mine);
 
   async function handleInstall() {
     if (animating) return;
@@ -72,7 +73,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
                 <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="已安装" />
               )}
               <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
-                user?.id === org
+                orgIsMine
                   ? "bg-emerald-500/20 text-emerald-300"
                   : "bg-indigo-500/20 text-indigo-300"
               }`}>
@@ -114,7 +115,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             <Check className="w-4 h-4 text-emerald-400 shrink-0" aria-label="已安装" />
           )}
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
-            user?.id === org
+            orgIsMine
               ? "bg-emerald-500/20 text-emerald-300"
               : "bg-indigo-500/20 text-indigo-300"
           }`}>

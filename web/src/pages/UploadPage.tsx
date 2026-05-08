@@ -5,6 +5,8 @@ import JSZip from "jszip";
 import { uploadSkillVersion, setRelease, fetchOrgs } from "../api/client";
 import type { UploadResponse } from "../api/types";
 import { useAuth } from "../AuthContext";
+import type { OrgOption } from "../api/types";
+import { orgOptionsFromResponse } from "../lib/org-display";
 import OrgCreateDialog from "../components/OrgCreateDialog";
 
 interface FileEntry {
@@ -65,6 +67,7 @@ function formatSize(bytes: number): string {
 
 export default function UploadPage() {
   const [orgs, setOrgs] = useState<string[]>([]);
+  const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
   const [org, setOrg] = useState("");
   const [slug, setSlug] = useState("");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
@@ -73,6 +76,7 @@ export default function UploadPage() {
   const reloadOrgs = useCallback(() => {
     fetchOrgs().then((res) => {
       setOrgs(res.orgs);
+      setOrgOptions(orgOptionsFromResponse(res));
       if (res.orgs.length === 1) setOrg(res.orgs[0]);
     });
   }, []);
@@ -233,9 +237,9 @@ export default function UploadPage() {
                 className="flex-1 rounded-lg bg-gray-800 border border-gray-700 px-3 py-2 text-gray-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
               >
                 {orgs.length !== 1 && <option value="">选择组织...</option>}
-                {orgs.map((o) => (
-                  <option key={o} value={o}>
-                    {user?.id === o ? "我的" : o}
+                {orgOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.display_name}
                   </option>
                 ))}
               </select>

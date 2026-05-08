@@ -2,9 +2,10 @@ import { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Upload } from "lucide-react";
 import { deleteOrg, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
-import type { SearchResult, SkillSummary } from "../api/types";
+import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import OrgCreateDialog from "../components/OrgCreateDialog";
+import { orgLabel, orgOptionsFromResponse } from "../lib/org-display";
 type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
@@ -172,6 +173,7 @@ export default function SkillListPage() {
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>("all");
+  const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
   const { user } = useAuth();
@@ -182,7 +184,10 @@ export default function SkillListPage() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
     fetchOrgs()
-      .then((res) => setAllOrgs(res.orgs))
+      .then((res) => {
+        setAllOrgs(res.orgs);
+        setOrgOptions(orgOptionsFromResponse(res));
+      })
       .catch(() => {
         // Fall back to orgs derived from skills (below)
       });
@@ -239,6 +244,7 @@ export default function SkillListPage() {
 
   const orgsFromSkills = new Set(skills.map((s) => s.id.split("/")[0]));
   const orgs = [...new Set([...allOrgs, ...orgsFromSkills])].sort();
+  const orgOptionById = new Map(orgOptions.map((option) => [option.id, option]));
   const showingSearchResults = searchResults !== null;
   const sortedSkills = orgFilter === "all"
     ? skills
@@ -280,8 +286,8 @@ export default function SkillListPage() {
               全部
             </button>
             {orgs.map((o) => {
-              const isMine = user?.id === o;
-              const label = isMine ? "我的" : o;
+              const isMine = orgOptionById.get(o)?.is_mine ?? false;
+              const label = orgLabel(o, orgOptions);
               return (
                 <div key={o} className="flex items-center">
                   <button

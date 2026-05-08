@@ -2,6 +2,8 @@ export interface SkillSummary {
   id: string;
   name: string;
   description: string;
+  org_display_name?: string | null;
+  org_is_mine?: boolean;
   created_at?: string | null;
   is_owner?: boolean | null;
   is_installed?: boolean | null;
@@ -12,6 +14,18 @@ export interface SkillSummary {
 export interface SkillListResponse {
   skills: SkillSummary[];
   total: number;
+}
+
+export interface OrgOption {
+  id: string;
+  display_name: string;
+  kind: "personal" | "org";
+  is_mine: boolean;
+}
+
+export interface OrgListResponse {
+  orgs: string[];
+  org_options?: OrgOption[];
 }
 
 export interface SearchResult {
@@ -33,6 +47,8 @@ export interface SkillDetail {
   name: string;
   description: string;
   content: string;
+  org_display_name?: string | null;
+  org_is_mine?: boolean;
   version?: string | null;
   release?: string | null;
   latest?: string | null;

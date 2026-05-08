@@ -6,6 +6,7 @@ import type {
   SearchResponse,
   VersionListResponse,
   UploadResponse,
+  OrgListResponse,
 } from "./types";
 import {
   buildApiUrl,
@@ -99,7 +100,7 @@ export function fetchSkillVersion(org: string, name: string, version: string): P
   );
 }
 
-export function fetchOrgs(): Promise<{ orgs: string[] }> {
+export function fetchOrgs(): Promise<OrgListResponse> {
   return fetchJSON(`${BASE}/skills/orgs`, true);
 }
 
