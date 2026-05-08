@@ -392,6 +392,8 @@ async def get_skill_version(
         name=info.name,
         description=info.description,
         content=info.content,
+        org_display_name=_org_display_name(org, user_id),
+        org_is_mine=_org_is_mine(org, user_id),
         version=version,
         release=meta.release,
         latest=meta.latest,

@@ -522,6 +522,15 @@ def test_upload_to_own_user_space_works_without_prior_me_call(
     assert alice.id in registry.org_map
     assert alice.id in registry.user_orgs
 
+    version_resp = client.get(
+        f"/api/skills/{alice.id}/direct/versions/1.0",
+        headers=_auth(alice),
+    )
+    assert version_resp.status_code == 200, version_resp.text
+    version_detail = version_resp.json()
+    assert version_detail["org_display_name"] == "我的"
+    assert version_detail["org_is_mine"] is True
+
 
 def test_no_auth_downgrade_allows_repeat_upload_and_delete(
     client: TestClient, tmp_layout, user_db, monkeypatch: pytest.MonkeyPatch
