@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Check } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
@@ -76,9 +75,6 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               <span className="text-gray-50 font-medium truncate flex-1 min-w-0">
                 <HighlightText text={skill.name} query={query} />
               </span>
-              {installed && (
-                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="已安装" />
-              )}
             </div>
             <p className="text-sm text-gray-400 truncate mt-0.5">
               <HighlightText text={skill.description} query={query} />
@@ -130,9 +126,6 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
             <HighlightText text={skill.name} query={query} />
           </h3>
-          {installed && (
-            <Check className="w-4 h-4 text-emerald-400 shrink-0" aria-label="已安装" />
-          )}
           {preinstalled && (
             <span
               className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0 light:bg-amber-100 light:text-amber-700"
