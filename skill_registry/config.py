@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     health_check_timeout: int = 10
     health_check_log_retain: int = 100
 
+    # Path to a JSON file listing which skill ids are "精选" (preinstalled,
+    # auto-installed at first /api/me/skills hit) and which are locked
+    # (uninstall_disabled). See skill_registry_data/skill_flags.json for the
+    # canonical schema. Optional — when unset, every skill is treated as
+    # non-preinstalled and uninstallable.
+    skill_flags_path: str | None = None
+
     # #70: Field validation
     @field_validator("bm25_weight", "embedding_weight")
     @classmethod

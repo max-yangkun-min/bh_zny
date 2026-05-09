@@ -18,12 +18,20 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)
 
 
 def parse_skill_md(
-    skill_dir: Path, org_name: str, version: str | None = None
+    skill_dir: Path,
+    org_name: str,
+    version: str | None = None,
+    flags: tuple[bool, bool] = (False, False),
 ) -> SkillInfo | None:
     """Parse a skill directory and return SkillInfo.
 
     If version is specified, read from versions/{version}/SKILL.md.
     If not specified, ensure versioned structure and use the active version.
+
+    `flags` is `(preinstalled, uninstall_disabled)` from the central
+    skill_flags.json — looked up by full skill_id. The registry passes the
+    correct tuple for each skill; callers without context can leave the
+    default `(False, False)`.
     """
     skill_id = f"{org_name}/{skill_dir.name}"
     logger.debug("Parsing skill: %s version=%s", skill_id, version)
@@ -105,6 +113,7 @@ def parse_skill_md(
         content = match.group(2).strip()
 
     logger.debug("parse_skill_md: parsed %s name=%r version=%s", skill_id, name, version)
+    preinstalled, uninstall_disabled = flags
     return SkillInfo(
         id=skill_id,
         name=name,
@@ -113,4 +122,6 @@ def parse_skill_md(
         path=version_dir,
         version=version,
         created_at=created_at,
+        preinstalled=preinstalled,
+        uninstall_disabled=uninstall_disabled,
     )

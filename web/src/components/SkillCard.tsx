@@ -36,7 +36,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const [org, name] = skill.id.split("/");
   const { user } = useAuth();
   const { isInstalled, install, uninstall } = useInstallState();
-  const installed = isInstalled(skill.id);
+  const preinstalled = skill.preinstalled ?? false;
+  const uninstallDisabled = skill.uninstall_disabled ?? false;
+  // Locked skills always render as 已安装. Logged-in users follow per-user
+  // state (bootstrap auto-installs preinstalled skills on first /me/skills
+  // hit). Anonymous users have no per-user state, so preinstalled is the
+  // only "installed" signal we can show them.
+  const installed =
+    uninstallDisabled || (user ? isInstalled(skill.id) : preinstalled);
   const [animating, setAnimating] = useState(false);
   const orgLabel = skill.org_display_name || org;
   const orgIsMine = Boolean(skill.org_is_mine);
@@ -72,6 +79,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               {installed && (
                 <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-label="已安装" />
               )}
+              {preinstalled && (
+                <span
+                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0"
+                  title="系统精选 Skill"
+                >
+                  精选
+                </span>
+              )}
               <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
                 orgIsMine
                   ? "bg-emerald-500/20 text-emerald-300"
@@ -91,6 +106,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               variant="compact"
               installed={installed}
               busy={animating}
+              uninstallDisabled={uninstallDisabled}
               stopPropagation={false}
               onInstall={handleInstall}
               onUninstall={() => uninstall(skill.id)}
@@ -114,6 +130,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           {installed && (
             <Check className="w-4 h-4 text-emerald-400 shrink-0" aria-label="已安装" />
           )}
+          {preinstalled && (
+            <span
+              className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0"
+              title="系统精选 Skill"
+            >
+              精选
+            </span>
+          )}
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
             orgIsMine
               ? "bg-emerald-500/20 text-emerald-300"
@@ -132,6 +156,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             variant="compact"
             installed={installed}
             busy={animating}
+            uninstallDisabled={uninstallDisabled}
             stopPropagation={false}
             onInstall={handleInstall}
             onUninstall={() => uninstall(skill.id)}
@@ -139,7 +164,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
         </div>
       ) : (
         <div className="absolute bottom-3 right-3 z-10">
-          <span className="text-xs text-gray-500">未安装</span>
+          <span className="text-xs text-gray-500">{installed ? "已安装" : "未安装"}</span>
         </div>
       )}
     </div>

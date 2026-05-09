@@ -49,7 +49,7 @@ export default function SkillDetailPage() {
   const { user } = useAuth();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
-  const installed = skillId ? installApi.isInstalled(skillId) : false;
+  const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
   const [installAnimating, setInstallAnimating] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
 
@@ -293,6 +293,11 @@ export default function SkillDetailPage() {
     );
   }
 
+  // Same semantics as SkillCard: locked skills are always rendered as "已安装";
+  // otherwise follow the per-user install state.
+  const uninstallDisabled = skill?.uninstall_disabled ?? false;
+  const installed = uninstallDisabled || ctxInstalled;
+
   if (!skill) {
     return (
       <div className="text-center py-16">
@@ -321,7 +326,7 @@ export default function SkillDetailPage() {
           Skill 列表
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-500">{org}</span>
+        <span className="text-gray-500">{skill?.org_display_name || org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-50">{name}</span>
       </nav>
@@ -397,6 +402,14 @@ export default function SkillDetailPage() {
                 未安装
               </span>
             )}
+            {skill?.preinstalled && (
+              <span
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300"
+                title="系统精选 Skill"
+              >
+                精选
+              </span>
+            )}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
@@ -423,6 +436,7 @@ export default function SkillDetailPage() {
             <WaveInstallButton
               installed={installed}
               busy={installAnimating}
+              uninstallDisabled={uninstallDisabled}
               selfAnimate
               stopPropagation={false}
               onInstall={handleInstall}

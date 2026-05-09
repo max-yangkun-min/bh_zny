@@ -1,4 +1,5 @@
 import enum
+import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -27,12 +28,71 @@ class ChangeEvent:
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".tox"}
 
 
+def _load_skill_flags(path_str: str | None) -> dict[str, tuple[bool, bool]]:
+    """Load the {preinstalled, uninstall_disabled} skill-id arrays from JSON.
+
+    Returns a map from skill_id → (preinstalled, uninstall_disabled). A skill
+    appearing in `uninstall_disabled` is implicitly also preinstalled. A skill
+    appearing in both arrays is taken from `uninstall_disabled` and a warning
+    is logged. Returns an empty map on any error so the rest of the registry
+    keeps working — flags are an enrichment, not a hard dependency.
+    """
+    if not path_str:
+        return {}
+    path = Path(path_str)
+    if not path.is_file():
+        logger.warning("skill_flags file not found: %s; flags disabled", path)
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("Failed to parse skill_flags JSON at %s", path, exc_info=True)
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("skill_flags %s top-level must be an object; got %s", path, type(data).__name__)
+        return {}
+
+    flags: dict[str, tuple[bool, bool]] = {}
+    pre_list = data.get("preinstalled") or []
+    lock_list = data.get("uninstall_disabled") or []
+    if not isinstance(pre_list, list) or not isinstance(lock_list, list):
+        logger.warning("skill_flags %s: preinstalled / uninstall_disabled must be arrays", path)
+        return {}
+
+    for sid in pre_list:
+        if not isinstance(sid, str) or "/" not in sid:
+            logger.warning("skill_flags %s: skipping invalid preinstalled id %r", path, sid)
+            continue
+        flags[sid] = (True, False)
+    for sid in lock_list:
+        if not isinstance(sid, str) or "/" not in sid:
+            logger.warning("skill_flags %s: skipping invalid uninstall_disabled id %r", path, sid)
+            continue
+        if sid in flags:
+            logger.warning(
+                "skill_flags %s: %r appears in both preinstalled and uninstall_disabled; "
+                "treating as locked", path, sid,
+            )
+        flags[sid] = (True, True)  # locked implies preinstalled
+    logger.info(
+        "Loaded skill_flags from %s: %d preinstalled, %d locked",
+        path,
+        sum(1 for _, lk in flags.values() if not lk),
+        sum(1 for _, lk in flags.values() if lk),
+    )
+    return flags
+
+
 class SkillRegistry:
     def __init__(self) -> None:
         self._skills: dict[str, SkillInfo] = {}
         self._on_change_callbacks: list = []
         # {org_name: skills_dir_path}
         self._org_map: dict[str, Path] = {}
+        # {skill_id: (preinstalled, uninstall_disabled)}, loaded once at scan
+        # time from the JSON file pointed at by SKILL_REGISTRY_SKILL_FLAGS_PATH.
+        # Skills not in the map default to (False, False).
+        self._skill_flags: dict[str, tuple[bool, bool]] = {}
         # org names that represent a user's private space (user_id == org name).
         # Maintained as a subset of _org_map.keys() so we can distinguish
         # public/team orgs from personal spaces without an extra field.
@@ -61,6 +121,14 @@ class SkillRegistry:
         """Get a snapshot of the org to skills path mapping."""
         with self._lock:
             return dict(self._org_map)
+
+    def get_skill_flags(self, skill_id: str) -> tuple[bool, bool]:
+        """Return (preinstalled, uninstall_disabled) for the given skill_id.
+
+        Defaults to (False, False) for skills not in the flags config.
+        """
+        with self._lock:
+            return self._skill_flags.get(skill_id, (False, False))
 
     def org_for_path(self, skill_dir: Path) -> str | None:
         """Find the org name for a skill directory by matching its parent against known skills dirs."""
@@ -109,11 +177,17 @@ class SkillRegistry:
             # auth DB not configured yet at very early startup — non-fatal.
             logger.debug("Dynamic org restore skipped (auth DB unavailable)", exc_info=True)
 
+        # Load the skill_flags table outside the lock — file I/O shouldn't
+        # block readers. The map keys are full skill ids (`org/name`), so it
+        # survives org renames as long as the JSON keeps the new names.
+        new_skill_flags = _load_skill_flags(settings.skill_flags_path)
+
         with self._lock:
             self._skills.clear()
             self._org_map = dict(org_map)
             for name, skills_dir in dynamic_entries:
                 self._org_map[name] = skills_dir
+            self._skill_flags = new_skill_flags
 
         effective_orgs = dict(org_map)
         for name, skills_dir in dynamic_entries:
@@ -122,7 +196,8 @@ class SkillRegistry:
         for org_name, skills_dir in effective_orgs.items():
             for child in sorted(skills_dir.iterdir()):
                 if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
-                    info = parse_skill_md(child, org_name)
+                    flags = new_skill_flags.get(f"{org_name}/{child.name}", (False, False))
+                    info = parse_skill_md(child, org_name, flags=flags)
                     if info:
                         with self._lock:
                             self._skills[info.id] = info
@@ -139,7 +214,8 @@ class SkillRegistry:
         if not org_name:
             logger.debug("add_or_update: no org found for %s", skill_dir)
             return
-        info = parse_skill_md(skill_dir, org_name)
+        flags = self.get_skill_flags(f"{org_name}/{skill_dir.name}")
+        info = parse_skill_md(skill_dir, org_name, flags=flags)
         if info:
             with self._lock:
                 self._skills[info.id] = info
@@ -179,7 +255,8 @@ class SkillRegistry:
         if active is None:
             logger.debug("reload_skill: no active version for %s", skill_id)
             return
-        info = parse_skill_md(skill_dir, org_name, version=active)
+        flags = self.get_skill_flags(skill_id)
+        info = parse_skill_md(skill_dir, org_name, version=active, flags=flags)
         if info:
             with self._lock:
                 self._skills[info.id] = info
@@ -252,7 +329,11 @@ class SkillRegistry:
         # a user logs back in, their previous skills should be loaded).
         for child in sorted(skills_dir.iterdir()) if skills_dir.is_dir() else []:
             if child.is_dir() and child.name not in IGNORE_DIRS and not child.name.startswith("."):
-                info = parse_skill_md(child, user_id)
+                # Private-space skills won't normally appear in skill_flags
+                # (flags target the public bundle), so this lookup almost
+                # always returns the (False, False) default.
+                flags = self.get_skill_flags(f"{user_id}/{child.name}")
+                info = parse_skill_md(child, user_id, flags=flags)
                 if info:
                     with self._lock:
                         self._skills[info.id] = info

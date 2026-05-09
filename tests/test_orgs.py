@@ -55,6 +55,7 @@ def tmp_skill_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(registry, "_org_map", {"default": default_skills_dir})
     monkeypatch.setattr(registry, "_skills", {})
+    monkeypatch.setattr(registry, "_skill_flags", {})
     yield root
 
 
@@ -222,3 +223,16 @@ def test_delete_statically_configured_org_is_rejected(
 def test_delete_org_requires_auth(client: TestClient):
     r = client.delete("/api/orgs/default")
     assert r.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# /api/skills/orgs response shape
+# ---------------------------------------------------------------------------
+
+
+def test_list_orgs_returns_string_array(client: TestClient):
+    """`GET /api/skills/orgs` returns a flat list of org names (directory names
+    are expected to already be the desired display name)."""
+    r = client.get("/api/skills/orgs")
+    assert r.status_code == 200
+    assert r.json() == {"orgs": ["default"]}

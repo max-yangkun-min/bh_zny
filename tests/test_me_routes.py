@@ -56,7 +56,12 @@ def fresh_user(user_db):
 
 @pytest.fixture
 def seeded_registry(monkeypatch: pytest.MonkeyPatch):
-    """Replace registry state with two fake skills for the duration of the test."""
+    """Replace registry state with two fake skills for the duration of the test.
+
+    `preinstalled=True` mirrors the bootstrap intent — only skills flagged in
+    `skill_flags.json` are auto-installed; bootstrap ignores ownerless skills
+    that aren't in the flags table.
+    """
     skills = {
         "acme/hello": SkillInfo(
             id="acme/hello",
@@ -64,6 +69,7 @@ def seeded_registry(monkeypatch: pytest.MonkeyPatch):
             description="hello skill",
             content="",
             path=Path("/tmp/fake/acme/skills/hello"),
+            preinstalled=True,
         ),
         "acme/world": SkillInfo(
             id="acme/world",
@@ -71,6 +77,7 @@ def seeded_registry(monkeypatch: pytest.MonkeyPatch):
             description="world skill",
             content="",
             path=Path("/tmp/fake/acme/skills/world"),
+            preinstalled=True,
         ),
     }
     monkeypatch.setattr(registry, "_skills", skills)
