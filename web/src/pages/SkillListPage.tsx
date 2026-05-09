@@ -300,9 +300,16 @@ export default function SkillListPage() {
   // Match SkillCard's effective installed state: locked counts as installed
   // even if the per-user record is absent, so the filter can't show locked
   // skills under "未安装".
+  // Mirror the predicate used by SkillCard / SkillDetailPage: locked is
+  // always installed; logged-in users follow per-user state; anonymous
+  // visitors fall back to preinstalled. Without the anonymous branch, the
+  // 已安装 filter would silently drop preinstalled-but-unlocked rows for
+  // signed-out viewers — inconsistent with the cards next to the filter.
   const skillIsInstalled = useCallback(
-    (s: SkillSummary) => (s.uninstall_disabled ?? false) || isInstalled(s.id),
-    [isInstalled],
+    (s: SkillSummary) =>
+      (s.uninstall_disabled ?? false) ||
+      (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
+    [isInstalled, user],
   );
   const sortedSkills = skills
     .filter((s) => orgFilter === "all" || s.id.startsWith(orgFilter + "/"))

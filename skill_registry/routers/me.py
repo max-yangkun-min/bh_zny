@@ -117,6 +117,20 @@ async def uninstall_skill(
     skill_name: str,
     user_id: str = Depends(require_authenticated_user_id),
 ):
+    # Server-side enforcement of `uninstall_disabled`: the React button is
+    # disabled but a determined caller can still send the DELETE directly.
+    # Bootstrap is one-shot, so a successful uninstall would otherwise erase
+    # the locked skill from the user's view permanently.
+    skill_id = f"{org}/{skill_name}"
+    _, locked = registry.get_skill_flags(skill_id)
+    if locked:
+        logger.warning(
+            "Uninstall rejected for locked skill: user=%s skill=%s", user_id, skill_id,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="该 Skill 为系统精选锁定项，禁止卸载",
+        )
     get_user_db().uninstall_skill(user_id, org, skill_name)
     logger.info("Skill uninstalled: user=%s skill=%s/%s", user_id, org, skill_name)
 

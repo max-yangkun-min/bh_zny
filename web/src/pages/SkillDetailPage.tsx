@@ -293,10 +293,14 @@ export default function SkillDetailPage() {
     );
   }
 
-  // Same semantics as SkillCard: locked skills are always rendered as "已安装";
-  // otherwise follow the per-user install state.
+  // Same semantics as SkillCard: locked skills are always rendered as 已安装;
+  // logged-in users follow the per-user install state; anonymous visitors have
+  // no per-user state, so preinstalled is the only signal we can show them
+  // (matches SkillCard's installed predicate exactly).
   const uninstallDisabled = skill?.uninstall_disabled ?? false;
-  const installed = uninstallDisabled || ctxInstalled;
+  const preinstalled = skill?.preinstalled ?? false;
+  const installed =
+    uninstallDisabled || (user ? ctxInstalled : preinstalled);
 
   if (!skill) {
     return (
