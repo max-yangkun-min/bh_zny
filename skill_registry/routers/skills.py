@@ -200,8 +200,11 @@ def _visible_skills(user_id: str | None) -> list:
 async def list_orgs(user_id: str | None = Depends(optional_user_id)):
     """List visible orgs.
 
-    Logged-in users see public orgs + their own user_id.
-    Anonymous users see only public orgs.
+    Logged-in users see public orgs + their own user_id (rendered as
+    "我的" via `org_options[].display_name`). Anonymous users see only
+    public orgs. System org names are the directory names directly —
+    already Chinese — so the display_name returned for them is the same
+    string.
     """
     user_orgs = registry.user_orgs
     all_orgs = registry.org_map.keys()
@@ -267,6 +270,8 @@ async def list_skills(
                 is_installed=(key in installed) if user_id is not None else None,
                 owner_user_id=owner_user_id,
                 is_preset=(owner_user_id is None),
+                preinstalled=s.preinstalled,
+                uninstall_disabled=s.uninstall_disabled,
             )
         )
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
@@ -347,6 +352,8 @@ async def get_skill(
         is_preset=(owner_user_id is None),
         is_owner=is_owner,
         is_installed=is_installed,
+        preinstalled=skill.preinstalled,
+        uninstall_disabled=skill.uninstall_disabled,
     )
 
 
@@ -387,6 +394,7 @@ async def get_skill_version(
         raise HTTPException(status_code=404, detail=f"SKILL.md not found in version {version}")
 
     meta = load_metadata(skill_dir)
+    flags = registry.get_skill_flags(f"{org}/{skill_name}")
     return SkillDetail(
         id=info.id,
         name=info.name,
@@ -397,6 +405,8 @@ async def get_skill_version(
         version=version,
         release=meta.release,
         latest=meta.latest,
+        preinstalled=flags[0],
+        uninstall_disabled=flags[1],
     )
 
 
@@ -858,6 +868,10 @@ async def fork_skill(
 
     # Record lineage (informational — similarity check is skipped for user-org
     # anyway). Useful for future "show source" UX and dedup-by-lineage.
+    # No need to scrub preinstalled/uninstall_disabled here: those flags now
+    # live in the central skill_flags.json keyed by full skill_id, so a fresh
+    # fork id (under the user's private space) naturally resolves to the
+    # default (False, False).
     try:
         meta = load_metadata(target_dir)
         meta.forked_from = f"{org}/{skill_name}"

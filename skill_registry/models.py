@@ -22,6 +22,8 @@ class SkillDetail(BaseModel):
     is_preset: bool = False
     is_owner: bool | None = None
     is_installed: bool | None = None
+    preinstalled: bool = False
+    uninstall_disabled: bool = False
 
 
 class SkillInfo(BaseModel):
@@ -32,6 +34,8 @@ class SkillInfo(BaseModel):
     path: Path
     version: str | None = None
     created_at: str | None = None
+    preinstalled: bool = False
+    uninstall_disabled: bool = False
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -61,6 +65,8 @@ class SkillSummary(BaseModel):
     is_installed: bool | None = None
     owner_user_id: str | None = None
     is_preset: bool = False
+    preinstalled: bool = False
+    uninstall_disabled: bool = False
 
 
 # #54: Pagination support

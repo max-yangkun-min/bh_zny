@@ -9,6 +9,12 @@ export interface SkillSummary {
   is_installed?: boolean | null;
   owner_user_id?: string | null;
   is_preset?: boolean;
+  preinstalled?: boolean;
+  uninstall_disabled?: boolean;
+}
+
+export interface OrgListResponse {
+  orgs: string[];
 }
 
 export interface SkillListResponse {
@@ -56,6 +62,8 @@ export interface SkillDetail {
   is_preset?: boolean;
   is_owner?: boolean | null;
   is_installed?: boolean | null;
+  preinstalled?: boolean;
+  uninstall_disabled?: boolean;
 }
 
 export interface FileEntry {

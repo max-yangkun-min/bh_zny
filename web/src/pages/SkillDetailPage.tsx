@@ -49,7 +49,7 @@ export default function SkillDetailPage() {
   const { user } = useAuth();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
-  const installed = skillId ? installApi.isInstalled(skillId) : false;
+  const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
   const [installAnimating, setInstallAnimating] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
 
@@ -293,6 +293,15 @@ export default function SkillDetailPage() {
     );
   }
 
+  // Same semantics as SkillCard: locked skills are always rendered as 已安装;
+  // logged-in users follow the per-user install state; anonymous visitors have
+  // no per-user state, so preinstalled is the only signal we can show them
+  // (matches SkillCard's installed predicate exactly).
+  const uninstallDisabled = skill?.uninstall_disabled ?? false;
+  const preinstalled = skill?.preinstalled ?? false;
+  const installed =
+    uninstallDisabled || (user ? ctxInstalled : preinstalled);
+
   if (!skill) {
     return (
       <div className="text-center py-16">
@@ -321,7 +330,7 @@ export default function SkillDetailPage() {
           Skill 列表
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-500">{org}</span>
+        <span className="text-gray-500">{skill?.org_display_name || org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-50">{name}</span>
       </nav>
@@ -363,8 +372,8 @@ export default function SkillDetailPage() {
           <div className="flex items-center gap-2">
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
               skill?.org_is_mine
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-indigo-500/20 text-indigo-300"
+                ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
             }`}>
               {skill?.org_display_name || org}
             </span>
@@ -389,12 +398,20 @@ export default function SkillDetailPage() {
                 </span>
               )}
             {installed ? (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-300">
                 已安装
               </span>
             ) : (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-400">
                 未安装
+              </span>
+            )}
+            {skill?.preinstalled && (
+              <span
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 light:bg-amber-100 light:text-amber-700"
+                title="系统精选 Skill"
+              >
+                精选
               </span>
             )}
           </div>
@@ -423,6 +440,7 @@ export default function SkillDetailPage() {
             <WaveInstallButton
               installed={installed}
               busy={installAnimating}
+              uninstallDisabled={uninstallDisabled}
               selfAnimate
               stopPropagation={false}
               onInstall={handleInstall}

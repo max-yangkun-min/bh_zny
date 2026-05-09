@@ -1,16 +1,23 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Upload } from "lucide-react";
 import { deleteOrg, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
+import { useInstallState } from "../InstallContext";
 import OrgCreateDialog from "../components/OrgCreateDialog";
 import { orgLabel, orgOptionsFromResponse } from "../lib/org-display";
+
+type InstallFilter = "all" | "installed" | "uninstalled";
 type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, Search, PackageOpen, Plus, X } from "lucide-react";
+import { Sparkles, List, LayoutGrid, Search, PackageOpen, Plus, X, ChevronDown } from "lucide-react";
+
+// Cap the number of mounted-org chips visible inline; the rest fold into a
+// "更多" dropdown so the row never overflows or wraps.
+const MAX_INLINE_ORGS = 6;
 
 type ViewMode = "grid" | "list";
 type SearchResultType = ToolProviderType | "skill" | "tool";
@@ -174,9 +181,25 @@ export default function SkillListPage() {
   const [error, setError] = useState<string | null>(null);
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
+  const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [showOrgDialog, setShowOrgDialog] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   const { user } = useAuth();
+  const { isInstalled } = useInstallState();
+
+  // Close the "更多" dropdown when clicking anywhere outside it.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [moreOpen]);
 
   const reloadSkills = useCallback(() => {
     fetchSkills()
@@ -242,13 +265,59 @@ export default function SkillListPage() {
       .finally(() => setSearching(false));
   }, [skills]);
 
-  const orgsFromSkills = new Set(skills.map((s) => s.id.split("/")[0]));
-  const orgs = [...new Set([...allOrgs, ...orgsFromSkills])].sort();
+  const orgsFromSkillNames = new Set(skills.map((s) => s.id.split("/")[0]));
+  const combined = new Set<string>(allOrgs);
+  for (const n of orgsFromSkillNames) combined.add(n);
   const orgOptionById = new Map(orgOptions.map((option) => [option.id, option]));
+  const isMineOrg = (o: string) => orgOptionById.get(o)?.is_mine ?? false;
+  // Pin the caller's private space ("我的") at the front of the list, right
+  // after "全部"; everything else sorts alphabetically.
+  const orgs = [...combined].sort((a, b) => {
+    const aMine = isMineOrg(a);
+    const bMine = isMineOrg(b);
+    if (aMine && !bMine) return -1;
+    if (!aMine && bMine) return 1;
+    return a.localeCompare(b);
+  });
+
+  // Split orgs into the inline strip (always-visible) and the dropdown.
+  // "我的" is always inline (it's a meta tab). If the active filter happens
+  // to live in the overflow tail, hoist it into the visible slot so the
+  // selection stays on screen.
+  const myOrg = orgs.find(isMineOrg);
+  const otherOrgs = orgs.filter((o) => !isMineOrg(o));
+  const inlineOthers = otherOrgs.slice(0, MAX_INLINE_ORGS);
+  const overflowOrgs = otherOrgs.slice(MAX_INLINE_ORGS);
+  const activeOverflowIdx = overflowOrgs.findIndex((o) => o === orgFilter);
+  if (activeOverflowIdx >= 0 && inlineOthers.length > 0) {
+    const swapped = inlineOthers.pop()!;
+    inlineOthers.push(overflowOrgs.splice(activeOverflowIdx, 1)[0]);
+    overflowOrgs.push(swapped);
+  }
+  const inlineOrgs = myOrg ? [myOrg, ...inlineOthers] : inlineOthers;
+  const activeOverflowOrg = overflowOrgs.find((o) => o === orgFilter);
   const showingSearchResults = searchResults !== null;
-  const sortedSkills = orgFilter === "all"
-    ? skills
-    : skills.filter((s) => s.id.startsWith(orgFilter + "/"));
+  // Match SkillCard's effective installed state: locked counts as installed
+  // even if the per-user record is absent, so the filter can't show locked
+  // skills under "未安装".
+  // Mirror the predicate used by SkillCard / SkillDetailPage: locked is
+  // always installed; logged-in users follow per-user state; anonymous
+  // visitors fall back to preinstalled. Without the anonymous branch, the
+  // 已安装 filter would silently drop preinstalled-but-unlocked rows for
+  // signed-out viewers — inconsistent with the cards next to the filter.
+  const skillIsInstalled = useCallback(
+    (s: SkillSummary) =>
+      (s.uninstall_disabled ?? false) ||
+      (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
+    [isInstalled, user],
+  );
+  const sortedSkills = skills
+    .filter((s) => orgFilter === "all" || s.id.startsWith(orgFilter + "/"))
+    .filter((s) => {
+      if (installFilter === "all") return true;
+      const inst = skillIsInstalled(s);
+      return installFilter === "installed" ? inst : !inst;
+    });
 
   return (
     <div>
@@ -277,27 +346,36 @@ export default function SkillListPage() {
       {!loading && !error && !showingSearchResults && (
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2 flex-1 min-w-0">
+            {/* Meta filters ("全部" / "我的") — not mounted orgs. Distinguished
+                by font-medium and a thin trailing divider, so visually they
+                read as a separate group from the org filters that follow.
+                Mounted-org chips are capped at MAX_INLINE_ORGS; the rest
+                fold into a "更多 ▾" dropdown so the row stays single-line. */}
             <button
               onClick={() => setOrgFilter("all")}
-              className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+              className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               全部
             </button>
-            {orgs.map((o) => {
-              const isMine = orgOptionById.get(o)?.is_mine ?? false;
+            {inlineOrgs.map((o) => {
+              const isMine = isMineOrg(o);
               const label = orgLabel(o, orgOptions);
               return (
-                <div key={o} className="flex items-center">
+                <div key={o} className="flex items-center shrink-0">
                   <button
                     onClick={() => setOrgFilter(o)}
-                    className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                    className={`shrink-0 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                      isMine ? "font-medium" : ""
+                    } ${
                       orgFilter === o
                         ? isMine
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-indigo-500/20 text-indigo-300"
-                        : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                          ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                          : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                        : isMine
+                          ? "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
+                          : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
                     }`}
                   >
                     {label}
@@ -312,21 +390,85 @@ export default function SkillListPage() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  {/* Vertical divider after "我的" — separates meta from orgs.
+                      gray-700/80 is fine on dark; inverted-palette light theme
+                      resolves it to #d1d5db (near-white) which disappears on
+                      the page bg, so pair with light:bg-gray-300 (= #374151
+                      under the inversion) for a visible separator. */}
+                  {isMine && (inlineOthers.length > 0 || overflowOrgs.length > 0) && (
+                    <span aria-hidden className="ml-1 mr-1 h-4 w-px bg-gray-700/80 light:bg-gray-300" />
+                  )}
                 </div>
               );
             })}
+            {overflowOrgs.length > 0 && (
+              <div className="relative shrink-0" ref={moreRef}>
+                <button
+                  onClick={() => setMoreOpen((v) => !v)}
+                  className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                    activeOverflowOrg
+                      ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                      : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+                  }`}
+                  title={activeOverflowOrg ? orgLabel(activeOverflowOrg, orgOptions) : "更多组织"}
+                >
+                  <span>更多</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${moreOpen ? "rotate-180" : ""}`} />
+                </button>
+                {moreOpen && (
+                  <div className="absolute z-30 mt-1 left-0 min-w-[10rem] max-h-72 overflow-y-auto rounded-lg border border-gray-800 bg-gray-900 shadow-lg py-1">
+                    {overflowOrgs.map((o) => (
+                      <button
+                        key={o}
+                        onClick={() => {
+                          setOrgFilter(o);
+                          setMoreOpen(false);
+                        }}
+                        className={`block w-full text-left px-3 py-1.5 text-sm transition-colors ${
+                          orgFilter === o
+                            ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                            : "text-gray-300 hover:bg-gray-800 hover:text-gray-50"
+                        }`}
+                      >
+                        {orgLabel(o, orgOptions)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {user && (
               <button
                 onClick={() => setShowOrgDialog(true)}
                 title="新建组织"
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-gray-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition-colors"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-gray-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>新建组织</span>
               </button>
             )}
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 shrink-0 ml-3">
+            {/* Install-state filter (全部 / 已安装 / 未安装) */}
+            <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
+              {([
+                { v: "all", label: "不限" },
+                { v: "installed", label: "已安装" },
+                { v: "uninstalled", label: "未安装" },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.v}
+                  onClick={() => setInstallFilter(opt.v)}
+                  className={`px-2.5 py-1 rounded text-xs transition-colors ${
+                    installFilter === opt.v
+                      ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                      : "text-gray-400 hover:text-gray-50"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
               <button
                 onClick={() => setViewMode("grid")}

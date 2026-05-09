@@ -41,21 +41,51 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
     except Exception:
         logger.exception("Failed to ensure user space for %s", user_id)
 
-    # One-time preset bootstrap: auto-install all skills that have no owner
-    # (i.e. preset/system skills) the first time this user hits /me/skills.
-    # Subsequent uninstalls persist because we only bootstrap once.
+    # One-time preset bootstrap: auto-install ownerless skills that opted in
+    # via `preinstalled: true` in their metadata.json. Other preset skills
+    # remain uninstalled — users must click 安装 explicitly. Subsequent
+    # uninstalls persist because we only bootstrap once.
     if not user_db.has_bootstrapped_presets(user_id):
         presets: list[tuple[str, str]] = []
         for skill in registry.all_skills():
+            if not skill.preinstalled:
+                continue
             org, _, name = skill.id.partition("/")
             if user_db.get_skill_owner(org, name) is None:
                 presets.append((org, name))
         user_db.bulk_install_preset_skills(user_id, presets)
         user_db.mark_presets_bootstrapped(user_id)
-        logger.info("Bootstrapped %d preset skills for user %s", len(presets), user_id)
+        logger.info(
+            "Bootstrapped %d preinstalled skills for user %s", len(presets), user_id,
+        )
 
     installed_keys = set(user_db.list_installed_skills(user_id))
     owned_keys = set(user_db.list_owned_skills(user_id))
+
+    # Reconcile locked skills on every hit — bootstrap is one-shot, so without
+    # this any locked skill added to skill_flags.json AFTER a user's first
+    # /me/skills call would never appear in their install list, and the UI
+    # would block them from ever creating it (the locked button is disabled).
+    # Idempotent: install_skill skips rows that already exist.
+    locked_missing: list[tuple[str, str]] = []
+    for skill in registry.all_skills():
+        if not skill.uninstall_disabled:
+            continue
+        org, _, name = skill.id.partition("/")
+        if registry.is_user_org(org):  # never auto-add for private spaces
+            continue
+        if (org, name) in installed_keys:
+            continue
+        if user_db.get_skill_owner(org, name) is not None:
+            continue  # owned by someone — not a system-locked preset
+        locked_missing.append((org, name))
+    if locked_missing:
+        user_db.bulk_install_preset_skills(user_id, locked_missing)
+        installed_keys.update(locked_missing)
+        logger.info(
+            "Reconciled %d locked skills for user %s: %s",
+            len(locked_missing), user_id, locked_missing,
+        )
 
     summaries: list[SkillSummary] = []
     for skill in registry.all_skills():
@@ -78,6 +108,8 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
                 is_installed=True,
                 owner_user_id=owner_user_id,
                 is_preset=(owner_user_id is None),
+                preinstalled=skill.preinstalled,
+                uninstall_disabled=skill.uninstall_disabled,
             )
         )
     return SkillListResponse(
@@ -112,6 +144,20 @@ async def uninstall_skill(
     skill_name: str,
     user_id: str = Depends(require_authenticated_user_id),
 ):
+    # Server-side enforcement of `uninstall_disabled`: the React button is
+    # disabled but a determined caller can still send the DELETE directly.
+    # Bootstrap is one-shot, so a successful uninstall would otherwise erase
+    # the locked skill from the user's view permanently.
+    skill_id = f"{org}/{skill_name}"
+    _, locked = registry.get_skill_flags(skill_id)
+    if locked:
+        logger.warning(
+            "Uninstall rejected for locked skill: user=%s skill=%s", user_id, skill_id,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="该 Skill 为系统精选锁定项，禁止卸载",
+        )
     get_user_db().uninstall_skill(user_id, org, skill_name)
     logger.info("Skill uninstalled: user=%s skill=%s/%s", user_id, org, skill_name)
 
