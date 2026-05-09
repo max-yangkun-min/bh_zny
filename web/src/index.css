@@ -1,6 +1,14 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* `light:` modifier targets explicit light theme (data-theme="light"). The
+   default styles assume dark mode (the historical baseline of this UI), so
+   light-mode-specific overrides ride on `light:` classes. Required because
+   Tailwind only swaps the gray palette via CSS vars below — accent colors
+   (emerald/indigo/amber) need explicit light-mode pairings to stay
+   WCAG-AA-readable on light backgrounds. */
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
 /* Light theme: swap the gray palette so all bg-gray-*, text-gray-*, border-gray-* adapt */
 [data-theme="light"] {
   --color-gray-950: #ffffff;
@@ -41,8 +49,18 @@ body {
 .card-gradient-border {
   position: relative;
   background: var(--color-gray-900);
+  /* Permanent 1px border so the card has a visible boundary against the page
+     background even at rest (the ::before gradient only animates on hover).
+     Pre-fix the card vs page contrast was ≈1.1:1, which fails WCAG 3:1 for
+     non-text UI components. Hex literals here because the gray var palette
+     is inverted under [data-theme="light"], which makes border-gray-700
+     resolve to a light gray in light mode (the opposite of what we want). */
+  border: 1px solid #4b5563; /* tailwind gray-600 — adequate boundary on gray-950 page */
   border-radius: 0.75rem;
   overflow: hidden;
+}
+[data-theme="light"] .card-gradient-border {
+  border-color: #e5e7eb; /* tailwind gray-200 */
 }
 .card-gradient-border::before {
   content: "";
@@ -61,9 +79,11 @@ body {
   opacity: 1;
 }
 
-/* Light mode: card gets a subtle shadow instead of relying on dark bg contrast */
+/* Light mode: pair a stronger shadow with the gray-200 border so the card
+   reads as a distinct surface against #ffffff page bg even when the raw
+   border-vs-bg ratio is below 3:1. */
 [data-theme="light"] .card-gradient-border {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 /* Installed state: swap the hover gradient to an always-on emerald glow. */

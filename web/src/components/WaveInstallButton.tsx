@@ -66,6 +66,10 @@ export default function WaveInstallButton({
   // Locked: system-preinstalled and the user is forbidden from removing it.
   // Render a disabled "已安装" pill with a lock icon and explanatory tooltip;
   // ignore install/uninstall handlers entirely.
+  // Locked: dropped opacity-90 (was muddying contrast for no win); raised
+  // border alpha 30→60 to clear the 3:1 boundary rule against the card bg
+  // in dark mode. Light-mode pair flips to 700-text/100-bg/300-border for
+  // ≥4.5:1 readability per WCAG 2.1 AA.
   if (uninstallDisabled) {
     return (
       <button
@@ -73,7 +77,7 @@ export default function WaveInstallButton({
         disabled
         aria-disabled="true"
         title="系统精选 Skill，禁止卸载"
-        className={`inline-flex items-center ${base} border border-emerald-500/30 bg-emerald-500/10 text-emerald-300/90 cursor-not-allowed opacity-90 ${className}`}
+        className={`inline-flex items-center ${base} border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 cursor-not-allowed light:border-emerald-600 light:bg-emerald-100 light:text-emerald-700 ${className}`}
       >
         <Lock className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
         <span>已安装</span>
@@ -88,7 +92,7 @@ export default function WaveInstallButton({
           type="button"
           disabled
           aria-label="安装中"
-          className={`wave-install-btn is-animating relative overflow-hidden inline-flex items-center ${base} border border-indigo-500/40 bg-indigo-500/10 text-indigo-200 disabled:cursor-wait ${className}`}
+          className={`wave-install-btn is-animating relative overflow-hidden inline-flex items-center ${base} border border-indigo-500/60 bg-indigo-500/15 text-indigo-200 disabled:cursor-wait light:border-indigo-600 light:bg-indigo-100 light:text-indigo-700 ${className}`}
         >
           <span className="relative z-10 inline-flex items-center gap-1.5">
             <Download className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
@@ -103,7 +107,7 @@ export default function WaveInstallButton({
         type="button"
         disabled
         aria-label="安装中"
-        className={`inline-flex items-center ${base} border border-emerald-400/60 bg-emerald-500/20 text-white shadow-sm disabled:cursor-wait ${className}`}
+        className={`inline-flex items-center ${base} border border-emerald-400/60 bg-emerald-500/20 text-white shadow-sm disabled:cursor-wait light:bg-emerald-600 light:border-emerald-700 ${className}`}
       >
         <Loader2 className={`${compact ? "w-3 h-3" : "w-3.5 h-3.5"} animate-spin`} />
         <span>安装中</span>
@@ -116,7 +120,7 @@ export default function WaveInstallButton({
       <button
         type="button"
         onClick={handleClick}
-        className={`inline-flex items-center ${base} border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition-colors ${className}`}
+        className={`inline-flex items-center ${base} border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition-colors light:border-emerald-600 light:bg-emerald-100 light:text-emerald-700 light:hover:bg-emerald-200 ${className}`}
       >
         <Check className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
         <span>已安装</span>
@@ -128,7 +132,7 @@ export default function WaveInstallButton({
     <button
       type="button"
       onClick={handleClick}
-      className={`inline-flex items-center ${base} border border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20 transition-colors ${className}`}
+      className={`inline-flex items-center ${base} border border-indigo-500/60 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25 transition-colors light:border-indigo-600 light:bg-indigo-100 light:text-indigo-700 light:hover:bg-indigo-200 ${className}`}
     >
       <Download className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
       <span>安装</span>

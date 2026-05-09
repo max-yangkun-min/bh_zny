@@ -81,7 +81,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               )}
               {preinstalled && (
                 <span
-                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0"
+                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0 light:bg-amber-100 light:text-amber-700"
                   title="系统精选 Skill"
                 >
                   精选
@@ -89,8 +89,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               )}
               <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
                 orgIsMine
-                  ? "bg-emerald-500/20 text-emerald-300"
-                  : "bg-indigo-500/20 text-indigo-300"
+                  ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                  : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
               }`}>
                 {orgLabel}
               </span>
@@ -132,7 +132,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           )}
           {preinstalled && (
             <span
-              className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0"
+              className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0 light:bg-amber-100 light:text-amber-700"
               title="系统精选 Skill"
             >
               精选
@@ -140,8 +140,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           )}
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
             orgIsMine
-              ? "bg-emerald-500/20 text-emerald-300"
-              : "bg-indigo-500/20 text-indigo-300"
+              ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+              : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
           }`}>
             {orgLabel}
           </span>

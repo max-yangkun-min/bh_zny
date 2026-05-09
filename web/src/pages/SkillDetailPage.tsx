@@ -368,8 +368,8 @@ export default function SkillDetailPage() {
           <div className="flex items-center gap-2">
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
               skill?.org_is_mine
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-indigo-500/20 text-indigo-300"
+                ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
             }`}>
               {skill?.org_display_name || org}
             </span>
@@ -394,7 +394,7 @@ export default function SkillDetailPage() {
                 </span>
               )}
             {installed ? (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-300">
                 已安装
               </span>
             ) : (
@@ -404,7 +404,7 @@ export default function SkillDetailPage() {
             )}
             {skill?.preinstalled && (
               <span
-                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300"
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 light:bg-amber-100 light:text-amber-700"
                 title="系统精选 Skill"
               >
                 精选
