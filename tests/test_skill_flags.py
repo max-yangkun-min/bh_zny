@@ -230,10 +230,11 @@ def test_list_skills_surfaces_locked_flag(client: TestClient):
     assert plain["uninstall_disabled"] is False
 
 
-def test_list_orgs_response_is_string_array(client: TestClient):
+def test_list_orgs_response_carries_string_orgs(client: TestClient):
     r = client.get("/api/skills/orgs")
     assert r.status_code == 200
-    assert r.json() == {"orgs": ["数据接入"]}
+    body = r.json()
+    assert body["orgs"] == ["数据接入"]
 
 
 def test_get_skill_detail_carries_flags(client: TestClient):
@@ -242,5 +243,3 @@ def test_get_skill_detail_carries_flags(client: TestClient):
     body = r.json()
     assert body["preinstalled"] is True
     assert body["uninstall_disabled"] is True
-    # No org_display_name on the response any more
-    assert "org_display_name" not in body

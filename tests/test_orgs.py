@@ -231,8 +231,10 @@ def test_delete_org_requires_auth(client: TestClient):
 
 
 def test_list_orgs_returns_string_array(client: TestClient):
-    """`GET /api/skills/orgs` returns a flat list of org names (directory names
-    are expected to already be the desired display name)."""
+    """`GET /api/skills/orgs` exposes a flat `orgs` array (directory names are
+    expected to already be the desired display name; `org_options` carries the
+    "我的"/is_mine annotations PR #133 added on top)."""
     r = client.get("/api/skills/orgs")
     assert r.status_code == 200
-    assert r.json() == {"orgs": ["default"]}
+    body = r.json()
+    assert body["orgs"] == ["default"]
