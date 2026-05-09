@@ -383,9 +383,13 @@ export default function SkillListPage() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  {/* Vertical divider after "我的" — separates meta from orgs. */}
+                  {/* Vertical divider after "我的" — separates meta from orgs.
+                      gray-700/80 is fine on dark; inverted-palette light theme
+                      resolves it to #d1d5db (near-white) which disappears on
+                      the page bg, so pair with light:bg-gray-300 (= #374151
+                      under the inversion) for a visible separator. */}
                   {isMine && (inlineOthers.length > 0 || overflowOrgs.length > 0) && (
-                    <span aria-hidden className="ml-1 mr-1 h-4 w-px bg-gray-700/80" />
+                    <span aria-hidden className="ml-1 mr-1 h-4 w-px bg-gray-700/80 light:bg-gray-300" />
                   )}
                 </div>
               );
