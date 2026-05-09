@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+
+logger = logging.getLogger(__name__)
 
 from ..database import get_session
 from ..handlers import get_handler, list_handlers
@@ -103,7 +106,18 @@ async def list_resources_endpoint(
 
     responses = []
     for r in items:
-        resp = resource_to_response(r)
+        try:
+            resp = resource_to_response(r)
+        except ValueError as exc:
+            # Orphan row whose handler module was never registered (e.g. a
+            # WIP subtype that didn't ship). Skip with a warning so the rest
+            # of the list still loads — historically a single bad row took
+            # down the whole endpoint with 500.
+            logger.warning(
+                "Skipping resource id=%s type=%s subtype=%s driver=%s: %s",
+                r.id, r.type, r.subtype, r.driver, exc,
+            )
+            continue
         if user_id is not None:
             resp["is_owner"] = r.owner_user_id == user_id
             resp["is_installed"] = r.id in installed_ids
