@@ -62,6 +62,31 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
     installed_keys = set(user_db.list_installed_skills(user_id))
     owned_keys = set(user_db.list_owned_skills(user_id))
 
+    # Reconcile locked skills on every hit — bootstrap is one-shot, so without
+    # this any locked skill added to skill_flags.json AFTER a user's first
+    # /me/skills call would never appear in their install list, and the UI
+    # would block them from ever creating it (the locked button is disabled).
+    # Idempotent: install_skill skips rows that already exist.
+    locked_missing: list[tuple[str, str]] = []
+    for skill in registry.all_skills():
+        if not skill.uninstall_disabled:
+            continue
+        org, _, name = skill.id.partition("/")
+        if registry.is_user_org(org):  # never auto-add for private spaces
+            continue
+        if (org, name) in installed_keys:
+            continue
+        if user_db.get_skill_owner(org, name) is not None:
+            continue  # owned by someone — not a system-locked preset
+        locked_missing.append((org, name))
+    if locked_missing:
+        user_db.bulk_install_preset_skills(user_id, locked_missing)
+        installed_keys.update(locked_missing)
+        logger.info(
+            "Reconciled %d locked skills for user %s: %s",
+            len(locked_missing), user_id, locked_missing,
+        )
+
     summaries: list[SkillSummary] = []
     for skill in registry.all_skills():
         org, _, name = skill.id.partition("/")
@@ -83,6 +108,8 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
                 is_installed=True,
                 owner_user_id=owner_user_id,
                 is_preset=(owner_user_id is None),
+                preinstalled=skill.preinstalled,
+                uninstall_disabled=skill.uninstall_disabled,
             )
         )
     return SkillListResponse(
