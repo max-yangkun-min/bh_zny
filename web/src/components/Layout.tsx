@@ -11,6 +11,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { authEnabled, user, logout } = useAuth();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
 
   async function handleLogout() {
     setLogoutError(null);
@@ -57,16 +58,16 @@ export default function Layout({ children }: { children: ReactNode }) {
                 {user.avatar_url ? (
                   <img
                     src={user.avatar_url}
-                    alt={user.username}
+                    alt={displayName}
                     className="h-8 w-8 rounded-full object-cover"
                   />
                 ) : (
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-300">
-                    {user.username.slice(0, 1).toUpperCase()}
+                    {displayName.slice(0, 1).toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0">
-                  <p className="max-w-36 truncate text-sm font-medium text-gray-100">{user.username}</p>
+                  <p className="max-w-36 truncate text-sm font-medium text-gray-100">{displayName}</p>
                   <p className="text-xs text-gray-500">已登录</p>
                 </div>
                 <button

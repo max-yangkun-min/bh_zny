@@ -3,6 +3,7 @@ import { buildApiUrl, fetchJSON } from "./http";
 export interface AuthUser {
   id: string;
   username: string;
+  display_name?: string | null;
   avatar_url: string | null;
 }
 
