@@ -78,6 +78,10 @@ export default function UploadPage() {
     fetchOrgs().then((res) => {
       setOrgs(res.orgs);
       setOrgOptions(orgOptionsFromResponse(res));
+      // If the currently-selected org has been deleted (e.g. from the
+      // avatar-menu dialog), clear the selection so the form can't submit
+      // an upload into a missing org.
+      setOrg((current) => (current && !res.orgs.includes(current) ? "" : current));
       if (res.orgs.length === 1) setOrg(res.orgs[0]);
     });
   }, []);
