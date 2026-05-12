@@ -275,14 +275,17 @@ export default function SkillListPage() {
       return a.localeCompare(b);
     });
 
-  // If the persisted orgFilter points at an org the user has since hidden, we
-  // fall back to "all" purely in render — avoids a setState-in-effect cascade
-  // (react-hooks/set-state-in-effect) and means un-hiding the org instantly
-  // restores the previous selection without an extra effect round-trip.
+  // If the persisted orgFilter points at an org the user has since hidden,
+  // or at an org that no longer exists (e.g. deleted from the avatar-menu
+  // dialog), fall back to "all" purely in render. Avoids a setState-in-effect
+  // cascade and means un-hiding the org instantly restores the previous
+  // selection without an extra effect round-trip.
   // Declared up front so the overflow-splitting and active-overflow-search
   // logic below can reference it without hitting the const TDZ.
   const effectiveOrgFilter =
-    orgFilter !== "all" && isHidden(orgFilter) ? "all" : orgFilter;
+    orgFilter !== "all" && (isHidden(orgFilter) || !orgs.includes(orgFilter))
+      ? "all"
+      : orgFilter;
 
   // Split orgs into the inline strip (always-visible) and the dropdown.
   // "我的" is always inline (it's a meta tab). If the active filter happens

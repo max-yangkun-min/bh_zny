@@ -8,6 +8,7 @@ import { useAuth } from "../AuthContext";
 import type { OrgOption } from "../api/types";
 import { orgOptionsFromResponse } from "../lib/org-display";
 import OrgCreateDialog from "../components/OrgCreateDialog";
+import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 
 interface FileEntry {
   file: File;
@@ -83,6 +84,15 @@ export default function UploadPage() {
 
   useEffect(() => {
     reloadOrgs();
+  }, [reloadOrgs]);
+
+  // Same ORG_MUTATION_EVENT bridge used by SkillListPage: if the user
+  // creates/deletes an org from the avatar-menu dialog while sitting on
+  // /upload, the select dropdown updates without a full reload.
+  useEffect(() => {
+    const handler = () => reloadOrgs();
+    window.addEventListener(ORG_MUTATION_EVENT, handler);
+    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
   }, [reloadOrgs]);
   const [version, setVersion] = useState("1.0.0");
   const [markRelease, setMarkRelease] = useState(true);
