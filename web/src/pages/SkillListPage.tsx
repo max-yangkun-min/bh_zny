@@ -221,14 +221,6 @@ export default function SkillListPage() {
     reloadSkills();
   }, [reloadSkills]);
 
-  // Re-fetch when an org is created or deleted from the avatar-menu dialog —
-  // otherwise the new/deleted org doesn't appear in tabs until a full reload.
-  useEffect(() => {
-    const handler = () => reloadSkills();
-    window.addEventListener(ORG_MUTATION_EVENT, handler);
-    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
-  }, [reloadSkills]);
-
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
     if (!q.trim()) {
@@ -255,6 +247,20 @@ export default function SkillListPage() {
       })
       .finally(() => setSearching(false));
   }, [skills]);
+
+  // Re-fetch when an org is created or deleted from the avatar-menu dialog —
+  // otherwise the new/deleted org doesn't appear in tabs until a full reload.
+  // Active search also needs to refresh: deleted org's skill rows would stay
+  // in searchResults until the user re-typed the query, and clicking one
+  // could navigate to a 404 detail page.
+  useEffect(() => {
+    const handler = () => {
+      reloadSkills();
+      if (query.trim()) handleSearch(query);
+    };
+    window.addEventListener(ORG_MUTATION_EVENT, handler);
+    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
+  }, [reloadSkills, handleSearch, query]);
 
   const orgsFromSkillNames = new Set(skills.map((s) => s.id.split("/")[0]));
   const combined = new Set<string>(allOrgs);
