@@ -1,11 +1,12 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Upload } from "lucide-react";
-import { deleteOrg, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
+import { fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
-import OrgCreateDialog from "../components/OrgCreateDialog";
+import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
+import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
 import { orgLabel, orgOptionsFromResponse } from "../lib/org-display";
 
 type InstallFilter = "all" | "installed" | "uninstalled";
@@ -13,7 +14,7 @@ type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, Search, PackageOpen, Plus, X, ChevronDown } from "lucide-react";
+import { Sparkles, List, LayoutGrid, Search, PackageOpen, ChevronDown } from "lucide-react";
 
 // Cap the number of mounted-org chips visible inline; the rest fold into a
 // "更多" dropdown so the row never overflows or wraps.
@@ -183,11 +184,11 @@ export default function SkillListPage() {
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
-  const [showOrgDialog, setShowOrgDialog] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const { user } = useAuth();
   const { isInstalled } = useInstallState();
+  const { isHidden } = useHiddenOrgs(user?.id ?? null);
 
   // Close the "更多" dropdown when clicking anywhere outside it.
   useEffect(() => {
@@ -220,24 +221,6 @@ export default function SkillListPage() {
     reloadSkills();
   }, [reloadSkills]);
 
-  const handleDeleteOrg = useCallback(
-    async (org: string) => {
-      if (!window.confirm(`确定要删除组织 "${org}" 吗？该组织下所有属于你的 Skill 都会被一并删除。`)) {
-        return;
-      }
-      try {
-        await deleteOrg(org);
-        if (orgFilter === org) {
-          setOrgFilter("all");
-        }
-        reloadSkills();
-      } catch (err) {
-        window.alert(err instanceof Error ? err.message : "删除失败");
-      }
-    },
-    [orgFilter, reloadSkills]
-  );
-
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
     if (!q.trim()) {
@@ -265,20 +248,50 @@ export default function SkillListPage() {
       .finally(() => setSearching(false));
   }, [skills]);
 
+  // Re-fetch when an org is created or deleted from the avatar-menu dialog —
+  // otherwise the new/deleted org doesn't appear in tabs until a full reload.
+  // Active search also needs to refresh: deleted org's skill rows would stay
+  // in searchResults until the user re-typed the query, and clicking one
+  // could navigate to a 404 detail page.
+  useEffect(() => {
+    const handler = () => {
+      reloadSkills();
+      if (query.trim()) handleSearch(query);
+    };
+    window.addEventListener(ORG_MUTATION_EVENT, handler);
+    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
+  }, [reloadSkills, handleSearch, query]);
+
   const orgsFromSkillNames = new Set(skills.map((s) => s.id.split("/")[0]));
   const combined = new Set<string>(allOrgs);
   for (const n of orgsFromSkillNames) combined.add(n);
   const orgOptionById = new Map(orgOptions.map((option) => [option.id, option]));
   const isMineOrg = (o: string) => orgOptionById.get(o)?.is_mine ?? false;
   // Pin the caller's private space ("我的") at the front of the list, right
-  // after "全部"; everything else sorts alphabetically.
-  const orgs = [...combined].sort((a, b) => {
-    const aMine = isMineOrg(a);
-    const bMine = isMineOrg(b);
-    if (aMine && !bMine) return -1;
-    if (!aMine && bMine) return 1;
-    return a.localeCompare(b);
-  });
+  // after "全部"; everything else sorts alphabetically. User-hidden orgs are
+  // filtered out (hidden state is per-user, set from the avatar dropdown's
+  // org management dialog and persisted in localStorage).
+  const orgs = [...combined]
+    .filter((o) => !isHidden(o))
+    .sort((a, b) => {
+      const aMine = isMineOrg(a);
+      const bMine = isMineOrg(b);
+      if (aMine && !bMine) return -1;
+      if (!aMine && bMine) return 1;
+      return a.localeCompare(b);
+    });
+
+  // If the persisted orgFilter points at an org the user has since hidden,
+  // or at an org that no longer exists (e.g. deleted from the avatar-menu
+  // dialog), fall back to "all" purely in render. Avoids a setState-in-effect
+  // cascade and means un-hiding the org instantly restores the previous
+  // selection without an extra effect round-trip.
+  // Declared up front so the overflow-splitting and active-overflow-search
+  // logic below can reference it without hitting the const TDZ.
+  const effectiveOrgFilter =
+    orgFilter !== "all" && (isHidden(orgFilter) || !orgs.includes(orgFilter))
+      ? "all"
+      : orgFilter;
 
   // Split orgs into the inline strip (always-visible) and the dropdown.
   // "我的" is always inline (it's a meta tab). If the active filter happens
@@ -288,18 +301,23 @@ export default function SkillListPage() {
   const otherOrgs = orgs.filter((o) => !isMineOrg(o));
   const inlineOthers = otherOrgs.slice(0, MAX_INLINE_ORGS);
   const overflowOrgs = otherOrgs.slice(MAX_INLINE_ORGS);
-  const activeOverflowIdx = overflowOrgs.findIndex((o) => o === orgFilter);
+  const activeOverflowIdx = overflowOrgs.findIndex((o) => o === effectiveOrgFilter);
   if (activeOverflowIdx >= 0 && inlineOthers.length > 0) {
     const swapped = inlineOthers.pop()!;
     inlineOthers.push(overflowOrgs.splice(activeOverflowIdx, 1)[0]);
     overflowOrgs.push(swapped);
   }
   const inlineOrgs = myOrg ? [myOrg, ...inlineOthers] : inlineOthers;
-  const activeOverflowOrg = overflowOrgs.find((o) => o === orgFilter);
-  const showingSearchResults = searchResults !== null;
-  // Match SkillCard's effective installed state: locked counts as installed
-  // even if the per-user record is absent, so the filter can't show locked
-  // skills under "未安装".
+  const activeOverflowOrg = overflowOrgs.find((o) => o === effectiveOrgFilter);
+  // Hidden orgs also apply to search results — without this, a user could
+  // surface a hidden org's skills just by typing its name into the search box,
+  // bypassing the per-user hide preference.
+  const visibleSearchResults = searchResults?.filter((r) => {
+    if (r.type && r.type !== "skill") return true; // tools/MCP/HTTP aren't org-scoped
+    const orgPart = r.id.split("/")[0];
+    return !isHidden(orgPart);
+  }) ?? null;
+  const showingSearchResults = visibleSearchResults !== null;
   // Mirror the predicate used by SkillCard / SkillDetailPage: locked is
   // always installed; logged-in users follow per-user state; anonymous
   // visitors fall back to preinstalled. Without the anonymous branch, the
@@ -311,8 +329,15 @@ export default function SkillListPage() {
       (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
     [isInstalled, user],
   );
+  // Hidden orgs apply to the skill grid too: under「全部」we drop skills from
+  // hidden orgs; under a specific org tab no extra filtering is needed (a
+  // hidden org won't be selectable anyway, since the tab is removed).
   const sortedSkills = skills
-    .filter((s) => orgFilter === "all" || s.id.startsWith(orgFilter + "/"))
+    .filter((s) => {
+      const orgPart = s.id.split("/")[0];
+      if (effectiveOrgFilter === "all") return !isHidden(orgPart);
+      return s.id.startsWith(effectiveOrgFilter + "/");
+    })
     .filter((s) => {
       if (installFilter === "all") return true;
       const inst = skillIsInstalled(s);
@@ -354,7 +379,7 @@ export default function SkillListPage() {
             <button
               onClick={() => setOrgFilter("all")}
               className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
+                effectiveOrgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               全部
@@ -369,7 +394,7 @@ export default function SkillListPage() {
                     className={`shrink-0 px-3 py-1.5 rounded-lg text-sm transition-colors ${
                       isMine ? "font-medium" : ""
                     } ${
-                      orgFilter === o
+                      effectiveOrgFilter === o
                         ? isMine
                           ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
                           : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
@@ -380,16 +405,6 @@ export default function SkillListPage() {
                   >
                     {label}
                   </button>
-                  {/* Delete only applies to public dynamic orgs, never to "我的" */}
-                  {user && !isMine && orgFilter === o && (
-                    <button
-                      onClick={() => handleDeleteOrg(o)}
-                      title={`删除组织 ${o}`}
-                      className="ml-1 p-1 text-gray-400 hover:text-red-400 transition-colors"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                   {/* Vertical divider after "我的" — separates meta from orgs.
                       gray-700/80 is fine on dark; inverted-palette light theme
                       resolves it to #d1d5db (near-white) which disappears on
@@ -425,7 +440,7 @@ export default function SkillListPage() {
                           setMoreOpen(false);
                         }}
                         className={`block w-full text-left px-3 py-1.5 text-sm transition-colors ${
-                          orgFilter === o
+                          effectiveOrgFilter === o
                             ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
                             : "text-gray-300 hover:bg-gray-800 hover:text-gray-50"
                         }`}
@@ -436,16 +451,6 @@ export default function SkillListPage() {
                   </div>
                 )}
               </div>
-            )}
-            {user && (
-              <button
-                onClick={() => setShowOrgDialog(true)}
-                title="新建组织"
-                className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-gray-400 hover:text-indigo-300 hover:bg-indigo-500/10 transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>新建组织</span>
-              </button>
             )}
           </div>
           <div className="flex items-center gap-3 shrink-0 ml-3">
@@ -531,7 +536,7 @@ export default function SkillListPage() {
       )}
 
       {/* Empty state */}
-      {!loading && !error && (showingSearchResults ? searchResults.length === 0 : sortedSkills.length === 0) && (
+      {!loading && !error && (showingSearchResults ? visibleSearchResults!.length === 0 : sortedSkills.length === 0) && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
@@ -555,16 +560,16 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
+      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {searchResults.map((result) => (
+            {visibleSearchResults!.map((result) => (
               <SearchResultCard key={result.id} result={result} query={query} />
             ))}
           </div>
         ) : (
           <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
-            {searchResults.map((result, index) => (
+            {visibleSearchResults!.map((result, index) => (
               <SearchResultCard key={result.id} result={result} query={query} rank={index + 1} listView />
             ))}
           </div>
@@ -587,9 +592,9 @@ export default function SkillListPage() {
         )
       )}
 
-      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
+      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
-          搜索结果 {searchResults.length} 个
+          搜索结果 {visibleSearchResults!.length} 个
         </p>
       )}
 
@@ -597,17 +602,6 @@ export default function SkillListPage() {
         <p className="text-center text-gray-600 text-sm mt-8">
           共 {skills.length} 个 Skill，当前显示 {sortedSkills.length} 个
         </p>
-      )}
-
-      {showOrgDialog && (
-        <OrgCreateDialog
-          onClose={() => setShowOrgDialog(false)}
-          onCreated={(name) => {
-            setShowOrgDialog(false);
-            setOrgFilter(name);
-            reloadSkills();
-          }}
-        />
       )}
     </div>
   );
