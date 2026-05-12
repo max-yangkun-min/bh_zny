@@ -12,6 +12,13 @@ interface Props {
 
 const NAME_RE = /^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u;
 
+/**
+ * Event fired after a server-side org mutation (create / delete) commits.
+ * Pages that cache the org list (SkillListPage, UploadPage) listen for this
+ * to re-fetch instead of staying on stale data until full page reload.
+ */
+export const ORG_MUTATION_EVENT = "skill_registry_orgs:mutated";
+
 export default function OrgManageDialog({ onClose }: Props) {
   const { user } = useAuth();
   const { hidden, setOrgHidden } = useHiddenOrgs(user?.id ?? null);
@@ -61,6 +68,7 @@ export default function OrgManageDialog({ onClose }: Props) {
     try {
       await deleteOrg(org.id);
       await reload();
+      window.dispatchEvent(new CustomEvent(ORG_MUTATION_EVENT));
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
     } finally {
@@ -81,6 +89,7 @@ export default function OrgManageDialog({ onClose }: Props) {
       setNewName("");
       setShowCreate(false);
       await reload();
+      window.dispatchEvent(new CustomEvent(ORG_MUTATION_EVENT));
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建失败");
     } finally {

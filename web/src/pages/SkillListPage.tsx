@@ -5,6 +5,7 @@ import { fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
+import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
 import { orgLabel, orgOptionsFromResponse } from "../lib/org-display";
 
@@ -220,6 +221,14 @@ export default function SkillListPage() {
     reloadSkills();
   }, [reloadSkills]);
 
+  // Re-fetch when an org is created or deleted from the avatar-menu dialog —
+  // otherwise the new/deleted org doesn't appear in tabs until a full reload.
+  useEffect(() => {
+    const handler = () => reloadSkills();
+    window.addEventListener(ORG_MUTATION_EVENT, handler);
+    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
+  }, [reloadSkills]);
+
   const handleSearch = useCallback((q: string) => {
     setQuery(q);
     if (!q.trim()) {
@@ -266,6 +275,15 @@ export default function SkillListPage() {
       return a.localeCompare(b);
     });
 
+  // If the persisted orgFilter points at an org the user has since hidden, we
+  // fall back to "all" purely in render — avoids a setState-in-effect cascade
+  // (react-hooks/set-state-in-effect) and means un-hiding the org instantly
+  // restores the previous selection without an extra effect round-trip.
+  // Declared up front so the overflow-splitting and active-overflow-search
+  // logic below can reference it without hitting the const TDZ.
+  const effectiveOrgFilter =
+    orgFilter !== "all" && isHidden(orgFilter) ? "all" : orgFilter;
+
   // Split orgs into the inline strip (always-visible) and the dropdown.
   // "我的" is always inline (it's a meta tab). If the active filter happens
   // to live in the overflow tail, hoist it into the visible slot so the
@@ -282,10 +300,15 @@ export default function SkillListPage() {
   }
   const inlineOrgs = myOrg ? [myOrg, ...inlineOthers] : inlineOthers;
   const activeOverflowOrg = overflowOrgs.find((o) => o === effectiveOrgFilter);
-  const showingSearchResults = searchResults !== null;
-  // Match SkillCard's effective installed state: locked counts as installed
-  // even if the per-user record is absent, so the filter can't show locked
-  // skills under "未安装".
+  // Hidden orgs also apply to search results — without this, a user could
+  // surface a hidden org's skills just by typing its name into the search box,
+  // bypassing the per-user hide preference.
+  const visibleSearchResults = searchResults?.filter((r) => {
+    if (r.type && r.type !== "skill") return true; // tools/MCP/HTTP aren't org-scoped
+    const orgPart = r.id.split("/")[0];
+    return !isHidden(orgPart);
+  }) ?? null;
+  const showingSearchResults = visibleSearchResults !== null;
   // Mirror the predicate used by SkillCard / SkillDetailPage: locked is
   // always installed; logged-in users follow per-user state; anonymous
   // visitors fall back to preinstalled. Without the anonymous branch, the
@@ -297,12 +320,6 @@ export default function SkillListPage() {
       (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
     [isInstalled, user],
   );
-  // If the persisted orgFilter points at an org the user has since hidden, we
-  // fall back to "all" purely in render — avoids a setState-in-effect cascade
-  // (react-hooks/set-state-in-effect) and means un-hiding the org instantly
-  // restores the previous selection without an extra effect round-trip.
-  const effectiveOrgFilter =
-    orgFilter !== "all" && isHidden(orgFilter) ? "all" : orgFilter;
   // Hidden orgs apply to the skill grid too: under「全部」we drop skills from
   // hidden orgs; under a specific org tab no extra filtering is needed (a
   // hidden org won't be selectable anyway, since the tab is removed).
@@ -510,7 +527,7 @@ export default function SkillListPage() {
       )}
 
       {/* Empty state */}
-      {!loading && !error && (showingSearchResults ? searchResults.length === 0 : sortedSkills.length === 0) && (
+      {!loading && !error && (showingSearchResults ? visibleSearchResults!.length === 0 : sortedSkills.length === 0) && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
@@ -534,16 +551,16 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
+      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {searchResults.map((result) => (
+            {visibleSearchResults!.map((result) => (
               <SearchResultCard key={result.id} result={result} query={query} />
             ))}
           </div>
         ) : (
           <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
-            {searchResults.map((result, index) => (
+            {visibleSearchResults!.map((result, index) => (
               <SearchResultCard key={result.id} result={result} query={query} rank={index + 1} listView />
             ))}
           </div>
@@ -566,9 +583,9 @@ export default function SkillListPage() {
         )
       )}
 
-      {!loading && !error && showingSearchResults && searchResults.length > 0 && (
+      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
-          搜索结果 {searchResults.length} 个
+          搜索结果 {visibleSearchResults!.length} 个
         </p>
       )}
 
