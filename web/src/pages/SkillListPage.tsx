@@ -274,14 +274,14 @@ export default function SkillListPage() {
   const otherOrgs = orgs.filter((o) => !isMineOrg(o));
   const inlineOthers = otherOrgs.slice(0, MAX_INLINE_ORGS);
   const overflowOrgs = otherOrgs.slice(MAX_INLINE_ORGS);
-  const activeOverflowIdx = overflowOrgs.findIndex((o) => o === orgFilter);
+  const activeOverflowIdx = overflowOrgs.findIndex((o) => o === effectiveOrgFilter);
   if (activeOverflowIdx >= 0 && inlineOthers.length > 0) {
     const swapped = inlineOthers.pop()!;
     inlineOthers.push(overflowOrgs.splice(activeOverflowIdx, 1)[0]);
     overflowOrgs.push(swapped);
   }
   const inlineOrgs = myOrg ? [myOrg, ...inlineOthers] : inlineOthers;
-  const activeOverflowOrg = overflowOrgs.find((o) => o === orgFilter);
+  const activeOverflowOrg = overflowOrgs.find((o) => o === effectiveOrgFilter);
   const showingSearchResults = searchResults !== null;
   // Match SkillCard's effective installed state: locked counts as installed
   // even if the per-user record is absent, so the filter can't show locked
@@ -297,29 +297,26 @@ export default function SkillListPage() {
       (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
     [isInstalled, user],
   );
+  // If the persisted orgFilter points at an org the user has since hidden, we
+  // fall back to "all" purely in render — avoids a setState-in-effect cascade
+  // (react-hooks/set-state-in-effect) and means un-hiding the org instantly
+  // restores the previous selection without an extra effect round-trip.
+  const effectiveOrgFilter =
+    orgFilter !== "all" && isHidden(orgFilter) ? "all" : orgFilter;
   // Hidden orgs apply to the skill grid too: under「全部」we drop skills from
   // hidden orgs; under a specific org tab no extra filtering is needed (a
   // hidden org won't be selectable anyway, since the tab is removed).
   const sortedSkills = skills
     .filter((s) => {
       const orgPart = s.id.split("/")[0];
-      if (orgFilter === "all") return !isHidden(orgPart);
-      return s.id.startsWith(orgFilter + "/");
+      if (effectiveOrgFilter === "all") return !isHidden(orgPart);
+      return s.id.startsWith(effectiveOrgFilter + "/");
     })
     .filter((s) => {
       if (installFilter === "all") return true;
       const inst = skillIsInstalled(s);
       return installFilter === "installed" ? inst : !inst;
     });
-
-  // If the user just hid the currently-selected org from the management dialog,
-  // bounce the filter back to「全部」rather than showing an empty grid for a
-  // tab that no longer renders.
-  useEffect(() => {
-    if (orgFilter !== "all" && isHidden(orgFilter)) {
-      setOrgFilter("all");
-    }
-  }, [orgFilter, isHidden]);
 
   return (
     <div>
@@ -356,7 +353,7 @@ export default function SkillListPage() {
             <button
               onClick={() => setOrgFilter("all")}
               className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                orgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
+                effectiveOrgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               全部
@@ -371,7 +368,7 @@ export default function SkillListPage() {
                     className={`shrink-0 px-3 py-1.5 rounded-lg text-sm transition-colors ${
                       isMine ? "font-medium" : ""
                     } ${
-                      orgFilter === o
+                      effectiveOrgFilter === o
                         ? isMine
                           ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
                           : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
@@ -417,7 +414,7 @@ export default function SkillListPage() {
                           setMoreOpen(false);
                         }}
                         className={`block w-full text-left px-3 py-1.5 text-sm transition-colors ${
-                          orgFilter === o
+                          effectiveOrgFilter === o
                             ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
                             : "text-gray-300 hover:bg-gray-800 hover:text-gray-50"
                         }`}
