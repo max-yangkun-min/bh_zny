@@ -1,0 +1,234 @@
+import { useEffect, useMemo, useState } from "react";
+import { Eye, EyeOff, Loader2, Plus, Trash2, X } from "lucide-react";
+import { createOrg, deleteOrg, fetchOrgs } from "../api/client";
+import type { OrgOption } from "../api/types";
+import { orgOptionsFromResponse } from "../lib/org-display";
+import { useAuth } from "../AuthContext";
+import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
+
+interface Props {
+  onClose: () => void;
+}
+
+const NAME_RE = /^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u;
+
+export default function OrgManageDialog({ onClose }: Props) {
+  const { user } = useAuth();
+  const { hidden, setOrgHidden } = useHiddenOrgs(user?.id ?? null);
+  const [orgs, setOrgs] = useState<OrgOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyOrg, setBusyOrg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // 新建组织 inline form state
+  const [showCreate, setShowCreate] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const canCreate = NAME_RE.test(newName.trim());
+
+  const reload = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchOrgs();
+      setOrgs(orgOptionsFromResponse(res));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载组织列表失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+  }, []);
+
+  // Sort: 我的 first, others alphabetically.
+  const sortedOrgs = useMemo(() => {
+    return [...orgs].sort((a, b) => {
+      if (a.is_mine && !b.is_mine) return -1;
+      if (!a.is_mine && b.is_mine) return 1;
+      return a.id.localeCompare(b.id);
+    });
+  }, [orgs]);
+
+  const handleDelete = async (org: OrgOption) => {
+    if (!window.confirm(`确定要删除组织 "${org.id}" 吗？该组织下所有属于你的 Skill 都会被一并删除。`)) {
+      return;
+    }
+    setBusyOrg(org.id);
+    setError(null);
+    try {
+      await deleteOrg(org.id);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setBusyOrg(null);
+    }
+  };
+
+  const handleCreate = async () => {
+    const trimmed = newName.trim();
+    if (!NAME_RE.test(trimmed)) {
+      setError("名称只能包含字母、数字、下划线、点或连字符，首字符不能是点或连字符");
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    try {
+      await createOrg(trimmed);
+      setNewName("");
+      setShowCreate(false);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建失败");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="bg-gray-900 light:bg-white border border-gray-700 light:border-gray-200 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col shadow-xl">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800 light:border-gray-200">
+          <h2 className="text-lg font-semibold text-gray-50 light:text-gray-900">
+            Skill 组织管理
+          </h2>
+          <button
+            onClick={onClose}
+            className="p-1 text-gray-400 hover:text-gray-200 light:hover:text-gray-700 transition-colors"
+            aria-label="关闭"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="px-5 py-3 border-b border-gray-800 light:border-gray-200">
+          {showCreate ? (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && canCreate && !creating) handleCreate();
+                  if (e.key === "Escape") {
+                    setShowCreate(false);
+                    setNewName("");
+                  }
+                }}
+                placeholder="组织名（字母、数字、下划线、点、连字符）"
+                autoFocus
+                className="flex-1 px-3 py-1.5 bg-gray-800 light:bg-gray-100 border border-gray-700 light:border-gray-300 text-gray-200 light:text-gray-900 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button
+                onClick={handleCreate}
+                disabled={creating || !canCreate}
+                className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {creating ? "创建中..." : "创建"}
+              </button>
+              <button
+                onClick={() => {
+                  setShowCreate(false);
+                  setNewName("");
+                  setError(null);
+                }}
+                disabled={creating}
+                className="px-3 py-1.5 text-sm text-gray-300 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setShowCreate(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm text-indigo-300 light:text-indigo-700 bg-indigo-500/10 light:bg-indigo-100 hover:bg-indigo-500/20 light:hover:bg-indigo-200 rounded-lg transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建组织
+            </button>
+          )}
+        </div>
+
+        {error && (
+          <div className="mx-5 mt-3 p-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 light:text-red-700 text-sm">
+            {error}
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          {loading ? (
+            <div className="flex items-center justify-center py-8 text-gray-400">
+              <Loader2 className="w-5 h-5 animate-spin mr-2" />
+              加载中...
+            </div>
+          ) : sortedOrgs.length === 0 ? (
+            <p className="text-center text-sm text-gray-500 py-8">暂无组织</p>
+          ) : (
+            <ul className="divide-y divide-gray-800 light:divide-gray-200">
+              {sortedOrgs.map((org) => {
+                const isHidden = hidden.has(org.id);
+                const isMine = org.is_mine;
+                return (
+                  <li key={org.id} className="py-3 flex items-center gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-gray-100 light:text-gray-900 truncate">
+                          {org.display_name}
+                        </span>
+                        {isMine && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700">
+                            私人空间
+                          </span>
+                        )}
+                      </div>
+                      {org.display_name !== org.id && (
+                        <p className="text-xs text-gray-500 truncate mt-0.5">{org.id}</p>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => setOrgHidden(org.id, !isHidden)}
+                      title={isHidden ? "已隐藏，点击恢复显示" : "在前端隐藏此组织（不影响后端）"}
+                      className={`p-1.5 rounded-lg transition-colors ${
+                        isHidden
+                          ? "text-gray-500 hover:text-gray-300 hover:bg-gray-800 light:hover:bg-gray-100"
+                          : "text-gray-300 light:text-gray-600 hover:text-gray-100 light:hover:text-gray-900 hover:bg-gray-800 light:hover:bg-gray-100"
+                      }`}
+                    >
+                      {isHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                    {/* Delete only applies to user-created public orgs, never
+                        to "我的" (private space) or statically configured orgs.
+                        Backend enforces the actual permission; UI just shows
+                        the button consistently and lets the API say no. */}
+                    {!isMine && (
+                      <button
+                        onClick={() => handleDelete(org)}
+                        disabled={busyOrg === org.id}
+                        title={`删除组织 ${org.id}`}
+                        className="p-1.5 text-gray-400 hover:text-red-400 light:hover:text-red-600 hover:bg-red-500/10 light:hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+                      >
+                        {busyOrg === org.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <div className="px-5 py-3 border-t border-gray-800 light:border-gray-200 text-xs text-gray-500">
+          隐藏仅作用于当前浏览器；删除会从后端移除（仅限你创建的组织）。
+        </div>
+      </div>
+    </div>
+  );
+}

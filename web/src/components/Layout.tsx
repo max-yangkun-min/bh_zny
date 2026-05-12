@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LogOut, Moon, Sun } from "lucide-react";
+import { LogOut, Moon, Settings2, Sun } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useTheme } from "../ThemeContext";
+import OrgManageDialog from "./OrgManageDialog";
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
@@ -11,9 +12,25 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { authEnabled, user, logout } = useAuth();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
-  const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showOrgManage, setShowOrgManage] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const displayName =
+    user?.display_name?.trim() || user?.username?.trim() || "未登录";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [menuOpen]);
 
   async function handleLogout() {
+    setMenuOpen(false);
     setLogoutError(null);
     setLoggingOut(true);
     try {
@@ -54,31 +71,59 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
           <div className="flex items-center gap-3">
             {authEnabled && user && (
-              <div className="hidden items-center gap-3 rounded-full border border-gray-800 bg-gray-900 px-3 py-1.5 sm:flex">
-                {user.avatar_url ? (
-                  <img
-                    src={user.avatar_url}
-                    alt={displayName}
-                    className="h-8 w-8 rounded-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-300">
-                    {displayName.slice(0, 1).toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <p className="max-w-36 truncate text-sm font-medium text-gray-100">{displayName}</p>
-                  <p className="text-xs text-gray-500">已登录</p>
-                </div>
+              <div className="relative hidden sm:block" ref={menuRef}>
                 <button
                   type="button"
-                  onClick={handleLogout}
-                  disabled={loggingOut}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-800 hover:text-white"
-                  title="退出登录"
+                  onClick={() => setMenuOpen((v) => !v)}
+                  className="flex items-center gap-3 rounded-full border border-gray-800 bg-gray-900 px-3 py-1.5 hover:bg-gray-800 transition-colors"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
                 >
-                  <LogOut className="h-4 w-4" />
+                  {user.avatar_url ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={displayName}
+                      className="h-8 w-8 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-300">
+                      {displayName.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0 text-left">
+                    <p className="max-w-36 truncate text-sm font-medium text-gray-100">{displayName}</p>
+                    <p className="text-xs text-gray-500">已登录</p>
+                  </div>
                 </button>
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 min-w-[12rem] rounded-lg border border-gray-800 light:border-gray-200 bg-gray-900 light:bg-white shadow-lg py-1 z-50"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setShowOrgManage(true);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 transition-colors"
+                      role="menuitem"
+                    >
+                      <Settings2 className="h-4 w-4" />
+                      管理 Skill 组织
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      disabled={loggingOut}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 transition-colors disabled:opacity-50"
+                      role="menuitem"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      退出登录
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             <button
@@ -101,6 +146,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1 w-full">
         {children}
       </main>
+      {showOrgManage && <OrgManageDialog onClose={() => setShowOrgManage(false)} />}
       <footer className="border-t border-gray-800 py-6 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
           <span>&copy; {new Date().getFullYear()} Blade AI</span>
