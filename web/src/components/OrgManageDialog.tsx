@@ -90,21 +90,21 @@ export default function OrgManageDialog({ onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="bg-gray-900 light:bg-white border border-gray-700 light:border-gray-200 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col shadow-xl">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800 light:border-gray-200">
-          <h2 className="text-lg font-semibold text-gray-50 light:text-gray-900">
+      <div className="bg-gray-900 border border-gray-700 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col shadow-xl">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800">
+          <h2 className="text-lg font-semibold text-gray-50">
             Skill 组织管理
           </h2>
           <button
             onClick={onClose}
-            className="p-1 text-gray-400 hover:text-gray-200 light:hover:text-gray-700 transition-colors"
+            className="p-1 text-gray-400 hover:text-gray-200 transition-colors"
             aria-label="关闭"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="px-5 py-3 border-b border-gray-800 light:border-gray-200">
+        <div className="px-5 py-3 border-b border-gray-800">
           {showCreate ? (
             <div className="flex items-center gap-2">
               <input
@@ -120,7 +120,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                 }}
                 placeholder="组织名（字母、数字、下划线、点、连字符）"
                 autoFocus
-                className="flex-1 px-3 py-1.5 bg-gray-800 light:bg-gray-100 border border-gray-700 light:border-gray-300 text-gray-200 light:text-gray-900 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <button
                 onClick={handleCreate}
@@ -137,7 +137,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                   setError(null);
                 }}
                 disabled={creating}
-                className="px-3 py-1.5 text-sm text-gray-300 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
+                className="px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800 rounded-lg transition-colors disabled:opacity-50"
               >
                 取消
               </button>
@@ -168,7 +168,7 @@ export default function OrgManageDialog({ onClose }: Props) {
           ) : sortedOrgs.length === 0 ? (
             <p className="text-center text-sm text-gray-500 py-8">暂无组织</p>
           ) : (
-            <ul className="divide-y divide-gray-800 light:divide-gray-200">
+            <ul className="divide-y divide-gray-800">
               {sortedOrgs.map((org) => {
                 const isHidden = hidden.has(org.id);
                 const isMine = org.is_mine;
@@ -176,7 +176,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                   <li key={org.id} className="py-3 flex items-center gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-gray-100 light:text-gray-900 truncate">
+                        <span className="text-sm font-medium text-gray-100 truncate">
                           {org.display_name}
                         </span>
                         {isMine && (
@@ -194,8 +194,8 @@ export default function OrgManageDialog({ onClose }: Props) {
                       title={isHidden ? "已隐藏，点击恢复显示" : "在前端隐藏此组织（不影响后端）"}
                       className={`p-1.5 rounded-lg transition-colors ${
                         isHidden
-                          ? "text-gray-500 hover:text-gray-300 hover:bg-gray-800 light:hover:bg-gray-100"
-                          : "text-gray-300 light:text-gray-600 hover:text-gray-100 light:hover:text-gray-900 hover:bg-gray-800 light:hover:bg-gray-100"
+                          ? "text-gray-500 hover:text-gray-300 hover:bg-gray-800"
+                          : "text-gray-300 hover:text-gray-100 hover:bg-gray-800"
                       }`}
                     >
                       {isHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -225,7 +225,7 @@ export default function OrgManageDialog({ onClose }: Props) {
           )}
         </div>
 
-        <div className="px-5 py-3 border-t border-gray-800 light:border-gray-200 text-xs text-gray-500">
+        <div className="px-5 py-3 border-t border-gray-800 text-xs text-gray-500">
           隐藏仅作用于当前浏览器；删除会从后端移除（仅限你创建的组织）。
         </div>
       </div>

@@ -98,7 +98,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 {menuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 min-w-[12rem] rounded-lg border border-gray-800 light:border-gray-200 bg-gray-900 light:bg-white shadow-lg py-1 z-50"
+                    className="absolute right-0 mt-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 shadow-lg py-1 z-50"
                   >
                     <button
                       type="button"
@@ -106,7 +106,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                         setMenuOpen(false);
                         setShowOrgManage(true);
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 transition-colors"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
                       role="menuitem"
                     >
                       <Settings2 className="h-4 w-4" />
@@ -116,7 +116,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                       type="button"
                       onClick={handleLogout}
                       disabled={loggingOut}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100 transition-colors disabled:opacity-50"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors disabled:opacity-50"
                       role="menuitem"
                     >
                       <LogOut className="h-4 w-4" />
