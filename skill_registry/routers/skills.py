@@ -213,10 +213,14 @@ async def list_orgs(user_id: str | None = Depends(optional_user_id)):
     """
     user_orgs = registry.user_orgs
     all_orgs = registry.org_map.keys()
-    result = sorted(
+    # Preserve `org_map` insertion order: env-mounted orgs come first in
+    # SKILL_PATHS order, then dynamic orgs (created at runtime), then user
+    # spaces. The frontend renders chips in this same order so admins can
+    # control the visual ordering via the env var.
+    result = [
         o for o in all_orgs
         if o not in user_orgs or (user_id is not None and o == user_id)
-    )
+    ]
     return {
         "orgs": result,
         "org_options": [
