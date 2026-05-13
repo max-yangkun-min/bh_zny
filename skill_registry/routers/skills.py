@@ -179,19 +179,24 @@ def _visible_skills(user_id: str | None) -> list:
         return visible
 
     # Collect (name, description) keys that the caller has a personal copy for.
-    # A public entry is hidden IFF it collides with one of those keys.
+    # A public entry is hidden IFF it collides with one of those keys AND the
+    # public copy isn't authored by the caller themselves — the intent is to
+    # hide a fork's source from its forker, not to hide a user's own legitimate
+    # public publish that happens to share metadata with their private copy.
     mine_keys: set[tuple[str, str]] = set()
     for s in visible:
         if s.id.partition("/")[0] == user_id:
             mine_keys.add((s.name, s.description))
 
+    user_db = get_user_db()
     deduped = []
     for s in visible:
-        org_part = s.id.partition("/")[0]
+        org_part, _, name_part = s.id.partition("/")
         key = (s.name, s.description)
-        # Hide public-org entries that the caller already has a private copy of
         if org_part != user_id and key in mine_keys:
-            continue
+            public_owner = user_db.get_skill_owner(org_part, name_part)
+            if public_owner != user_id:
+                continue
         deduped.append(s)
     return deduped
 
@@ -648,17 +653,16 @@ async def upload_version(
     if overwrite_backup and overwrite_backup.exists():
         shutil.rmtree(overwrite_backup, ignore_errors=True)
 
-    # Update metadata
+    # Update metadata. Decide append-vs-update from the actual pre-state of
+    # meta.versions, not from the `overwrite` query param — clients that always
+    # send overwrite=true (e.g. blade-agent's skill-publish) must still advance
+    # meta.latest when uploading a genuinely new version number.
     meta = load_metadata(skill_dir)
     now = datetime.now(timezone.utc).isoformat()
-    if overwrite:
-        # Update existing version entry instead of appending
-        for v in meta.versions:
-            if v.version == version:
-                v.created_at = now
-                v.changelog = changelog or None
-                break
-        # Don't update meta.latest on overwrite — the version already exists
+    existing = next((v for v in meta.versions if v.version == version), None)
+    if existing is not None:
+        existing.created_at = now
+        existing.changelog = changelog or None
     else:
         meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
         meta.latest = version
