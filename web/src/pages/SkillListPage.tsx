@@ -267,10 +267,13 @@ export default function SkillListPage() {
   for (const n of orgsFromSkillNames) combined.add(n);
   const orgOptionById = new Map(orgOptions.map((option) => [option.id, option]));
   const isMineOrg = (o: string) => orgOptionById.get(o)?.is_mine ?? false;
-  // Pin the caller's private space ("我的") at the front of the list, right
-  // after "全部"; everything else sorts alphabetically. User-hidden orgs are
-  // filtered out (hidden state is per-user, set from the avatar dropdown's
-  // org management dialog and persisted in localStorage).
+  // Order matches the backend's `registry.org_map` insertion order — i.e.
+  // SKILL_PATHS mount order first, then dynamic/user orgs. Admins can
+  // therefore control the chip ordering directly via the env var. "我的"
+  // is still pinned to the front (right after the "全部" meta tab); orgs
+  // discovered only through skill rows (not present in `allOrgs`) tail
+  // the list, since we have no authoritative position for them.
+  const allOrgsIndex = new Map(allOrgs.map((o, i) => [o, i]));
   const orgs = [...combined]
     .filter((o) => !isHidden(o))
     .sort((a, b) => {
@@ -278,7 +281,9 @@ export default function SkillListPage() {
       const bMine = isMineOrg(b);
       if (aMine && !bMine) return -1;
       if (!aMine && bMine) return 1;
-      return a.localeCompare(b);
+      const ai = allOrgsIndex.get(a) ?? Number.MAX_SAFE_INTEGER;
+      const bi = allOrgsIndex.get(b) ?? Number.MAX_SAFE_INTEGER;
+      return ai - bi;
     });
 
   // If the persisted orgFilter points at an org the user has since hidden,
