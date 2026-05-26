@@ -112,6 +112,8 @@ def parse_skill_md(
             logger.warning("parse_skill_md: invalid YAML frontmatter in %s", skill_file, exc_info=True)
         content = match.group(2).strip()
 
+    has_tools = (version_dir / "tools.py").is_file()
+
     logger.debug("parse_skill_md: parsed %s name=%r version=%s", skill_id, name, version)
     preinstalled, uninstall_disabled = flags
     return SkillInfo(
@@ -124,4 +126,5 @@ def parse_skill_md(
         created_at=created_at,
         preinstalled=preinstalled,
         uninstall_disabled=uninstall_disabled,
+        has_tools=has_tools,
     )
