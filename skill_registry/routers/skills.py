@@ -281,6 +281,7 @@ async def list_skills(
                 is_preset=(owner_user_id is None),
                 preinstalled=s.preinstalled,
                 uninstall_disabled=s.uninstall_disabled,
+                has_tools=s.has_tools,
             )
         )
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)

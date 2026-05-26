@@ -36,6 +36,10 @@ class SkillInfo(BaseModel):
     created_at: str | None = None
     preinstalled: bool = False
     uninstall_disabled: bool = False
+    # True if the skill has a tools.py alongside SKILL.md.
+    # Used by clients (e.g. blade-agent) to gate UI that only makes sense for
+    # skills with code-tool support (per-skill env injection, etc.).
+    has_tools: bool = False
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -67,6 +71,7 @@ class SkillSummary(BaseModel):
     is_preset: bool = False
     preinstalled: bool = False
     uninstall_disabled: bool = False
+    has_tools: bool = False
 
 
 # #54: Pagination support

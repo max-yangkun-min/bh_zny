@@ -110,6 +110,7 @@ async def list_my_skills(user_id: str = Depends(require_authenticated_user_id)):
                 is_preset=(owner_user_id is None),
                 preinstalled=skill.preinstalled,
                 uninstall_disabled=skill.uninstall_disabled,
+                has_tools=skill.has_tools,
             )
         )
     return SkillListResponse(
