@@ -20,6 +20,20 @@ class Settings(BaseSettings):
     # Root directory for per-user private skill spaces. Each user's personal
     # folder is created at `<user_skill_path>/<user_id>/skills/` on first login.
     user_skill_path: str = "./data/users"
+
+    # Solution: a higher-level "workbench" packaging unit (one solution.yaml +
+    # N roles + bundled builtin skills). Storage is flat — no versions/ layer:
+    #   <solution_paths[i]>/<solution-id>/solution.yaml
+    # Each path must end with "solutions"; its parent directory name is the
+    # org id. Pass multiple entries (JSON array env / repeated CLI flag) to
+    # mount multiple orgs.
+    solution_paths: list[str] = ["./data/solutions/default/solutions"]
+
+    # Per-solution upload limits — a single solution legitimately ships more
+    # files than a single skill (multiple roles × builtin skills × init
+    # scripts), so the file-count cap is raised.
+    max_solution_zip_files: int = 1000
+    max_solution_yaml_bytes: int = 256 * 1024  # 256 KB
     port: int = 8010
     host: str = "0.0.0.0"
 
@@ -141,6 +155,32 @@ class Settings(BaseSettings):
 
     def resolved_skill_paths(self) -> list[Path]:
         return [Path(p).resolve() for p in self.skill_paths]
+
+    def resolved_solution_paths(self) -> list[Path]:
+        return [Path(p).resolve() for p in self.solution_paths]
+
+    def validate_solution_paths(self) -> dict[str, Path]:
+        """Validate solution paths the same way as skill paths.
+
+        Each path must end with a 'solutions' directory; the parent name is
+        the org. MVP allows missing directories — they are auto-created so
+        the first run on a fresh checkout doesn't fail.
+        """
+        result: dict[str, Path] = {}
+        for p in self.resolved_solution_paths():
+            if p.name != "solutions":
+                logger.error("Solution path must end with 'solutions': %s", p)
+                raise ValueError(f"Path must point to a 'solutions' directory, got: {p}")
+            if not p.exists():
+                logger.info("Solution path missing, creating: %s", p)
+                p.mkdir(parents=True, exist_ok=True)
+            org_name = p.parent.name
+            if org_name in result:
+                raise ValueError(
+                    f"Duplicate solution org name '{org_name}': {result[org_name]} and {p}"
+                )
+            result[org_name] = p
+        return result
 
     def validate_skill_paths(self) -> dict[str, Path]:
         """Validate paths and return {org_name: skills_dir} mapping.

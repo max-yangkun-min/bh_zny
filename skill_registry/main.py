@@ -25,6 +25,9 @@ from .routers.resources import router as resources_router
 from .routers.skills import router as skills_router
 from .search.document import discovered_tool_to_document
 from .search.engine import search_engine
+from .solutions.registry import solution_registry
+from .solutions.routers.solutions import router as solutions_router
+from .solutions.watcher import SolutionWatcher
 from .watcher import SkillWatcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
@@ -107,6 +110,12 @@ async def lifespan(app: FastAPI):
 
     registry.on_change(_on_registry_change)
     registry.scan_all()
+    # Solution registry runs independently of the skill search engine for now —
+    # MVP doesn't index solutions in BM25/embedding. Errors in the initial
+    # scan (e.g. duplicate org names across SOLUTION_PATHS, or a path that
+    # doesn't end in /solutions) are fatal: continuing would silently expose
+    # an empty registry instead of surfacing the misconfiguration.
+    solution_registry.scan_all()
     async with database.async_session_factory() as session:
         search_engine.update_tools(await _load_tool_search_documents(session))
 
@@ -118,6 +127,11 @@ async def lifespan(app: FastAPI):
 
     watcher = SkillWatcher()
     watcher.start()
+    solution_watcher = SolutionWatcher()
+    try:
+        solution_watcher.start()
+    except Exception:
+        logger.exception("Failed to start solution watcher (continuing)")
     health_checker = HealthChecker()
     app.state.health_checker = health_checker
     health_checker.start()
@@ -142,6 +156,10 @@ async def lifespan(app: FastAPI):
     await close_auth_runtime()
     await health_checker.stop()
     watcher.stop()
+    try:
+        solution_watcher.stop()
+    except Exception:
+        logger.exception("Error stopping solution watcher")
     logger.info("Skill registry shut down")
 
 
@@ -161,6 +179,7 @@ app.include_router(skills_router, prefix="/api")
 app.include_router(resources_router, prefix="/api")
 app.include_router(me_router, prefix="/api")
 app.include_router(orgs_router, prefix="/api")
+app.include_router(solutions_router, prefix="/api")
 
 
 # Health check
@@ -176,6 +195,7 @@ async def health():
     return {
         "status": "ok",
         "skill_count": len(registry.skills),
+        "solution_count": len(solution_registry.solutions),
         "resource_counts": counts,
         "total_resources": sum(counts.values()),
         "embedding_ready": search_engine.embedding_ready,
@@ -206,6 +226,7 @@ if _web_dist.is_dir():
 def cli():
     parser = argparse.ArgumentParser(description="Skill Registry Service")
     parser.add_argument("--paths", nargs="+", help="Skill directory paths")
+    parser.add_argument("--solution-paths", nargs="+", help="Solution directory paths")
     parser.add_argument("--port", type=int, help="Server port")
     parser.add_argument("--host", type=str, help="Server host")
     parser.add_argument("--embedding", choices=["none", "local", "openai"], help="Embedding provider")
@@ -218,6 +239,8 @@ def cli():
 
     if args.paths:
         settings.skill_paths = args.paths
+    if args.solution_paths:
+        settings.solution_paths = args.solution_paths
     if args.port:
         settings.port = args.port
     if args.host:

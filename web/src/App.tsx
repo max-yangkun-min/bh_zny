@@ -5,6 +5,9 @@ import LoginPage from "./pages/LoginPage";
 import OAuthCallbackPage from "./pages/OAuthCallbackPage";
 import SkillListPage from "./pages/SkillListPage";
 import SkillDetailPage from "./pages/SkillDetailPage";
+import SolutionListPage from "./pages/SolutionListPage";
+import SolutionDetailPage from "./pages/SolutionDetailPage";
+import SolutionUploadPage from "./pages/SolutionUploadPage";
 import ToolListPage from "./pages/ToolListPage";
 import ToolDetailPage from "./pages/ToolDetailPage";
 import ToolRegisterPage from "./pages/ToolRegisterPage";
@@ -41,6 +44,9 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route path="/" element={<SkillListPage />} />
           <Route path="/skills/:org/:name" element={<SkillDetailPage />} />
+          <Route path="/solutions" element={<SolutionListPage />} />
+          <Route path="/solutions/upload" element={<SolutionUploadPage />} />
+          <Route path="/solutions/:org/:name" element={<SolutionDetailPage />} />
           <Route path="/tools" element={<ToolListPage />} />
           <Route path="/tools/register" element={<ToolRegisterPage />} />
           <Route path="/tools/:id" element={<ToolDetailPage />} />

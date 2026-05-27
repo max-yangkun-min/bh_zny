@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Upload, ArrowLeft } from "lucide-react";
+import { fetchSolutionOrgs, uploadSolution } from "../api/solutionClient";
+import type { SolutionOrg } from "../api/solutionTypes";
+
+export default function SolutionUploadPage() {
+  const navigate = useNavigate();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [orgs, setOrgs] = useState<SolutionOrg[]>([]);
+  const [org, setOrg] = useState("");
+  const [name, setName] = useState("");
+  const [overwrite, setOverwrite] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchSolutionOrgs()
+      .then((resp) => {
+        const opts = resp.org_options ?? resp.orgs.map((o) => ({ id: o, display_name: o }));
+        setOrgs(opts);
+        if (opts.length > 0) setOrg(opts[0].id);
+      })
+      .catch(() => setOrgs([]));
+  }, []);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!file) {
+      setError("请选择 zip 文件");
+      return;
+    }
+    if (!org || !name) {
+      setError("请填写完整");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await uploadSolution(org, name, file, overwrite);
+      const [forg, fname] = res.id.split("/");
+      navigate(`/solutions/${encodeURIComponent(forg)}/${encodeURIComponent(fname)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-8">
+      <Link
+        to="/solutions"
+        className="mb-6 inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-100"
+      >
+        <ArrowLeft className="h-4 w-4" /> 返回列表
+      </Link>
+
+      <div className="mb-6 flex items-center gap-3">
+        <div className="rounded-lg bg-indigo-500/20 p-2.5">
+          <Upload className="h-6 w-6 text-indigo-300" />
+        </div>
+        <h1 className="text-2xl font-bold text-gray-50">上传 Solution</h1>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-5 rounded-xl border border-gray-800 bg-gray-900 p-6">
+        <Field label="组织 (org)">
+          <select
+            value={org}
+            onChange={(e) => setOrg(e.target.value)}
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
+          >
+            {orgs.length === 0 && <option value="">（无可用 org）</option>}
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.display_name}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label="Solution ID (英文+下划线)">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. meeting_minutes"
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-mono text-gray-100 focus:border-indigo-500 focus:outline-none"
+          />
+        </Field>
+
+        <Field label="zip 文件（根需含 solution.yaml）">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".zip"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            className="block w-full text-sm text-gray-300 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-500 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-indigo-400"
+          />
+          {file && (
+            <p className="mt-1 text-xs text-gray-500">
+              {file.name} · {(file.size / 1024).toFixed(1)} KB
+            </p>
+          )}
+        </Field>
+
+        <label className="flex items-center gap-2 text-sm text-gray-300">
+          <input
+            type="checkbox"
+            checked={overwrite}
+            onChange={(e) => setOverwrite(e.target.checked)}
+            className="h-4 w-4 rounded border-gray-700 bg-gray-950 text-indigo-500 focus:ring-indigo-500"
+          />
+          覆盖同名 solution（如果已存在）
+        </label>
+
+        {error && (
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</div>
+        )}
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
+        >
+          <Upload className="h-4 w-4" />
+          {submitting ? "上传中..." : "上传"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="mb-1.5 block text-sm font-medium text-gray-300">{label}</label>
+      {children}
+    </div>
+  );
+}
