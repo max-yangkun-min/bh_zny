@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from pathlib import Path
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -42,14 +41,12 @@ def _find_solution_root(path: Path) -> Path | None:
 
 
 _WATCHED_EVENTS = {"created", "modified", "deleted", "moved"}
-_RELOAD_COOLDOWN = 2.0
 
 
 class SolutionEventHandler(FileSystemEventHandler):
     def __init__(self) -> None:
         super().__init__()
         self._debounce_timers: dict[str, threading.Timer] = {}
-        self._last_reload: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def _debounce(self, key: str, callback, *args) -> None:
@@ -72,13 +69,12 @@ class SolutionEventHandler(FileSystemEventHandler):
             logger.exception("Error in debounced solution callback for %s", key)
 
     def _handle_change(self, solution_dir: Path) -> None:
-        key = str(solution_dir)
-        now = time.monotonic()
-        with self._lock:
-            last = self._last_reload.get(key, 0)
-            if now - last < _RELOAD_COOLDOWN:
-                return
-            self._last_reload[key] = now
+        # No reload cooldown — the debounce timer above (settings.debounce_ms,
+        # default 500 ms) already coalesces multi-file save storms. A second
+        # cooldown layer was previously dropping legitimate events that
+        # happened to land within 2 seconds of a prior reload (e.g. saving
+        # solution.yaml + role.yaml in quick succession), leaving the registry
+        # serving stale data until an unrelated later edit.
         org_name = solution_registry.org_for_path(solution_dir)
         if not org_name:
             return

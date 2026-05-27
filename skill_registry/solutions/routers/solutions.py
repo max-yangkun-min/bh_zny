@@ -248,8 +248,11 @@ async def upload_solution(
     if len(top_dirs) == 1 and not top_files:
         prefix = top_dirs.pop() + "/"
 
-    solution_dir.mkdir(parents=True, exist_ok=True)
+    # mkdir is inside the try block so a failure here (ENOSPC, permission,
+    # etc) goes through the rollback path that restores the overwrite backup.
+    # Otherwise the .bak rename would orphan the previous solution on disk.
     try:
+        solution_dir.mkdir(parents=True, exist_ok=True)
         for member in zf.infolist():
             if member.is_dir():
                 continue
