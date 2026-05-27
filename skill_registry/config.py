@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     # scripts), so the file-count cap is raised.
     max_solution_zip_files: int = 1000
     max_solution_yaml_bytes: int = 256 * 1024  # 256 KB
+    # Aggregate cap on builtin SKILL.md content embedded in a single solution
+    # detail response. Each individual file is already capped by
+    # `max_skill_md_bytes`, but without an aggregate budget a solution with
+    # hundreds of near-max files would balloon both startup scans and the
+    # detail payload. When the running total exceeds this budget, remaining
+    # builtin skills come back with `content=""`; the frontend already shows
+    # a "content too large — see file browser" hint in that state.
+    max_solution_total_builtin_bytes: int = 4 * 1024 * 1024  # 4 MB
     port: int = 8010
     host: str = "0.0.0.0"
 

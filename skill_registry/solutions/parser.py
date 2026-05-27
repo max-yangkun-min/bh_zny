@@ -135,19 +135,44 @@ def _parse_builtin_skill(skill_dir: Path) -> SolutionBuiltinSkill | None:
 
 def _collect_builtin_skills(solution_dir: Path) -> tuple[list[str], list[SolutionBuiltinSkill]]:
     """Walk <solution>/skills/builtin/* once; return both the cheap id list (for
-    list-endpoint summaries) and the parsed cards (for the detail endpoint)."""
+    list-endpoint summaries) and the parsed cards (for the detail endpoint).
+
+    Enforces an aggregate `max_solution_total_builtin_bytes` budget across all
+    builtin SKILL.md bodies so a solution with many large skills can't blow up
+    the detail response. Once the running total exceeds the budget, remaining
+    skills are returned with `content=""` (metadata still included); the
+    frontend already renders a "content too large" hint in that state.
+    """
     builtin_dir = solution_dir / SKILLS_DIR / BUILTIN_DIR
     ids: list[str] = []
     parsed: list[SolutionBuiltinSkill] = []
     if not builtin_dir.is_dir():
         return ids, parsed
+    total_bytes = 0
+    budget_exceeded = False
     for child in sorted(builtin_dir.iterdir()):
         if not child.is_dir() or not (child / SKILL_FILENAME).is_file():
             continue
         ids.append(f"{BUILTIN_DIR}/{child.name}")
         info = _parse_builtin_skill(child)
-        if info is not None:
-            parsed.append(info)
+        if info is None:
+            continue
+        if budget_exceeded:
+            info.content = ""
+        else:
+            new_total = total_bytes + len(info.content.encode("utf-8", errors="ignore"))
+            if new_total > settings.max_solution_total_builtin_bytes:
+                logger.warning(
+                    "builtin skill aggregate budget exceeded for %s at %s "
+                    "(%d > %d bytes); remaining skills will return without content",
+                    solution_dir, info.id, new_total,
+                    settings.max_solution_total_builtin_bytes,
+                )
+                info.content = ""
+                budget_exceeded = True
+            else:
+                total_bytes = new_total
+        parsed.append(info)
     return ids, parsed
 
 
