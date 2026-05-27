@@ -335,6 +335,12 @@ async def list_solution_files(
 
     entries: list[FileEntry] = []
     for file_path in sorted(s.path.rglob("*")):
+        # Skip symlinks across all read paths — a non-sensitive-named link
+        # pointing to .env / credentials.json would otherwise be exposed by
+        # the download endpoint (zf.write follows symlinks), and listing
+        # them invites confusion. Solution packages don't need symlinks.
+        if file_path.is_symlink():
+            continue
         if not file_path.is_file():
             continue
         if any(part in IGNORE_DIRS for part in file_path.parts):
@@ -408,6 +414,13 @@ async def download_solution(
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for file_path in sorted(s.path.rglob("*")):
+                # Symlinks are skipped because zf.write follows them — a
+                # link with a non-sensitive name (e.g. `hello.txt -> .env`)
+                # would slip past the DOWNLOAD_EXCLUDE_NAMES filter and end
+                # up archived under the symlink's name. Downloads are public,
+                # so the bypass is exploitable.
+                if file_path.is_symlink():
+                    continue
                 if not file_path.is_file():
                     continue
                 if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
