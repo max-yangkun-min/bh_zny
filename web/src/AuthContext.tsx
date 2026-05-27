@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import type { ReactNode } from "react";
 import { fetchMe, fetchProviders, logout as requestLogout } from "./api/authClient";
 import { clearClientCache } from "./api/client";
+import { clearSolutionCache } from "./api/solutionClient";
 import {
   ApiError,
   clearLegacyAuthStorage,
@@ -60,6 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const resetAuthState = useCallback((nextError: string | null = null) => {
     clearLegacyAuthStorage();
     clearClientCache();
+    clearSolutionCache();
     setUser(null);
     setError(nextError);
   }, []);
@@ -98,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeLogin = useCallback(async (): Promise<void> => {
     clearClientCache();
+    clearSolutionCache();
     const sessionUser = await refreshSession();
     if (!sessionUser) {
       throw new Error("登录态尚未建立，请重试。");
