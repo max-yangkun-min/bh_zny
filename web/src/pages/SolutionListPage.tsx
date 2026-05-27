@@ -21,8 +21,10 @@ export default function SolutionListPage() {
   const [query, setQuery] = useState("");
 
   useEffect(() => {
+    // No setLoading(true) here — initial useState already starts loading=true,
+    // and the empty dep array means this effect only fires once. Adding the
+    // setter trips react-hooks/set-state-in-effect for no behavioral benefit.
     let alive = true;
-    setLoading(true);
     Promise.all([fetchSolutions(), fetchSolutionOrgs()])
       .then(([list, orgResp]) => {
         if (!alive) return;
