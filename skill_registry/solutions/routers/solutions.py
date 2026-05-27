@@ -368,8 +368,15 @@ async def get_solution_file(
         raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
 
     target = (s.path / file_path).resolve()
-    if not target.is_relative_to(s.path.resolve()):
+    s_resolved = s.path.resolve()
+    if not target.is_relative_to(s_resolved):
         raise HTTPException(status_code=403, detail="Access denied")
+    # Apply the same hidden-dir filter the list / download paths use —
+    # otherwise a caller could guess `.git/config`, `.venv/...`, etc. and
+    # read them directly even though they're hidden everywhere else.
+    rel_parts = target.relative_to(s_resolved).parts
+    if any(part in IGNORE_DIRS for part in rel_parts):
+        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
     # Same sensitive-name exclusion the listing applies. Otherwise listing
     # hides them but a direct GET still returns the content.
     if target.name in SENSITIVE_NAMES:
