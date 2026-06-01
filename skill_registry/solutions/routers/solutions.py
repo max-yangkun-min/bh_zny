@@ -1,447 +1,594 @@
-"""Solution endpoints (slimmed).
+"""Solutions REST 路由——架构对照 routers/skills.py（同样靠 Gitea 当存储后端）。
 
-No versions, no fork, no install / uninstall, no owner concept. Anyone with
-`require_write_access` can upload or delete; reads are public.
+端点：
+- GET    /api/solutions                              列表
+- GET    /api/solutions/orgs                         org 清单（含中文 display_name）
+- GET    /api/solutions/{org}/{name}                 详情
+- POST   /api/solutions/{org}/{name}?overwrite=...   首传/覆写（上传 zip）
+- DELETE /api/solutions/{org}/{name}                 删 repo
+- GET    /api/solutions/{org}/{name}/files           列文件
+- GET    /api/solutions/{org}/{name}/files/{path}    单文件
+- GET    /api/solutions/{org}/{name}/download        归档下载
+
+界面尽量显示中文：建 solution 的入口接受 display_name → pinyin slug；
+solution.yaml 里的 name/description 由 parser 直接读出来供详情/卡片展示。
 """
 
-import io
+from __future__ import annotations
+
+import base64
 import logging
 import re
-import shutil
-import zipfile
-from pathlib import Path
-from urllib.parse import quote
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
-from ...auth.deps import optional_user_id, require_write_access
 from ...config import settings
+from ...gitea import service as gitea_service
+from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
+from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
+from .. import (
+    SOLUTION_REPO_PREFIX,
+    from_gitea_solution_repo,
+    is_solution_repo,
+    to_gitea_solution_repo,
+)
 from ..models import (
     SolutionDetail,
     SolutionListResponse,
+    SolutionRoleInfo,
     SolutionSummary,
     SolutionUploadResponse,
 )
-from ..parser import parse_solution_yaml
-from ..registry import solution_registry
+from ..parser import SolutionReader, parse_solution, parse_summary_only
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/solutions", tags=["solutions"])
 
-IGNORE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox", "__MACOSX"}
-# Files dropped when extracting an uploaded zip. `__MACOSX` and `.DS_Store`
-# are added so Finder-created zips don't carry junk into the extracted tree
-# (also prevents them from defeating the single-prefix strip below).
-UPLOAD_FILTER = {".git", "__MACOSX", ".DS_Store"}
-# Sensitive filenames hidden from every read path — files listing, single
-# file fetch, and zip download. Reads and downloads must apply the same
-# exclusion or callers can pull `.env` via `/files/.env` even though
-# `/download` filters it.
-SENSITIVE_NAMES = {".env", ".env.local", "credentials.json", ".secrets", ".htpasswd"}
-DOWNLOAD_EXCLUDE_NAMES = SENSITIVE_NAMES
-DOWNLOAD_EXCLUDE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox", "__MACOSX"}
-
-BINARY_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
-    ".zip", ".gz", ".tar", ".bz2", ".7z", ".rar",
-    ".exe", ".dll", ".so", ".dylib",
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx",
-    ".pyc", ".pyo", ".class", ".o", ".obj",
-    ".woff", ".woff2", ".ttf", ".eot",
-}
-
-EXTENSION_LANGUAGE_MAP = {
-    ".py": "python", ".js": "javascript", ".ts": "typescript",
-    ".tsx": "tsx", ".jsx": "jsx", ".json": "json", ".yaml": "yaml",
-    ".yml": "yaml", ".md": "markdown", ".html": "html", ".css": "css",
-    ".sh": "bash", ".bash": "bash", ".zsh": "bash",
-    ".toml": "toml", ".ini": "ini", ".cfg": "ini",
-    ".xml": "xml", ".sql": "sql", ".rs": "rust", ".go": "go",
-    ".java": "java", ".rb": "ruby", ".php": "php", ".c": "c",
-    ".cpp": "cpp", ".h": "c", ".hpp": "cpp", ".txt": "text",
-    ".j2": "jinja2",
-}
-
-_SAFE_NAME_RE = re.compile(r"^[\w][\w._-]*$", re.UNICODE)
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+_MAX_LIST_PAGES = 40
+_LIST_PAGE_SIZE = 50
+# solution 比 skill 一般更大（含多个 role + 内嵌 skill）；上传上限放宽
+_MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+_MAX_UPLOAD_FILES = 1000
 
 
-def _validate_path_component(value: str, param_name: str) -> str:
-    if not value or ".." in value or "/" in value or "\\" in value:
-        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
-    if not _SAFE_NAME_RE.match(value):
-        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
-    return value
+def _validate_path_component(value: str, param_name: str) -> None:
+    if not _SAFE_NAME_RE.match(value or ""):
+        raise HTTPException(status_code=400, detail=f"Invalid {param_name}")
+    if param_name == "solution_name" and value.startswith(SOLUTION_REPO_PREFIX):
+        raise HTTPException(status_code=400, detail=f"name must not start with {SOLUTION_REPO_PREFIX}")
 
 
-def _get_solution_dir(org: str, solution_name: str) -> Path:
-    _validate_path_component(org, "org")
-    _validate_path_component(solution_name, "solution_name")
-    solutions_path = solution_registry.org_map.get(org)
-    if not solutions_path:
-        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
-    return solutions_path / solution_name
+def _validate_repo_file_path(file_path: str) -> str:
+    if not file_path:
+        raise HTTPException(status_code=400, detail="file_path is required")
+    if file_path.startswith("/") or "\\" in file_path:
+        raise HTTPException(status_code=400, detail="file_path must be relative")
+    for seg in file_path.split("/"):
+        if seg in ("", ".", ".."):
+            raise HTTPException(status_code=400, detail="Invalid file_path segment")
+        if any(ord(c) < 0x20 for c in seg):
+            raise HTTPException(status_code=400, detail="Invalid file_path characters")
+    return file_path
 
 
-def _to_summary(s) -> SolutionSummary:
-    org_part, _, _ = s.id.partition("/")
+def _info_to_summary(info, *, org: str) -> SolutionSummary:
     return SolutionSummary(
-        id=s.id,
-        name=s.name,
-        description=s.description,
-        org=org_part,
-        version=s.version,
-        layout_type=s.layout_type,
-        role_count=len(s.roles),
-        builtin_skill_count=len(s.builtin_skill_ids),
+        id=info.id,
+        name=info.name,
+        description=info.description,
+        org=org,
+        version=info.version,
+        layout_type=info.layout_type,
+        role_count=len(info.roles),
+        builtin_skill_count=len(info.builtin_skill_ids),
     )
 
 
-def _to_detail(s) -> SolutionDetail:
-    org_part, _, _ = s.id.partition("/")
+def _info_to_detail(info, *, org: str) -> SolutionDetail:
     return SolutionDetail(
-        id=s.id,
-        name=s.name,
-        description=s.description,
-        org=org_part,
-        version=s.version,
-        manifest_version=s.manifest_version,
-        layout_type=s.layout_type,
-        initial_mode=s.initial_mode,
-        initial_message=s.initial_message,
-        skill_tools_enabled=s.skill_tools_enabled,
-        roles=s.roles,
-        data=s.data,
-        builtin_skill_ids=s.builtin_skill_ids,
-        builtin_skills=s.builtin_skills,
+        id=info.id,
+        name=info.name,
+        description=info.description,
+        org=org,
+        version=info.version,
+        manifest_version=info.manifest_version,
+        layout_type=info.layout_type,
+        initial_mode=info.initial_mode,
+        initial_message=info.initial_message,
+        skill_tools_enabled=info.skill_tools_enabled,
+        roles=info.roles,
+        data=info.data,
+        builtin_skill_ids=info.builtin_skill_ids,
+        builtin_skills=info.builtin_skills,
     )
+
+
+async def _fetch_solution_repos(
+    access: SkillsAccess, *, org: str | None = None
+) -> list[Any]:
+    """翻页拉 repo 并过滤出带 solution-- 前缀的——非登录用户限制到 preset org。"""
+    repos: list[Any] = []
+    page = 1
+    if org is None:
+        # 不分 org 的"全部"视图：preset org + 用户自己看得到的（个人 + 加入的 org）。
+        # 不带 preset 的话登录用户看不到种子的 solutions，反而比匿名状态少东西
+        # （Codex P2 反馈）。
+        for preset in gitea_service.preset_org_names():
+            page = 1
+            while page <= _MAX_LIST_PAGES:
+                batch = await access.client.list_repos_in_org(
+                    preset, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                )
+                repos.extend(batch)
+                if len(batch) < _LIST_PAGE_SIZE:
+                    break
+                page += 1
+        if access.is_authenticated:
+            page = 1
+            while page <= _MAX_LIST_PAGES:
+                batch = await access.client.list_my_repos(
+                    token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                )
+                repos.extend(batch)
+                if len(batch) < _LIST_PAGE_SIZE:
+                    break
+                page += 1
+    else:
+        while page <= _MAX_LIST_PAGES:
+            batch = await access.client.list_repos_in_org(
+                org, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+            )
+            repos.extend(batch)
+            if len(batch) < _LIST_PAGE_SIZE:
+                break
+            page += 1
+    # 去重 + 过滤 solution-- 前缀
+    seen: set[int] = set()
+    out = []
+    for r in repos:
+        if r.id in seen or not is_solution_repo(r.name):
+            continue
+        seen.add(r.id)
+        out.append(r)
+    return out
+
+
+def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
+    if access.is_authenticated:
+        return
+    if gitea_service.is_preset_org(org):
+        return
+    raise HTTPException(status_code=404, detail=f"Org not found: {org}")
+
+
+# ---------------------------------------------------------------------------
+# 路由
+# ---------------------------------------------------------------------------
 
 
 @router.get("/orgs")
-async def list_solution_orgs(_: str | None = Depends(optional_user_id)):
-    """List org ids configured via SKILL_REGISTRY_SOLUTION_PATHS.
-
-    Order follows the env list, so admins can control the chip ordering by
-    arranging the paths array.
+async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
+    """solution 的可见 org——和 skill 那侧同源（preset + 用户加入的 + 自己 namespace）。
+    前端 SolutionListPage / SolutionUploadPage 用它做归属选项。
     """
-    orgs = list(solution_registry.org_map.keys())
-    return {
-        "orgs": orgs,
-        "org_options": [{"id": org, "display_name": org} for org in orgs],
-    }
+    preset = list(gitea_service.preset_org_names())
+    display_by_slug: dict[str, str] = {}
+    user_orgs_names: list[str] = []
+    if access.is_authenticated:
+        try:
+            my_orgs = await access.client.list_my_orgs(token=access.token)
+            user_orgs_names = [o.username for o in my_orgs if o.username not in preset]
+            for o in my_orgs:
+                if o.full_name:
+                    display_by_slug[o.username] = o.full_name
+        except GiteaError:
+            logger.exception("list_my_orgs 失败 user=%s", access.user.id if access.user else "?")
+    for p in preset:
+        try:
+            info = await access.client.get_org(p, token=access.token)
+            if info and info.full_name:
+                display_by_slug[p] = info.full_name
+        except GiteaError:
+            pass
+    orgs = preset + user_orgs_names
+    if access.gitea_username and access.gitea_username not in orgs:
+        orgs.append(access.gitea_username)
+    options = [
+        {
+            "id": o,
+            "display_name": "我的" if o == access.gitea_username else display_by_slug.get(o, o),
+        }
+        for o in orgs
+    ]
+    return {"orgs": orgs, "org_options": options}
 
 
 @router.get("", response_model=SolutionListResponse)
 async def list_solutions(
-    response: Response,
+    org: str | None = Query(None),
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
-    org: str | None = Query(None),
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
-    if user_id is not None:
-        response.headers["Cache-Control"] = "private, no-store"
-    items = solution_registry.all_solutions()
-    if org:
-        items = [s for s in items if s.id.startswith(org + "/")]
-    total = len(items)
-    page = items[offset:offset + limit]
-    summaries = [_to_summary(s) for s in page]
+    """列出可见 solution。每个 solution 都要读 solution.yaml 才能拼出名/描述
+    /role 数/builtin 数——和 skill list 类似有 N 次调用，规模上来后再优化。"""
+    if org is not None:
+        _validate_path_component(org, "org")
+        _enforce_anonymous_org_allowlist(org, access)
+
+    repos = await _fetch_solution_repos(access, org=org)
+    total = len(repos)
+    page_repos = repos[offset : offset + limit]
+    summaries: list[SolutionSummary] = []
+    for repo in page_repos:
+        sol_name = from_gitea_solution_repo(repo.name) or repo.name
+        owner = repo.owner_login
+        reader = SolutionReader(
+            access.client, owner, repo.name, ref=repo.default_branch or "main",
+            token=access.token,
+        )
+        try:
+            info = await parse_summary_only(reader, org=owner, solution_id=sol_name)
+        except GiteaError:
+            logger.exception("读 solution.yaml 失败 %s/%s", owner, repo.name)
+            continue
+        if info is None:
+            continue
+        summaries.append(_info_to_summary(info, org=owner))
     return SolutionListResponse(solutions=summaries, total=total, offset=offset, limit=limit)
 
 
 @router.get("/{org}/{solution_name}", response_model=SolutionDetail)
 async def get_solution(
-    org: str,
-    solution_name: str,
-    _: str | None = Depends(optional_user_id),
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    solution_id = f"{org}/{solution_name}"
-    s = solution_registry.get(solution_id)
-    if not s:
-        raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
-    return _to_detail(s)
+    _enforce_anonymous_org_allowlist(org, access)
+
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+
+    reader = SolutionReader(
+        access.client, org, repo_name, ref=repo.default_branch or "main",
+        token=access.token,
+    )
+    info = await parse_solution(reader, org=org, solution_id=solution_name)
+    if info is None:
+        raise HTTPException(status_code=404, detail="solution.yaml 不存在或非法")
+    return _info_to_detail(info, org=org)
 
 
-@router.post("/{org}/{solution_name}", response_model=SolutionUploadResponse)
+@router.post("/{org}/{solution_name}", response_model=SolutionUploadResponse, status_code=201)
 async def upload_solution(
-    org: str,
-    solution_name: str,
-    file: UploadFile,
+    org: str, solution_name: str,
+    file: UploadFile = File(...),
     overwrite: bool = Query(False),
-    _user_id: str | None = Depends(require_write_access),
+    access: SkillsAccess = Depends(require_skills_write),
 ):
-    """Upload a solution zip; replaces the entire solution directory.
+    """上传 zip：首传新建 repo + 推内容；overwrite=true 时把 main 内容覆盖成新 zip。
 
-    Without `overwrite=true`, returns 409 when a solution with the same id
-    already exists. With `overwrite=true`, the existing directory is renamed
-    to `<id>.bak` first; on any failure during validation or extraction the
-    backup is restored.
+    版本上 1a 方案——不打 tag、不发 release，main 即正式版（solution.yaml 里的
+    `version:` 字段纯展示）。
     """
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    solutions_root = solution_registry.org_map.get(org)
-    if not solutions_root:
-        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
+    repo_name = to_gitea_solution_repo(solution_name)
+    zip_bytes = await file.read()
+    if len(zip_bytes) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="上传文件过大")
 
-    solution_id = f"{org}/{solution_name}"
-    solution_dir = solutions_root / solution_name
-    backup: Path | None = None
-    if solution_dir.exists():
-        if not overwrite:
-            raise HTTPException(status_code=409, detail=f"Solution {solution_id} already exists")
-        backup = solution_dir.with_name(f".{solution_name}.bak")
-        if backup.exists():
-            shutil.rmtree(backup)
-        solution_dir.rename(backup)
-
-    def _restore_backup() -> None:
-        if backup and backup.exists() and not solution_dir.exists():
-            backup.rename(solution_dir)
-
-    def _fail(status: int, detail: str):
-        _restore_backup()
-        return HTTPException(status_code=status, detail=detail)
-
-    content = await file.read(settings.max_upload_bytes + 1)
-    if len(content) > settings.max_upload_bytes:
-        raise _fail(
-            413, f"Upload too large (max {settings.max_upload_bytes // (1024*1024)} MB)"
-        )
-
+    # 解 zip → 校验内容（含 solution.yaml）
     try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile:
-        raise _fail(400, "Invalid zip file")
+        files = _unpack_solution_zip(zip_bytes)
+    except _UnpackError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if SOLUTION_FILENAME not in files:
+        raise HTTPException(status_code=400, detail="zip 里缺 solution.yaml")
 
-    names = zf.namelist()
-    if len(names) > settings.max_solution_zip_files:
-        raise _fail(400, f"Too many files in zip (max {settings.max_solution_zip_files})")
-    total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
-    if total_uncompressed > settings.max_zip_uncompressed_bytes:
-        raise _fail(
-            400,
-            f"Uncompressed too large (max {settings.max_zip_uncompressed_bytes // (1024*1024)} MB)",
-        )
+    in_org = org != access.gitea_username
+    if in_org:
+        if gitea_service.is_preset_org(org):
+            raise HTTPException(status_code=403, detail="不能在预置组织下新建 solution")
 
-    has_solution_yaml = any(n == "solution.yaml" or n.endswith("/solution.yaml") for n in names)
-    if not has_solution_yaml:
-        raise _fail(400, "Zip must contain a solution.yaml file")
+    existing = await access.client.get_repo(org, repo_name, token=access.token)
+    if existing is not None and not overwrite:
+        raise HTTPException(status_code=409, detail=f"{org}/{solution_name} 已存在；带 overwrite=true 覆盖")
 
-    # Detect a single common top-level prefix so users can zip "MySolution/"
-    # and get the contents extracted at the solution root. Skip macOS Finder
-    # artefacts (`__MACOSX/`, `.DS_Store`) when computing the prefix —
-    # otherwise a Finder zip looks like 2 top-level dirs and no prefix gets
-    # stripped, then extraction fails because solution.yaml is one level deep.
-    def _ignored_at_prefix_scan(name: str) -> bool:
-        first = name.split("/", 1)[0]
-        return first in UPLOAD_FILTER or first == "__MACOSX"
+    if existing is None:
+        # 首传：建 repo
+        try:
+            if in_org:
+                await access.client.create_repo_in_org(
+                    org, repo_name, token=access.token,
+                    description=_repo_description_from_yaml(files[SOLUTION_FILENAME]),
+                    auto_init=True,
+                )
+            else:
+                await access.client.create_user_repo(
+                    repo_name, token=access.token,
+                    description=_repo_description_from_yaml(files[SOLUTION_FILENAME]),
+                    auto_init=True,
+                )
+        except GiteaError as exc:
+            if exc.status_code in (409, 422):
+                raise HTTPException(status_code=409, detail="同名 solution 已存在")
+            if exc.status_code == 403:
+                raise HTTPException(status_code=403, detail="无权在该组织下新建 solution")
+            logger.exception("建 solution repo 失败 %s/%s", org, repo_name)
+            raise HTTPException(status_code=500, detail="后端调用失败")
 
-    prefix = ""
-    relevant = [n for n in names if n and not _ignored_at_prefix_scan(n)]
-    top_dirs = {n.split("/")[0] for n in relevant if "/" in n}
-    top_files = {n for n in relevant if "/" not in n}
-    if len(top_dirs) == 1 and not top_files:
-        prefix = top_dirs.pop() + "/"
-
-    # mkdir is inside the try block so a failure here (ENOSPC, permission,
-    # etc) goes through the rollback path that restores the overwrite backup.
-    # Otherwise the .bak rename would orphan the previous solution on disk.
+    # 同步到 main（首传含 README→被 delete；覆写整体替换）
+    branch = (existing.default_branch if existing else "main") or "main"
     try:
-        solution_dir.mkdir(parents=True, exist_ok=True)
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            name = member.filename
-            if prefix and name.startswith(prefix):
-                name = name[len(prefix):]
-            if not name:
-                continue
-            parts = Path(name).parts
-            if any(p in UPLOAD_FILTER for p in parts):
-                continue
-            clean_path = Path(name)
-            if clean_path.is_absolute() or ".." in clean_path.parts:
-                continue
-            target = (solution_dir / clean_path).resolve()
-            if not target.is_relative_to(solution_dir.resolve()):
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(member.filename))
-
-        if not (solution_dir / "solution.yaml").exists():
-            raise HTTPException(status_code=400, detail="solution.yaml not found after extraction")
-
-        # Real-parse validation: extract+exists isn't enough; reject malformed
-        # YAML now and roll back rather than persist a broken solution that
-        # would silently fail to appear in list/detail.
-        probe = parse_solution_yaml(solution_dir, org)
-        if probe is None:
-            raise HTTPException(
-                status_code=400,
-                detail="solution.yaml failed validation (invalid YAML, oversized, or non-dict)",
+        current_tree = await access.client.get_tree(org, repo_name, branch, token=access.token)
+        ops = gitea_service.build_sync_operations(current_tree, files)
+        if ops:
+            await access.client.batch_contents(
+                org, repo_name, files=ops,
+                message="upload solution", branch=branch, token=access.token,
             )
-    except HTTPException:
-        shutil.rmtree(solution_dir, ignore_errors=True)
-        _restore_backup()
-        raise
-    except Exception:
-        logger.error("Solution upload failed: %s", solution_id, exc_info=True)
-        shutil.rmtree(solution_dir, ignore_errors=True)
-        _restore_backup()
-        raise HTTPException(status_code=500, detail="Failed to extract zip file")
+    except GiteaError as exc:
+        # 首传失败回滚——和 skill create 同款兜底。org 下「能建」未必「能删」，
+        # 用户 PAT 删失败时退回 admin token（Codex P2 反馈：原写法 admin 兜底
+        # 错放在 else 里，永远跑不到正确的失败分支）。
+        if existing is None:
+            user_delete_failed = False
+            try:
+                await access.client.delete_repo(org, repo_name, token=access.token)
+            except GiteaError:
+                user_delete_failed = True
+                logger.warning("用户 PAT 回滚删 solution repo 失败 %s/%s", org, repo_name)
+            if user_delete_failed and settings.gitea_admin_token:
+                try:
+                    await access.client.delete_repo(
+                        org, repo_name, token=settings.gitea_admin_token
+                    )
+                except GiteaError:
+                    logger.exception("admin 兜底回滚删 solution repo 也失败 %s/%s", org, repo_name)
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权上传该 solution")
+        logger.exception("批量写 solution 内容失败 %s/%s", org, repo_name)
+        raise HTTPException(status_code=500, detail="内容写入失败")
 
-    # Success: drop the backup
-    if backup and backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
-
-    solution_registry.reload_solution(solution_id)
     return SolutionUploadResponse(
-        id=solution_id,
-        message=f"Solution {solution_id} uploaded successfully",
+        id=f"{org}/{solution_name}",
+        message="created" if existing is None else "updated",
     )
 
 
 @router.delete("/{org}/{solution_name}", status_code=204)
 async def delete_solution(
-    org: str,
-    solution_name: str,
-    _user_id: str | None = Depends(require_write_access),
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(require_skills_write),
 ):
-    solution_dir = _get_solution_dir(org, solution_name)
-    solution_id = f"{org}/{solution_name}"
-    if not solution_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
-    shutil.rmtree(solution_dir)
-    solution_registry.remove(solution_dir)
+    _validate_path_component(org, "org")
+    _validate_path_component(solution_name, "solution_name")
+    repo_name = to_gitea_solution_repo(solution_name)
+    try:
+        await access.client.delete_repo(org, repo_name, token=access.token)
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权删除该 solution")
+        logger.exception("删 solution repo 失败 %s/%s", org, repo_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
 
 
 @router.get("/{org}/{solution_name}/files", response_model=FileListResponse)
 async def list_solution_files(
-    org: str,
-    solution_name: str,
-    _: str | None = Depends(optional_user_id),
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    solution_id = f"{org}/{solution_name}"
-    s = solution_registry.get(solution_id)
-    if not s:
-        raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    entries: list[FileEntry] = []
-    for file_path in sorted(s.path.rglob("*")):
-        # Skip symlinks across all read paths — a non-sensitive-named link
-        # pointing to .env / credentials.json would otherwise be exposed by
-        # the download endpoint (zf.write follows symlinks), and listing
-        # them invites confusion. Solution packages don't need symlinks.
-        if file_path.is_symlink():
-            continue
-        if not file_path.is_file():
-            continue
-        if any(part in IGNORE_DIRS for part in file_path.parts):
-            continue
-        if file_path.name in SENSITIVE_NAMES:
-            continue
-        rel = str(file_path.relative_to(s.path))
-        is_binary = file_path.suffix.lower() in BINARY_EXTENSIONS
-        entries.append(FileEntry(path=rel, size=file_path.stat().st_size, is_binary=is_binary))
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    try:
+        tree = await access.client.get_tree(
+            org, repo_name, repo.default_branch or "main", token=access.token,
+        )
+    except GiteaError:
+        logger.exception("读 tree 失败 %s/%s", org, repo_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    # 同下载过滤——单文件接口也得挡 .env/凭据等敏感名，否则浏览器直接拼路径
+    # 就能绕过下载的过滤（Codex P1 反馈）。
+    entries = [
+        FileEntry(
+            path=e["path"],
+            size=int(e.get("size") or 0),
+            is_binary=gitea_service.is_binary_path(e["path"]),
+        )
+        for e in tree
+        if e.get("path") and e.get("type") != "tree"
+        and not gitea_service.is_sensitive_archive_path(e["path"])
+    ]
     return FileListResponse(files=entries)
 
 
 @router.get("/{org}/{solution_name}/files/{file_path:path}", response_model=FileContentResponse)
 async def get_solution_file(
-    org: str,
-    solution_name: str,
-    file_path: str,
-    _: str | None = Depends(optional_user_id),
+    org: str, solution_name: str, file_path: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    solution_id = f"{org}/{solution_name}"
-    s = solution_registry.get(solution_id)
-    if not s:
-        raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
-
-    target = (s.path / file_path).resolve()
-    s_resolved = s.path.resolve()
-    if not target.is_relative_to(s_resolved):
-        raise HTTPException(status_code=403, detail="Access denied")
-    # Apply the same hidden-dir filter the list / download paths use —
-    # otherwise a caller could guess `.git/config`, `.venv/...`, etc. and
-    # read them directly even though they're hidden everywhere else.
-    rel_parts = target.relative_to(s_resolved).parts
-    if any(part in IGNORE_DIRS for part in rel_parts):
-        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
-    # Same sensitive-name exclusion the listing applies. Otherwise listing
-    # hides them but a direct GET still returns the content.
-    if target.name in SENSITIVE_NAMES:
-        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
-
-    suffix = target.suffix.lower()
-    if suffix in BINARY_EXTENSIONS:
+    _enforce_anonymous_org_allowlist(org, access)
+    file_path = _validate_repo_file_path(file_path)
+    # 单文件接口和下载用同一份敏感名过滤——否则直接拼 `.env` 路径就绕过去了。
+    if gitea_service.is_sensitive_archive_path(file_path):
+        raise HTTPException(status_code=404, detail="File not found")
+    if gitea_service.is_binary_path(file_path):
         raise HTTPException(status_code=400, detail="Binary file cannot be displayed")
 
-    file_size = target.stat().st_size
-    if file_size > settings.max_file_read_bytes:
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    f = await access.client.get_file(
+        org, repo_name, file_path, ref=repo.default_branch, token=access.token,
+    )
+    if f is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    if f.size > settings.max_file_read_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"File too large ({file_size} bytes)",
+            detail=f"File too large ({f.size} bytes). Max: {settings.max_file_read_bytes} bytes",
         )
-
-    try:
-        content = target.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
+    text = gitea_service.decode_file_text(f)
+    if text is None:
+        # 二进制 / 非 UTF-8 → 与 skill 单文件接口一致 400，别把 None 静默吞成空文件
+        # （Codex P2 反馈）。
         raise HTTPException(status_code=400, detail="File is not valid UTF-8 text")
-
-    language = EXTENSION_LANGUAGE_MAP.get(suffix, "text")
-    return FileContentResponse(path=file_path, content=content, language=language)
+    return FileContentResponse(
+        path=file_path,
+        content=text,
+        language=gitea_service.file_language(file_path),
+    )
 
 
 @router.get("/{org}/{solution_name}/download")
 async def download_solution(
-    org: str,
-    solution_name: str,
-    _: str | None = Depends(optional_user_id),
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
+    """下载 solution 归档（zip）。和 skill 同款——先把 Gitea 归档拉回来重打包，
+    剔除 .env / 凭据等敏感文件后再返回（不直接代理上游）。"""
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    solution_id = f"{org}/{solution_name}"
-    s = solution_registry.get(solution_id)
-    if not s:
-        raise HTTPException(status_code=404, detail=f"Solution not found: {solution_id}")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    def generate_zip():
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file_path in sorted(s.path.rglob("*")):
-                # Symlinks are skipped because zf.write follows them — a
-                # link with a non-sensitive name (e.g. `hello.txt -> .env`)
-                # would slip past the DOWNLOAD_EXCLUDE_NAMES filter and end
-                # up archived under the symlink's name. Downloads are public,
-                # so the bypass is exploitable.
-                if file_path.is_symlink():
-                    continue
-                if not file_path.is_file():
-                    continue
-                if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
-                    continue
-                if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
-                    continue
-                rel = file_path.relative_to(s.path).as_posix()
-                arcname = f"{solution_name}/{rel}"
-                zf.write(file_path, arcname)
-        buf.seek(0)
-        yield from iter(lambda: buf.read(8192), b"")
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    ref = repo.default_branch or "main"
 
-    return StreamingResponse(
-        generate_zip(),
+    archive_url = access.client.archive_url(org, repo_name, ref)
+    client = httpx.AsyncClient(trust_env=False, timeout=settings.gitea_http_timeout)
+    try:
+        try:
+            upstream = await client.get(
+                archive_url, headers={"Authorization": f"token {access.token}"}
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail="下载源不可达") from exc
+        if upstream.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"下载源响应 {upstream.status_code}")
+        raw = upstream.content
+    finally:
+        await client.aclose()
+
+    import io
+    import zipfile
+    try:
+        zin = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=502, detail="归档解析失败") from exc
+    names = [n for n in zin.namelist() if not n.endswith("/")]
+    tops = {n.split("/", 1)[0] for n in names if "/" in n}
+    top = (next(iter(tops)) + "/") if len(tops) == 1 else ""
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            rel = name[len(top):] if top and name.startswith(top) else name
+            if not rel or gitea_service.is_sensitive_archive_path(rel):
+                continue
+            zout.writestr(info, zin.read(info))
+
+    fname = f"{solution_name}.zip"
+    return Response(
+        content=out_buf.getvalue(),
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(solution_id)}.zip"},
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# zip 解包 / 元数据辅助
+# ---------------------------------------------------------------------------
+
+SOLUTION_FILENAME = "solution.yaml"
+
+
+class _UnpackError(ValueError):
+    pass
+
+
+def _unpack_solution_zip(data: bytes) -> dict[str, bytes]:
+    """与 skill 的 unpack_skill_zip 同款，只是上限放宽到 _MAX_UPLOAD_FILES/_MAX_UPLOAD_BYTES。
+    返回 {相对路径: 内容}，剥单顶层目录、拒 ..、跳常见 noise。"""
+    import io
+    import zipfile
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise _UnpackError("不是合法的 zip 文件") from exc
+
+    ignore = {".git", "__pycache__", "node_modules", ".venv", ".DS_Store"}
+    names = [n for n in zf.namelist() if not n.endswith("/")]
+    # 单顶层目录剥离
+    tops = {n.split("/", 1)[0] for n in names if "/" in n}
+    no_slash = any("/" not in n for n in names)
+    top = (next(iter(tops)) + "/") if (len(tops) == 1 and not no_slash) else ""
+
+    out: dict[str, bytes] = {}
+    total = 0
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename
+        rel = name[len(top):] if top and name.startswith(top) else name
+        rel = rel.lstrip("/")
+        if not rel:
+            continue
+        parts = rel.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            raise _UnpackError(f"非法路径: {name}")
+        if any(p in ignore for p in parts):
+            continue
+        if info.file_size > _MAX_UPLOAD_BYTES:
+            raise _UnpackError(f"文件过大: {rel}")
+        total += info.file_size
+        if total > _MAX_UPLOAD_BYTES:
+            raise _UnpackError("解压总大小超限")
+        if len(out) >= _MAX_UPLOAD_FILES:
+            raise _UnpackError(f"文件数超过 {_MAX_UPLOAD_FILES}")
+        out[rel] = zf.read(info)
+    if not out:
+        raise _UnpackError("zip 为空")
+    return out
+
+
+def _repo_description_from_yaml(yaml_bytes: bytes) -> str:
+    """从 solution.yaml 抽 name 作为 repo.description（中文展示名约定的首行）。
+    parser 会再读完整 yaml，repo.description 这一份只是给 Gitea 仓库列表上展示。"""
+    import yaml as _yaml
+
+    try:
+        data = _yaml.safe_load(yaml_bytes.decode("utf-8", errors="replace"))
+    except Exception:
+        return ""
+    if isinstance(data, dict):
+        name = data.get("name")
+        if name:
+            return str(name).strip()
+    return ""

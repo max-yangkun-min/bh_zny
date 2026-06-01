@@ -1,0 +1,339 @@
+"""启动期预置 org / repo 的 bootstrap。
+
+读 ``settings.presets_yaml_path``——schema 见下方 YAML 注释——把声明的 org
+和 repo 用 admin token 在 Gitea 里幂等地建好；已有就跳过，不覆盖。
+
+种子 repo 的内容来源：
+    每条 ``seed_repos[]`` 可选 ``source_dir`` 字段，指向本地一个目录；
+    bootstrap 用 Contents API 把目录下所有文件 push 到 main 分支。
+    缺省时只创建空 repo（auto_init），后续运维可以 git push 内容上去。
+
+幂等语义：
+    - 已有 org → 跳过创建。
+    - 已有 repo（不管空不空）→ 跳过内容上传与 topic 写入。这避免每次启动
+      覆盖运维或用户在 Gitea Web 上做的改动。
+    - 想强制重新 bootstrap 一个 repo：先在 Gitea 删它。
+
+YAML schema 示例:
+    preset_orgs:
+      - name: official
+        description: 官方维护的 skill
+        visibility: public
+        seed_repos:
+          - name: hello-world
+            description: A hello world skill
+            topics: [preset, locked]
+            source_dir: ./presets/official/hello-world
+      - name: community
+        description: 社区共建
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .config import settings
+from .gitea.client import GiteaClient
+from .gitea.errors import GiteaError, GiteaNotFound
+from .gitea.runtime import get_gitea_client
+from .gitea.service import (
+    TOOLS_FILENAME,
+    TOPIC_HAS_TOOLS,
+    pinyin_slug,
+    reset_presets_cache,
+    to_gitea_repo,
+)
+
+logger = logging.getLogger(__name__)
+
+# 跳过这些文件/目录——bootstrap 推种子时不会把它们当成 skill 内容
+_IGNORE_NAMES = {".git", ".DS_Store", "__pycache__", "node_modules", ".venv"}
+_IGNORE_SUFFIXES = (".pyc", ".pyo")
+
+# 单个种子文件上限——超过的跳过并 log warning；避免把意外大文件
+# base64 一次性塞进 JSON body 撑爆内存
+_MAX_SEED_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _load_presets() -> dict[str, Any]:
+    path = Path(settings.presets_yaml_path)
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict):
+        raise RuntimeError(f"presets.yaml 顶层必须是 dict，得到 {type(data)}")
+    return data
+
+
+def _iter_repo_files(source_dir: Path):
+    """yield (relative_path_str, bytes)，跳过常见 noise + 超大文件。"""
+    if not source_dir.is_dir():
+        return
+    for path in sorted(source_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part in _IGNORE_NAMES for part in path.parts):
+            continue
+        if path.suffix in _IGNORE_SUFFIXES:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            logger.exception("stat 种子文件失败 %s", path)
+            continue
+        if size > _MAX_SEED_FILE_BYTES:
+            logger.warning(
+                "跳过过大种子文件 %s (%d bytes > %d)",
+                path, size, _MAX_SEED_FILE_BYTES,
+            )
+            continue
+        rel = path.relative_to(source_dir).as_posix()
+        try:
+            yield rel, path.read_bytes()
+        except OSError:
+            logger.exception("读种子文件失败 %s", path)
+            continue
+
+
+async def _ensure_org(
+    client: GiteaClient,
+    *,
+    admin_token: str,
+    name: str,
+    description: str,
+    visibility: str,
+    full_name: str = "",
+) -> bool:
+    """返回 True = 新建，False = 已存在。full_name 是展示名（可中文）。"""
+    existing = await client.get_org(name, token=admin_token)
+    if existing is not None:
+        return False
+    try:
+        await client.create_org(
+            name,
+            token=admin_token,
+            description=description,
+            visibility=visibility,
+            full_name=full_name,
+        )
+    except GiteaError:
+        logger.exception("创建 preset org 失败 %s", name)
+        raise
+    return True
+
+
+async def _ensure_repo_with_seed(
+    client: GiteaClient,
+    *,
+    admin_token: str,
+    org: str,
+    name: str,
+    description: str,
+    topics: list[str],
+    source_dir: Path | None,
+    category: str = "",
+) -> bool:
+    """返回 True = 本次新建并 push 了种子内容；False = 已存在跳过。
+
+    幂等保护：
+        - source_dir 声明了但目录不存在 → 早退，不动 Gitea
+        - 任一种子文件上传失败 → 回滚（删掉刚建出来的 repo），下次重试
+          才有机会重新尝试（否则空 repo 会被下次的 "已存在跳过" 永久卡住）
+    """
+    # 早退 1：source_dir 声明了但目录不存在/不可读
+    if source_dir is not None and not source_dir.is_dir():
+        logger.error(
+            "preset repo %s/%s 跳过：source_dir %s 不存在或不是目录",
+            org, name, source_dir,
+        )
+        return False
+
+    existing = await client.get_repo(org, name, token=admin_token)
+    if existing is not None:
+        return False
+
+    # 创建 repo——auto_init=False 让我们自己推第一个 commit
+    auto_init = source_dir is None
+    try:
+        await client.create_repo_in_org(
+            org,
+            name,
+            token=admin_token,
+            description=description,
+            private=False,
+            auto_init=auto_init,
+            default_branch="main",
+        )
+    except GiteaError:
+        logger.exception("创建 preset repo 失败 %s/%s", org, name)
+        raise
+
+    upload_error = False
+    has_tools_file = False
+    if source_dir is not None:
+        for rel_path, raw in _iter_repo_files(source_dir):
+            if rel_path == TOOLS_FILENAME:
+                has_tools_file = True
+            content_b64 = base64.b64encode(raw).decode("ascii")
+            try:
+                await client.put_file(
+                    org,
+                    name,
+                    rel_path,
+                    content_b64=content_b64,
+                    message=f"bootstrap: add {rel_path}",
+                    branch="main",
+                    token=admin_token,
+                )
+            except GiteaError:
+                logger.exception(
+                    "上传种子文件失败 %s/%s path=%s", org, name, rel_path
+                )
+                upload_error = True
+                break  # 出错立即停，准备回滚
+
+    if upload_error:
+        # 回滚：删掉本次创建的 repo——否则下次启动 get_repo 命中跳过，
+        # 留下永久残缺的空 repo
+        logger.warning("seed 失败，回滚 %s/%s", org, name)
+        try:
+            await client.delete_repo(org, name, token=admin_token)
+        except GiteaError:
+            logger.exception(
+                "回滚删 repo 也失败 %s/%s——需要运维手工清理", org, name
+            )
+        return False
+
+    # 自动追加 has-tools topic
+    final_topics = list(topics)
+    if has_tools_file and TOPIC_HAS_TOOLS not in final_topics:
+        final_topics.append(TOPIC_HAS_TOOLS)
+    if final_topics:
+        try:
+            await client.replace_repo_topics(
+                org, name, final_topics, token=admin_token
+            )
+        except GiteaError:
+            logger.exception("写 topics 失败 %s/%s", org, name)
+
+    # 分类（存 website 字段，见 docs §12.1）
+    if category:
+        try:
+            await client.update_repo(org, name, token=admin_token, website=category)
+        except GiteaError:
+            logger.exception("写 category 失败 %s/%s", org, name)
+
+    return True
+
+
+async def run_bootstrap() -> dict[str, Any]:
+    """启动期一次性 bootstrap。lifespan 调用一次，Gitea 不可达时记 warning 但不抛。"""
+    client = get_gitea_client()
+    if client is None:
+        logger.info("Gitea 未配置（GITEA_BASE_URL 缺）；跳过 bootstrap")
+        return {"skipped": True, "reason": "gitea-not-configured"}
+
+    admin_token = settings.gitea_admin_token
+    if not admin_token:
+        logger.warning("GITEA_ADMIN_TOKEN 未配置——无法 bootstrap")
+        return {"skipped": True, "reason": "admin-token-missing"}
+
+    try:
+        presets = _load_presets()
+    except Exception:
+        logger.exception("读 presets.yaml 失败——跳过 bootstrap")
+        return {"skipped": True, "reason": "presets-yaml-error"}
+
+    preset_orgs = presets.get("preset_orgs") or []
+    if not preset_orgs:
+        logger.info("presets.yaml 未声明 preset_orgs；跳过 bootstrap")
+        return {"skipped": True, "reason": "no-preset-orgs"}
+
+    stats = {"orgs_created": 0, "orgs_existing": 0, "repos_created": 0, "repos_existing": 0}
+
+    for org_entry in preset_orgs:
+        if isinstance(org_entry, str):
+            org_entry = {"name": org_entry}
+        name = org_entry.get("name")
+        if not name:
+            logger.warning("preset_org 缺 name 字段，跳过：%r", org_entry)
+            continue
+        description = org_entry.get("description", "")
+        visibility = org_entry.get("visibility", "public")
+        full_name = org_entry.get("full_name", "")  # 展示名，可中文
+
+        try:
+            created = await _ensure_org(
+                client,
+                admin_token=admin_token,
+                name=name,
+                description=description,
+                visibility=visibility,
+                full_name=full_name,
+            )
+        except GiteaError:
+            continue
+        stats["orgs_created" if created else "orgs_existing"] += 1
+
+        # repos
+        seen_repo_names: set[str] = set()  # 本批次撞名检测
+        for repo_entry in org_entry.get("seed_repos") or []:
+            if isinstance(repo_entry, str):
+                repo_entry = {"name": repo_entry}
+            # slug 来源：显式 name（ascii） 优先；否则用 display_name 转拼音
+            display_name = repo_entry.get("display_name")
+            explicit = repo_entry.get("name")
+            if explicit:
+                slug = explicit
+            elif display_name:
+                slug = pinyin_slug(display_name)
+            else:
+                logger.warning("seed_repo 缺 name/display_name，跳过：%r", repo_entry)
+                continue
+            # 实际 Gitea repo 名带 skill-- 前缀
+            gitea_repo_name = to_gitea_repo(slug)
+            # 同批次撞名：两个不同 display_name 可能转出同一 slug（如纯标点→skill），
+            # 后者会被当"已存在"静默跳过——这里显式告警，避免悄悄丢 seed
+            if gitea_repo_name in seen_repo_names:
+                logger.warning(
+                    "preset org %s 下 seed 撞名 %s（display_name=%r 转出的 slug 与前面重复）"
+                    "——后者会被跳过，请用显式 name 区分",
+                    name, gitea_repo_name, display_name,
+                )
+            seen_repo_names.add(gitea_repo_name)
+            # description 优先显式，其次用中文 display_name（repo description 可存中文）
+            repo_description = repo_entry.get("description") or display_name or ""
+            source_dir_raw = repo_entry.get("source_dir")
+            source_dir = Path(source_dir_raw).resolve() if source_dir_raw else None
+            try:
+                created = await _ensure_repo_with_seed(
+                    client,
+                    admin_token=admin_token,
+                    org=name,
+                    name=gitea_repo_name,
+                    description=repo_description,
+                    topics=list(repo_entry.get("topics") or []),
+                    source_dir=source_dir,
+                    category=repo_entry.get("category") or "",
+                )
+            except GiteaError:
+                continue
+            stats["repos_created" if created else "repos_existing"] += 1
+
+    # 让 service.preset_org_names() 重新拉一次——bootstrap 可能改了 yaml
+    reset_presets_cache()
+
+    logger.info(
+        "Bootstrap done: orgs new=%d existing=%d, repos new=%d existing=%d",
+        stats["orgs_created"],
+        stats["orgs_existing"],
+        stats["repos_created"],
+        stats["repos_existing"],
+    )
+    return stats

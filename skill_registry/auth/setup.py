@@ -17,6 +17,7 @@ from blade_auth_client.errors import UserProvisionError
 
 from ..config import settings
 from .db import User, get_user_db
+from .gitea_provisioning import ensure_gitea_user
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,14 @@ class SkillRegistryProvisioner(LazyProvisioner[User]):
         except Exception as exc:
             raise UserProvisionError("Failed to provision skill-registry user") from exc
 
+        # Gitea 账号 + PAT 自动配发。已签过的走 fast path（一次 SELECT）；
+        # 调用失败不抛——能登录但 Gitea 写操作会在后续端点报错。
+        # 用户的"私有空间"现在是 Gitea 上的个人 namespace，由建账号步骤天然提供，
+        # 不再有本地文件系统层面的 ensure_user_space。
         try:
-            from ..registry import registry as _registry
-
-            _registry.ensure_user_space(user.id)
+            await ensure_gitea_user(user, claims, udb=get_user_db())
         except Exception:
-            logger.exception("Failed to ensure user space for %s", user.id)
+            logger.exception("Failed to ensure Gitea account for %s", user.id)
 
         return user
 

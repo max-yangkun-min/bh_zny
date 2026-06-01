@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
-import { Upload } from "lucide-react";
-import { fetchOrgs, fetchSkills, searchSkills } from "../api/client";
+import { fetchCategories, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
@@ -14,7 +13,7 @@ type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, Search, PackageOpen, ChevronDown } from "lucide-react";
+import { Sparkles, List, LayoutGrid, Search, PackageOpen, ChevronDown, Upload } from "lucide-react";
 
 // Cap the number of mounted-org chips visible inline; the rest fold into a
 // "更多" dropdown so the row never overflows or wraps.
@@ -183,6 +182,8 @@ export default function SkillListPage() {
   const [orgFilter, setOrgFilter] = useState<string>("all");
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [serverCategories, setServerCategories] = useState<string[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -214,6 +215,11 @@ export default function SkillListPage() {
       })
       .catch(() => {
         // Fall back to orgs derived from skills (below)
+      });
+    fetchCategories()
+      .then((res) => setServerCategories(res.categories))
+      .catch(() => {
+        // 失败则退回从已加载 skill 去重（下方 union）
       });
   }, []);
 
@@ -337,16 +343,39 @@ export default function SkillListPage() {
   // Hidden orgs apply to the skill grid too: under「全部」we drop skills from
   // hidden orgs; under a specific org tab no extra filtering is needed (a
   // hidden org won't be selectable anyway, since the tab is removed).
-  const sortedSkills = skills
-    .filter((s) => {
-      const orgPart = s.id.split("/")[0];
-      if (effectiveOrgFilter === "all") return !isHidden(orgPart);
-      return s.id.startsWith(effectiveOrgFilter + "/");
-    })
+  // 分类维度：芽片要跟当前 org 联动——切到「我的」就只显示我的 skill 里有的分类，
+  // 而不是把「精选 Skill」的分类全堆上去。从 org 过滤后的子集算分类集合；
+  // serverCategories 仅在"全部 org"时作为 >1000 时的兜底。"未分类"单独成桶。
+  const UNCATEGORIZED = "__uncat__";
+  const orgFilteredSkills = skills.filter((s) => {
+    const orgPart = s.id.split("/")[0];
+    if (effectiveOrgFilter === "all") return !isHidden(orgPart);
+    return s.id.startsWith(effectiveOrgFilter + "/");
+  });
+  const categories = Array.from(
+    new Set([
+      ...(effectiveOrgFilter === "all" ? serverCategories : []),
+      ...orgFilteredSkills.map((s) => s.category).filter((c): c is string => !!c),
+    ]),
+  ).sort();
+  const hasUncategorized = orgFilteredSkills.some((s) => !s.category);
+  const effectiveCategoryFilter =
+    categoryFilter !== "all" &&
+    categoryFilter !== UNCATEGORIZED &&
+    !categories.includes(categoryFilter)
+      ? "all"
+      : categoryFilter;
+
+  const sortedSkills = orgFilteredSkills
     .filter((s) => {
       if (installFilter === "all") return true;
       const inst = skillIsInstalled(s);
       return installFilter === "installed" ? inst : !inst;
+    })
+    .filter((s) => {
+      if (effectiveCategoryFilter === "all") return true;
+      if (effectiveCategoryFilter === UNCATEGORIZED) return !s.category;
+      return s.category === effectiveCategoryFilter;
     });
 
   return (
@@ -495,14 +524,58 @@ export default function SkillListPage() {
                 <List className="w-4 h-4" />
               </button>
             </div>
-            <Link
-              to="/upload"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>发布 Skill</span>
-            </Link>
+            {user && (
+              <Link
+                to="/upload"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>新建 Skill</span>
+              </Link>
+            )}
           </div>
+        </div>
+      )}
+
+      {/* 分类筛选行（独立于 org）——只有存在分类时才显示 */}
+      {!loading && !error && !showingSearchResults && (categories.length > 0 || hasUncategorized) && (
+        <div className="flex items-center gap-2 flex-wrap mb-6 -mt-2">
+          <span className="shrink-0 text-xs text-gray-500 mr-1">分类</span>
+          <button
+            onClick={() => setCategoryFilter("all")}
+            className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
+              effectiveCategoryFilter === "all"
+                ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+            }`}
+          >
+            全部
+          </button>
+          {categories.map((c) => (
+            <button
+              key={c}
+              onClick={() => setCategoryFilter(c)}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                effectiveCategoryFilter === c
+                  ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                  : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+              }`}
+            >
+              {c}
+            </button>
+          ))}
+          {hasUncategorized && (
+            <button
+              onClick={() => setCategoryFilter(UNCATEGORIZED)}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
+                effectiveCategoryFilter === UNCATEGORIZED
+                  ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                  : "text-gray-500 hover:text-gray-50 hover:bg-gray-800"
+              }`}
+            >
+              未分类
+            </button>
+          )}
         </div>
       )}
 

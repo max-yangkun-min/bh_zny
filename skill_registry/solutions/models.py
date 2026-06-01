@@ -1,4 +1,6 @@
-from pathlib import Path
+"""Solutions 业务模型。新架构下 solution = 一个 Gitea repo（带 `solution--`
+前缀），无文件系统 path——SolutionInfo 字段对照前端 types，便于直接复用。"""
+
 from typing import Any
 
 from pydantic import BaseModel
@@ -18,27 +20,22 @@ class SolutionRoleInfo(BaseModel):
 
 
 class SolutionBuiltinSkill(BaseModel):
-    """A SKILL.md packaged under <solution>/skills/builtin/<id>/, parsed for
-    display in the solution detail page. `content` is the body with the YAML
-    frontmatter stripped; oversized files (>max_skill_md_bytes) come back with
-    an empty `content` so the detail response can't be ballooned by one bad
-    skill."""
+    """打包在 `<solution>/skills/builtin/<id>/SKILL.md` 里的内嵌 skill。
+    `content` 是去 frontmatter 后的正文；超大文件 `content` 留空避免 detail 响应炸。"""
 
-    id: str               # "builtin/<skill_id>"
-    name: str             # frontmatter `name`, falls back to id
-    description: str      # frontmatter `description`
-    summary: str | None = None  # frontmatter `summary` — short label shown in card header
-    content: str = ""     # markdown body (no frontmatter)
+    id: str
+    name: str
+    description: str
+    summary: str | None = None
+    content: str = ""
 
 
 class SolutionInfo(BaseModel):
+    """parser 解出的内部表示，与前端 SolutionDetail 字段一致。"""
+
     id: str  # "<org>/<solution_id>"
     name: str
     description: str
-    path: Path
-    # Display-only version string read from solution.yaml's top-level `version:`
-    # field. Not used for storage routing — every solution lives at one flat
-    # path; the manifest's version is purely informational.
     version: str | None = None
     manifest_version: int = 3
     layout_type: str = "default"
@@ -47,13 +44,8 @@ class SolutionInfo(BaseModel):
     skill_tools_enabled: bool = False
     roles: list[SolutionRoleInfo] = []
     data: dict[str, Any] = {}
-    # `builtin_skill_ids` kept as the cheap summary used by the list endpoint;
-    # `builtin_skills` is the richer payload (name/description/content) the
-    # detail page renders as cards.
     builtin_skill_ids: list[str] = []
     builtin_skills: list[SolutionBuiltinSkill] = []
-
-    model_config = {"arbitrary_types_allowed": True}
 
 
 class SolutionSummary(BaseModel):

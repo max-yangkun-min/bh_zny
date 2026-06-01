@@ -1,0 +1,35 @@
+# 启动期预置 org / 种子 repo 清单
+#
+# 由 skill_registry.bootstrap 在 lifespan startup 时一次性读取：
+#   - 已有 org → 跳过
+#   - 已有 repo → 跳过（即便内容不一致也不覆盖，避免压盖运维的修改）
+#   - 想强制重建：先在 Gitea 删 repo / org，再重启 server
+#
+# 复制为 presets.yaml 并按需修改；路径由 SKILL_REGISTRY_PRESETS_YAML_PATH 控制
+# （默认 ./configs/presets.yaml）。
+#
+# 命名约束（Gitea 限制）：
+#   - org slug(name) / repo slug 必须 ASCII（字母数字 . _ -），不能中文
+#   - 展示名可中文：org 用 full_name，skill 用 repo description / SKILL.md name
+#   - skill repo 实际名会自动加 `skill--` 前缀（bh 对外剥掉），slug 由 display_name
+#     转拼音得到（也可显式给 name 指定 ascii slug）
+
+preset_orgs:
+  # 预置 skill 全收进一个"精选"org。slug=featured（ASCII），展示名走 full_name。
+  - name: featured
+    full_name: 精选 Skill          # 展示名，可中文
+    description: 官方精选、维护的 skill
+    visibility: public             # public / limited / private
+    seed_repos:
+      # 带种子内容：display_name 转拼音作 slug（→ skill--ni-hao-shi-jie），
+      # source_dir 下文件经 Contents API push 到 main，并设 topics。
+      # tools.py 存在时自动追加 has-tools topic。
+      - display_name: 你好世界
+        description: A hello world skill
+        topics: [preset, locked]
+        source_dir: ./presets/official/hello-world
+
+      # 也可显式给 ascii name（跳过拼音转换）+ 仅建空 repo（留待上传/push）
+      - name: empty-skill
+        description: 占位 skill
+        topics: [preset]

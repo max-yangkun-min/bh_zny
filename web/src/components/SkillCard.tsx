@@ -46,6 +46,10 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const [animating, setAnimating] = useState(false);
   const orgLabel = skill.org_display_name || org;
   const orgIsMine = Boolean(skill.org_is_mine);
+  // 标题显示中文名（不露拼音 slug），副标题显示一句话简介（来自 repo.description
+  // 次行）。后端已拆分：display_name=首行，description=简介。
+  const displayName = skill.display_name?.trim() || skill.name;
+  const subtitle = skill.description?.trim() || "";
 
   async function handleInstall() {
     if (animating) return;
@@ -73,11 +77,11 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-gray-50 font-medium truncate flex-1 min-w-0">
-                <HighlightText text={skill.name} query={query} />
+                <HighlightText text={displayName} query={query} />
               </span>
             </div>
             <p className="text-sm text-gray-400 truncate mt-0.5">
-              <HighlightText text={skill.description} query={query} />
+              <HighlightText text={subtitle} query={query} />
             </p>
           </div>
         </Link>
@@ -124,7 +128,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
       <Link to={`/skills/${org}/${name}`} className="block relative z-10">
         <div className="flex items-center gap-2 mb-2 min-w-0">
           <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
-            <HighlightText text={skill.name} query={query} />
+            <HighlightText text={displayName} query={query} />
           </h3>
           {preinstalled && (
             <span
@@ -143,7 +147,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           </span>
         </div>
         <p className="text-sm text-gray-400 line-clamp-3 mb-8">
-          <HighlightText text={skill.description} query={query} />
+          <HighlightText text={subtitle} query={query} />
         </p>
       </Link>
       {user ? (

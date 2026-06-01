@@ -19,6 +19,14 @@ build/
 models/
 data/
 
+# Local bootstrap config (configs/presets.yaml.example is committed)
+configs/presets.yaml
+presets/
+
+# 联调调试截图
+.claude/screenshots/
+.cdp/
+
 # Frontend
 node_modules/
 web/dist/

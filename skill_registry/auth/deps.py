@@ -11,8 +11,9 @@ SDK 0.4+ 提供 ``BladeAuth.require()`` / ``BladeAuth.current()`` 直接用作
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from blade_auth_client import CasdoorClaims
 from blade_auth_client.errors import (
@@ -21,7 +22,10 @@ from blade_auth_client.errors import (
     UserProvisionError,
 )
 
-from .db import User
+from ..gitea.client import GiteaClient
+from ..gitea.crypto import decrypt_pat
+from ..gitea.runtime import get_gitea_client
+from .db import User, get_user_db
 from .setup import get_auth
 
 logger = logging.getLogger(__name__)
@@ -103,7 +107,11 @@ async def get_current_user_id(request: Request) -> str:
 
 
 async def require_write_access(request: Request) -> str | None:
-    """写路径鉴权:未启用 auth 时放行(返回 None),否则必须登录且能拿到私有空间。"""
+    """写路径鉴权：未启用 auth 时放行（返回 None），否则必须登录。
+
+    旧版的 `ensure_user_space` 已废弃——用户的私有空间现在是 Gitea 上的个人
+    namespace，由 `ensure_gitea_user` 在登录回调里幂等创建。
+    """
     if get_auth() is None:
         return None
 
@@ -116,33 +124,6 @@ async def require_write_access(request: Request) -> str | None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized",
-        )
-
-    try:
-        from ..registry import registry as _registry
-
-        _registry.ensure_user_space(user.id)
-    except ValueError as exc:
-        logger.error(
-            "Refusing write auth for %s: user-space registration failed (%s)",
-            user.id,
-            exc,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "User private space is unavailable (namespace collision); "
-                "cannot safely authorize writes."
-            ),
-        ) from exc
-    except Exception:
-        logger.exception(
-            "Refusing write auth for %s: user-space registration errored",
-            user.id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="User private space is temporarily unavailable.",
         )
     return user.id
 
@@ -158,6 +139,60 @@ async def require_authenticated_user_id(request: Request) -> str:
     return user_id
 
 
+@dataclass(frozen=True, slots=True)
+class GiteaSession:
+    """带凭证的 Gitea 会话上下文——供路由 ``Depends(require_gitea_session)``。
+
+    通过这一层把"取 user / 取 client / 取并解密 PAT"打包，路由不直接接触
+    加密细节，错误语义（503/500）也集中在 dep 里。
+    """
+
+    client: GiteaClient
+    user: User
+    username: str  # Gitea 上的用户名
+    token: str  # 明文 PAT——内存里短暂存在，不落任何日志
+
+
+async def require_gitea_session(
+    user: User = Depends(get_current_user),
+) -> GiteaSession:
+    """组合 dep：登录用户 → 取 GiteaClient + 解密 PAT 后构造 session。
+
+    失败场景:
+        - GiteaClient 未配置 → 503（Gitea 集成被禁用）
+        - 用户尚未拿到 PAT → 503（首登并发或 Gitea 不可达，下次重试会修）
+        - 解密失败 → 500（PAT_ENCRYPTION_KEY 被替换或密文损坏）
+    """
+    client = get_gitea_client()
+    if client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="存储后端未配置",
+        )
+
+    creds = get_user_db().get_gitea_credentials(user.id)
+    if creds is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "账号尚未配发——可能上一次登录时后端不可达或配置缺失。"
+                "请稍后重试或联系运维。"
+            ),
+        )
+
+    username, encrypted = creds
+    try:
+        token = decrypt_pat(encrypted)
+    except Exception as exc:
+        logger.exception("PAT 解密失败 user=%s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="凭证解密失败——加密密钥可能被替换",
+        ) from exc
+
+    return GiteaSession(client=client, user=user, username=username, token=token)
+
+
 async def optional_user_id(request: Request) -> str | None:
     """Resolve a user_id if a valid token is present, otherwise None."""
     auth = get_auth()
@@ -169,19 +204,6 @@ async def optional_user_id(request: Request) -> str | None:
     ):
         return None
     try:
-        user_id = await require_write_access(request)
+        return await require_write_access(request)
     except HTTPException:
         return None
-    if user_id is not None:
-        try:
-            from ..registry import registry as _registry
-
-            _registry.ensure_user_space(user_id)
-        except Exception:
-            logger.exception(
-                "Optional-auth: user-space registration failed for %s; "
-                "downgrading to anonymous for this request",
-                user_id,
-            )
-            return None
-    return user_id

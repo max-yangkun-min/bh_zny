@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { Eye, EyeOff, Loader2, Plus, Trash2, X } from "lucide-react";
-import { createOrg, deleteOrg, fetchOrgs } from "../api/client";
-import type { OrgOption } from "../api/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Eye, EyeOff, Loader2, Plus, Trash2, UserPlus, Users, X } from "lucide-react";
+import {
+  addOrgMember,
+  createOrg,
+  deleteOrg,
+  fetchOrgs,
+  listOrgMembers,
+  removeOrgMember,
+} from "../api/client";
+import type { OrgMember, OrgOption } from "../api/types";
 import { orgOptionsFromResponse } from "../lib/org-display";
 import { useAuth } from "../AuthContext";
 import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
@@ -10,7 +17,8 @@ interface Props {
   onClose: () => void;
 }
 
-const NAME_RE = /^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u;
+// 允许中文/任意 Unicode 字母数字 + 常见分隔。后端会 pinyin 转 slug。
+const NAME_RE = /^[\p{L}\p{N}_][\p{L}\p{N}\s._-]*$/u;
 
 /**
  * Event fired after a server-side org mutation (create / delete) commits.
@@ -32,6 +40,71 @@ export default function OrgManageDialog({ onClose }: Props) {
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const canCreate = NAME_RE.test(newName.trim());
+
+  // 成员管理子视图：选中某个 org 后展示其维护者列表
+  const [managingOrg, setManagingOrg] = useState<OrgOption | null>(null);
+  const [members, setMembers] = useState<OrgMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [newMember, setNewMember] = useState("");
+  const [memberBusy, setMemberBusy] = useState(false);
+  // 守卫乱序响应：快速切换 org A→B 时，A 的慢响应不该覆盖 B 的列表。
+  const memberReqOrg = useRef<string | null>(null);
+
+  const loadMembers = async (org: string) => {
+    memberReqOrg.current = org;
+    setMembersLoading(true);
+    setMemberError(null);
+    try {
+      const res = await listOrgMembers(org);
+      if (memberReqOrg.current !== org) return; // 已切到别的 org，丢弃
+      setMembers(res.members);
+    } catch (err) {
+      if (memberReqOrg.current !== org) return;
+      setMemberError(err instanceof Error ? err.message : "加载成员失败");
+    } finally {
+      if (memberReqOrg.current === org) setMembersLoading(false);
+    }
+  };
+
+  const openMembers = (org: OrgOption) => {
+    setManagingOrg(org);
+    setMembers([]);
+    setNewMember("");
+    setMemberError(null);
+    void loadMembers(org.id);
+  };
+
+  const handleAddMember = async () => {
+    if (!managingOrg) return;
+    const u = newMember.trim();
+    if (!u) return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      await addOrgMember(managingOrg.id, u);
+      setNewMember("");
+      await loadMembers(managingOrg.id);
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : "添加失败");
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleRemoveMember = async (username: string) => {
+    if (!managingOrg) return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      await removeOrgMember(managingOrg.id, username);
+      await loadMembers(managingOrg.id);
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : "移除失败");
+    } finally {
+      setMemberBusy(false);
+    }
+  };
 
   const reload = async () => {
     setLoading(true);
@@ -79,7 +152,7 @@ export default function OrgManageDialog({ onClose }: Props) {
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!NAME_RE.test(trimmed)) {
-      setError("名称只能包含字母、数字、下划线、点或连字符，首字符不能是点或连字符");
+      setError("名称首字符不能是点/连字符，其余允许中文、字母数字、下划线、点、连字符");
       return;
     }
     setCreating(true);
@@ -101,9 +174,17 @@ export default function OrgManageDialog({ onClose }: Props) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="bg-gray-900 border border-gray-700 rounded-xl w-full max-w-xl max-h-[80vh] flex flex-col shadow-xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800">
-          <h2 className="text-lg font-semibold text-gray-50">
-            Skill 组织管理
-          </h2>
+          {managingOrg ? (
+            <button
+              onClick={() => setManagingOrg(null)}
+              className="flex items-center gap-1.5 text-lg font-semibold text-gray-50 hover:text-gray-300 transition-colors"
+            >
+              <ArrowLeft className="w-5 h-5" />
+              <span className="truncate">{managingOrg.display_name} · 成员</span>
+            </button>
+          ) : (
+            <h2 className="text-lg font-semibold text-gray-50">Skill 组织管理</h2>
+          )}
           <button
             onClick={onClose}
             className="p-1 text-gray-400 hover:text-gray-200 transition-colors"
@@ -113,6 +194,19 @@ export default function OrgManageDialog({ onClose }: Props) {
           </button>
         </div>
 
+        {managingOrg ? (
+          <OrgMembersPanel
+            members={members}
+            loading={membersLoading}
+            error={memberError}
+            newMember={newMember}
+            setNewMember={setNewMember}
+            busy={memberBusy}
+            onAdd={handleAddMember}
+            onRemove={handleRemoveMember}
+          />
+        ) : (
+        <>
         <div className="px-5 py-3 border-b border-gray-800">
           {showCreate ? (
             <div className="flex items-center gap-2">
@@ -127,7 +221,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                     setNewName("");
                   }
                 }}
-                placeholder="组织名（字母、数字、下划线、点、连字符）"
+                placeholder="组织名（中文/英文均可，自动转拼音作内部 slug）"
                 autoFocus
                 className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -209,6 +303,18 @@ export default function OrgManageDialog({ onClose }: Props) {
                     >
                       {isHidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
+                    {/* 成员管理：仅真实 org（非个人空间）。owner 权限由后端判，
+                        非 owner 点进去会收到 403。 */}
+                    {!isMine && (
+                      <button
+                        onClick={() => openMembers(org)}
+                        title="管理维护者成员"
+                        aria-label="管理成员"
+                        className="p-1.5 text-gray-300 hover:text-indigo-300 light:hover:text-indigo-600 hover:bg-gray-800 rounded-lg transition-colors"
+                      >
+                        <Users className="w-4 h-4" />
+                      </button>
+                    )}
                     {/* Delete only applies to user-created public orgs, never
                         to "我的" (private space) or statically configured orgs.
                         Backend enforces the actual permission; UI just shows
@@ -237,7 +343,101 @@ export default function OrgManageDialog({ onClose }: Props) {
         <div className="px-5 py-3 border-t border-gray-800 text-xs text-gray-500">
           隐藏仅作用于当前浏览器；删除会从后端移除（仅限你创建的组织）。
         </div>
+        </>
+        )}
       </div>
     </div>
+  );
+}
+
+interface MembersPanelProps {
+  members: OrgMember[];
+  loading: boolean;
+  error: string | null;
+  newMember: string;
+  setNewMember: (v: string) => void;
+  busy: boolean;
+  onAdd: () => void;
+  onRemove: (username: string) => void;
+}
+
+function OrgMembersPanel({
+  members,
+  loading,
+  error,
+  newMember,
+  setNewMember,
+  busy,
+  onAdd,
+  onRemove,
+}: MembersPanelProps) {
+  return (
+    <>
+      <div className="px-5 py-3 border-b border-gray-800">
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={newMember}
+            onChange={(e) => setNewMember(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && newMember.trim() && !busy) onAdd();
+            }}
+            placeholder="同事的用户名（须已登录过本系统）"
+            className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <button
+            onClick={onAdd}
+            disabled={busy || !newMember.trim()}
+            className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+            添加
+          </button>
+        </div>
+        <p className="text-xs text-gray-500 mt-2">
+          维护者可上传新版本、切 release、改分类——对该组织下所有 Skill 生效。
+        </p>
+      </div>
+
+      {error && (
+        <div className="mx-5 mt-3 p-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 light:text-red-700 text-sm">
+          {error}
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-5 py-3">
+        {loading ? (
+          <div className="flex items-center justify-center py-8 text-gray-400">
+            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            加载中...
+          </div>
+        ) : members.length === 0 ? (
+          <p className="text-center text-sm text-gray-500 py-8">暂无维护者</p>
+        ) : (
+          <ul className="divide-y divide-gray-800">
+            {members.map((m) => (
+              <li key={m.username} className="py-3 flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <span className="text-sm font-medium text-gray-100 truncate">
+                    {m.full_name || m.username}
+                  </span>
+                  {m.full_name && m.full_name !== m.username && (
+                    <p className="text-xs text-gray-500 truncate mt-0.5">{m.username}</p>
+                  )}
+                </div>
+                <button
+                  onClick={() => onRemove(m.username)}
+                  disabled={busy}
+                  title={`移除 ${m.username}`}
+                  className="p-1.5 text-gray-400 hover:text-red-400 light:hover:text-red-600 hover:bg-red-500/10 light:hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </>
   );
 }

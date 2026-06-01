@@ -1,6 +1,7 @@
 export interface SkillSummary {
   id: string;
   name: string;
+  display_name?: string;
   description: string;
   org_display_name?: string | null;
   org_is_mine?: boolean;
@@ -11,10 +12,7 @@ export interface SkillSummary {
   is_preset?: boolean;
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
-}
-
-export interface OrgListResponse {
-  orgs: string[];
+  category?: string | null;
 }
 
 export interface SkillListResponse {
@@ -27,11 +25,21 @@ export interface OrgOption {
   display_name: string;
   kind: "personal" | "org";
   is_mine: boolean;
+  can_author?: boolean;
 }
 
 export interface OrgListResponse {
   orgs: string[];
   org_options?: OrgOption[];
+}
+
+export interface OrgMember {
+  username: string;
+  full_name: string;
+}
+
+export interface OrgMemberListResponse {
+  members: OrgMember[];
 }
 
 export interface SearchResult {
@@ -64,6 +72,8 @@ export interface SkillDetail {
   is_installed?: boolean | null;
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
+  category?: string | null;
+  can_manage?: boolean;
 }
 
 export interface FileEntry {
@@ -74,6 +84,7 @@ export interface FileEntry {
 
 export interface FileListResponse {
   files: FileEntry[];
+  truncated?: boolean;
 }
 
 export interface FileContentResponse {
@@ -100,3 +111,15 @@ export interface UploadResponse {
   version: string;
   message: string;
 }
+
+export interface DiffEntry {
+  path: string;
+  status: string; // added / modified / deleted
+}
+
+export interface VersionDiffResponse {
+  base: string;
+  head: string;
+  files: DiffEntry[];
+}
+

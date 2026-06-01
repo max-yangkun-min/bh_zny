@@ -72,51 +72,24 @@ class UserDB:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
         )
+        # Gitea 凭证迁移：把每个 OAuth 账号映射到一个 Gitea 用户（用户名 + 加密 PAT）。
+        # 旧库走 ALTER TABLE ADD COLUMN；新库 CREATE TABLE 已在上面覆盖（缺这两列也无所谓——
+        # _ensure_column 是幂等的）。
+        self._ensure_column("oauth_accounts", "gitea_username", "TEXT")
+        self._ensure_column("oauth_accounts", "gitea_pat_encrypted", "TEXT")
+        # PAT 签发时的 scope 版本。改了 PAT_SCOPES（如新增 write:organization）后
+        # bump 版本号，老 PAT 的版本落后 → provisioning 自动重签。NULL = 远古版本。
+        self._ensure_column("oauth_accounts", "gitea_pat_scope_version", "INTEGER")
+        # 跨进程屏障：同一个 gitea_username 不允许属于多个 user_id。NULL 不参与
+        # UNIQUE 约束（SQLite 默认行为），所以"已分配""未分配"用户可共存。
         self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS skill_ownership (
-                org TEXT NOT NULL,
-                skill_name TEXT NOT NULL,
-                owner_user_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (org, skill_name)
-            )
-            """
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_accounts_gitea_username "
+            "ON oauth_accounts(gitea_username) WHERE gitea_username IS NOT NULL"
         )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_skill_ownership_owner ON skill_ownership(owner_user_id)"
-        )
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS skill_installations (
-                user_id TEXT NOT NULL,
-                org TEXT NOT NULL,
-                skill_name TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, org, skill_name)
-            )
-            """
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_skill_installations_user ON skill_installations(user_id)"
-        )
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_bootstrap (
-                user_id TEXT PRIMARY KEY,
-                presets_installed_at TEXT NOT NULL
-            )
-            """
-        )
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS dynamic_orgs (
-                name TEXT PRIMARY KEY,
-                root_path TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
+        # 旧版表（skill_ownership / skill_installations / user_bootstrap /
+        # dynamic_orgs）已废弃——对应能力下沉到 Gitea：owner = repo.owner、
+        # installation = star、bootstrap = 启动期 bootstrap 模块、orgs = Gitea orgs。
+        # 老库里这些表的数据不删，但本进程不再读写——这样如有回滚需求可还原。
         self._conn.commit()
 
     def close(self) -> None:
@@ -136,6 +109,14 @@ class UserDB:
             avatar_url=row[2],
             created_at=datetime.fromisoformat(row[3]),
         )
+
+    def find_user_id_by_username(self, username: str) -> str | None:
+        """按 bh 用户名（users.username，UNIQUE）反查 user_id。"""
+        row = self._conn.execute(
+            "SELECT id FROM users WHERE username = ? LIMIT 1",
+            (username,),
+        ).fetchone()
+        return row[0] if row else None
 
     def create_oauth_user(
         self,
@@ -439,151 +420,123 @@ class UserDB:
         return self.get_by_id(user_id)
 
     # ------------------------------------------------------------------
-    # Skill ownership + installations
+    # Schema 迁移辅助
     # ------------------------------------------------------------------
 
-    def record_skill_owner(self, org: str, skill_name: str, owner_user_id: str) -> None:
-        """Idempotently record ownership. First writer wins; subsequent calls are no-ops."""
-        now = datetime.now(timezone.utc).isoformat()
+    def _ensure_column(self, table: str, column: str, decl: str) -> None:
+        """幂等地给已存在的表加列。SQLite 没有 ADD COLUMN IF NOT EXISTS。
+
+        多进程同时启动时，两个 worker 都可能在 PRAGMA 看到缺列再 ALTER；
+        第二个会撞 `duplicate column name`，我们收住继续——schema 已经是
+        期望状态。
+        """
+        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        existing = {r[1] for r in rows}
+        if column in existing:
+            return
+        try:
+            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            self._conn.commit()
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+
+    # ------------------------------------------------------------------
+    # Gitea 凭证存取
+    # ------------------------------------------------------------------
+
+    def reserve_gitea_username(self, user_id: str, gitea_username: str) -> bool:
+        """把 gitea_username 预占给这个 user_id（PAT 仍空）。
+
+        UNIQUE INDEX 保证跨进程互斥：如果同名 username 已属于别的 user_id，
+        IntegrityError 抛出，返回 False；调用方据此走"换个名字重试"分支。
+        同一 user_id 重复占名是幂等的——直接覆盖自己的 NULL 占位。
+        """
+        try:
+            self._conn.execute(
+                """
+                UPDATE oauth_accounts
+                SET gitea_username = ?
+                WHERE user_id = ?
+                """,
+                (gitea_username, user_id),
+            )
+            self._conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return False
+
+    def set_gitea_pat(
+        self, user_id: str, gitea_pat_encrypted: str, scope_version: int
+    ) -> None:
+        """把加密 PAT + 其 scope 版本写入该用户的所有 oauth_accounts 行
+        （username 此前已占好）。"""
         self._conn.execute(
             """
-            INSERT OR IGNORE INTO skill_ownership (org, skill_name, owner_user_id, created_at)
-            VALUES (?, ?, ?, ?)
+            UPDATE oauth_accounts
+            SET gitea_pat_encrypted = ?, gitea_pat_scope_version = ?
+            WHERE user_id = ?
             """,
-            (org, skill_name, owner_user_id, now),
+            (gitea_pat_encrypted, scope_version, user_id),
         )
         self._conn.commit()
 
-    def get_skill_owner(self, org: str, skill_name: str) -> str | None:
+    def get_gitea_pat_scope_version(self, user_id: str) -> int | None:
+        """已签 PAT 的 scope 版本；没签或远古无版本列返回 None。"""
         row = self._conn.execute(
-            "SELECT owner_user_id FROM skill_ownership WHERE org = ? AND skill_name = ?",
-            (org, skill_name),
+            """
+            SELECT gitea_pat_scope_version
+            FROM oauth_accounts
+            WHERE user_id = ? AND gitea_pat_encrypted IS NOT NULL
+            LIMIT 1
+            """,
+            (user_id,),
+        ).fetchone()
+        return row[0] if row and row[0] is not None else None
+
+    def get_gitea_username(self, user_id: str) -> str | None:
+        """已预占或已完成的 Gitea 用户名；纯 username 检查，不要求 PAT 已签。"""
+        row = self._conn.execute(
+            """
+            SELECT gitea_username
+            FROM oauth_accounts
+            WHERE user_id = ? AND gitea_username IS NOT NULL
+            LIMIT 1
+            """,
+            (user_id,),
         ).fetchone()
         return row[0] if row else None
 
-    def delete_skill_entry(self, org: str, skill_name: str) -> None:
-        """Cascade-delete ownership + all installations for a skill."""
-        self._conn.execute(
-            "DELETE FROM skill_ownership WHERE org = ? AND skill_name = ?",
-            (org, skill_name),
-        )
-        self._conn.execute(
-            "DELETE FROM skill_installations WHERE org = ? AND skill_name = ?",
-            (org, skill_name),
-        )
-        self._conn.commit()
+    def get_gitea_credentials(self, user_id: str) -> tuple[str, str] | None:
+        """完成态：username + PAT 都 ready 时返回 (username, encrypted_pat)。
 
-    def install_skill(self, user_id: str, org: str, skill_name: str) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """
-            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (user_id, org, skill_name, now),
-        )
-        self._conn.commit()
-
-    def uninstall_skill(self, user_id: str, org: str, skill_name: str) -> None:
-        self._conn.execute(
-            """
-            DELETE FROM skill_installations
-            WHERE user_id = ? AND org = ? AND skill_name = ?
-            """,
-            (user_id, org, skill_name),
-        )
-        self._conn.commit()
-
-    def is_skill_installed(self, user_id: str, org: str, skill_name: str) -> bool:
+        一个 user_id 可能对应多个 OAuth 行（如同时绑了 Casdoor 和 GitHub）；
+        随便取一行有 Gitea 凭证的即可——provisioning 保证一个 user_id 始终
+        指向同一个 Gitea 用户。
+        """
         row = self._conn.execute(
             """
-            SELECT 1 FROM skill_installations
-            WHERE user_id = ? AND org = ? AND skill_name = ?
+            SELECT gitea_username, gitea_pat_encrypted
+            FROM oauth_accounts
+            WHERE user_id = ?
+              AND gitea_username IS NOT NULL
+              AND gitea_pat_encrypted IS NOT NULL
+            LIMIT 1
             """,
-            (user_id, org, skill_name),
+            (user_id,),
         ).fetchone()
-        return row is not None
+        if not row:
+            return None
+        return row[0], row[1]
 
-    def list_installed_skills(self, user_id: str) -> list[tuple[str, str]]:
-        rows = self._conn.execute(
-            "SELECT org, skill_name FROM skill_installations WHERE user_id = ? ORDER BY created_at",
-            (user_id,),
-        ).fetchall()
-        return [(r[0], r[1]) for r in rows]
-
-    def list_owned_skills(self, user_id: str) -> list[tuple[str, str]]:
-        rows = self._conn.execute(
-            "SELECT org, skill_name FROM skill_ownership WHERE owner_user_id = ? ORDER BY created_at",
-            (user_id,),
-        ).fetchall()
-        return [(r[0], r[1]) for r in rows]
-
-    # ------------------------------------------------------------------
-    # Preset skill bootstrap (#110): a first-access hook inserts install
-    # rows for every preset skill (no owner) so users see them as installed
-    # by default. Runs exactly once per user; later uninstalls stick.
-    # ------------------------------------------------------------------
-
-    def has_bootstrapped_presets(self, user_id: str) -> bool:
+    def find_gitea_username_owner(self, gitea_username: str) -> str | None:
+        """查 Gitea 用户名当前属于哪个 user_id——用于探测时排除已分配的名字。"""
         row = self._conn.execute(
-            "SELECT 1 FROM user_bootstrap WHERE user_id = ?",
-            (user_id,),
+            "SELECT user_id FROM oauth_accounts WHERE gitea_username = ? LIMIT 1",
+            (gitea_username,),
         ).fetchone()
-        return row is not None
-
-    def mark_presets_bootstrapped(self, user_id: str) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """
-            INSERT OR IGNORE INTO user_bootstrap (user_id, presets_installed_at)
-            VALUES (?, ?)
-            """,
-            (user_id, now),
-        )
-        self._conn.commit()
-
-    def bulk_install_preset_skills(
-        self, user_id: str, preset_skill_ids: list[tuple[str, str]]
-    ) -> None:
-        """Idempotently install a batch of (org, skill_name) pairs for user."""
-        if not preset_skill_ids:
-            return
-        now = datetime.now(timezone.utc).isoformat()
-        rows = [(user_id, org, name, now) for org, name in preset_skill_ids]
-        self._conn.executemany(
-            """
-            INSERT OR IGNORE INTO skill_installations (user_id, org, skill_name, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            rows,
-        )
-        self._conn.commit()
-
-    # ------------------------------------------------------------------
-    # Dynamic orgs (#110): names of user-created orgs survive restart by
-    # being re-registered from the DB during startup scan_all.
-    # ------------------------------------------------------------------
-
-    def record_dynamic_org(self, name: str, root_path: str) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """
-            INSERT OR REPLACE INTO dynamic_orgs (name, root_path, created_at)
-            VALUES (?, ?, ?)
-            """,
-            (name, root_path, now),
-        )
-        self._conn.commit()
-
-    def forget_dynamic_org(self, name: str) -> None:
-        self._conn.execute("DELETE FROM dynamic_orgs WHERE name = ?", (name,))
-        self._conn.commit()
-
-    def list_dynamic_orgs(self) -> list[tuple[str, str]]:
-        rows = self._conn.execute(
-            "SELECT name, root_path FROM dynamic_orgs ORDER BY created_at"
-        ).fetchall()
-        return [(r[0], r[1]) for r in rows]
+        return row[0] if row else None
 
     def _username_exists(
         self,

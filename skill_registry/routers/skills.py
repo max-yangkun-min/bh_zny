@@ -1,369 +1,672 @@
-import io
+"""Skill 路由——后端对接 Gitea。
+
+写入能力刻意收窄：应用只承担 list / detail / files / download / fork / delete
++ org 管理；上传新版本、打 tag、编辑文件等内容写入操作交给 Gitea 自身（git push
+或 Gitea Web 编辑）。
+
+可见性模型:
+- 登录用户：用自己的 PAT 调 Gitea，Gitea 真实判定权限——应用不再做 org 白名单。
+- 匿名用户：用 admin token，但只能看 preset_orgs 下的 repo（service 层硬限制）。
+- "我的"对应当前用户的 Gitea personal namespace（org == gitea_username）。
+
+响应模型保持与重构前一致——SkillSummary / SkillDetail / FileListResponse 等
+都不变，前端无需改 URL/字段。
+"""
+
+from __future__ import annotations
+
 import logging
 import re
-import shutil
-import zipfile
-from datetime import datetime, timezone
-from pathlib import Path
-from urllib.parse import quote
+from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, UploadFile
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..auth.db import get_user_db
-from ..auth.deps import optional_user_id, require_authenticated_user_id, require_write_access
-from ..metadata import (
-    load_metadata,
-    save_metadata,
-)
+from ..auth.db import User, get_user_db
+from ..auth.deps import _resolve_current_user
+from ..config import settings
+from ..gitea import service as gitea_service
+from ..gitea.client import GiteaClient
+from ..gitea.crypto import decrypt_pat
+from ..gitea.errors import GiteaError, GiteaNotFound
+from ..gitea.runtime import get_gitea_client
 from ..models import (
+    DiffEntry,
     FileContentResponse,
-    FileEntry,
     FileListResponse,
     SearchResponse,
-    SetReleaseRequest,
+    SearchResult,
     SkillDetail,
     SkillListResponse,
-    SkillSummary,
     UploadResponse,
-    VersionInfo,
+    VersionDiffResponse,
     VersionListResponse,
 )
-from ..config import settings
-from ..parser import parse_skill_md
-from ..registry import registry
-from ..search.engine import search_engine
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
-IGNORE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox"}
-UPLOAD_FILTER = {"metadata.json", ".git"}
-# #47: Sensitive files to exclude from download
-DOWNLOAD_EXCLUDE_NAMES = {".env", ".env.local", "credentials.json", ".secrets", ".htpasswd"}
-DOWNLOAD_EXCLUDE_DIRS = {"__pycache__", ".git", "node_modules", ".venv", ".tox"}
-
-BINARY_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
-    ".zip", ".gz", ".tar", ".bz2", ".7z", ".rar",
-    ".exe", ".dll", ".so", ".dylib",
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx",
-    ".pyc", ".pyo", ".class", ".o", ".obj",
-    ".woff", ".woff2", ".ttf", ".eot",
-}
-
-EXTENSION_LANGUAGE_MAP = {
-    ".py": "python", ".js": "javascript", ".ts": "typescript",
-    ".tsx": "tsx", ".jsx": "jsx", ".json": "json", ".yaml": "yaml",
-    ".yml": "yaml", ".md": "markdown", ".html": "html", ".css": "css",
-    ".sh": "bash", ".bash": "bash", ".zsh": "bash",
-    ".toml": "toml", ".ini": "ini", ".cfg": "ini",
-    ".xml": "xml", ".sql": "sql", ".rs": "rust", ".go": "go",
-    ".java": "java", ".rb": "ruby", ".php": "php", ".c": "c",
-    ".cpp": "cpp", ".h": "c", ".hpp": "cpp", ".txt": "text",
-}
-
-# #28/#29: Validate path components — reject traversal and dangerous chars
-_SAFE_NAME_RE = re.compile(r"^[\w][\w._-]*$", re.UNICODE)
+# Org/skill name 合法性：跟 Gitea 一致（字母数字 . _ -）
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 
 
-def _validate_path_component(value: str, param_name: str) -> str:
-    """Validate that a URL path parameter is safe (no traversal, no special chars)."""
-    if not value or ".." in value or "/" in value or "\\" in value:
-        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
-    if not _SAFE_NAME_RE.match(value):
-        raise HTTPException(status_code=400, detail=f"Invalid {param_name}: {value!r}")
-    return value
+def _validate_path_component(value: str, param_name: str) -> None:
+    if not _SAFE_NAME_RE.match(value or ""):
+        raise HTTPException(status_code=400, detail=f"Invalid {param_name}")
+    # skill 名是"对外名"，不该带 skill-- 前缀（前缀只活在 Gitea 一侧）。
+    # 否则 to_gitea_repo 会把 org/skill--x alias 到本应暴露为 org/x 的 repo。
+    if param_name == "skill_name" and value.startswith(gitea_service.SKILL_REPO_PREFIX):
+        raise HTTPException(status_code=400, detail="skill name must not start with skill--")
 
 
-# Write operations require authenticated access unless OIDC is disabled.
-async def _require_write_access(request: Request) -> None:
-    await require_write_access(request)
+def _validate_repo_file_path(file_path: str) -> str:
+    """禁止 path traversal / 绝对路径 / 空段——Gitea contents endpoint 拼装前必查。
 
-
-def _get_skill_dir(org: str, skill_name: str) -> Path:
-    """Resolve the skill root directory from org and skill_name."""
-    _validate_path_component(org, "org")
-    _validate_path_component(skill_name, "skill_name")
-    skills_path = registry.org_map.get(org)
-    if not skills_path:
-        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
-    return skills_path / skill_name
-
-
-def _assert_org_visible(org: str, skill_id: str, user_id: str | None) -> None:
-    """Raise 404 if `org` is another user's private space.
-
-    Reused by every read/list/download route under /api/skills/{org}/{name}/*
-    so that enumeration, version listing, file reads, and zip downloads all
-    respect the same private-visibility rule as `get_skill`.
+    httpx 不一定规范化 `..`，但 Gitea / 中间代理可能会；任一行为下 `..` 都意味着
+    跨 repo 读取风险。strip 后再走 segment 校验。
     """
-    if registry.is_user_org(org) and org != user_id:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    if not file_path:
+        raise HTTPException(status_code=400, detail="file_path is required")
+    if file_path.startswith("/") or "\\" in file_path:
+        raise HTTPException(status_code=400, detail="file_path must be relative")
+    parts = file_path.split("/")
+    for seg in parts:
+        if seg in ("", ".", ".."):
+            raise HTTPException(status_code=400, detail="Invalid file_path segment")
+        # NUL / control chars
+        if any(ord(c) < 0x20 for c in seg):
+            raise HTTPException(status_code=400, detail="Invalid file_path characters")
+    return file_path
 
 
-def _org_display_name(org: str, user_id: str | None) -> str:
-    return "我的" if user_id is not None and org == user_id else org
+# ---------------------------------------------------------------------------
+# 鉴权 / 访问上下文
+# ---------------------------------------------------------------------------
 
 
-def _org_is_mine(org: str, user_id: str | None) -> bool:
-    return user_id is not None and org == user_id
+@dataclass(frozen=True, slots=True)
+class SkillsAccess:
+    """skill 路由的访问上下文：要么是登录用户带自己的 PAT，要么匿名带 admin token。
 
-
-def _fork_lineage_exclude_set(skill_id: str, meta) -> set[str]:
-    """Build the set of skill ids related to `skill_id` through fork lineage.
-
-    Includes:
-    - `skill_id` itself (always excluded from its own similarity check)
-    - The forked-from source (if this skill is a fork)
-    - Sibling forks (other skills sharing the same `forked_from`)
-    - Descendant forks (skills whose `forked_from == skill_id`)
-
-    Non-fork skills simply get `{skill_id}` back.
+    匿名上下文下，service 层会把可见 org 限制到 preset_orgs，避免泄漏。
     """
-    excludes: set[str] = {skill_id}
-    source = getattr(meta, "forked_from", None)
-    if source:
-        excludes.add(source)
 
-    # Walk all other skills' metadata to find siblings and descendants.
-    for other in registry.all_skills():
-        if other.id == skill_id:
-            continue
-        org_part, _, name_part = other.id.partition("/")
-        other_dir = registry.skill_dir_for_id(other.id)
-        if other_dir is None:
-            continue
+    client: GiteaClient
+    token: str
+    user: User | None
+    gitea_username: str | None  # None = 匿名或 PAT 未配发
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self.user is not None
+
+
+async def get_skills_access(request: Request) -> SkillsAccess:
+    client = get_gitea_client()
+    if client is None:
+        raise HTTPException(
+            status_code=503, detail="存储后端未配置"
+        )
+
+    user = await _resolve_current_user(request)
+    if user is not None:
+        creds = get_user_db().get_gitea_credentials(user.id)
+        if creds is not None:
+            username, encrypted = creds
+            try:
+                pat = decrypt_pat(encrypted)
+            except Exception:
+                logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
+            else:
+                return SkillsAccess(client, pat, user, username)
+        # 已登录但 PAT 尚未配发——降级走 admin token，只能看 preset
+        logger.warning(
+            "用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id
+        )
+
+    if not settings.gitea_admin_token:
+        raise HTTPException(
+            status_code=503,
+            detail="后端管理凭证未配置——无法处理匿名/未配发请求",
+        )
+    return SkillsAccess(client, settings.gitea_admin_token, None, None)
+
+
+async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)) -> SkillsAccess:
+    """写路径要求真实登录用户（带 PAT），admin token 不允许代写。"""
+    if not access.is_authenticated or access.gitea_username is None:
+        raise HTTPException(status_code=401, detail="登录后才能执行此操作")
+    return access
+
+
+# 版本/tag 名：字母数字 . _ -（Gitea tag 允许更多，但收紧到安全集）
+_VERSION_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+
+
+def _validate_version(version: str) -> None:
+    if not _VERSION_RE.match(version or "") or len(version) > 64:
+        raise HTTPException(status_code=400, detail="Invalid version")
+
+
+async def _list_all_tags(
+    access: SkillsAccess, org: str, repo_name: str
+) -> list[dict]:
+    """翻页拉全部 tag——单页 list_tags 只回 100 条，version 数过百会丢老版本。"""
+    tags: list[dict] = []
+    page = 1
+    while page <= 50:  # 安全上限：5000 个版本
+        batch = await access.client.list_tags(
+            org, repo_name, token=access.token, page=page, limit=100
+        )
+        tags.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return tags
+
+
+async def _rollback_repo(access: SkillsAccess, owner: str, repo_name: str) -> None:
+    """删掉刚建但首次上传失败的 repo。先用用户 PAT；删不动（org 下可能无删权）
+    再用 admin token 兜底，避免留下占名孤儿。"""
+    try:
+        await access.client.delete_repo(owner, repo_name, token=access.token)
+        return
+    except GiteaError:
+        logger.warning("用户 PAT 回滚删 repo 失败，尝试 admin %s/%s", owner, repo_name)
+    if settings.gitea_admin_token:
         try:
-            other_meta = load_metadata(other_dir)
-        except Exception:
-            continue
-        other_source = other_meta.forked_from
-        if other_source == skill_id:
-            # Descendant fork of this skill
-            excludes.add(other.id)
-        if source and other_source == source:
-            # Sibling fork (shares the same source)
-            excludes.add(other.id)
-    return excludes
+            await access.client.delete_repo(
+                owner, repo_name, token=settings.gitea_admin_token
+            )
+            return
+        except GiteaError:
+            pass
+    logger.exception("回滚删除 repo 失败 %s/%s", owner, repo_name)
 
 
-def _visible_skills(user_id: str | None) -> list:
-    """Filter `registry.all_skills()` by caller visibility.
+async def _upload_version(
+    access: SkillsAccess,
+    *,
+    org: str,
+    repo_name: str,
+    version: str,
+    zip_bytes: bytes,
+    branch: str = "main",
+) -> None:
+    """把 zip 同步进 repo 的工作分支（一次 commit）再对该 commit 打版本 tag。
 
-    - Logged-in: keep public-org skills + the caller's own user-org skills.
-      Other users' private spaces are hidden.
-    - Anonymous: only public-org skills.
-
-    Dedup is applied only between the caller's own copy and a public-org
-    skill sharing the same (name, description) — so a forked-then-edited
-    copy hides its source. Two distinct PUBLIC skills that happen to share
-    name + description are both kept; logged-in users must see everything
-    that anonymous users can see.
+    调用方已保证 repo 存在 + 用户有写权限。
     """
-    all_skills = registry.all_skills()
-    user_orgs = registry.user_orgs
-    visible = []
-    for s in all_skills:
-        org_part, _, _ = s.id.partition("/")
-        if org_part in user_orgs:
-            # Only the caller's own private space is visible
-            if user_id is not None and org_part == user_id:
-                visible.append(s)
-        else:
-            visible.append(s)
+    try:
+        new_files = gitea_service.unpack_skill_zip(zip_bytes)
+    except gitea_service.UploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    # 必须含 SKILL.md（大小写敏感）——详情/版本接口都按 SKILL_FILENAME="SKILL.md"
+    # 严格读，写 skill.md 会变成"看不了"的空壳（Codex P2 反馈：放过小写仍会建出
+    # 坏数据）。
+    if "SKILL.md" not in new_files:
+        raise HTTPException(status_code=400, detail="zip 里缺 SKILL.md")
 
-    if user_id is None:
-        return visible
+    # 先确认 tag 不存在，避免「改了工作分支才发现版本号重复」留下未 tag 的内容。
+    # 与下面 create_tag 的 409 互为兜底（并发同名上传仍可能漏过这层检查）。
+    existing = await _list_all_tags(access, org, repo_name)
+    if any(t.get("name") == version for t in existing):
+        raise HTTPException(status_code=409, detail=f"版本 {version} 已存在")
 
-    # Collect (name, description) keys that the caller has a personal copy for.
-    # A public entry is hidden IFF it collides with one of those keys AND the
-    # public copy isn't authored by the caller themselves — the intent is to
-    # hide a fork's source from its forker, not to hide a user's own legitimate
-    # public publish that happens to share metadata with their private copy.
-    mine_keys: set[tuple[str, str]] = set()
-    for s in visible:
-        if s.id.partition("/")[0] == user_id:
-            mine_keys.add((s.name, s.description))
+    current_tree = await access.client.get_tree(org, repo_name, branch, token=access.token)
+    ops = gitea_service.build_sync_operations(current_tree, new_files)
+    # 默认对分支名打 tag；若有写操作则对刚产生的 commit sha 打，避免并发上传
+    # 把本次 tag 指向别人的 commit。
+    tag_target = branch
+    if ops:
+        try:
+            result = await access.client.batch_contents(
+                org, repo_name, files=ops,
+                message=f"upload version {version}", branch=branch, token=access.token,
+            )
+        except GiteaError as exc:
+            if exc.status_code == 403:
+                raise HTTPException(status_code=403, detail="无权上传该 skill")
+            logger.exception("批量写内容失败 %s/%s", org, repo_name)
+            raise HTTPException(status_code=500, detail="内容写入失败")
+        tag_target = ((result.get("commit") or {}).get("sha")) or branch
+    try:
+        await access.client.create_tag(
+            org, repo_name, tag_name=version, target=tag_target, token=access.token
+        )
+    except GiteaError as exc:
+        if exc.status_code in (409, 422):
+            raise HTTPException(status_code=409, detail=f"版本 {version} 已存在")
+        logger.exception("打 tag 失败 %s/%s@%s", org, repo_name, version)
+        raise HTTPException(status_code=500, detail="打 tag 失败")
 
-    user_db = get_user_db()
-    deduped = []
-    for s in visible:
-        org_part, _, name_part = s.id.partition("/")
-        key = (s.name, s.description)
-        if org_part != user_id and key in mine_keys:
-            public_owner = user_db.get_skill_owner(org_part, name_part)
-            if public_owner != user_id:
-                continue
-        deduped.append(s)
-    return deduped
+
+# ---------------------------------------------------------------------------
+# 可见性
+# ---------------------------------------------------------------------------
+
+
+def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
+    """匿名访问时，只允许 preset_orgs 下的 repo。登录用户不受此限制——
+    Gitea PAT 会真实判定。
+    """
+    if access.is_authenticated:
+        return
+    if gitea_service.is_preset_org(org):
+        return
+    raise HTTPException(status_code=404, detail=f"Org not found: {org}")
+
+
+async def _maybe_starred_ids(access: SkillsAccess) -> set[int] | None:
+    """登录用户拉一次 star 集合用于 is_installed 标注；匿名返回 None。"""
+    if not access.is_authenticated:
+        return None
+    try:
+        return await gitea_service.starred_repo_ids(access.client, token=access.token)
+    except GiteaError:
+        logger.exception(
+            "拉 starred 列表失败 user=%s",
+            access.user.id if access.user else None,
+        )
+        return set()
+
+
+# ---------------------------------------------------------------------------
+# 路由
+# ---------------------------------------------------------------------------
 
 
 @router.get("/orgs")
-async def list_orgs(user_id: str | None = Depends(optional_user_id)):
-    """List visible orgs.
+async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
+    """可见 org + 渲染元数据。
 
-    Logged-in users see public orgs + their own user_id (rendered as
-    "我的" via `org_options[].display_name`). Anonymous users see only
-    public orgs. System org names are the directory names directly —
-    already Chinese — so the display_name returned for them is the same
-    string.
+    - 匿名：只列 preset orgs。
+    - 登录：preset orgs + 用户加入的 Gitea orgs + 自己的 namespace。
     """
-    user_orgs = registry.user_orgs
-    all_orgs = registry.org_map.keys()
-    # Preserve `org_map` insertion order: env-mounted orgs come first in
-    # SKILL_PATHS order, then dynamic orgs (created at runtime), then user
-    # spaces. The frontend renders chips in this same order so admins can
-    # control the visual ordering via the env var.
-    result = [
-        o for o in all_orgs
-        if o not in user_orgs or (user_id is not None and o == user_id)
-    ]
-    return {
-        "orgs": result,
-        "org_options": [
+    preset = list(gitea_service.preset_org_names())
+    # org slug → 展示名（full_name，可中文）。preset 各 get_org 拉一次；登录用户
+    # 参与的 org 从 list_my_orgs 一把拿到。
+    display_by_slug: dict[str, str] = {}
+    user_orgs_names: list[str] = []
+    if access.is_authenticated:
+        try:
+            my_orgs = await access.client.list_my_orgs(token=access.token)
+            user_orgs_names = [o.username for o in my_orgs if o.username not in preset]
+            for o in my_orgs:
+                if o.full_name:
+                    display_by_slug[o.username] = o.full_name
+        except GiteaError:
+            logger.exception("list_my_orgs 失败 user=%s", access.user.id)
+
+    for p in preset:
+        try:
+            org_info = await access.client.get_org(p, token=access.token)
+        except GiteaError:
+            org_info = None
+        if org_info is not None and org_info.full_name:
+            display_by_slug[p] = org_info.full_name
+
+    orgs = preset + user_orgs_names
+    if access.gitea_username and access.gitea_username not in orgs:
+        orgs.append(access.gitea_username)
+
+    joined = set(user_orgs_names)
+    options = []
+    for org in orgs:
+        is_personal = org == access.gitea_username
+        options.append(
             {
                 "id": org,
-                "display_name": _org_display_name(org, user_id),
-                "kind": "personal" if org in user_orgs else "org",
-                "is_mine": _org_is_mine(org, user_id),
+                "display_name": "我的" if is_personal else display_by_slug.get(org, org),
+                "kind": "personal" if is_personal else "org",
+                "is_mine": is_personal,
+                # can_author = 能在此空间新建 skill：个人空间，或用户已加入的非 preset
+                # org（preset 由运维铺设）。前端新建归属选择器据此过滤。
+                "can_author": is_personal or org in joined,
             }
-            for org in result
-        ],
-    }
+        )
+    return {"orgs": orgs, "org_options": options}
 
 
-# #54: Pagination support
+@router.get("/categories")
+async def list_categories(access: SkillsAccess = Depends(get_skills_access)):
+    """当前可见 skill 已用到的分类去重列表——供前端"自由填时展示已有分类"。
+
+    分类存在 repo 的 website 字段，list 响应自带，零额外调用。
+    """
+    repos = await _fetch_repos_for_listing(access, org=None)
+    cats: list[str] = []
+    seen: set[str] = set()
+    for repo in repos:
+        if not gitea_service.is_skill_repo(repo.name):
+            continue
+        cat = (repo.website or "").strip()
+        if cat and cat not in seen:
+            seen.add(cat)
+            cats.append(cat)
+    cats.sort()
+    return {"categories": cats}
+
+
+# 翻页拉取的安全上限——避免极端情况下无限翻页。混存非 skill repo 后必须翻全
+# 才能保证 skill 不被前几页的非 skill repo 挤掉。
+_MAX_LIST_PAGES = 40
+_LIST_PAGE_SIZE = 50
+
+
+async def _paginate(fetch) -> list:
+    """把一个 `async (page, limit) -> list[repo]` 的取数函数翻页拉完（带上限）。"""
+    out: list = []
+    for page in range(1, _MAX_LIST_PAGES + 1):
+        try:
+            chunk = await fetch(page, _LIST_PAGE_SIZE)
+        except GiteaNotFound:
+            raise
+        except GiteaError:
+            logger.exception("翻页拉 repo 失败 page=%d", page)
+            break
+        out.extend(chunk)
+        if len(chunk) < _LIST_PAGE_SIZE:
+            break
+    return out
+
+
+async def _fetch_repos_for_listing(
+    access: SkillsAccess, *, org: str | None
+) -> list:
+    """根据 access 模式选合适的 endpoint 拉 repo 列表（全部翻页拉完）。
+
+    注意：Gitea 混存非 skill repo，所以这里**不在 Gitea 侧按 limit 截断**——必须
+    把命名空间下的 repo 翻全，调用方再过滤 skill-- 前缀，否则 total/分页会错。
+    """
+    if org is not None:
+        # 个人 namespace（= 当前用户）用 list_user_repos；不要用 list_my_repos
+        # （后者返回"自有 + 协作 + 所有 org 可见"，会把别处的 skill 混进"我的"）
+        if gitea_service.is_user_namespace(org, access.gitea_username):
+            return await _paginate(
+                lambda p, l: access.client.list_user_repos(org, token=access.token, page=p, limit=l)
+            )
+        try:
+            return await _paginate(
+                lambda p, l: access.client.list_repos_in_org(org, token=access.token, page=p, limit=l)
+            )
+        except GiteaNotFound:
+            try:
+                return await _paginate(
+                    lambda p, l: access.client.list_user_repos(org, token=access.token, page=p, limit=l)
+                )
+            except GiteaNotFound:
+                return []
+
+    # org 未指定——先列 preset orgs（所有用户都能看到），再追加登录用户自己
+    # 能访问的额外 repo（own / collab / team），按 repo.id 去重。
+    all_repos = []
+    seen_ids: set[int] = set()
+
+    def _extend(repos) -> None:
+        for r in repos:
+            if r.id not in seen_ids:
+                seen_ids.add(r.id)
+                all_repos.append(r)
+
+    for preset in gitea_service.preset_org_names():
+        try:
+            _extend(await _paginate(
+                lambda p, l, _o=preset: access.client.list_repos_in_org(_o, token=access.token, page=p, limit=l)
+            ))
+        except GiteaError:
+            logger.exception("列 preset org %s 失败", preset)
+            continue
+
+    if access.is_authenticated:
+        _extend(await _paginate(
+            lambda p, l: access.client.list_my_repos(token=access.token, page=p, limit=l)
+        ))
+
+    return all_repos
+
+
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
     response: Response,
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
-    # The response depends on the caller (visibility filter + is_owner /
-    # is_installed annotations), so forbid any intermediary caching and keep
-    # clients from serving one user's list to another after account switch.
-    if user_id is not None:
+    if access.is_authenticated:
         response.headers["Cache-Control"] = "private, no-store"
-    skills = _visible_skills(user_id)
+
     if org:
-        skills = [s for s in skills if s.id.startswith(org + "/")]
-    total = len(skills)
-    page = skills[offset:offset + limit]
+        _validate_path_component(org, "org")
+        _enforce_anonymous_org_allowlist(org, access)
 
-    owned: set[tuple[str, str]] = set()
-    installed: set[tuple[str, str]] = set()
-    user_db = get_user_db()
-    if user_id is not None:
-        owned = set(user_db.list_owned_skills(user_id))
-        installed = set(user_db.list_installed_skills(user_id))
+    all_repos = await _fetch_repos_for_listing(access, org=org)
+    # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
+    all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
+    starred_ids = await _maybe_starred_ids(access)
 
-    summaries: list[SkillSummary] = []
-    for s in page:
-        org_part, _, name_part = s.id.partition("/")
-        key = (org_part, name_part)
-        owner_user_id = user_db.get_skill_owner(org_part, name_part)
+    total = len(all_repos)
+    page_repos = all_repos[offset : offset + limit]
+
+    summaries = []
+    for repo in page_repos:
+        try:
+            topics = await access.client.get_repo_topics(
+                repo.owner_login, repo.name, token=access.token
+            )
+        except GiteaError:
+            topics = []
         summaries.append(
-            SkillSummary(
-                id=s.id,
-                name=s.name,
-                description=s.description,
-                org_display_name=_org_display_name(org_part, user_id),
-                org_is_mine=_org_is_mine(org_part, user_id),
-                created_at=s.created_at,
-                is_owner=(key in owned) if user_id is not None else None,
-                is_installed=(key in installed) if user_id is not None else None,
-                owner_user_id=owner_user_id,
-                is_preset=(owner_user_id is None),
-                preinstalled=s.preinstalled,
-                uninstall_disabled=s.uninstall_disabled,
-                has_tools=s.has_tools,
+            gitea_service.repo_to_summary(
+                repo,
+                topics=topics,
+                gitea_username=access.gitea_username,
+                starred_repo_ids=starred_ids,
             )
         )
+
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
+
+
+@router.post("", response_model=UploadResponse, status_code=201)
+async def create_skill(
+    display_name: str = Form(..., description="skill 中文/展示名"),
+    version: str = Form("v1", description="初始版本号"),
+    org: str = Form("", description="归属 org slug；空=个人空间"),
+    file: UploadFile = File(..., description="skill 内容 zip"),
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """新建 skill = 建 repo + 首次上传。归属可选：
+
+    - org 空 / 等于个人 namespace → 建在用户个人空间
+    - org 给定 → 建在该 org（用户须对其有建 repo 权限，否则 Gitea 403）
+
+    repo slug 由中文名转拼音得到（加 skill-- 前缀），用户不填 slug；展示名进
+    repo description + SKILL.md frontmatter（由上传内容决定）。
+    """
+    assert access.gitea_username is not None
+    _validate_version(version)
+    slug = gitea_service.pinyin_slug(display_name)
+    repo_name = gitea_service.to_gitea_repo(slug)
+
+    target_org = org.strip()
+    in_org = bool(target_org) and target_org != access.gitea_username
+    if in_org:
+        _validate_path_component(target_org, "org")
+        # preset org 由运维铺设，不让普通用户往里建
+        if gitea_service.is_preset_org(target_org):
+            raise HTTPException(status_code=403, detail="不能在预置组织下新建 skill")
+    owner = target_org if in_org else access.gitea_username
+
+    zip_bytes = await file.read()
+    if len(zip_bytes) > gitea_service.MAX_UPLOAD_TOTAL_BYTES:
+        raise HTTPException(status_code=400, detail="上传文件过大")
+
+    # 先校验 zip，避免建了 repo 才发现内容非法 → 在空间里留下用不了的孤儿 repo。
+    try:
+        unpacked = gitea_service.unpack_skill_zip(zip_bytes)
+    except gitea_service.UploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # 从 SKILL.md frontmatter 拿 description 作简介，与 display_name 拼成
+    # "展示名\n简介"——列表卡片副标题用次行（见 repo_to_summary 拆分约定）。
+    blurb = ""
+    skill_md_bytes = unpacked.get("SKILL.md") or unpacked.get("skill.md")
+    if skill_md_bytes:
+        try:
+            parsed = gitea_service.parse_skill_md_text(
+                skill_md_bytes.decode("utf-8", errors="replace"), fallback_id=""
+            )
+            blurb = " ".join(parsed.description.split())  # 折叠空白成一行
+        except Exception:
+            blurb = ""
+    name_clean = display_name.strip()
+    repo_description = f"{name_clean}\n{blurb}" if blurb else name_clean
+
+    # auto_init=True 先让 main 分支存在（带个占位 README），首次上传会把它同步成
+    # zip 内容（README 不在 zip 里 → 被 delete）。比 auto_init=False 省掉"空 repo
+    # 无 main 分支"的边界。
+    try:
+        if in_org:
+            await access.client.create_repo_in_org(
+                target_org, repo_name, token=access.token,
+                description=repo_description, auto_init=True,
+            )
+        else:
+            await access.client.create_user_repo(
+                repo_name, token=access.token,
+                description=repo_description, auto_init=True,
+            )
+    except GiteaError as exc:
+        if exc.status_code in (409, 422):
+            raise HTTPException(status_code=409, detail=f"该空间已有同名 skill：{slug}")
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权在该组织下新建 skill")
+        if exc.status_code == 404:
+            raise HTTPException(status_code=404, detail=f"组织不存在: {target_org}")
+        logger.exception("建 skill repo 失败 %s/%s", owner, repo_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+
+    # 首次上传失败 → 回滚删掉刚建的 repo，否则该 slug 被占用且用户无法从 bh 清理。
+    # org repo 下「能建」未必「能删」（取决于 team 配置），用户 PAT 删失败时退回
+    # admin token 兜底，保证不留孤儿。
+    try:
+        await _upload_version(
+            access, org=owner, repo_name=repo_name,
+            version=version, zip_bytes=zip_bytes, branch="main",
+        )
+    except Exception:
+        await _rollback_repo(access, owner, repo_name)
+        raise
+    # 新建即自动 star——/api/me/skills 只看 star，否则用户传完自己看不到（Codex P2 反馈）。
+    try:
+        await access.client.star_repo(owner, repo_name, token=access.token)
+    except GiteaError:
+        logger.warning("auto-star 失败 %s/%s（用户可手动安装）", owner, repo_name)
+    return UploadResponse(
+        id=f"{owner}/{slug}", version=version, message="created",
+    )
 
 
 @router.get("/search", response_model=SearchResponse)
 async def search_skills(
     q: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=100),
-    candidates: list[str] | None = Query(None),
-    type: str | None = Query(None),
-    installed_only: bool = Query(False),
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
-    candidate_set = set(candidates) if candidates else None
-    if installed_only and user_id:
-        installed = get_user_db().list_installed_skills(user_id)
-        installed_ids = {f"{org}/{name}" for org, name in installed}
-        candidate_set = candidate_set & installed_ids if candidate_set else installed_ids
+    """关键字搜索——直接走 Gitea repo search（按名字/描述匹配）。
 
-    # Over-fetch so we can post-filter by visibility (dedup + user-org hiding)
-    # without leaving the caller with fewer than `limit` skill results. Tools
-    # and other non-skill docs are not subject to this filter.
-    raw_results = search_engine.search(
-        q, top_k=max(limit * 3, 30), candidates=candidate_set, doc_type=type
-    )
-    visible_skill_ids = {s.id for s in _visible_skills(user_id)}
-    filtered = [
-        r for r in raw_results
-        if r.type != "skill" or r.id in visible_skill_ids
-    ][:limit]
-    logger.debug(
-        "Search: q=%r limit=%d type=%r installed_only=%s user=%s results=%d",
-        q, limit, type, installed_only, user_id, len(filtered),
-    )
-    return SearchResponse(results=filtered, total=len(filtered))
+    visibility:
+        - 登录用户：用 PAT 调 Gitea，Gitea 自己判定可见性。
+        - 匿名：按 preset_org 一个个搜，累积到 limit；不能用 admin token 全局搜
+          后过滤——会漏 ranking 在后面的 preset 结果。
+    """
+    results: list[SearchResult] = []
+    seen: set[int] = set()
+
+    def _add(repo) -> bool:
+        """非 skill repo 跳过；其余剥前缀后加入结果（去重）。返回是否实际加入。"""
+        if repo.id in seen:
+            return False
+        skill_name = gitea_service.from_gitea_repo(repo.name)
+        if skill_name is None:  # 不是 skill repo（软件等），忽略
+            return False
+        seen.add(repo.id)
+        results.append(
+            SearchResult(
+                id=f"{repo.owner_login}/{skill_name}",
+                name=skill_name,
+                description=repo.description or "",
+                score=1.0,
+                type="skill",
+            )
+        )
+        return True
+
+    async def _search_until_limit(**search_kwargs) -> None:
+        """翻页 over-fetch：Gitea 混存非 skill repo，按 limit 取一页可能全是非
+        skill；翻页直到凑够 limit 个 skill 或 Gitea 无更多结果。"""
+        for page in range(1, _MAX_LIST_PAGES + 1):
+            if len(results) >= limit:
+                return
+            try:
+                repos = await access.client.search_repos(
+                    token=access.token, q=q, page=page, limit=_LIST_PAGE_SIZE,
+                    **search_kwargs,
+                )
+            except GiteaError:
+                logger.exception("search 失败 q=%r page=%d kwargs=%r", q, page, search_kwargs)
+                return
+            for repo in repos:
+                if len(results) >= limit:
+                    return
+                _add(repo)
+            if len(repos) < _LIST_PAGE_SIZE:
+                return
+
+    if access.is_authenticated:
+        await _search_until_limit()
+    else:
+        for preset in gitea_service.preset_org_names():
+            if len(results) >= limit:
+                break
+            try:
+                org_info = await access.client.get_org(preset, token=access.token)
+            except GiteaError:
+                continue
+            if org_info is None:
+                continue
+            await _search_until_limit(owner_id=org_info.id, exclusive_owner=True)
+
+    return SearchResponse(results=results[:limit], total=len(results))
 
 
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)
 async def get_skill(
     org: str,
     skill_name: str,
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skill_id = f"{org}/{skill_name}"
-    skill = registry.get(skill_id)
-    if not skill:
-        logger.debug("Skill not found: %s", skill_id)
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    # Private-space visibility: only the owning user can see their own skills.
-    _assert_org_visible(org, skill_id, user_id)
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    view = await gitea_service.fetch_skill_view(
+        access.client, token=access.token, owner=org, name=repo_name
+    )
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
 
-    skill_dir = _get_skill_dir(org, skill_name)
-    meta = load_metadata(skill_dir)
-
-    user_db = get_user_db()
-    owner_user_id = user_db.get_skill_owner(org, skill_name)
-    is_owner: bool | None = None
-    is_installed: bool | None = None
-    if user_id is not None:
-        is_owner = (owner_user_id == user_id)
-        is_installed = user_db.is_skill_installed(user_id, org, skill_name)
-
-    return SkillDetail(
-        id=skill.id,
-        name=skill.name,
-        description=skill.description,
-        content=skill.content,
-        org_display_name=_org_display_name(org, user_id),
-        org_is_mine=_org_is_mine(org, user_id),
-        version=skill.version,
-        release=meta.release,
-        latest=meta.latest,
-        owner_user_id=owner_user_id,
-        is_preset=(owner_user_id is None),
-        is_owner=is_owner,
-        is_installed=is_installed,
-        preinstalled=skill.preinstalled,
-        uninstall_disabled=skill.uninstall_disabled,
+    starred_ids = await _maybe_starred_ids(access)
+    return gitea_service.view_to_detail(
+        view,
+        gitea_username=access.gitea_username,
+        starred_repo_ids=starred_ids,
     )
 
 
@@ -371,17 +674,91 @@ async def get_skill(
 async def list_versions(
     org: str,
     skill_name: str,
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
-    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
-    skill_dir = _get_skill_dir(org, skill_name)
-    if not skill_dir.is_dir():
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _enforce_anonymous_org_allowlist(org, access)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
-    meta = load_metadata(skill_dir)
-    return VersionListResponse(
-        versions=meta.versions,
-        latest=meta.latest,
-        release=meta.release,
+
+    # 版本 = tag 全集（上传都打 tag）；release 指针来自最新 Gitea release。
+    # head_sha 用来认出哪个 tag 指向当前默认分支 HEAD（= 最新上传），不靠 tag 顺序。
+    tags = await _list_all_tags(access, org, repo_name)
+    latest_release = await access.client.get_latest_release(org, repo_name, token=access.token)
+    head_sha = await access.client.get_branch_sha(
+        org, repo_name, repo.default_branch, token=access.token
+    )
+    return gitea_service.build_version_list_from_tags(
+        tags,
+        release_tag=latest_release.tag_name if latest_release else None,
+        default_branch=repo.default_branch,
+        head_sha=head_sha,
+    )
+
+
+@router.post("/{org}/{skill_name}/versions", response_model=UploadResponse, status_code=201)
+async def upload_version(
+    org: str,
+    skill_name: str,
+    version: str = Form(...),
+    file: UploadFile = File(...),
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """上传新版本：zip 同步进 main + 打版本 tag。写权限由 Gitea 判。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _validate_version(version)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    zip_bytes = await file.read()
+    if len(zip_bytes) > gitea_service.MAX_UPLOAD_TOTAL_BYTES:
+        raise HTTPException(status_code=400, detail="上传文件过大")
+    await _upload_version(
+        access, org=org, repo_name=repo_name, version=version,
+        zip_bytes=zip_bytes, branch=repo.default_branch,
+    )
+    return UploadResponse(id=f"{org}/{skill_name}", version=version, message="uploaded")
+
+
+@router.get("/{org}/{skill_name}/diff", response_model=VersionDiffResponse)
+async def diff_versions(
+    org: str,
+    skill_name: str,
+    base: str = Query(..., description="基准版本 tag"),
+    head: str = Query(..., description="对比版本 tag"),
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    """比较两个版本（tag）的文件级差异（added/modified/deleted）。不下钻 commit。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _validate_version(base)
+    _validate_version(head)
+    _enforce_anonymous_org_allowlist(org, access)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    # diff 契约是「比较两个版本 tag」——先确认两个 ref 都是真实 tag，否则 get_tree
+    # 会把缺失 ref 当空 tree，误报「整包新增/删除」而不是报版本不存在。
+    tag_names = {t.get("name") for t in await _list_all_tags(access, org, repo_name)}
+    if base not in tag_names or head not in tag_names:
+        raise HTTPException(status_code=404, detail="版本不存在")
+    base_tree = await access.client.get_tree(org, repo_name, base, token=access.token)
+    head_tree = await access.client.get_tree(org, repo_name, head, token=access.token)
+    files = gitea_service.tree_diff(base_tree, head_tree)
+    return VersionDiffResponse(
+        base=base, head=head,
+        files=[DiffEntry(path=f["path"], status=f["status"]) for f in files],
     )
 
 
@@ -390,414 +767,152 @@ async def get_skill_version(
     org: str,
     skill_name: str,
     version: str,
-    user_id: str | None = Depends(optional_user_id),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
-    _validate_path_component(version, "version")
-    _assert_org_visible(org, f"{org}/{skill_name}", user_id)
-    skill_dir = _get_skill_dir(org, skill_name)
-    version_dir = skill_dir / "versions" / version
-    if not version_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Version not found: {version}")
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    info = parse_skill_md(skill_dir, org, version=version)
-    if not info:
-        raise HTTPException(status_code=404, detail=f"SKILL.md not found in version {version}")
-
-    meta = load_metadata(skill_dir)
-    flags = registry.get_skill_flags(f"{org}/{skill_name}")
-    return SkillDetail(
-        id=info.id,
-        name=info.name,
-        description=info.description,
-        content=info.content,
-        org_display_name=_org_display_name(org, user_id),
-        org_is_mine=_org_is_mine(org, user_id),
+    view = await gitea_service.fetch_skill_view(
+        access.client,
+        token=access.token,
+        owner=org,
+        name=gitea_service.to_gitea_repo(skill_name),
         version=version,
-        release=meta.release,
-        latest=meta.latest,
-        preinstalled=flags[0],
-        uninstall_disabled=flags[1],
     )
-
-
-@router.post("/{org}/{skill_name}/versions/{version}", response_model=UploadResponse)
-async def upload_version(
-    org: str, skill_name: str, version: str, file: UploadFile,
-    changelog: str = Form(""), overwrite: bool = Query(False),
-    user_id: str | None = Depends(require_write_access),
-):
-    _validate_path_component(version, "version")
-    skill_dir = _get_skill_dir(org, skill_name)
-    skill_id = f"{org}/{skill_name}"
-
-    # Private-space visibility: never let a caller write into another user's
-    # private org, even for a brand-new skill_name. This prevents planting
-    # skills in someone else's namespace (which would then lock them out via
-    # the owner-only rule on subsequent uploads).
-    if registry.is_user_org(org) and org != user_id:
-        logger.warning(
-            "Upload rejected: %s is in another user's private space (caller=%s)",
-            skill_id, user_id,
-        )
-        raise HTTPException(status_code=404, detail=f"Organization not found: {org}")
-
-    user_db = get_user_db()
-    existing_owner = user_db.get_skill_owner(org, skill_name)
-    if existing_owner is not None and existing_owner != user_id:
-        logger.warning(
-            "Upload rejected: %s owned by %s, requested by %s", skill_id, existing_owner, user_id
-        )
-        raise HTTPException(status_code=403, detail="Skill belongs to another user")
-
-    # A skill directory that already exists WITHOUT an ownership row is a
-    # system-preset skill — nobody may claim it via upload. Only genuine first
-    # uploads (skill_dir does not exist yet) may auto-claim ownership.
-    #
-    # Exception: no-auth downgrade mode (`user_id is None` because no OAuth
-    # providers are configured) is a fully-trusted-writer environment where
-    # ownership rows are never created. Enforcing the preset guard there
-    # would make every anonymously-created skill immutable after first write.
-    if user_id is not None and existing_owner is None and skill_dir.is_dir():
-        logger.warning(
-            "Upload rejected: preset skill %s is read-only (no owner record)", skill_id
-        )
+    if view is None or not view.skill_md_text:
         raise HTTPException(
-            status_code=403,
-            detail="预设 Skill 为系统只读，不能上传新版本。请先 fork 一份到你自己的空间。",
+            status_code=404, detail=f"Version not found: {org}/{skill_name}@{version}"
         )
 
-    # Claim ownership up-front so concurrent first-time uploads for the same
-    # (org, skill_name) can't split-brain (FS of one user, owner row of another).
-    ownership_claimed_here = False
-    if existing_owner is None and user_id is not None:
-        user_db.record_skill_owner(org, skill_name, user_id)
-        ownership_claimed_here = True
-        actual_owner = user_db.get_skill_owner(org, skill_name)
-        if actual_owner != user_id:
-            logger.warning(
-                "Upload rejected: ownership race lost for %s (winner=%s)", skill_id, actual_owner
-            )
-            raise HTTPException(status_code=403, detail="Skill belongs to another user")
-
-    # Auto-create skill directory if it doesn't exist
-    created_skill_dir = not skill_dir.is_dir()
-    if created_skill_dir:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Creating new skill directory: %s", skill_dir)
-
-    def _cleanup_on_error() -> None:
-        """Undo a failed first-time upload: remove empty skill dir and release
-        the ownership row we just claimed, so the caller doesn't squat on the
-        name without successfully publishing anything."""
-        dir_is_empty = True
-        if created_skill_dir:
-            try:
-                versions_dir = skill_dir / "versions"
-                if not versions_dir.exists() or not any(versions_dir.iterdir()):
-                    shutil.rmtree(skill_dir, ignore_errors=True)
-                else:
-                    dir_is_empty = False
-            except OSError:
-                pass
-        else:
-            # Pre-existing skill dir: only revert ownership if there are no
-            # successful versions on disk.
-            versions_dir = skill_dir / "versions"
-            if versions_dir.exists() and any(versions_dir.iterdir()):
-                dir_is_empty = False
-        if ownership_claimed_here and dir_is_empty:
-            try:
-                user_db.delete_skill_entry(org, skill_name)
-            except Exception:
-                logger.exception(
-                    "Failed to revert ownership claim for %s after upload failure", skill_id,
-                )
-
-    version_dir = skill_dir / "versions" / version
-    overwrite_backup: Path | None = None
-
-    if version_dir.exists():
-        if not overwrite:
-            logger.warning("Upload rejected: %s version=%s already exists", skill_id, version)
-            raise HTTPException(status_code=409, detail=f"Version {version} already exists")
-        # Move old version to a temp location; only delete after successful extraction
-        overwrite_backup = version_dir.with_name(f".{version}.bak")
-        if overwrite_backup.exists():
-            shutil.rmtree(overwrite_backup)
-        version_dir.rename(overwrite_backup)
-
-    # #31: Read with size limit
-    content = await file.read(settings.max_upload_bytes + 1)
-    logger.info("Upload started: %s version=%s overwrite=%s size=%d", skill_id, version, overwrite, len(content))
-    if len(content) > settings.max_upload_bytes:
-        logger.warning("Upload rejected: %s too large (%d bytes, max %d)", skill_id, len(content), settings.max_upload_bytes)
-        _cleanup_on_error()
-        raise HTTPException(
-            status_code=413,
-            detail=f"Upload too large. Maximum size: {settings.max_upload_bytes // (1024*1024)} MB",
-        )
-
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(content))
-    except zipfile.BadZipFile:
-        logger.warning("Upload rejected: %s invalid zip file", skill_id)
-        _cleanup_on_error()
-        raise HTTPException(status_code=400, detail="Invalid zip file")
-
-    # #46: Zip bomb protection
-    names = zf.namelist()
-    if len(names) > settings.max_zip_files:
-        logger.warning("Upload rejected: %s too many files (%d, max %d)", skill_id, len(names), settings.max_zip_files)
-        _cleanup_on_error()
-        raise HTTPException(status_code=400, detail=f"Too many files in zip (max {settings.max_zip_files})")
-
-    total_uncompressed = sum(info.file_size for info in zf.infolist() if not info.is_dir())
-    if total_uncompressed > settings.max_zip_uncompressed_bytes:
-        logger.warning("Upload rejected: %s uncompressed too large (%d bytes)", skill_id, total_uncompressed)
-        _cleanup_on_error()
-        raise HTTPException(
-            status_code=400,
-            detail=f"Uncompressed size too large (max {settings.max_zip_uncompressed_bytes // (1024*1024)} MB)",
-        )
-
-    # Find SKILL.md in the zip
-    has_skill_md = any(
-        n == "SKILL.md" or n.endswith("/SKILL.md")
-        for n in names
+    starred_ids = await _maybe_starred_ids(access)
+    return gitea_service.view_to_detail(
+        view,
+        gitea_username=access.gitea_username,
+        starred_repo_ids=starred_ids,
+        version=version,
     )
-    if not has_skill_md:
-        logger.warning("Upload rejected: %s no SKILL.md in zip", skill_id)
-        _cleanup_on_error()
-        raise HTTPException(status_code=400, detail="Zip must contain a SKILL.md file")
-
-    # Determine if all files share a common top-level directory prefix
-    prefix = ""
-    top_dirs = {n.split("/")[0] for n in names if "/" in n}
-    top_files = {n for n in names if "/" not in n and n}
-    if len(top_dirs) == 1 and not top_files:
-        prefix = top_dirs.pop() + "/"
-
-    # #36: Extract with rollback on failure
-    version_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            name = member.filename
-            # Strip common prefix if exists
-            if prefix and name.startswith(prefix):
-                name = name[len(prefix):]
-            if not name:
-                continue
-            # Filter out metadata.json and .git
-            parts = Path(name).parts
-            if any(p in UPLOAD_FILTER for p in parts):
-                continue
-            # #27: Path traversal protection
-            clean_path = Path(name)
-            if clean_path.is_absolute() or ".." in clean_path.parts:
-                continue  # Skip dangerous paths
-            target = (version_dir / clean_path).resolve()
-            if not target.is_relative_to(version_dir.resolve()):
-                continue  # Skip paths that escape version_dir
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(member.filename))
-
-        # Verify SKILL.md was extracted
-        if not (version_dir / "SKILL.md").exists():
-            logger.warning("Upload rejected: %s SKILL.md not found after extraction", skill_id)
-            raise HTTPException(status_code=400, detail="SKILL.md not found after extraction")
-    except HTTPException:
-        shutil.rmtree(version_dir, ignore_errors=True)
-        if overwrite_backup and overwrite_backup.exists():
-            overwrite_backup.rename(version_dir)
-        _cleanup_on_error()
-        raise
-    except Exception:
-        # #36: Rollback on unexpected failure
-        logger.error("Upload failed: %s unexpected error during extraction", skill_id, exc_info=True)
-        shutil.rmtree(version_dir, ignore_errors=True)
-        if overwrite_backup and overwrite_backup.exists():
-            overwrite_backup.rename(version_dir)
-        _cleanup_on_error()
-        raise HTTPException(status_code=500, detail="Failed to extract zip file")
-
-    # Similarity check: block if this version is the current release and similar
-    # skills exist. Skipped entirely for user-private orgs (copies/forks in a
-    # personal space are intentional derivatives). The fork lineage is still
-    # excluded for public-org uploads to avoid flagging parents/siblings.
-    pre_meta = load_metadata(skill_dir)
-    if (
-        settings.similarity_threshold > 0
-        and overwrite
-        and not registry.is_user_org(org)
-    ):
-        if pre_meta.release == version:
-            info = parse_skill_md(skill_dir, org, version=version)
-            if info:
-                text = f"{info.name} {info.description}"
-                exclude_set = _fork_lineage_exclude_set(skill_id, pre_meta)
-                similar = search_engine.check_similarity(text, exclude_id=exclude_set)
-                if similar:
-                    logger.info("Upload blocked by similarity: %s similar to %s", skill_id, [(sid, round(s, 4)) for sid, s in similar])
-                    # Rollback: restore the backup
-                    shutil.rmtree(version_dir, ignore_errors=True)
-                    if overwrite_backup and overwrite_backup.exists():
-                        overwrite_backup.rename(version_dir)
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "message": "Similar skills already exist",
-                            "similar_skills": [
-                                {"id": sid, "score": round(score, 4)} for sid, score in similar
-                            ],
-                        },
-                    )
-
-    # Clean up overwrite backup on success
-    if overwrite_backup and overwrite_backup.exists():
-        shutil.rmtree(overwrite_backup, ignore_errors=True)
-
-    # Update metadata. Decide append-vs-update from the actual pre-state of
-    # meta.versions, not from the `overwrite` query param — clients that always
-    # send overwrite=true (e.g. blade-agent's skill-publish) must still advance
-    # meta.latest when uploading a genuinely new version number.
-    meta = load_metadata(skill_dir)
-    now = datetime.now(timezone.utc).isoformat()
-    existing = next((v for v in meta.versions if v.version == version), None)
-    if existing is not None:
-        existing.created_at = now
-        existing.changelog = changelog or None
-    else:
-        meta.versions.append(VersionInfo(version=version, created_at=now, changelog=changelog or None))
-        meta.latest = version
-    save_metadata(skill_dir, meta)
-
-    # Reload skill if this version is the new active version
-    registry.reload_skill(skill_id)
-
-    if user_id is not None:
-        user_db.install_skill(user_id, org, skill_name)
-
-    logger.info("Upload completed: %s version=%s overwrite=%s", skill_id, version, overwrite)
-    return UploadResponse(id=skill_id, version=version, message=f"Version {version} uploaded successfully")
-
-
-@router.put("/{org}/{skill_name}/release")
-async def set_release(
-    org: str,
-    skill_name: str,
-    body: SetReleaseRequest,
-    user_id: str | None = Depends(require_write_access),
-):
-    _validate_path_component(body.version, "version")
-    skill_dir = _get_skill_dir(org, skill_name)
-    skill_id = f"{org}/{skill_name}"
-    # Private-space visibility: never leak "skill exists" to a non-owner via a
-    # 403 response. Apply the same 404 guard as read/upload/fork/install so
-    # that private skill names can't be enumerated through this endpoint.
-    _assert_org_visible(org, skill_id, user_id)
-    logger.info("Set release requested: %s version=%s by user=%s", skill_id, body.version, user_id)
-
-    if not skill_dir.is_dir():
-        logger.warning("Set release rejected: skill not found %s", skill_id)
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
-
-    user_db = get_user_db()
-    owner = user_db.get_skill_owner(org, skill_name)
-    if owner is None:
-        if user_id is not None:
-            raise HTTPException(
-                status_code=403,
-                detail="预设 Skill 为系统只读，不能切换正式版。",
-            )
-    elif owner != user_id:
-        raise HTTPException(status_code=403, detail="Skill belongs to another user")
-
-    meta = load_metadata(skill_dir)
-    version_set = {v.version for v in meta.versions}
-    if body.version not in version_set:
-        logger.warning("Set release rejected: version %s not found for %s", body.version, skill_id)
-        raise HTTPException(status_code=404, detail=f"Version {body.version} does not exist")
-
-    # Similarity check before releasing. Skipped for user-private orgs; fork
-    # lineage excluded for public orgs.
-    if settings.similarity_threshold > 0 and not registry.is_user_org(org):
-        info = parse_skill_md(skill_dir, org, version=body.version)
-        if info:
-            text = f"{info.name} {info.description}"
-            exclude_set = _fork_lineage_exclude_set(skill_id, meta)
-            similar = search_engine.check_similarity(text, exclude_id=exclude_set)
-            if similar:
-                logger.info("Set release blocked by similarity: %s version=%s", skill_id, body.version)
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "message": "Similar skills already exist",
-                        "similar_skills": [
-                            {"id": sid, "score": round(score, 4)} for sid, score in similar
-                        ],
-                    },
-                )
-
-    meta.release = body.version
-    save_metadata(skill_dir, meta)
-
-    # Reload skill to pick up the new release version
-    registry.reload_skill(skill_id)
-
-    logger.info("Release set: %s -> %s", skill_id, body.version)
-    return {"message": f"Release set to {body.version}", "release": body.version}
 
 
 @router.delete("/{org}/{skill_name}", status_code=204)
 async def delete_skill(
-    org: str, skill_name: str,
-    user_id: str | None = Depends(require_write_access),
+    org: str,
+    skill_name: str,
+    access: SkillsAccess = Depends(require_skills_write),
 ):
-    """Delete an entire skill (all versions). Owner-only, strictly.
+    """删除 skill 等于 Gitea 删 repo——权限由 Gitea 判（admin token 不可用于此路径）。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
 
-    Preset skills (no ownership row) are treated as system read-only — no user
-    can delete them, even if authenticated. This prevents the old "legacy
-    fallback" from letting any logged-in user wipe system content.
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    try:
+        await access.client.delete_repo(org, repo_name, token=access.token)
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权删除该 skill")
+        logger.exception("删除 repo 失败 %s/%s", org, skill_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
+
+
+class CategoryRequest(BaseModel):
+    category: str  # 中文自由文本；传空串 = 清除分类
+
+
+@router.put("/{org}/{skill_name}/category", status_code=204)
+async def set_category(
+    org: str,
+    skill_name: str,
+    body: CategoryRequest,
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """设/改 skill 分类——写权限由 Gitea 判（非 push 权限 PATCH 会 403）。
+
+    分类挪用 repo website 字段存储；规整/校验集中在 service.normalize_category_input。
     """
-    skill_dir = _get_skill_dir(org, skill_name)
-    skill_id = f"{org}/{skill_name}"
-    # Private-space visibility: return 404 uniformly for another user's private
-    # skill rather than leaking existence via the 403/404 distinction.
-    _assert_org_visible(org, skill_id, user_id)
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
 
-    if not skill_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    try:
+        website_value = gitea_service.normalize_category_input(body.category)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    user_db = get_user_db()
-    owner = user_db.get_skill_owner(org, skill_name)
-    if owner is None:
-        # Ownerless skill: blocked for logged-in users (system-preset / read-only)
-        # but allowed in no-auth downgrade mode where caller is None (trusted-
-        # writer environment with no OAuth providers configured).
-        if user_id is not None:
-            logger.warning("Delete rejected: %s is preset/read-only", skill_id)
-            raise HTTPException(
-                status_code=403,
-                detail="预设 Skill 为系统只读，不可删除。",
-            )
-    elif owner != user_id:
-        # Owned skill by someone else: reject always, including when caller is
-        # anonymous in downgrade mode — an explicit owner still has authority.
-        logger.warning(
-            "Delete rejected: %s owned by %s, requested by %s", skill_id, owner, user_id
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    try:
+        await access.client.update_repo(
+            org, repo_name, token=access.token, website=website_value
         )
-        raise HTTPException(status_code=403, detail="Skill belongs to another user")
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权修改该 skill 的分类")
+        if exc.status_code in (400, 422):
+            raise HTTPException(status_code=400, detail="分类值非法")
+        logger.exception("设分类失败 %s/%s", org, skill_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    logger.info(
+        "Set category: %s/%s -> %r by %s",
+        org, skill_name, body.category, access.user.id if access.user else "?",
+    )
 
-    shutil.rmtree(skill_dir)
-    registry.remove(skill_dir)
-    user_db.delete_skill_entry(org, skill_name)
-    logger.info("Deleted skill: %s", skill_id)
+
+class ReleaseRequest(BaseModel):
+    version: str  # 要设为正式版的 tag
+
+
+@router.put("/{org}/{skill_name}/release", status_code=204)
+async def set_release(
+    org: str,
+    skill_name: str,
+    body: ReleaseRequest,
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """把某个版本（tag）标记为正式发布 = 在该 tag 上建 Gitea release。
+
+    Gitea 自动把最新的非 prerelease release 当作 latest。写权限由 Gitea 判。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _validate_version(body.version)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    # 先确认 tag 存在——否则 create_release 会从 default branch 自动建一个同名 tag，
+    # 把"非已上传版本"凭空铸成正式版（Codex P1 反馈）。
+    tags = await _list_all_tags(access, org, repo_name)
+    if not any(t.get("name") == body.version for t in tags):
+        raise HTTPException(status_code=404, detail=f"版本 {body.version} 不存在")
+    try:
+        await access.client.create_release(
+            org, repo_name, tag_name=body.version, name=body.version, token=access.token,
+        )
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权发布该 skill")
+        if exc.status_code == 409:
+            # 该 tag 已有 release = 已是正式版，幂等当成功（重复点「设正式版」不报错）。
+            # 注：把更老的版本重新顶成 latest 目前不支持——Gitea 按发布时间算 latest，
+            # 已记为 follow-up（见 docs §11）。
+            return
+        if exc.status_code in (400, 422):
+            raise HTTPException(status_code=400, detail=f"版本 {body.version} 不存在或非法")
+        logger.exception("设 release 失败 %s/%s@%s", org, skill_name, body.version)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    logger.info("Set release: %s/%s -> %s", org, skill_name, body.version)
 
 
 class ForkRequest(BaseModel):
-    target_name: str
+    """Gitea fork API 不支持 rename——fork 总是同名进入 personal namespace。
+
+    若你的个人空间已有同名 repo，先删旧的再 fork，或在 Gitea Web 里手动 rename。
+    """
+
+    pass
 
 
 class ForkResponse(BaseModel):
@@ -810,117 +925,73 @@ class ForkResponse(BaseModel):
 async def fork_skill(
     org: str,
     skill_name: str,
-    body: ForkRequest,
-    user_id: str = Depends(require_authenticated_user_id),
+    body: ForkRequest = ForkRequest(),
+    access: SkillsAccess = Depends(require_skills_write),
 ):
-    """Create a copy of an existing skill in the caller's private space.
-
-    Target org is always the caller's `user_id`. The fork includes all versions,
-    metadata, and files of the source. The caller becomes the owner and has the
-    skill auto-installed. A skill with the same name in the user's space causes
-    a 409 so the client can prompt for a different name.
-    """
+    """Fork 到当前用户的 personal namespace。Gitea 原生 fork 自动维护 parent 关系。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    _validate_path_component(body.target_name, "target_name")
 
-    source_dir = _get_skill_dir(org, skill_name)
-    if not source_dir.is_dir():
-        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
+    assert access.gitea_username is not None  # require_skills_write 已保证
 
-    # Private-space visibility: you can only fork your own private skills or
-    # public-org skills. Forking from another user's private space would read
-    # files you aren't allowed to see.
-    if registry.is_user_org(org) and org != user_id:
-        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
-
-    # Make sure the user has a private space; then target into it.
-    target_skills_dir = registry.ensure_user_space(user_id)
-    target_org = user_id
-    target_dir = target_skills_dir / body.target_name
-    target_id = f"{target_org}/{body.target_name}"
-    if target_dir.exists():
-        raise HTTPException(
-            status_code=409,
-            detail=f"你的空间里已经有同名 Skill：{body.target_name}，请换个名字",
-        )
-    if (target_org, body.target_name) == (org, skill_name):
-        raise HTTPException(status_code=400, detail="Target must differ from source")
-
-    user_db = get_user_db()
-    # Claim ownership first so a racing upload to the target loses cleanly.
-    user_db.record_skill_owner(target_org, body.target_name, user_id)
-    actual_owner = user_db.get_skill_owner(target_org, body.target_name)
-    if actual_owner != user_id:
-        raise HTTPException(status_code=409, detail="Ownership race lost for target")
-
+    repo_name = gitea_service.to_gitea_repo(skill_name)
     try:
-        shutil.copytree(source_dir, target_dir)
-    except FileExistsError:
-        # A concurrent fork to the same target already finished and its files
-        # are on disk. The winner's ownership/install rows are authoritative —
-        # we must NOT strip them in our rollback (which would leave the
-        # on-disk fork orphaned as ownerless).
-        raise HTTPException(
-            status_code=409,
-            detail=f"你的空间里已经有同名 Skill：{body.target_name}，请换个名字",
+        forked = await access.client.fork_repo(
+            org, repo_name, token=access.token, organization=None
         )
-    except Exception:
-        # Unknown filesystem failure. If the target dir is empty / partial,
-        # remove any leftovers and release the ownership row; if someone else
-        # populated it in the meantime, leave their state alone.
-        target_populated = target_dir.is_dir() and any(target_dir.iterdir())
-        if not target_populated:
-            shutil.rmtree(target_dir, ignore_errors=True)
-            user_db.delete_skill_entry(target_org, body.target_name)
-        raise
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
+    except GiteaError as exc:
+        if exc.status_code == 409:
+            raise HTTPException(
+                status_code=409,
+                detail=f"你的空间里已经有同名 Skill：{skill_name}（fork 不支持改名）",
+            )
+        logger.exception("fork repo 失败 %s/%s", org, skill_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
 
-    # Record lineage (informational — similarity check is skipped for user-org
-    # anyway). Useful for future "show source" UX and dedup-by-lineage.
-    # No need to scrub preinstalled/uninstall_disabled here: those flags now
-    # live in the central skill_flags.json keyed by full skill_id, so a fresh
-    # fork id (under the user's private space) naturally resolves to the
-    # default (False, False).
-    try:
-        meta = load_metadata(target_dir)
-        meta.forked_from = f"{org}/{skill_name}"
-        save_metadata(target_dir, meta)
-    except Exception:
-        logger.exception("Failed to record forked_from for %s", target_id)
-
-    user_db.install_skill(user_id, target_org, body.target_name)
-    registry.reload_skill(target_id)
-    logger.info(
-        "Forked %s/%s -> %s by user %s", org, skill_name, target_id, user_id
+    # forked.name 带 skill-- 前缀，对外剥掉。fork 源是 skill repo，结果必然也带
+    # 前缀；剥不出来说明 Gitea 行为异常，报 502 而非把带前缀的脏名返回出去。
+    out_name = gitea_service.from_gitea_repo(forked.name)
+    if out_name is None:
+        logger.error("fork 结果非 skill repo: %s", forked.full_name)
+        raise HTTPException(status_code=502, detail="fork 返回了非预期的名称")
+    return ForkResponse(
+        id=f"{access.gitea_username}/{out_name}",
+        org=access.gitea_username,
+        name=out_name,
     )
-    return ForkResponse(id=target_id, org=target_org, name=body.target_name)
 
 
-# #48: File listing (read-only, validates paths + private-space visibility)
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
 async def list_skill_files(
     org: str,
     skill_name: str,
-    user_id: str | None = Depends(optional_user_id),
+    ref: str | None = Query(None, description="tag / branch；缺省取默认分支"),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skill_id = f"{org}/{skill_name}"
-    _assert_org_visible(org, skill_id, user_id)
-    skill = registry.get(skill_id)
-    if not skill:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    entries: list[FileEntry] = []
-    for file_path in sorted(skill.path.rglob("*")):
-        if not file_path.is_file():
-            continue
-        if any(part in IGNORE_DIRS for part in file_path.parts):
-            continue
-        rel = str(file_path.relative_to(skill.path))
-        is_binary = file_path.suffix.lower() in BINARY_EXTENSIONS
-        entries.append(FileEntry(path=rel, size=file_path.stat().st_size, is_binary=is_binary))
-    return FileListResponse(files=entries)
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    effective_ref = ref or repo.default_branch
+    listing = await gitea_service.list_repo_files_recursive(
+        access.client,
+        owner=org,
+        repo=repo_name,
+        token=access.token,
+        ref=effective_ref,
+    )
+    # 同下载/单文件接口——挡 .env/凭据等敏感名（Codex P1：单文件接口绕过下载过滤）
+    safe_files = [f for f in listing.files if not gitea_service.is_sensitive_archive_path(f.path)]
+    return FileListResponse(files=safe_files, truncated=listing.truncated)
 
 
 @router.get("/{org}/{skill_name}/files/{file_path:path}", response_model=FileContentResponse)
@@ -928,97 +999,130 @@ async def get_file_content(
     org: str,
     skill_name: str,
     file_path: str,
-    user_id: str | None = Depends(optional_user_id),
+    ref: str | None = Query(None),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skill_id = f"{org}/{skill_name}"
-    _assert_org_visible(org, skill_id, user_id)
-    skill = registry.get(skill_id)
-    if not skill:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
-
-    target = (skill.path / file_path).resolve()
-    # #30: Fix path traversal check — use is_relative_to instead of startswith
-    if not target.is_relative_to(skill.path.resolve()):
-        raise HTTPException(status_code=403, detail="Access denied")
-    if not target.is_file():
+    _enforce_anonymous_org_allowlist(org, access)
+    file_path = _validate_repo_file_path(file_path)
+    if gitea_service.is_sensitive_archive_path(file_path):
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
-    suffix = target.suffix.lower()
-    if suffix in BINARY_EXTENSIONS:
+    if gitea_service.is_binary_path(file_path):
         raise HTTPException(status_code=400, detail="Binary file cannot be displayed")
 
-    # #49: File size limit
-    file_size = target.stat().st_size
-    if file_size > settings.max_file_read_bytes:
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    effective_ref = ref or repo.default_branch
+    file = await access.client.get_file(
+        org, repo_name, file_path, ref=effective_ref, token=access.token
+    )
+    if file is None:
+        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
+    if file.size > settings.max_file_read_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"File too large ({file_size} bytes). Max: {settings.max_file_read_bytes} bytes",
+            detail=f"File too large ({file.size} bytes). Max: {settings.max_file_read_bytes} bytes",
         )
 
-    try:
-        content = target.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
+    content = gitea_service.decode_file_text(file)
+    if content is None:
         raise HTTPException(status_code=400, detail="File is not valid UTF-8 text")
 
-    language = EXTENSION_LANGUAGE_MAP.get(suffix, "text")
-    return FileContentResponse(path=file_path, content=content, language=language)
+    return FileContentResponse(
+        path=file_path,
+        content=content,
+        language=gitea_service.file_language(file_path),
+    )
 
 
-# #32: Streaming zip download
 @router.get("/{org}/{skill_name}/download")
 async def download_skill(
     org: str,
     skill_name: str,
-    user_id: str | None = Depends(optional_user_id),
+    ref: str | None = Query(None),
+    access: SkillsAccess = Depends(get_skills_access),
 ):
+    """后端代理流式下载——不要把 Gitea token 放进 redirect URL 让浏览器/代理日志看到。
+
+    存在性 + 权限校验过后，向 Gitea archive 端点发请求，把响应字节流原样
+    转给客户端。token 仅在 Authorization header 里。
+    """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    skill_id = f"{org}/{skill_name}"
-    _assert_org_visible(org, skill_id, user_id)
-    skill = registry.get(skill_id)
-    if not skill:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
+    _enforce_anonymous_org_allowlist(org, access)
 
-    def generate_zip():
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            skill_dir = skill.path
-
-            def _add_tree(root: Path, prefix: str) -> None:
-                for file_path in sorted(root.rglob("*")):
-                    if not file_path.is_file():
-                        continue
-                    if any(part in DOWNLOAD_EXCLUDE_DIRS for part in file_path.parts):
-                        continue
-                    if file_path.name in DOWNLOAD_EXCLUDE_NAMES:
-                        continue
-                    rel = file_path.relative_to(root).as_posix()
-                    arcname = f"{prefix}/{rel}"
-                    zf.write(file_path, arcname)
-
-            # Skill files: use skill_name as top-level directory (no version number)
-            _add_tree(skill_dir, skill_name)
-
-            # Bundle org-level shared directories (e.g. _common/) at the zip root.
-            # _common/ lives under skills/ — for commands/ we go up to org root.
-            # Path chain: versions/X.Y.Z → skill_name → skills|commands → org_root
-            container = skill_dir.parent.parent.parent  # skills/ or commands/
-            org_root = container.parent  # org root
-            # Check skills/_common/ (shared across both skills and commands)
-            common_dir = org_root / "skills" / "_common"
-            if not common_dir.is_dir():
-                # Fallback: check same container level
-                common_dir = container / "_common"
-            if common_dir.is_dir():
-                _add_tree(common_dir, "_common")
-
-        buf.seek(0)
-        yield from iter(lambda: buf.read(8192), b"")
-
-    return StreamingResponse(
-        generate_zip(),
-        media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(skill_id)}.zip"},
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
     )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    effective_ref = ref or repo.default_branch
+    # 下载要过滤掉 .env/凭据等敏感文件——直接代理 Gitea 归档会把这些原样发出去
+    # （Codex P1 反馈）。这里 download → 内存重打包 → 返回过滤后的 zip。
+    filtered = await _download_filtered_archive(access, org, repo_name, effective_ref)
+    filename = f"{skill_name}-{effective_ref}.zip"
+    return Response(
+        content=filtered,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+async def _download_filtered_archive(
+    access: SkillsAccess, owner: str, repo_name: str, ref: str
+) -> bytes:
+    """从 Gitea 拉归档 → 解压 → 剔除 _DOWNLOAD_SENSITIVE_GLOBS 命中的条目 →
+    重打包后返回。Gitea 归档默认带顶层目录 \`<repo>/\`，过滤前剥掉以便匹配。
+    """
+    import io
+    import zipfile
+
+    archive_url = access.client.archive_url(owner, repo_name, ref)
+    upstream = httpx.AsyncClient(timeout=settings.gitea_http_timeout, trust_env=False)
+    try:
+        try:
+            resp = await upstream.get(
+                archive_url, headers={"Authorization": f"token {access.token}"}
+            )
+        except httpx.HTTPError as exc:
+            logger.exception("download proxy 上游连接失败 %s/%s", owner, repo_name)
+            raise HTTPException(status_code=502, detail="下载源不可达") from exc
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=502, detail=f"下载源响应 {resp.status_code}"
+            )
+        raw = resp.content
+    finally:
+        await upstream.aclose()
+
+    try:
+        zin = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as exc:
+        logger.exception("Gitea 归档不是合法 zip %s/%s", owner, repo_name)
+        raise HTTPException(status_code=502, detail="归档解析失败") from exc
+
+    # 找单顶层目录（Gitea 归档约定）
+    names = [n for n in zin.namelist() if not n.endswith("/")]
+    tops = {n.split("/", 1)[0] for n in names if "/" in n}
+    top = (next(iter(tops)) + "/") if len(tops) == 1 else ""
+
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            rel = name[len(top):] if top and name.startswith(top) else name
+            if not rel or gitea_service.is_sensitive_archive_path(rel):
+                continue
+            zout.writestr(info, zin.read(info))
+    return out_buf.getvalue()

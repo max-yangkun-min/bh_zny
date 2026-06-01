@@ -1,0 +1,265 @@
+"""Casdoor 用户首次出现时，自动在 Gitea 里创建对应账号并签 PAT。
+
+调用入口是 ``ensure_gitea_user``，由 ``SkillRegistryProvisioner.provision_user``
+在每个受保护请求触发；做了 fast path 检查，已签 PAT 的用户直接 return。
+
+幂等 + 可恢复:
+    凭证有两种"已落库"形态——pending（仅 gitea_username）/ ready（username + PAT）。
+    任一阶段失败下次重试时复用已写入的 username，绝不为同一个 user_id 创建第二个
+    Gitea 账号。username 跨进程互斥由 oauth_accounts 上的 UNIQUE INDEX 提供，
+    单进程并发由模块级 asyncio.Lock 串行化。
+
+失败语义:
+    - Gitea 未配置（base_url/admin_token 缺）→ 静默跳过，登录照常完成。
+    - PAT_ENCRYPTION_KEY 未配置 → 跳过且不做任何远端写入（避免孤儿账号）。
+    - Gitea 调用失败 → log error 但不抛——用户能登录，写操作在后续端点报错。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import secrets
+
+from blade_auth_client import CasdoorClaims
+
+from ..config import settings
+from ..gitea.crypto import assert_encryption_ready, encrypt_pat
+from ..gitea.errors import GiteaError
+from ..gitea.runtime import get_gitea_client
+from .db import User, UserDB
+
+logger = logging.getLogger(__name__)
+
+PAT_TOKEN_NAME = "skill-registry"
+
+# PAT scope 版本——改 PAT_SCOPES 时 +1。落库的 gitea_pat_scope_version 落后此值
+# 即触发重签。重签用固定 token 名 + 「先删后建」（见下），既幂等可重试、又不
+# 累积同名旧 token；不靠版本化名字绕同名冲突。
+PAT_SCOPES_VERSION = 2
+# read:repository / write:repository 覆盖 list/get/fork/delete repo 与 contents；
+# read:organization 覆盖列 org；write:user 覆盖 star/unstar（user starred endpoint
+# 算作 user 写权限）。
+PAT_SCOPES = [
+    "read:repository",
+    "write:repository",
+    "read:user",
+    "write:user",
+    "read:organization",
+    "write:organization",  # 建 org、管 org team/成员（Phase 4 授权）
+]
+
+# Gitea 用户名规则: 字母开头，长度 1-40，允许字母数字 . _ -
+_GITEA_USERNAME_INITIAL = re.compile(r"[a-z]")
+_GITEA_USERNAME_INVALID = re.compile(r"[^a-z0-9._-]")
+_MAX_USERNAME_LEN = 30  # 留 10 字符给后缀
+_MAX_USERNAME_PROBES = 50
+
+# 进程级串行化所有"首次 provisioning"分支。fast path（已 ready）不需要锁，
+# 这把锁只在新用户进入时短暂持有。跨进程互斥另由 UNIQUE INDEX 保证。
+_provision_lock = asyncio.Lock()
+
+
+def _slug_from_email(email: str | None, fallback: str) -> str:
+    """从 email 前缀派生 Gitea 用户名；email 派生为空时回落到 fallback。
+    若 fallback 是纯中文 / 非 ASCII，最后尝试转拼音——避免退化成 "user"。"""
+    from ..gitea.service import pinyin_slug
+
+    def clean(raw: str) -> str:
+        s = _GITEA_USERNAME_INVALID.sub("-", raw.lower()).strip("-._")
+        return s[:_MAX_USERNAME_LEN]
+
+    candidates: list[str] = []
+    if email:
+        candidates.append(email.split("@", 1)[0])
+    if fallback:
+        candidates.append(fallback)
+        # 中文/非 ASCII fallback 兜底：转拼音再清洗
+        candidates.append(pinyin_slug(fallback))
+
+    for raw in candidates:
+        cleaned = clean(raw)
+        if cleaned:
+            if not _GITEA_USERNAME_INITIAL.match(cleaned[0]):
+                cleaned = ("u" + cleaned)[:_MAX_USERNAME_LEN]
+            return cleaned
+    return "user"
+
+
+async def _allocate_username(
+    user_id: str,
+    base: str,
+    *,
+    udb: UserDB,
+    admin_token: str,
+) -> str | None:
+    """探测一个 Gitea 没人占、本地 UNIQUE INDEX 可写入的用户名，并预占。
+
+    成功返回最终用户名；探测耗尽返回 None。预占用 ``reserve_gitea_username``——
+    它通过 UNIQUE INDEX 提供跨进程屏障，撞了就换名重试。
+    """
+    client = get_gitea_client()
+    assert client is not None  # 调用方已检查
+
+    candidate = base
+    for attempt in range(_MAX_USERNAME_PROBES):
+        in_gitea = await client.get_user(candidate, token=admin_token)
+        owner = udb.find_gitea_username_owner(candidate)
+        if in_gitea is None and (owner is None or owner == user_id):
+            # 候选用户名 Gitea 没人占；本地要么没人占，要么就是我们自己。
+            if udb.reserve_gitea_username(user_id, candidate):
+                return candidate
+            # UNIQUE 撞车——并发进程刚刚抢走了这个名字，换名重试。
+        candidate = f"{base}-{secrets.token_hex(2)}"  # base-a1b2
+    return None
+
+
+async def _ensure_gitea_user_locked(
+    user: User,
+    claims: CasdoorClaims,
+    *,
+    udb: UserDB,
+) -> None:
+    """主流程；调用方负责拿 _provision_lock。fast path 不进这里。"""
+    client = get_gitea_client()
+    if client is None:
+        logger.info("Gitea not configured; skipping provisioning for user %s", user.id)
+        return
+
+    admin_token = settings.gitea_admin_token
+    if not admin_token:
+        logger.error(
+            "GITEA_ADMIN_TOKEN 未配置——无法为用户 %s 在 Gitea 建账号", user.id
+        )
+        return
+
+    # 提前校验加密密钥 —— 没密钥就别去 Gitea 建用户（避免孤儿账号）。
+    try:
+        assert_encryption_ready()
+    except RuntimeError as exc:
+        logger.error("PAT 加密未就绪，跳过 Gitea provisioning user=%s: %s", user.id, exc)
+        return
+
+    # 1. 选定 username：复用已 pending 的，或派生 + 预占新的
+    username = udb.get_gitea_username(user.id)
+    if username is None:
+        email = (claims.email or "").strip() or None
+        base_slug = _slug_from_email(email, user.username)
+        try:
+            username = await _allocate_username(
+                user.id, base_slug, udb=udb, admin_token=admin_token
+            )
+        except GiteaError:
+            logger.exception("查找 Gitea 用户名失败 user=%s base=%s", user.id, base_slug)
+            return
+        if username is None:
+            logger.error(
+                "探测 %d 次仍未找到可用 Gitea 用户名 user=%s base=%s",
+                _MAX_USERNAME_PROBES,
+                user.id,
+                base_slug,
+            )
+            return
+
+    # 2. 用合成 email 建 Gitea 用户——合成 domain 保证跨用户不冲突。
+    #    真实 email 万一别人也用同一个 Casdoor 邮箱注册过 Gitea，会撞 422；
+    #    user.id 是 12 字符 hex，全局唯一。
+    synthetic_email = f"{user.id}@local.skill-registry"
+    random_password = secrets.token_urlsafe(32)
+    existing = await client.get_user(username, token=admin_token)
+
+    if existing is None:
+        try:
+            await client.admin_create_user(
+                admin_token=admin_token,
+                username=username,
+                email=synthetic_email,
+                password=random_password,
+                full_name=user.username or username,
+            )
+        except GiteaError:
+            logger.exception(
+                "在 Gitea 建用户失败 user=%s username=%s", user.id, username
+            )
+            return
+    else:
+        # 用户已存在——可能是我们上次 pending 状态留下的，也可能是别处建的。
+        # 只允许接管 app 自己建的账号（synthetic email 匹配），否则拒绝重置——
+        # 不能拿别人在 Gitea 自建的同名账号当本应用用户（Codex P1 反馈：账号接管）。
+        if (existing.email or "") != synthetic_email:
+            logger.error(
+                "Gitea 账号 %s 不是本应用建的（email=%r），拒绝接管 user=%s",
+                username, existing.email, user.id,
+            )
+            return
+        try:
+            await client.admin_set_user_password(
+                username, admin_token=admin_token, password=random_password
+            )
+        except GiteaError:
+            logger.exception(
+                "重置 Gitea 用户密码失败 user=%s username=%s", user.id, username
+            )
+            return
+
+    # 3. BasicAuth 签 PAT（Gitea 的 /users/{name}/tokens 不接受 admin token）。
+    #    先删同名旧 token：Gitea 不允许重名，删后建让重签幂等可重试，且不累积。
+    try:
+        await client.delete_access_token(
+            username, password=random_password, name=PAT_TOKEN_NAME
+        )
+    except GiteaError:
+        logger.warning("删除旧 PAT 失败（继续尝试签新的）user=%s", user.id)
+    try:
+        pat = await client.create_access_token_for_user(
+            username,
+            password=random_password,
+            name=PAT_TOKEN_NAME,
+            scopes=PAT_SCOPES,
+        )
+    except GiteaError:
+        logger.exception(
+            "为 Gitea 用户签 PAT 失败 user=%s gitea_username=%s",
+            user.id,
+            username,
+        )
+        return
+
+    # 4. 加密 + 落库（密钥已在头部校验过，正常不会失败）
+    try:
+        encrypted = encrypt_pat(pat)
+    except Exception:
+        logger.exception("加密 PAT 失败 user=%s", user.id)
+        return
+
+    udb.set_gitea_pat(user.id, encrypted, PAT_SCOPES_VERSION)
+    logger.info(
+        "Provisioned Gitea user %s for skill-registry user %s (scope v%d)",
+        username, user.id, PAT_SCOPES_VERSION,
+    )
+
+
+async def ensure_gitea_user(
+    user: User,
+    claims: CasdoorClaims,
+    *,
+    udb: UserDB,
+) -> None:
+    """已 ready 且 scope 版本最新走 fast path；其余路径由进程级 lock 串行化。"""
+    # Fast path: 已有凭证且 scope 版本最新才跳过。版本落后（如新增了
+    # write:organization）→ 落锁重签，拿到带新 scope 的 PAT。
+    if (
+        udb.get_gitea_credentials(user.id) is not None
+        and (udb.get_gitea_pat_scope_version(user.id) or 0) >= PAT_SCOPES_VERSION
+    ):
+        return
+
+    async with _provision_lock:
+        # 拿锁后再查一次——并发同 user_id 的另一个请求可能刚刚完成
+        if (
+            udb.get_gitea_credentials(user.id) is not None
+            and (udb.get_gitea_pat_scope_version(user.id) or 0) >= PAT_SCOPES_VERSION
+        ):
+            return
+        await _ensure_gitea_user_locked(user, claims, udb=udb)

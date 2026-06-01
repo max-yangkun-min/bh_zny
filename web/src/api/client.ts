@@ -5,8 +5,10 @@ import type {
   FileContentResponse,
   SearchResponse,
   VersionListResponse,
-  UploadResponse,
   OrgListResponse,
+  OrgMemberListResponse,
+  UploadResponse,
+  VersionDiffResponse,
 } from "./types";
 import {
   buildApiUrl,
@@ -64,10 +66,15 @@ export function fetchSkillDetail(org: string, name: string): Promise<SkillDetail
   );
 }
 
-export function fetchSkillFiles(org: string, name: string): Promise<FileListResponse> {
+export function fetchSkillFiles(
+  org: string,
+  name: string,
+  ref?: string | null,
+): Promise<FileListResponse> {
+  const suffix = ref ? `?ref=${encodeURIComponent(ref)}` : "";
   return fetchJSON(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files`,
-    true
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files${suffix}`,
+    true,
   );
 }
 
@@ -75,14 +82,16 @@ export function fetchSkillFiles(org: string, name: string): Promise<FileListResp
 export function fetchFileContent(
   org: string,
   name: string,
-  path: string
+  path: string,
+  ref?: string | null,
 ): Promise<FileContentResponse> {
   const encodedPath = path
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
+  const suffix = ref ? `?ref=${encodeURIComponent(ref)}` : "";
   return fetchJSON(
-    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files/${encodedPath}`
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files/${encodedPath}${suffix}`,
   );
 }
 
@@ -104,72 +113,27 @@ export function fetchOrgs(): Promise<OrgListResponse> {
   return fetchJSON(`${BASE}/skills/orgs`, true);
 }
 
-export async function uploadSkillVersion(
-  org: string,
-  name: string,
-  version: string,
-  file: File,
-  changelog?: string,
-  overwrite = false,
-): Promise<UploadResponse> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("changelog", changelog || "");
-  const url = buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}${overwrite ? "?overwrite=true" : ""}`);
-  const res = await fetch(url, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
-  if (!res.ok) {
-    notifyUnauthorized(res.status);
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    const detail = err.detail;
-    if (typeof detail === "object" && detail !== null) {
-      const skills = detail.similar_skills as { id: string; score: number }[];
-      const list = skills?.map((s) => `${s.id}（相似度 ${(s.score * 100).toFixed(1)}%）`).join("、");
-      throw new Error(`${detail.message}：${list}`);
-    }
-    throw new Error(detail || `Upload failed: ${res.status}`);
-  }
-  return res.json();
+export function fetchCategories(): Promise<{ categories: string[] }> {
+  return fetchJSON(`${BASE}/skills/categories`, true);
 }
 
-export async function downloadSkillZip(org: string, name: string): Promise<Blob> {
+/** owner 设/改 skill 分类（传空串清除）。 */
+export async function setCategory(org: string, name: string, category: string): Promise<void> {
   const res = await fetch(
-    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/download`),
-    { credentials: "include" },
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/category`),
+    {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category }),
+    },
   );
   if (!res.ok) {
     notifyUnauthorized(res.status);
-    throw new Error("Download failed");
-  }
-  return res.blob();
-}
-
-export async function setRelease(
-  org: string,
-  name: string,
-  version: string
-): Promise<{ message: string; release: string }> {
-  const res = await fetch(buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`), {
-    method: "PUT",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ version }),
-  });
-  if (!res.ok) {
-    notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    const detail = err.detail;
-    if (typeof detail === "object" && detail !== null) {
-      const skills = detail.similar_skills as { id: string; score: number }[];
-      const list = skills?.map((s) => `${s.id} (${s.score})`).join(", ");
-      throw new Error(`${detail.message}: ${list}`);
-    }
-    throw new Error(detail || `Set release failed: ${res.status}`);
+    throw new Error(err.detail || `设分类失败: ${res.status}`);
   }
-  return res.json();
+  cache.clear();
 }
 
 export async function deleteSkill(org: string, name: string): Promise<void> {
@@ -191,12 +155,13 @@ export async function deleteSkill(org: string, name: string): Promise<void> {
 
 // --- Org management APIs ---
 
-export async function createOrg(name: string): Promise<{ name: string }> {
+export async function createOrg(displayName: string): Promise<{ name: string }> {
+  // 后端：display_name(中文/任意) → pinyin slug 当 Gitea org name + full_name 展示。
   const res = await fetch(buildApiUrl(`${BASE}/orgs`), {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ display_name: displayName }),
   });
   if (!res.ok) {
     notifyUnauthorized(res.status);
@@ -226,28 +191,141 @@ export async function deleteOrg(name: string): Promise<void> {
   cache.clear();
 }
 
+// --- Org member (maintainers) management ---
+
+export function listOrgMembers(org: string): Promise<OrgMemberListResponse> {
+  return fetchJSON(`${BASE}/orgs/${encodeURIComponent(org)}/members`);
+}
+
+export async function addOrgMember(org: string, username: string): Promise<void> {
+  const res = await fetch(buildApiUrl(`${BASE}/orgs/${encodeURIComponent(org)}/members`), {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username }),
+  });
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `添加成员失败: ${res.status}`);
+  }
+}
+
+export async function removeOrgMember(org: string, username: string): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`),
+    { method: "DELETE", credentials: "include" },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `移除成员失败: ${res.status}`);
+  }
+}
+
 // --- Fork API ---
 
+/** 新建 skill：上传 zip + 中文展示名 + 初始版本。 */
+export async function createSkill(
+  displayName: string,
+  version: string,
+  file: File,
+  org = "",
+): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append("display_name", displayName);
+  form.append("version", version);
+  if (org) form.append("org", org);
+  form.append("file", file);
+  const res = await fetch(buildApiUrl(`${BASE}/skills`), {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `新建失败: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
+}
+
+/** 上传 skill 新版本（zip）。 */
+export async function uploadVersion(
+  org: string,
+  name: string,
+  version: string,
+  file: File,
+): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append("version", version);
+  form.append("file", file);
+  const res = await fetch(
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/versions`),
+    { method: "POST", credentials: "include", body: form },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `上传失败: ${res.status}`);
+  }
+  cache.clear();
+  return res.json();
+}
+
+/** 把某版本设为正式版（release）。 */
+export async function setRelease(org: string, name: string, version: string): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/release`),
+    {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version }),
+    },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `设正式版失败: ${res.status}`);
+  }
+  cache.clear();
+}
+
+/** 比较两个版本的文件级差异。 */
+export function fetchDiff(
+  org: string,
+  name: string,
+  base: string,
+  head: string,
+): Promise<VersionDiffResponse> {
+  const p = new URLSearchParams({ base, head });
+  return fetchJSON(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/diff?${p.toString()}`,
+  );
+}
+
+/** Fork 到当前用户的 Gitea personal namespace（同名）。 */
 export async function forkSkill(
   org: string,
   name: string,
-  targetName: string,
 ): Promise<{ id: string; org: string; name: string }> {
   const res = await fetch(
     buildApiUrl(
-      `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/fork`
+      `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/fork`,
     ),
     {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_name: targetName }),
-    }
+      body: JSON.stringify({}),
+    },
   );
   if (!res.ok) {
     notifyUnauthorized(res.status);
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `创建副本失败: ${res.status}`);
+    throw new Error(err.detail || `Fork 失败: ${res.status}`);
   }
   cache.clear();
   return res.json();

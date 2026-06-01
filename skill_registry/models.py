@@ -1,11 +1,12 @@
-from pathlib import Path
+"""HTTP 响应模型——刻意保持与重构前一致的字段，前端无需改字段名。
+
+注意：SkillInfo / SkillMetadata / UploadResponse / SetReleaseRequest 这些
+被旧文件系统/上传流程消费的模型已删除——存储/版本管理迁到 Gitea 之后不再需要。
+"""
+
+from __future__ import annotations
 
 from pydantic import BaseModel
-
-
-class SkillMeta(BaseModel):
-    name: str
-    description: str
 
 
 class SkillDetail(BaseModel):
@@ -24,24 +25,8 @@ class SkillDetail(BaseModel):
     is_installed: bool | None = None
     preinstalled: bool = False
     uninstall_disabled: bool = False
-
-
-class SkillInfo(BaseModel):
-    id: str
-    name: str
-    description: str
-    content: str
-    path: Path
-    version: str | None = None
-    created_at: str | None = None
-    preinstalled: bool = False
-    uninstall_disabled: bool = False
-    # True if the skill has a tools.py alongside SKILL.md.
-    # Used by clients (e.g. blade-agent) to gate UI that only makes sense for
-    # skills with code-tool support (per-skill env injection, etc.).
-    has_tools: bool = False
-
-    model_config = {"arbitrary_types_allowed": True}
+    category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
+    can_manage: bool = False  # 当前用户能否管理此 skill（改分类/发版等），按 Gitea 权限判
 
 
 class SearchResult(BaseModel):
@@ -60,7 +45,8 @@ class SearchResponse(BaseModel):
 
 class SkillSummary(BaseModel):
     id: str
-    name: str
+    name: str  # 对外 slug（拼音）——仅路由/标识用，不作主展示
+    display_name: str = ""  # 中文展示名（= repo.description 约定），列表标题用它
     description: str
     org_display_name: str | None = None
     org_is_mine: bool = False
@@ -72,9 +58,9 @@ class SkillSummary(BaseModel):
     preinstalled: bool = False
     uninstall_disabled: bool = False
     has_tools: bool = False
+    category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
 
 
-# #54: Pagination support
 class SkillListResponse(BaseModel):
     skills: list[SkillSummary]
     total: int
@@ -90,6 +76,7 @@ class FileEntry(BaseModel):
 
 class FileListResponse(BaseModel):
     files: list[FileEntry]
+    truncated: bool = False  # 文件/目录数超过上限时设 true，提示客户端展示不全
 
 
 class FileContentResponse(BaseModel):
@@ -98,23 +85,16 @@ class FileContentResponse(BaseModel):
     language: str
 
 
-# --- Version management models ---
-
-
 class VersionInfo(BaseModel):
     version: str
     created_at: str
     changelog: str | None = None
 
 
-class SkillMetadata(BaseModel):
-    latest: str | None = None
-    release: str | None = None
-    versions: list[VersionInfo] = []
-    # Full skill id (`org/name`) this skill was forked from, if any.
-    # Set once at fork time, persisted in metadata.json. Used to skip similarity
-    # check on save/release since forks are intentional derivatives.
-    forked_from: str | None = None
+class VersionListResponse(BaseModel):
+    versions: list[VersionInfo]
+    latest: str | None
+    release: str | None
 
 
 class UploadResponse(BaseModel):
@@ -123,11 +103,12 @@ class UploadResponse(BaseModel):
     message: str
 
 
-class SetReleaseRequest(BaseModel):
-    version: str
+class DiffEntry(BaseModel):
+    path: str
+    status: str  # added / modified / deleted
 
 
-class VersionListResponse(BaseModel):
-    versions: list[VersionInfo]
-    latest: str | None
-    release: str | None
+class VersionDiffResponse(BaseModel):
+    base: str
+    head: str
+    files: list[DiffEntry]

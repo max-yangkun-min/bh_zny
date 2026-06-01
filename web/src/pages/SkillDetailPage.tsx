@@ -1,41 +1,44 @@
-import { useEffect, useState, useMemo } from "react";
-import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
-  Download,
   ChevronRight,
+  Download,
   FileText,
   FolderTree,
-  PackageOpen,
-  Tag,
   GitBranch,
+  GitCompare,
   GitFork,
+  Loader2,
+  PackageOpen,
   Pencil,
-  Save,
+  Tag,
   Trash2,
-  X,
+  UploadCloud,
 } from "lucide-react";
 import {
+  deleteSkill,
+  fetchCategories,
+  fetchDiff,
+  fetchFileContent,
   fetchSkillDetail,
   fetchSkillFiles,
-  fetchFileContent,
-  fetchVersions,
   fetchSkillVersion,
+  fetchVersions,
+  setCategory,
   setRelease,
-  deleteSkill,
+  uploadVersion,
 } from "../api/client";
 import type {
-  SkillDetail,
-  FileEntry,
+  DiffEntry,
   FileContentResponse,
+  FileEntry,
+  SkillDetail,
   VersionInfo,
 } from "../api/types";
-import MarkdownRenderer from "../components/MarkdownRenderer";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
-import FileEditor from "../components/FileEditor";
-import MarkdownEditor from "../components/MarkdownEditor";
-import SaveVersionDialog from "../components/SaveVersionDialog";
 import ForkDialog from "../components/ForkDialog";
+import MarkdownRenderer from "../components/MarkdownRenderer";
 import WaveInstallButton from "../components/WaveInstallButton";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
@@ -45,7 +48,6 @@ type Tab = "readme" | "files";
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
@@ -79,85 +81,131 @@ export default function SkillDetailPage() {
   const [releaseVersion, setReleaseVersion] = useState<string | null>(null);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
-
-  // Editing state
-  const [editing, setEditing] = useState(false);
-  const [modifiedFiles, setModifiedFiles] = useState<Map<string, string>>(
-    new Map(),
-  );
-  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(false);
+  const [categoryInput, setCategoryInput] = useState("");
+  const [knownCategories, setKnownCategories] = useState<string[]>([]);
+  const [showUpload, setShowUpload] = useState(false);
+  const [uploadVer, setUploadVer] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
   const [settingRelease, setSettingRelease] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [diffBase, setDiffBase] = useState("");
+  const [diffHead, setDiffHead] = useState("");
+  const [diffResult, setDiffResult] = useState<DiffEntry[] | null>(null);
+  const [diffBusy, setDiffBusy] = useState(false);
 
-  const modifiedPaths = useMemo(
-    () => new Set(modifiedFiles.keys()),
-    [modifiedFiles],
-  );
+  async function handleUploadVersion() {
+    if (!org || !name || !uploadFile || !uploadVer.trim()) return;
+    setUploadBusy(true);
+    setError(null);
+    try {
+      await uploadVersion(org, name, uploadVer.trim(), uploadFile);
+      setShowUpload(false);
+      setUploadVer("");
+      setUploadFile(null);
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "上传失败");
+    } finally {
+      setUploadBusy(false);
+    }
+  }
 
-  // Editing is only allowed on the active version (files API is unversioned)
-  const activeVersion = releaseVersion ?? latestVersion;
-  const isActiveVersion = !selectedVersion || selectedVersion === activeVersion;
+  async function handleSetRelease() {
+    if (!org || !name || !selectedVersion) return;
+    setSettingRelease(true);
+    setError(null);
+    try {
+      await setRelease(org, name, selectedVersion);
+      setReleaseVersion(selectedVersion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "设正式版失败");
+    } finally {
+      setSettingRelease(false);
+    }
+  }
+
+  async function handleDiff() {
+    if (!org || !name || !diffBase || !diffHead) return;
+    setDiffBusy(true);
+    setError(null);
+    try {
+      const res = await fetchDiff(org, name, diffBase, diffHead);
+      setDiffResult(res.files);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "比较失败");
+      setDiffResult(null);
+    } finally {
+      setDiffBusy(false);
+    }
+  }
+
+  async function handleSaveCategory() {
+    if (!org || !name) return;
+    try {
+      await setCategory(org, name, categoryInput.trim());
+      setSkill((prev) => (prev ? { ...prev, category: categoryInput.trim() || null } : prev));
+      setEditingCategory(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "设置分类失败");
+    }
+  }
 
   const loadData = () => {
     if (!org || !name) return;
     setLoading(true);
     setError(null);
+    // 清掉旧 skill 的状态，避免 fetch 失败时还显示前一条 skill 的内容
+    setSkill(null);
+    setFiles([]);
+    setSelectedFile(null);
+    setSelectedPath(null);
     Promise.all([
       fetchSkillDetail(org, name),
-      fetchSkillFiles(org, name),
       fetchVersions(org, name).catch(() => ({
         versions: [],
         latest: null,
         release: null,
       })),
     ])
-      .then(([detail, fileList, versionData]) => {
+      .then(([detail, versionData]) => {
         setSkill(detail);
-        setFiles(fileList.files);
         setVersions(versionData.versions);
         setReleaseVersion(versionData.release);
         setLatestVersion(versionData.latest);
-        setSelectedVersion(detail.version ?? null);
+        // 选中的版本必须是真实 tag——detail.version 在无 release 时是默认分支名
+        // （如 "main"），不能据此「设正式版」。优先用它（若是 tag），否则用最新 tag。
+        const tagNames = versionData.versions.map((v) => v.version);
+        const initialVersion =
+          detail.version && tagNames.includes(detail.version)
+            ? detail.version
+            : versionData.latest && tagNames.includes(versionData.latest)
+              ? versionData.latest
+              : tagNames[0] ?? detail.version ?? null;
+        setSelectedVersion(initialVersion);
+        // file list 跟着选中版本走，保证 README/files/download 都同步
+        return fetchSkillFiles(org, name, initialVersion);
       })
+      .then((fileList) => setFiles(fileList.files))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
 
   useEffect(loadData, [org, name]);
 
-  // Arriving with ?edit=1 (e.g. after Fork) auto-opens the file editor.
-  // Clean the flag from the URL immediately so it doesn't re-trigger on refresh.
-  useEffect(() => {
-    if (!loading && skill && searchParams.get("edit") === "1") {
-      const isOwner = skill.is_owner === true;
-      if (isOwner && isActiveVersion) {
-        setEditing(true);
-        setActiveTab("files");
-      }
-      const next = new URLSearchParams(searchParams);
-      next.delete("edit");
-      setSearchParams(next, { replace: true });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, skill?.id]);
-
   const handleVersionChange = (version: string) => {
     if (!org || !name || version === selectedVersion) return;
-    if (modifiedFiles.size > 0) {
-      const ok = window.confirm(
-        `你有 ${modifiedFiles.size} 个未保存的修改，切换版本将丢弃这些修改。确定继续？`,
-      );
-      if (!ok) return;
-    }
     setSelectedVersion(version);
     setLoading(true);
     setSelectedFile(null);
     setSelectedPath(null);
-    setEditing(false);
-    setModifiedFiles(new Map());
     fetchSkillVersion(org, name, version)
       .then((detail) => {
         setSkill(detail);
-        return fetchSkillFiles(org, name);
+        // 用同一个 ref 拉 file tree——之前默认 main 会造成"README 是 v1.0.0，
+        // 但文件列表/下载却是 HEAD"的不一致。
+        return fetchSkillFiles(org, name, version);
       })
       .then((fileList) => setFiles(fileList.files))
       .catch((err) => setError(err.message))
@@ -168,54 +216,16 @@ export default function SkillDetailPage() {
     if (!org || !name || path === selectedPath) return;
     setSelectedPath(path);
     setFileLoading(true);
-    fetchFileContent(org, name, path)
+    fetchFileContent(org, name, path, selectedVersion)
       .then(setSelectedFile)
       .catch((err) => setError(err.message))
       .finally(() => setFileLoading(false));
   };
 
-  const handleFileChange = (path: string, newContent: string) => {
-    setModifiedFiles((prev) => {
-      const next = new Map(prev);
-      next.set(path, newContent);
-      return next;
-    });
-  };
-
-  const handleCancelEdit = () => {
-    setEditing(false);
-    setModifiedFiles(new Map());
-  };
-
-  const handleSetRelease = async () => {
-    if (!org || !name || !selectedVersion) return;
-    setSettingRelease(true);
-    setError(null);
-    try {
-      await setRelease(org, name, selectedVersion);
-      setReleaseVersion(selectedVersion);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "设置正式版失败";
-      window.alert(`设置正式版失败：${msg}`);
-    } finally {
-      setSettingRelease(false);
-    }
-  };
-
-  const handleSaved = () => {
-    setShowSaveDialog(false);
-    setEditing(false);
-    setModifiedFiles(new Map());
-    setSelectedFile(null);
-    setSelectedPath(null);
-    // Clear cache and reload
-    loadData();
-  };
-
   const handleDelete = async () => {
     if (!org || !name || deleting) return;
     const confirmed = window.confirm(
-      `确认删除技能 "${skill?.name || name}" 吗？此操作会删除所有版本且不可恢复。`
+      `确认删除技能 "${skill?.name || name}" 吗？此操作会一并删除全部历史，且不可恢复。`,
     );
     if (!confirmed) return;
     setDeleting(true);
@@ -228,16 +238,6 @@ export default function SkillDetailPage() {
     }
   };
 
-  // Get the effective content for editing (modified or original)
-  const getEditContent = (): string => {
-    if (!selectedPath || !selectedFile) return "";
-    return modifiedFiles.has(selectedPath)
-      ? modifiedFiles.get(selectedPath)!
-      : selectedFile.content;
-  };
-
-  const isMarkdown = (path: string) => path.toLowerCase().endsWith(".md");
-
   if (loading) {
     return (
       <div className="space-y-4">
@@ -248,21 +248,9 @@ export default function SkillDetailPage() {
           <div className="h-4 w-4 bg-gray-800 rounded animate-pulse" />
           <div className="h-4 w-24 bg-gray-800 rounded animate-pulse" />
         </div>
-        <div className="flex items-center justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <div className="h-5 w-14 bg-gray-800 rounded-full animate-pulse" />
-              <div className="h-7 w-48 bg-gray-800 rounded animate-pulse" />
-            </div>
-            <div className="h-4 w-72 bg-gray-800 rounded animate-pulse" />
-          </div>
-          <div className="h-10 w-28 bg-gray-800 rounded-lg animate-pulse" />
-        </div>
         <div className="bg-gray-900 rounded-xl border border-gray-800 p-6 space-y-3">
           <div className="h-5 w-1/3 bg-gray-800 rounded animate-pulse" />
           <div className="h-4 w-full bg-gray-800 rounded animate-pulse" />
-          <div className="h-4 w-5/6 bg-gray-800 rounded animate-pulse" />
-          <div className="h-4 w-2/3 bg-gray-800 rounded animate-pulse" />
         </div>
       </div>
     );
@@ -275,32 +263,12 @@ export default function SkillDetailPage() {
           <PackageOpen className="w-8 h-8 text-red-400" />
         </div>
         <p className="text-red-400 mb-4">{error}</p>
-        <div className="flex items-center justify-center gap-3">
-          <Link
-            to="/"
-            className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition-colors"
-          >
-            返回首页
-          </Link>
-          <button
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
-          >
-            重试
-          </button>
-        </div>
+        <Link to="/" className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition-colors">
+          返回首页
+        </Link>
       </div>
     );
   }
-
-  // Same semantics as SkillCard: locked skills are always rendered as 已安装;
-  // logged-in users follow the per-user install state; anonymous visitors have
-  // no per-user state, so preinstalled is the only signal we can show them
-  // (matches SkillCard's installed predicate exactly).
-  const uninstallDisabled = skill?.uninstall_disabled ?? false;
-  const preinstalled = skill?.preinstalled ?? false;
-  const installed =
-    uninstallDisabled || (user ? ctxInstalled : preinstalled);
 
   if (!skill) {
     return (
@@ -309,73 +277,38 @@ export default function SkillDetailPage() {
           <PackageOpen className="w-8 h-8 text-gray-500" />
         </div>
         <p className="text-gray-400 mb-4">Skill 未找到</p>
-        <Link
-          to="/"
-          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
-        >
+        <Link to="/" className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors">
           返回首页
         </Link>
       </div>
     );
   }
 
+  const uninstallDisabled = skill.uninstall_disabled ?? false;
+  const preinstalled = skill.preinstalled ?? false;
+  const installed = uninstallDisabled || (user ? ctxInstalled : preinstalled);
+
   return (
     <div>
-      {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-4">
-        <Link
-          to="/"
-          className="hover:text-gray-50 transition-colors"
-        >
+        <Link to="/" className="hover:text-gray-50 transition-colors">
           Skill 列表
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-500">{skill?.org_display_name || org}</span>
+        <span className="text-gray-500">{skill.org_display_name || org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-50">{name}</span>
+        <span className="text-gray-50">{skill.name || name}</span>
       </nav>
 
-      {/* Editing toolbar */}
-      {editing && (
-        <div className="flex items-center justify-between mb-4 px-4 py-2.5 bg-indigo-500/10 border border-indigo-500/20 rounded-lg">
-          <span className="text-sm text-indigo-300">
-            编辑模式
-            {modifiedFiles.size > 0 && (
-              <span className="ml-2 text-indigo-400">
-                · 已修改 {modifiedFiles.size} 个文件
-              </span>
-            )}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleCancelEdit}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm text-gray-300 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              取消
-            </button>
-            <button
-              onClick={() => setShowSaveDialog(true)}
-              disabled={modifiedFiles.size === 0}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Save className="w-3.5 h-3.5" />
-              保存
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
           <div className="flex items-center gap-2">
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
-              skill?.org_is_mine
-                ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
-                : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+              skill.org_is_mine
+                ? "bg-emerald-500/20 text-emerald-300"
+                : "bg-indigo-500/20 text-indigo-300"
             }`}>
-              {skill?.org_display_name || org}
+              {skill.org_display_name || org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
             {selectedVersion && (
@@ -398,7 +331,7 @@ export default function SkillDetailPage() {
                 </span>
               )}
             {installed ? (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-300">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60">
                 已安装
               </span>
             ) : (
@@ -406,12 +339,58 @@ export default function SkillDetailPage() {
                 未安装
               </span>
             )}
-            {skill?.preinstalled && (
-              <span
-                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 light:bg-amber-100 light:text-amber-700"
-                title="系统精选 Skill"
-              >
+            {skill.preinstalled && (
+              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300" title="系统精选 Skill">
                 精选
+              </span>
+            )}
+            {/* 分类：展示 + owner 可改（owner 才显示编辑铅笔/编辑态） */}
+            {editingCategory ? (
+              <span className="inline-flex items-center gap-1">
+                <input
+                  list="skill-category-options"
+                  value={categoryInput}
+                  autoFocus
+                  onChange={(e) => setCategoryInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleSaveCategory();
+                    if (e.key === "Escape") setEditingCategory(false);
+                  }}
+                  placeholder="分类（中文，回车保存）"
+                  className="w-40 px-2 py-0.5 text-xs bg-gray-800 border border-gray-700 rounded text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                />
+                <datalist id="skill-category-options">
+                  {knownCategories.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                <button onClick={handleSaveCategory} className="text-xs text-indigo-400 hover:text-indigo-300">保存</button>
+                <button onClick={() => setEditingCategory(false)} className="text-xs text-gray-500 hover:text-gray-300">取消</button>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                {skill.category ? (
+                  <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300" title="分类">
+                    {skill.category}
+                  </span>
+                ) : (
+                  skill.can_manage === true && (
+                    <span className="text-xs text-gray-500">未分类</span>
+                  )
+                )}
+                {skill.can_manage === true && (
+                  <button
+                    onClick={() => {
+                      setCategoryInput(skill.category ?? "");
+                      setEditingCategory(true);
+                      fetchCategories().then((r) => setKnownCategories(r.categories)).catch(() => {});
+                    }}
+                    title="设置分类"
+                    className="text-gray-500 hover:text-gray-300"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
               </span>
             )}
           </div>
@@ -428,10 +407,7 @@ export default function SkillDetailPage() {
                 <option key={v.version} value={v.version}>
                   {v.version}
                   {v.version === releaseVersion ? "（正式版）" : ""}
-                  {v.version === latestVersion &&
-                  v.version !== releaseVersion
-                    ? "（最新）"
-                    : ""}
+                  {v.version === latestVersion && v.version !== releaseVersion ? "（最新）" : ""}
                 </option>
               ))}
             </select>
@@ -447,56 +423,71 @@ export default function SkillDetailPage() {
               onUninstall={() => installApi.uninstall(skillId)}
             />
           )}
-          {/* Icon toolbar: management actions.
-              Write actions (set release / edit / delete) require ownership.
-              Fork is available to any logged-in non-owner. */}
+          {/* 管理操作按 can_manage（Gitea 写权限）显示：上传新版本 / 设正式版 /
+              删除。无写权限的登录用户显示 fork。比较/下载所有人可见。 */}
           <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
-            {skill?.is_owner === true &&
+            {skill.can_manage === true &&
               selectedVersion &&
-              releaseVersion !== selectedVersion &&
-              versions.length > 0 && (
+              selectedVersion !== releaseVersion &&
+              versions.some((v) => v.version === selectedVersion) && (
                 <button
                   onClick={handleSetRelease}
                   disabled={settingRelease}
                   title="设为正式版"
                   aria-label="设为正式版"
-                  className="flex items-center justify-center w-9 h-9 text-green-300 bg-green-500/10 border border-green-500/20 hover:bg-green-500/20 rounded-lg transition-colors disabled:opacity-50"
+                  className="flex items-center justify-center w-9 h-9 bg-green-600/20 hover:bg-green-600/30 text-green-300 rounded-lg transition-colors border border-green-700/50 disabled:opacity-50"
                 >
                   <Tag className="w-4 h-4" />
                 </button>
               )}
-            {skill?.is_owner === true && !editing && isActiveVersion && (
+            {skill.can_manage === true && (
               <button
-                onClick={() => {
-                  setEditing(true);
-                  setActiveTab("files");
-                }}
-                title="编辑"
-                aria-label="编辑"
+                onClick={() => setShowUpload(true)}
+                title="上传新版本"
+                aria-label="上传新版本"
                 className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
               >
-                <Pencil className="w-4 h-4" />
+                <UploadCloud className="w-4 h-4" />
               </button>
             )}
-            {user && !editing && skill?.is_owner !== true && (
+            {versions.length >= 2 && (
+              <button
+                onClick={() => {
+                  setShowDiff((v) => !v);
+                  if (!diffBase && versions.length >= 2) {
+                    setDiffBase(versions[versions.length - 1].version);
+                    setDiffHead(versions[0].version);
+                  }
+                }}
+                title="比较版本"
+                aria-label="比较版本"
+                className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
+              >
+                <GitCompare className="w-4 h-4" />
+              </button>
+            )}
+            {user && !skill.can_manage && (
               <button
                 onClick={() => setShowForkDialog(true)}
-                title="创建副本到我的空间"
-                aria-label="创建副本"
+                title="Fork 到我的空间"
+                aria-label="Fork"
                 className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
               >
                 <GitFork className="w-4 h-4" />
               </button>
             )}
             <a
-              href={`/api/skills/${org}/${name}/download`}
+              href={
+                `/api/skills/${encodeURIComponent(org!)}/${encodeURIComponent(name!)}/download` +
+                (selectedVersion ? `?ref=${encodeURIComponent(selectedVersion)}` : "")
+              }
               title="下载"
               aria-label="下载"
               className="flex items-center justify-center w-9 h-9 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors"
             >
               <Download className="w-4 h-4" />
             </a>
-            {skill?.is_owner === true && (
+            {skill.can_manage === true && (
               <button
                 onClick={handleDelete}
                 disabled={deleting}
@@ -511,7 +502,99 @@ export default function SkillDetailPage() {
         </div>
       </div>
 
-      {/* Tabs */}
+      {/* 版本比较面板 */}
+      {showDiff && (
+        <div className="mb-4 p-4 bg-gray-900 rounded-xl border border-gray-800">
+          <div className="flex items-center gap-2 flex-wrap text-sm">
+            <span className="text-gray-400">比较</span>
+            <select
+              value={diffBase}
+              onChange={(e) => { setDiffBase(e.target.value); setDiffResult(null); }}
+              className="px-2 py-1 bg-gray-800 border border-gray-700 text-gray-200 rounded"
+            >
+              {versions.map((v) => <option key={v.version} value={v.version}>{v.version}</option>)}
+            </select>
+            <span className="text-gray-500">→</span>
+            <select
+              value={diffHead}
+              onChange={(e) => { setDiffHead(e.target.value); setDiffResult(null); }}
+              className="px-2 py-1 bg-gray-800 border border-gray-700 text-gray-200 rounded"
+            >
+              {versions.map((v) => <option key={v.version} value={v.version}>{v.version}</option>)}
+            </select>
+            <button
+              onClick={handleDiff}
+              disabled={diffBusy || diffBase === diffHead}
+              className="flex items-center gap-1 px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded disabled:opacity-50"
+            >
+              {diffBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              比较
+            </button>
+          </div>
+          {diffResult && (
+            <div className="mt-3 text-sm">
+              {diffResult.length === 0 ? (
+                <p className="text-gray-500">两个版本内容相同</p>
+              ) : (
+                <ul className="space-y-1">
+                  {diffResult.map((f) => (
+                    <li key={f.path} className="flex items-center gap-2 font-mono text-xs">
+                      <span className={
+                        f.status === "added" ? "text-green-400"
+                          : f.status === "deleted" ? "text-red-400" : "text-amber-400"
+                      }>
+                        {f.status === "added" ? "+" : f.status === "deleted" ? "−" : "~"}
+                      </span>
+                      <span className="text-gray-300">{f.path}</span>
+                      <span className="text-gray-600">{f.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 上传新版本对话框 */}
+      {showUpload && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="bg-gray-900 border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-xl space-y-4">
+            <h2 className="text-lg font-semibold text-gray-50">上传新版本</h2>
+            <div>
+              <label className="block text-sm text-gray-400 mb-1">版本号</label>
+              <input
+                type="text"
+                value={uploadVer}
+                onChange={(e) => setUploadVer(e.target.value)}
+                placeholder="如 v2"
+                className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-sm text-gray-400 mb-1">内容 zip</label>
+              <input
+                type="file"
+                accept=".zip,application/zip"
+                onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                className="block w-full text-sm text-gray-400 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white file:text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowUpload(false)} disabled={uploadBusy} className="px-4 py-2 text-sm text-gray-300 bg-gray-800 hover:bg-gray-700 rounded-lg disabled:opacity-50">取消</button>
+              <button
+                onClick={handleUploadVersion}
+                disabled={uploadBusy || !uploadFile || !uploadVer.trim()}
+                className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg disabled:opacity-50"
+              >
+                {uploadBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                {uploadBusy ? "上传中..." : "上传"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {files.length > 0 && (
         <div className="flex items-center gap-1 mb-4 border-b border-gray-800">
           <button
@@ -542,27 +625,17 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {/* README tab */}
       {activeTab === "readme" && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
           <MarkdownRenderer content={skill.content} />
         </div>
       )}
 
-      {/* Files tab */}
       {activeTab === "files" && files.length > 0 && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
-          <div
-            className="flex"
-            style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}
-          >
+          <div className="flex" style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}>
             <div className="w-64 shrink-0 border-r border-gray-800 overflow-y-auto">
-              <FileTree
-                files={files}
-                selectedPath={selectedPath}
-                onSelect={handleSelectFile}
-                modifiedPaths={editing ? modifiedPaths : undefined}
-              />
+              <FileTree files={files} selectedPath={selectedPath} onSelect={handleSelectFile} />
             </div>
             <div className="flex-1 overflow-hidden">
               {fileLoading ? (
@@ -570,27 +643,7 @@ export default function SkillDetailPage() {
                   <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
                 </div>
               ) : selectedFile ? (
-                editing ? (
-                  isMarkdown(selectedFile.path) ? (
-                    <MarkdownEditor
-                      path={selectedFile.path}
-                      content={getEditContent()}
-                      onChange={(c) => handleFileChange(selectedFile.path, c)}
-                    />
-                  ) : (
-                    <FileEditor
-                      path={selectedFile.path}
-                      content={getEditContent()}
-                      onChange={(c) => handleFileChange(selectedFile.path, c)}
-                    />
-                  )
-                ) : (
-                  <FileViewer
-                    path={selectedFile.path}
-                    content={selectedFile.content}
-                    language={selectedFile.language}
-                  />
-                )
+                <FileViewer path={selectedFile.path} content={selectedFile.content} language={selectedFile.language} />
               ) : (
                 <div className="flex items-center justify-center h-full text-gray-600 text-sm">
                   选择文件以查看内容
@@ -601,26 +654,12 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {/* Inline error */}
       {error && skill && (
         <div className="mt-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
           {error}
         </div>
       )}
 
-      {/* Save Version Dialog */}
-      {showSaveDialog && org && name && selectedVersion && (
-        <SaveVersionDialog
-          org={org}
-          name={name}
-          currentVersion={selectedVersion}
-          modifiedFiles={modifiedFiles}
-          onClose={() => setShowSaveDialog(false)}
-          onSaved={handleSaved}
-        />
-      )}
-
-      {/* Fork Dialog */}
       {showForkDialog && org && name && (
         <ForkDialog
           sourceOrg={org}
@@ -628,9 +667,7 @@ export default function SkillDetailPage() {
           onClose={() => setShowForkDialog(false)}
           onForked={(targetOrg, targetName) => {
             setShowForkDialog(false);
-            navigate(
-              `/skills/${encodeURIComponent(targetOrg)}/${encodeURIComponent(targetName)}?edit=1`
-            );
+            navigate(`/skills/${encodeURIComponent(targetOrg)}/${encodeURIComponent(targetName)}`);
           }}
         />
       )}

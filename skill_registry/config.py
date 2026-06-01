@@ -1,3 +1,11 @@
+"""应用配置——env 通过 `SKILL_REGISTRY_` 前缀注入。
+
+重构后字段大幅精简：skill 存储/搜索/版本/资源全部委托 Gitea，本进程不再维护
+文件系统索引、embedding、watchdog、resource handlers。
+"""
+
+from __future__ import annotations
+
 import json
 import logging
 from pathlib import Path
@@ -16,117 +24,46 @@ class Settings(BaseSettings):
         "env_file_encoding": "utf-8",
     }
 
-    skill_paths: list[str] = ["./data/skills"]
-    # Root directory for per-user private skill spaces. Each user's personal
-    # folder is created at `<user_skill_path>/<user_id>/skills/` on first login.
-    user_skill_path: str = "./data/users"
-
-    # Solution: a higher-level "workbench" packaging unit (one solution.yaml +
-    # N roles + bundled builtin skills). Storage is flat — no versions/ layer:
-    #   <solution_paths[i]>/<solution-id>/solution.yaml
-    # Each path must end with "solutions"; its parent directory name is the
-    # org id. Pass multiple entries (JSON array env / repeated CLI flag) to
-    # mount multiple orgs.
-    solution_paths: list[str] = ["./data/solutions/default/solutions"]
-
-    # Per-solution upload limits — a single solution legitimately ships more
-    # files than a single skill (multiple roles × builtin skills × init
-    # scripts), so the file-count cap is raised.
-    max_solution_zip_files: int = 1000
-    max_solution_yaml_bytes: int = 256 * 1024  # 256 KB
-    # Aggregate cap on builtin SKILL.md content embedded in a single solution
-    # detail response. Each individual file is already capped by
-    # `max_skill_md_bytes`, but without an aggregate budget a solution with
-    # hundreds of near-max files would balloon both startup scans and the
-    # detail payload. When the running total exceeds this budget, remaining
-    # builtin skills come back with `content=""`; the frontend already shows
-    # a "content too large — see file browser" hint in that state.
-    max_solution_total_builtin_bytes: int = 4 * 1024 * 1024  # 4 MB
+    # ---- 服务端口 ----
     port: int = 8010
     host: str = "0.0.0.0"
 
-    # Embedding provider: "local", "openai", or "none"
-    embedding_provider: str = "none"
-    embedding_model: str = "BAAI/bge-small-zh-v1.5"
-    openai_api_key: str = ""
-    openai_base_url: str = ""
-    openai_embedding_model: str = "text-embedding-3-small"
+    # ---- 前端 CORS ----
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
 
-    # Search weights (#57: validated + normalized)
-    bm25_weight: float = 0.4
-    embedding_weight: float = 0.6
+    # ---- 文件读取上限（影响单文件下载/展示） ----
+    max_file_read_bytes: int = 2 * 1024 * 1024  # 2 MB
 
-    # Similarity threshold for release check (0 to disable)
-    similarity_threshold: float = 0.9
-
-    # #63: Whether to block release when similarity check fails
-    similarity_check_strict: bool = False
-
-    # Incremental embedding update (false = full rebuild on every change)
-    incremental_embedding: bool = True
-
-    # Watcher
-    use_polling: bool = False
-    debounce_ms: int = 500
-
-    # #65: CORS origins (configurable)
-    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173", "http://127.0.0.1:5173"]
-
-    # Auth
+    # ---- Auth ----
     auth_db_path: str = "./data/auth.db"
-    # OAuth 配置统一由 blade-auth-client 从 YAML 读取,见
-    # blade-oauth/sdk/python/docs/接入指南.md。env 变量名跟 SDK 约定保持
-    # 一致(``OAUTH_CONFIG_YAML_PATH``,无 SKILL_REGISTRY_ 前缀),运维
-    # bind-mount 时跨服务共用一个路径变量。``alias=`` 让 pydantic-settings
-    # 直接认字面 env 名,不再套 SKILL_REGISTRY_ 前缀。
+    # OAuth 配置统一由 blade-auth-client 从 YAML 读取；env 变量名跟 SDK 约定保持
+    # 一致（``OAUTH_CONFIG_YAML_PATH``，无 SKILL_REGISTRY_ 前缀）。
     oauth_config_yaml_path: str = Field(
         default="./configs/oauth_config.yaml",
         alias="OAUTH_CONFIG_YAML_PATH",
     )
 
-    # #31/#46: Upload limits
-    max_upload_bytes: int = 50 * 1024 * 1024  # 50 MB
-    max_zip_files: int = 500
-    max_zip_uncompressed_bytes: int = 200 * 1024 * 1024  # 200 MB
+    # ---- Gitea 后端 ----
+    # 所有 skill 内容、版本、组织、用户 star 全部委托给外部 Gitea 实例。
+    # 应用本身只做"业务编排 + 鉴权代理"，无本地文件系统/索引/版本表。
+    gitea_base_url: str = ""  # 例: http://gitea.internal:3000
+    gitea_admin_token: str = ""  # 用于建用户、签 PAT、bootstrap 预置 org/repo
+    # provisioning 跑在认证热路径，Gitea 不可达时不应卡住每个请求 30s
+    gitea_http_timeout: float = 10.0
+    # 加密用户 PAT 时使用的 Fernet 密钥（44 字符 base64）；
+    # 用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成。
+    pat_encryption_key: str = ""
+    # 预置 org / skill 的 YAML 清单路径；缺省时启动 bootstrap 跳过。
+    presets_yaml_path: str = "./configs/presets.yaml"
 
-    # #49/#50: Read limits
-    max_file_read_bytes: int = 2 * 1024 * 1024  # 2 MB
-    max_skill_md_bytes: int = 1 * 1024 * 1024  # 1 MB
-
-    # Tool registry
-    db_path: str = "./data/tool_registry.db"
-    health_check_interval: int = 300
-    health_check_timeout: int = 10
-    health_check_log_retain: int = 100
-
-    # Path to a JSON file listing which skill ids are "精选" (preinstalled,
-    # auto-installed at first /api/me/skills hit) and which are locked
-    # (uninstall_disabled). See skill_registry_data/skill_flags.json for the
-    # canonical schema. Optional — when unset, every skill is treated as
-    # non-preinstalled and uninstallable.
-    skill_flags_path: str | None = None
-
-    # #70: Field validation
-    @field_validator("bm25_weight", "embedding_weight")
-    @classmethod
-    def _validate_weights(cls, v: float) -> float:
-        if v < 0:
-            raise ValueError("Weight must be non-negative")
-        return v
-
-    @field_validator("similarity_threshold")
-    @classmethod
-    def _validate_threshold(cls, v: float) -> float:
-        if v < 0 or v > 1:
-            raise ValueError("Similarity threshold must be between 0 and 1")
-        return v
-
-    @field_validator("debounce_ms")
-    @classmethod
-    def _validate_debounce(cls, v: int) -> int:
-        if v < 0:
-            raise ValueError("debounce_ms must be non-negative")
-        return v
+    # 内部 service-to-service 接口（/api/internal/*）的共享密钥。
+    # 别的 app（如 blade-agent）调 bh 取用户 Gitea PAT 时，除了转发用户 JWT，
+    # 还要带 X-Internal-Secret header。留空 = 内部接口整体关闭（404），
+    # 避免浏览器前端凭 cookie 直接薅到明文 PAT。
+    internal_api_secret: str = ""
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -147,77 +84,8 @@ class Settings(BaseSettings):
             return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
         return value
 
-    @field_validator(
-        "health_check_interval",
-        "health_check_timeout",
-        "health_check_log_retain",
-    )
-    @classmethod
-    def _validate_positive_ints(cls, v: int) -> int:
-        if v <= 0:
-            raise ValueError("Value must be positive")
-        return v
-
     def auth_enabled(self) -> bool:
         return Path(self.oauth_config_yaml_path).is_file()
 
-    def resolved_skill_paths(self) -> list[Path]:
-        return [Path(p).resolve() for p in self.skill_paths]
-
-    def resolved_solution_paths(self) -> list[Path]:
-        return [Path(p).resolve() for p in self.solution_paths]
-
-    def validate_solution_paths(self) -> dict[str, Path]:
-        """Validate solution paths the same way as skill paths.
-
-        Each path must end with a 'solutions' directory; the parent name is
-        the org. MVP allows missing directories — they are auto-created so
-        the first run on a fresh checkout doesn't fail.
-        """
-        result: dict[str, Path] = {}
-        for p in self.resolved_solution_paths():
-            if p.name != "solutions":
-                logger.error("Solution path must end with 'solutions': %s", p)
-                raise ValueError(f"Path must point to a 'solutions' directory, got: {p}")
-            if not p.exists():
-                logger.info("Solution path missing, creating: %s", p)
-                p.mkdir(parents=True, exist_ok=True)
-            org_name = p.parent.name
-            if org_name in result:
-                raise ValueError(
-                    f"Duplicate solution org name '{org_name}': {result[org_name]} and {p}"
-                )
-            result[org_name] = p
-        return result
-
-    def validate_skill_paths(self) -> dict[str, Path]:
-        """Validate paths and return {org_name: skills_dir} mapping.
-
-        Each path must end with a 'skills' directory.
-        The parent directory name is the org name, which must be unique.
-        """
-        result: dict[str, Path] = {}
-        for p in self.resolved_skill_paths():
-            if not p.exists():
-                logger.error("Skill path does not exist: %s", p)
-                raise ValueError(f"Path does not exist: {p}")
-            if p.name != "skills":
-                logger.error("Skill path must end with 'skills': %s", p)
-                raise ValueError(f"Path must point to a 'skills' directory, got: {p}")
-            org_name = p.parent.name
-            if org_name in result:
-                logger.error("Duplicate org name '%s': %s and %s", org_name, result[org_name], p)
-                raise ValueError(
-                    f"Duplicate organization name '{org_name}': {result[org_name]} and {p}"
-                )
-            result[org_name] = p
-        return result
-
-    def normalized_weights(self) -> tuple[float, float]:
-        """Return (bm25_weight, embedding_weight) normalized to sum to 1."""
-        total = self.bm25_weight + self.embedding_weight
-        if total <= 0:
-            return 0.5, 0.5
-        return self.bm25_weight / total, self.embedding_weight / total
 
 settings = Settings()

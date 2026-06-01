@@ -1,0 +1,847 @@
+"""Gitea entity → 应用 DTO 的转换 + 可见性逻辑 + 共享查询。
+
+router 不直接调 client，而是过这一层；这里集中处理:
+- preset org / user namespace 的区分（应用层概念，Gitea 不直接表达）
+- SKILL.md frontmatter 解析（纯字符串，不依赖文件系统）
+- Repo + Release + Topics → SkillSummary/SkillDetail 的拼装
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import logging
+import re
+import zipfile
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+from pypinyin import Style, lazy_pinyin
+
+from ..config import settings
+from ..models import (
+    FileEntry,
+    FileListResponse,
+    SkillDetail,
+    SkillSummary,
+    VersionInfo,
+    VersionListResponse,
+)
+from .client import GiteaClient
+from .errors import GiteaError, GiteaNotFound
+from .models import GiteaContent, GiteaRelease, GiteaRepo
+
+logger = logging.getLogger(__name__)
+
+SKILL_FILENAME = "SKILL.md"
+TOOLS_FILENAME = "tools.py"
+
+TOPIC_PRESET = "preset"
+TOPIC_LOCKED = "locked"
+TOPIC_HAS_TOOLS = "has-tools"
+
+# 内容文件大小上限（与旧 settings.max_skill_md_bytes 同源）
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)
+
+
+# ---------------------------------------------------------------------------
+# skill repo 前缀映射
+#
+# Gitea 将来是整个产品的存储后端（不只 skill），所以 skill 的 repo 名带 `skill--`
+# 前缀区分。前缀只活在 Gitea 一侧——bh 对前端/ba 暴露的 id 一律是 `org/name`
+# （不含前缀）。所有"对外名 ↔ Gitea repo 名"的转换都过这几个 helper，路由层不
+# 自己拼字符串。
+# ---------------------------------------------------------------------------
+
+SKILL_REPO_PREFIX = "skill--"
+
+# Gitea repo 名合法字符（AlphaDashDot）：字母数字 . _ -
+_SLUG_INVALID = re.compile(r"[^a-z0-9._-]+")
+
+
+def to_gitea_repo(name: str) -> str:
+    """对外 skill 名 → Gitea repo 名（加前缀）。
+
+    **不做幂等**：外部名不该带前缀（路由层 `_validate_path_component` 已拒绝
+    `skill--` 开头）；bootstrap 传的是纯 pinyin slug。如果这里幂等，外部请求
+    `org/skill--x` 会被 alias 到本应暴露为 `org/x` 的 repo——边界泄漏。
+    """
+    return f"{SKILL_REPO_PREFIX}{name}"
+
+
+def from_gitea_repo(repo_name: str) -> str | None:
+    """Gitea repo 名 → 对外 skill 名（剥前缀）。非 skill repo / 空后缀返回 None。"""
+    if not repo_name.startswith(SKILL_REPO_PREFIX):
+        return None
+    suffix = repo_name[len(SKILL_REPO_PREFIX):]
+    return suffix or None  # `skill--`（空后缀）不是合法 skill repo
+
+
+def is_skill_repo(repo_name: str) -> bool:
+    return from_gitea_repo(repo_name) is not None
+
+
+def public_skill_name(repo_name: str) -> str:
+    """剥前缀，失败即不变量破坏（调用方应已 is_skill_repo 过滤）。fail-closed。"""
+    name = from_gitea_repo(repo_name)
+    if name is None:
+        raise ValueError(f"非 skill repo 进入 DTO 映射: {repo_name!r}")
+    return name
+
+
+def pinyin_slug(display_name: str) -> str:
+    """中文/任意展示名 → Gitea 合法 slug（不含 skill-- 前缀）。
+
+    中文转拼音（`发票报销` → `fa-piao-bao-xiao`），非中文小写化；非法字符替成 `-`，
+    收尾去多余分隔符。空结果回退 `skill`。调用方负责拼前缀 + 处理重名。
+    """
+    parts = lazy_pinyin(display_name.strip(), style=Style.NORMAL, errors="default")
+    raw = "-".join(p for p in parts if p)
+    slug = _SLUG_INVALID.sub("-", raw.lower())
+    # 合并连续分隔符（避免 `a--b`，也避免跟 skill-- 前缀视觉混淆）+ 去收尾
+    slug = re.sub(r"[-._]{2,}", "-", slug).strip("-._")
+    return slug or "skill"
+
+
+# ---------------------------------------------------------------------------
+# 可见性 / org 分类
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def _load_presets_config() -> dict:
+    """从 settings.presets_yaml_path 读 YAML 一次，cache 住。
+
+    文件不存在 → 返回空 dict（没有 preset org，匿名读会拿到空列表）。
+    YAML 损坏 → 抛——配置错误不应静默吞掉。
+    """
+    path = Path(settings.presets_yaml_path)
+    if not path.is_file():
+        logger.info("presets.yaml not found at %s; no preset orgs configured", path)
+        return {}
+    try:
+        with path.open(encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except yaml.YAMLError as exc:
+        raise RuntimeError(f"presets.yaml 解析失败 {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"presets.yaml 顶层必须是 dict，得到 {type(data)}")
+    return data
+
+
+def preset_org_names() -> list[str]:
+    """preset org 名单，按 yaml 中出现顺序——影响 /skills/orgs 排序。"""
+    cfg = _load_presets_config()
+    orgs = cfg.get("preset_orgs") or []
+    names: list[str] = []
+    for item in orgs:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict) and item.get("name"):
+            names.append(str(item["name"]))
+    return names
+
+
+def is_preset_org(org: str) -> bool:
+    return org in preset_org_names()
+
+
+def reset_presets_cache() -> None:
+    """测试用——presets.yaml 在测试间会变。"""
+    _load_presets_config.cache_clear()
+
+
+def is_user_namespace(org: str, gitea_username: str | None) -> bool:
+    """org 是该用户的个人 namespace 吗？"""
+    if gitea_username is None:
+        return False
+    return org == gitea_username
+
+
+# ---------------------------------------------------------------------------
+# Org 维护者 team（Phase 4 授权）
+# ---------------------------------------------------------------------------
+
+# 默认只有 Owners team。给同事「维护」权限 = 加进一个 write team。bh 约定用一个
+# 名为 maintainers 的 write team（覆盖 org 下所有 repo）。write team 必须给
+# units_map（每 unit→权限），否则 Gitea 拒建。
+MAINTAINERS_TEAM_NAME = "maintainers"
+# 只给 skill 维护实际需要的最小 unit：code（上传内容）+ releases（切正式版）。
+# 不给 issues/pulls/wiki——维护者不该顺带能改这些。
+MAINTAINER_UNITS = {
+    "repo.code": "write",
+    "repo.releases": "write",
+}
+
+
+def find_team(teams: list[dict], name: str) -> int | None:
+    for t in teams:
+        if t.get("name") == name:
+            return int(t["id"])
+    return None
+
+
+async def ensure_maintainers_team(
+    client: GiteaClient, org: str, *, token: str
+) -> int:
+    """取 org 的 maintainers team id；不存在就建。调用方的 token 须是 org owner
+    （Gitea 对 create/list team 自行判权）。"""
+    teams = await client.list_org_teams(org, token=token)
+    existing = find_team(teams, MAINTAINERS_TEAM_NAME)
+    if existing is not None:
+        return existing
+    try:
+        created = await client.create_team(
+            org,
+            name=MAINTAINERS_TEAM_NAME,
+            units_map=MAINTAINER_UNITS,
+            token=token,
+        )
+        return int(created["id"])
+    except GiteaError as exc:
+        # 并发：另一个请求刚建好同名 team → Gitea 回 422/409。重列拿它的 id。
+        if exc.status_code in (409, 422):
+            teams = await client.list_org_teams(org, token=token)
+            found = find_team(teams, MAINTAINERS_TEAM_NAME)
+            if found is not None:
+                return found
+        raise
+
+
+# ---------------------------------------------------------------------------
+# SKILL.md frontmatter
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParsedSkillMd:
+    name: str
+    description: str
+    content: str
+
+
+def parse_skill_md_text(text: str, *, fallback_id: str) -> ParsedSkillMd:
+    """纯字符串解析 SKILL.md frontmatter——无副作用、不读文件系统。
+
+    frontmatter 缺失/损坏时 name/description 留空，content = 原文。
+    """
+    # 归一化换行：srd 等来源用 CRLF，frontmatter 正则只认 \n，否则整段
+    # frontmatter 漏进正文、name 也解析不出（详情标题回退成 slug）。
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    name = fallback_id
+    description = ""
+    content = text
+
+    match = _FRONTMATTER_RE.match(text)
+    if match:
+        try:
+            fm = yaml.safe_load(match.group(1))
+        except yaml.YAMLError:
+            logger.debug("invalid SKILL.md frontmatter; id=%s", fallback_id)
+            fm = None
+        if isinstance(fm, dict):
+            raw_name = fm.get("name")
+            if raw_name is not None:
+                name = str(raw_name)
+            raw_desc = fm.get("description")
+            if raw_desc is not None:
+                description = str(raw_desc).strip()
+        content = match.group(2).strip()
+    return ParsedSkillMd(name=name, description=description, content=content)
+
+
+def decode_file_text(file: GiteaContent) -> str | None:
+    """把 Gitea Contents API 返回的 base64 内容还原成 utf-8 字符串。
+
+    返回 None 表示空文件、非 utf-8 文本、或超出大小限制。
+    """
+    if file.encoding != "base64" or file.content is None:
+        return None
+    if file.size > settings.max_file_read_bytes:
+        return None
+    try:
+        raw = base64.b64decode(file.content)
+    except (ValueError, TypeError):
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Topic 解读
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 分类（挪用 repo website 字段，见 docs §12.1）。读写都收在这里，将来换 topic/
+# 词表方案只改这一处。
+# ---------------------------------------------------------------------------
+
+CATEGORY_MAX_LEN = 64
+
+
+def repo_category(repo: GiteaRepo) -> str | None:
+    """从 repo.website 读分类。挡掉真 URL（有人当主页用过）——URL 不算分类。"""
+    val = (repo.website or "").strip()
+    if not val:
+        return None
+    low = val.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        return None
+    return val
+
+
+def normalize_category_input(value: str) -> str:
+    """写入前规整分类值：去首尾空白、去换行、限长、拒 URL-like。返回要写进
+    website 的值（空串 = 清除分类）。非法抛 ValueError。"""
+    v = (value or "").strip().replace("\r", " ").replace("\n", " ").strip()
+    if not v:
+        return ""
+    if len(v) > CATEGORY_MAX_LEN:
+        raise ValueError(f"分类过长（>{CATEGORY_MAX_LEN}）")
+    low = v.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        raise ValueError("分类不能是 URL")
+    return v
+
+
+def _flags_from_topics(topics: list[str]) -> tuple[bool, bool, bool]:
+    """topics → (preinstalled, uninstall_disabled, has_tools)。"""
+    topic_set = {t.lower() for t in topics}
+    preinstalled = TOPIC_PRESET in topic_set
+    uninstall_disabled = TOPIC_LOCKED in topic_set
+    has_tools = TOPIC_HAS_TOOLS in topic_set
+    return preinstalled, uninstall_disabled, has_tools
+
+
+# ---------------------------------------------------------------------------
+# Repo → DTO 映射
+# ---------------------------------------------------------------------------
+
+
+def _org_display(
+    repo_owner_login: str,
+    gitea_username: str | None,
+    owner_display: str | None = None,
+) -> str:
+    """personal namespace（owner.login == gitea_username）显示"我的"；
+    否则用 org 展示名（full_name，可中文），缺省回退 login。"""
+    if gitea_username and repo_owner_login == gitea_username:
+        return "我的"
+    return owner_display or repo_owner_login
+
+
+def repo_to_summary(
+    repo: GiteaRepo,
+    *,
+    topics: list[str],
+    gitea_username: str | None,
+    starred_repo_ids: set[int] | None,
+) -> SkillSummary:
+    owner_login = repo.owner_login
+    # 对外名 = 剥掉 skill-- 前缀；非 skill repo 不该走到这（调用方已过滤），
+    # fail-closed：真漏过来宁可 500 也不把原始 Gitea 名泄漏给前端/ba
+    skill_name = public_skill_name(repo.name)
+    preinstalled, uninstall_disabled, has_tools = _flags_from_topics(topics)
+
+    is_owner: bool | None = None
+    is_installed: bool | None = None
+    if gitea_username is not None:
+        is_owner = owner_login == gitea_username
+    if starred_repo_ids is not None:
+        is_installed = repo.id in starred_repo_ids
+
+    is_user_owned_org = not is_preset_org(owner_login)
+    org_is_mine = is_user_namespace(owner_login, gitea_username)
+
+    # 约定：repo.description = "中文名" 或 "中文名\n一句话简介"。首行作列表标题
+    # （避免露拼音 slug），其余作副标题简介。Gitea 保留 description 里的换行。
+    _desc_lines = (repo.description or "").split("\n", 1)
+    _display = _desc_lines[0].strip() or skill_name
+    _blurb = _desc_lines[1].strip() if len(_desc_lines) > 1 else ""
+
+    return SkillSummary(
+        id=f"{owner_login}/{skill_name}",
+        name=skill_name,
+        display_name=_display,
+        description=_blurb,
+        org_display_name=_org_display(owner_login, gitea_username, repo.owner_display_name),
+        org_is_mine=org_is_mine,
+        created_at=repo.created_at.isoformat() if repo.created_at else None,
+        is_owner=is_owner,
+        is_installed=is_installed,
+        owner_user_id=owner_login if is_user_owned_org else None,
+        is_preset=not is_user_owned_org,
+        preinstalled=preinstalled,
+        uninstall_disabled=uninstall_disabled,
+        has_tools=has_tools,
+        category=repo_category(repo),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 高层查询
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SkillView:
+    """detail 端点用的视图：repo + 最近 release + main 上的 SKILL.md 文本。"""
+
+    repo: GiteaRepo
+    topics: list[str]
+    latest_release: GiteaRelease | None
+    skill_md_text: str
+    skill_md_ref: str  # 实际读取所用的 ref（release tag 或 default branch）
+    has_tools_file: bool
+
+
+async def fetch_skill_view(
+    client: GiteaClient,
+    *,
+    token: str,
+    owner: str,
+    name: str,
+    version: str | None = None,
+) -> SkillView | None:
+    """统一抓 repo + topics + release + SKILL.md。
+
+    version 未指定时：有 release 用 release tag，没有用 default branch。
+    version 指定时：精确按那个 tag 读，找不到 None。
+    """
+    repo = await client.get_repo(owner, name, token=token)
+    if repo is None:
+        return None
+
+    topics = await client.get_repo_topics(owner, name, token=token)
+
+    latest_release = None
+    ref = repo.default_branch
+    if version is not None:
+        # 显式指定版本——按 tag 读
+        ref = version
+    else:
+        try:
+            latest_release = await client.get_latest_release(owner, name, token=token)
+        except GiteaError:
+            logger.exception("拉取 latest release 失败 %s/%s", owner, name)
+            latest_release = None
+        if latest_release is not None:
+            ref = latest_release.tag_name
+
+    skill_md = await client.get_file(owner, name, SKILL_FILENAME, ref=ref, token=token)
+    if skill_md is None:
+        # 该 ref 下没有 SKILL.md——返回空文本，调用方决定是否当 404。
+        skill_md_text = ""
+    else:
+        skill_md_text = decode_file_text(skill_md) or ""
+
+    # tools.py 存在性检查——便宜的单次 contents 调用
+    tools_file = await client.get_file(owner, name, TOOLS_FILENAME, ref=ref, token=token)
+
+    return SkillView(
+        repo=repo,
+        topics=topics,
+        latest_release=latest_release,
+        skill_md_text=skill_md_text,
+        skill_md_ref=ref,
+        has_tools_file=tools_file is not None,
+    )
+
+
+def view_to_detail(
+    view: SkillView,
+    *,
+    gitea_username: str | None,
+    starred_repo_ids: set[int] | None,
+    version: str | None = None,
+) -> SkillDetail:
+    owner_login = view.repo.owner_login
+    skill_name = public_skill_name(view.repo.name)
+    skill_id = f"{owner_login}/{skill_name}"
+    parsed = parse_skill_md_text(view.skill_md_text, fallback_id=skill_id)
+
+    preinstalled, uninstall_disabled, has_tools_topic = _flags_from_topics(view.topics)
+    # 优先信文件实际存在性——topic 是约定，但 SKILL.md/tools.py 是事实
+    has_tools = has_tools_topic or view.has_tools_file
+
+    is_owner: bool | None = None
+    is_installed: bool | None = None
+    if gitea_username is not None:
+        is_owner = owner_login == gitea_username
+    if starred_repo_ids is not None:
+        is_installed = view.repo.id in starred_repo_ids
+
+    # can_manage 必须真登录用户才可能 True：匿名走 admin token 时 repo.permissions
+    # 是 admin 的（对所有 repo 有 push），不 gate 会让匿名 UI 误显管理按钮。
+    can_manage = gitea_username is not None and view.repo.can_manage
+
+    release_tag = view.latest_release.tag_name if view.latest_release else None
+    # latest = release tag 如有；否则 default branch 名
+    latest = release_tag or view.repo.default_branch
+
+    is_user_owned_org = not is_preset_org(owner_login)
+
+    return SkillDetail(
+        id=skill_id,
+        name=parsed.name,
+        description=parsed.description,
+        content=parsed.content,
+        org_display_name=_org_display(owner_login, gitea_username, view.repo.owner_display_name),
+        org_is_mine=is_user_namespace(owner_login, gitea_username),
+        version=version or view.skill_md_ref,
+        release=release_tag,
+        latest=latest,
+        owner_user_id=owner_login if is_user_owned_org else None,
+        is_preset=not is_user_owned_org,
+        is_owner=is_owner,
+        is_installed=is_installed,
+        preinstalled=preinstalled,
+        uninstall_disabled=uninstall_disabled,
+        category=repo_category(view.repo),
+        can_manage=can_manage,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 文件列表 / 单文件
+# ---------------------------------------------------------------------------
+
+
+_BINARY_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
+    ".zip", ".gz", ".tar", ".bz2", ".7z", ".rar",
+    ".exe", ".dll", ".so", ".dylib",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+    ".pyc", ".pyo", ".class", ".o", ".obj",
+    ".woff", ".woff2", ".ttf", ".eot",
+}
+
+_EXTENSION_LANGUAGE_MAP = {
+    ".py": "python", ".js": "javascript", ".ts": "typescript",
+    ".tsx": "tsx", ".jsx": "jsx", ".json": "json", ".yaml": "yaml",
+    ".yml": "yaml", ".md": "markdown", ".html": "html", ".css": "css",
+    ".sh": "bash", ".bash": "bash", ".zsh": "bash",
+    ".toml": "toml", ".ini": "ini", ".cfg": "ini",
+    ".xml": "xml", ".sql": "sql", ".rs": "rust", ".go": "go",
+    ".java": "java", ".rb": "ruby", ".php": "php", ".c": "c",
+    ".cpp": "cpp", ".h": "c", ".hpp": "cpp", ".txt": "text",
+}
+
+
+def file_language(path: str) -> str:
+    suffix = "." + path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return _EXTENSION_LANGUAGE_MAP.get(suffix, "text")
+
+
+def is_binary_path(path: str) -> bool:
+    suffix = "." + path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return suffix in _BINARY_EXTENSIONS
+
+
+MAX_RECURSIVE_FILES = 2000
+MAX_RECURSIVE_DIRS = 500
+
+
+@dataclass(frozen=True)
+class RecursiveListing:
+    files: list[FileEntry]
+    truncated: bool  # 命中 MAX_FILES / MAX_DIRS 上限
+    error: bool  # 任何子目录调用失败——给调用方机会决定 502 还是返回 partial
+
+
+async def list_repo_files_recursive(
+    client: GiteaClient,
+    *,
+    owner: str,
+    repo: str,
+    token: str,
+    ref: str,
+    max_files: int = MAX_RECURSIVE_FILES,
+    max_dirs: int = MAX_RECURSIVE_DIRS,
+) -> RecursiveListing:
+    """按 BFS 递归列 repo 全部文件——Gitea 没有"list all files" endpoint，
+    只能逐层 contents 调用。
+
+    设上限避免极端 repo 打爆请求：超过 max_files / max_dirs 即停止，标记 truncated。
+    任一子目录调用失败标 error；调用方可据此决定是否对客户端 5xx。
+    """
+    entries: list[FileEntry] = []
+    queue: list[str] = [""]
+    dirs_visited = 0
+    truncated = False
+    error = False
+
+    while queue:
+        if dirs_visited >= max_dirs or len(entries) >= max_files:
+            truncated = True
+            break
+        path = queue.pop()
+        dirs_visited += 1
+        try:
+            items = await client.list_dir(owner, repo, path, ref=ref, token=token)
+        except GiteaError:
+            logger.exception("list_dir 失败 %s/%s path=%r ref=%r", owner, repo, path, ref)
+            error = True
+            continue
+        for item in items:
+            if item.type == "dir":
+                queue.append(item.path)
+            elif item.type == "file":
+                if len(entries) >= max_files:
+                    truncated = True
+                    break
+                entries.append(
+                    FileEntry(
+                        path=item.path,
+                        size=item.size,
+                        is_binary=is_binary_path(item.path),
+                    )
+                )
+        if truncated:
+            break
+
+    entries.sort(key=lambda e: e.path)
+    return RecursiveListing(files=entries, truncated=truncated, error=error)
+
+
+# ---------------------------------------------------------------------------
+# Releases / Versions
+# ---------------------------------------------------------------------------
+
+
+def releases_to_versions(releases: list[GiteaRelease]) -> list[VersionInfo]:
+    """Gitea Release → 旧 VersionInfo 形态（version + created_at + changelog）。"""
+    return [
+        VersionInfo(
+            version=r.tag_name,
+            created_at=(r.published_at or r.created_at).isoformat()
+            if (r.published_at or r.created_at)
+            else "",
+            changelog=r.body or None,
+        )
+        for r in releases
+    ]
+
+
+def build_version_list_response(
+    releases: list[GiteaRelease],
+    *,
+    default_branch: str,
+) -> VersionListResponse:
+    versions = releases_to_versions(releases)
+    # release = is_latest（非 prerelease/draft 中最新一条），由 Gitea 通过
+    # /releases/latest 单独提供——这里只是把 list 排好；上层负责设 latest pointer。
+    release_tag = next(
+        (r.tag_name for r in releases if not r.prerelease and not r.draft), None
+    )
+    latest_tag = release_tag or default_branch
+    return VersionListResponse(versions=versions, latest=latest_tag, release=release_tag)
+
+
+def build_version_list_from_tags(
+    tags: list[dict],
+    *,
+    release_tag: str | None,
+    default_branch: str,
+    head_sha: str | None = None,
+) -> VersionListResponse:
+    """版本列表用 tag 全集（上传创建的都是 tag）；release_tag 标出哪个是正式版。
+
+    latest = release_tag 如有；否则指向默认分支 HEAD 的那个 tag（= 最新上传）；
+    再否则 default branch 名。不靠 tag 顺序猜最新——Gitea tags 端点按名字排序，
+    且不把 default branch 当版本暴露给上层（否则前端会选中 "main" 并据此调
+    「设正式版」，给一个分支名当 tag 发布）。
+    """
+    versions = [
+        VersionInfo(
+            version=t["name"],
+            created_at=((t.get("commit") or {}).get("created")) or "",
+            changelog=None,
+        )
+        for t in tags
+        if t.get("name")
+    ]
+    head_tag = None
+    if head_sha:
+        head_tag = next(
+            (t["name"] for t in tags
+             if t.get("name") and ((t.get("commit") or {}).get("sha")) == head_sha),
+            None,
+        )
+    latest = release_tag or head_tag or default_branch
+    return VersionListResponse(versions=versions, latest=latest, release=release_tag)
+
+
+# ---------------------------------------------------------------------------
+# Star 集合（用于 is_installed 标注）
+# ---------------------------------------------------------------------------
+
+
+async def starred_repo_ids(client: GiteaClient, *, token: str) -> set[int]:
+    """拉取当前 token 用户已 star 的所有 repo id 集合。
+
+    一次调用拿全部页——单用户 star 数量通常不大；后续若量级失控再做分页缓存。
+    """
+    ids: set[int] = set()
+    page = 1
+    while True:
+        try:
+            repos = await client.list_starred(token=token, page=page, limit=50)
+        except GiteaError:
+            logger.exception("list_starred 失败 page=%d", page)
+            break
+        ids.update(r.id for r in repos)
+        if len(repos) < 50:
+            break
+        page += 1
+    return ids
+
+
+# ---------------------------------------------------------------------------
+# 上传 / 版本：zip 解包 + 同步操作 + 版本 diff
+# ---------------------------------------------------------------------------
+
+MAX_UPLOAD_FILES = 500
+MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024  # 50 MB 解压后
+_UPLOAD_IGNORE_PARTS = {".git", "__pycache__", "node_modules", ".venv", ".DS_Store"}
+# 下载归档时要剔除的敏感/噪声路径——避免泄漏 .env / 凭据等。
+# 包含两类：路径段命中（任一 part 落在 _UPLOAD_IGNORE_PARTS）+ basename 命中
+# 下面的 glob 模式。
+_DOWNLOAD_SENSITIVE_GLOBS = (
+    ".env", ".env.*",
+    "credentials.json", "secrets.json",
+    "id_rsa", "id_rsa.*", "id_ed25519", "id_ed25519.*",
+    "*.pem", "*.key", "*.p12", "*.pfx", "*.crt",
+)
+
+
+def is_sensitive_archive_path(rel_path: str) -> bool:
+    """归档里的相对路径是否敏感（噪声目录 / 凭据文件）——下载时按此过滤。
+
+    rel_path 已剥过归档自带的顶层目录，形如 "scripts/run.py" 或 ".env"。
+    """
+    import fnmatch
+
+    parts = rel_path.split("/")
+    if any(p in _UPLOAD_IGNORE_PARTS for p in parts):
+        return True
+    name = parts[-1]
+    return any(fnmatch.fnmatch(name, pat) for pat in _DOWNLOAD_SENSITIVE_GLOBS)
+
+
+class UploadError(ValueError):
+    """zip 解包/校验失败——路由映射成 400。"""
+
+
+def unpack_skill_zip(data: bytes) -> dict[str, bytes]:
+    """解一个 skill zip → {相对路径: 内容}。带安全约束:
+    拒 path traversal/绝对路径、跳常见 noise、限文件数 + 解压总大小。
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise UploadError("不是合法的 zip 文件") from exc
+
+    out: dict[str, bytes] = {}
+    total = 0
+    # 若 zip 内所有条目共享同一个顶层目录（常见：解压出一个文件夹），剥掉它
+    names = [n for n in zf.namelist() if not n.endswith("/")]
+    top = _common_top_dir(names)
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename
+        rel = name[len(top):] if top and name.startswith(top) else name
+        rel = rel.lstrip("/")
+        if not rel:
+            continue
+        parts = rel.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            raise UploadError(f"非法路径: {name}")
+        if any(p in _UPLOAD_IGNORE_PARTS for p in parts):
+            continue
+        if info.file_size > MAX_UPLOAD_TOTAL_BYTES:
+            raise UploadError(f"文件过大: {rel}")
+        total += info.file_size
+        if total > MAX_UPLOAD_TOTAL_BYTES:
+            raise UploadError("解压总大小超限")
+        if len(out) >= MAX_UPLOAD_FILES:
+            raise UploadError(f"文件数超过 {MAX_UPLOAD_FILES}")
+        out[rel] = zf.read(info)
+    if not out:
+        raise UploadError("zip 为空（无有效文件）")
+    return out
+
+
+def _common_top_dir(names: list[str]) -> str:
+    """若所有文件都在同一个顶层目录下，返回 `dir/`，否则空串。"""
+    tops = {n.split("/", 1)[0] for n in names if "/" in n}
+    no_slash = any("/" not in n for n in names)
+    if len(tops) == 1 and not no_slash:
+        return next(iter(tops)) + "/"
+    return ""
+
+
+def build_sync_operations(
+    current_tree: list[dict], new_files: dict[str, bytes]
+) -> list[dict]:
+    """对比当前 main tree 与新文件集，生成 batch_contents 的 files 操作列表
+    （create/update/delete），让 main 变成恰好等于 new_files。"""
+    current_sha = {
+        e["path"]: e["sha"]
+        for e in current_tree
+        if e.get("type") == "blob"
+    }
+    ops: list[dict] = []
+    for path, content in new_files.items():
+        b64 = base64.b64encode(content).decode("ascii")
+        if path in current_sha:
+            ops.append({"operation": "update", "path": path, "sha": current_sha[path], "content": b64})
+        else:
+            ops.append({"operation": "create", "path": path, "content": b64})
+    for path, sha in current_sha.items():
+        if path not in new_files:
+            ops.append({"operation": "delete", "path": path, "sha": sha})
+    return ops
+
+
+def tree_diff(base_tree: list[dict], head_tree: list[dict]) -> list[dict]:
+    """两个 ref 的 tree 比较 → 文件级 diff（added/modified/deleted），按 path 排序。
+
+    版本级比较（不下钻 commit）。只看 blob 的 path→sha 异同。
+    """
+    base = {e["path"]: e["sha"] for e in base_tree if e.get("type") == "blob"}
+    head = {e["path"]: e["sha"] for e in head_tree if e.get("type") == "blob"}
+    out: list[dict] = []
+    for path in sorted(set(base) | set(head)):
+        if path not in base:
+            out.append({"path": path, "status": "added"})
+        elif path not in head:
+            out.append({"path": path, "status": "deleted"})
+        elif base[path] != head[path]:
+            out.append({"path": path, "status": "modified"})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Path resolution
+# ---------------------------------------------------------------------------
+
+
+async def resolve_owner_name(
+    client: GiteaClient,
+    org: str,
+    name: str,
+    *,
+    token: str,
+) -> GiteaRepo | None:
+    """统一在 service 层做 404 → None 的归一化。"""
+    try:
+        return await client.get_repo(org, name, token=token)
+    except GiteaNotFound:
+        return None
