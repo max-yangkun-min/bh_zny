@@ -170,7 +170,7 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
           <h3 className="truncate text-base font-semibold text-gray-50">{solution.name}</h3>
         </div>
         <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
-          {solution.org}
+          {solution.org_display_name || solution.org}
         </span>
       </div>
 

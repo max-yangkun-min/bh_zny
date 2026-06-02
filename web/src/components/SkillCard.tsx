@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
+import { useRuntime } from "../RuntimeContext";
 import type { SkillSummary } from "../api/types";
 import WaterOverlay from "./WaterOverlay";
 import WaveInstallButton from "./WaveInstallButton";
@@ -35,6 +36,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const [org, name] = skill.id.split("/");
   const { user } = useAuth();
   const { isInstalled, install, uninstall } = useInstallState();
+  const { isLocal } = useRuntime();
   const preinstalled = skill.preinstalled ?? false;
   const uninstallDisabled = skill.uninstall_disabled ?? false;
   // Locked skills always render as 已安装. Logged-in users follow per-user
@@ -103,7 +105,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
         }`}>
           {orgLabel}
         </span>
-        {user && (
+        {user && !isLocal && (
           <div className="shrink-0 relative z-10">
             <WaveInstallButton
               variant="compact"
@@ -150,7 +152,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <HighlightText text={subtitle} query={query} />
         </p>
       </Link>
-      {user ? (
+      {user && !isLocal ? (
         <div className="absolute bottom-3 right-3 z-20">
           <WaveInstallButton
             variant="compact"
@@ -162,11 +164,11 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             onUninstall={() => uninstall(skill.id)}
           />
         </div>
-      ) : (
+      ) : !isLocal ? (
         <div className="absolute bottom-3 right-3 z-10">
           <span className="text-xs text-gray-500">{installed ? "已安装" : "未安装"}</span>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

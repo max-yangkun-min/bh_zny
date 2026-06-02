@@ -16,6 +16,7 @@ export interface SolutionSummary {
   name: string;
   description: string;
   org: string;
+  org_display_name?: string | null;
   version?: string | null;
   layout_type: string;
   role_count: number;

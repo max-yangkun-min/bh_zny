@@ -42,6 +42,7 @@ import MarkdownRenderer from "../components/MarkdownRenderer";
 import WaveInstallButton from "../components/WaveInstallButton";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
+import { useRuntime } from "../RuntimeContext";
 
 type Tab = "readme" | "files";
 
@@ -49,6 +50,7 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isLocal } = useRuntime();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
   const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
@@ -311,26 +313,26 @@ export default function SkillDetailPage() {
               {skill.org_display_name || org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
-            {selectedVersion && (
+            {!isLocal && selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-300">
                 <GitBranch className="w-3 h-3" />
                 {selectedVersion}
               </span>
             )}
-            {selectedVersion && releaseVersion === selectedVersion && (
+            {!isLocal && selectedVersion && releaseVersion === selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
                 <Tag className="w-3 h-3" />
                 正式版
               </span>
             )}
-            {selectedVersion &&
+            {!isLocal && selectedVersion &&
               latestVersion === selectedVersion &&
               selectedVersion !== releaseVersion && (
                 <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
                   最新
                 </span>
               )}
-            {installed ? (
+            {!isLocal && (installed ? (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60">
                 已安装
               </span>
@@ -338,14 +340,15 @@ export default function SkillDetailPage() {
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-400">
                 未安装
               </span>
-            )}
+            ))}
             {skill.preinstalled && (
               <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300" title="系统精选 Skill">
                 精选
               </span>
             )}
-            {/* 分类：展示 + owner 可改（owner 才显示编辑铅笔/编辑态） */}
-            {editingCategory ? (
+            {/* 分类：展示 + owner 可改（owner 才显示编辑铅笔/编辑态）。
+                本地模式无分类概念，整段隐藏。 */}
+            {!isLocal && (editingCategory ? (
               <span className="inline-flex items-center gap-1">
                 <input
                   list="skill-category-options"
@@ -392,7 +395,7 @@ export default function SkillDetailPage() {
                   </button>
                 )}
               </span>
-            )}
+            ))}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
@@ -412,7 +415,7 @@ export default function SkillDetailPage() {
               ))}
             </select>
           )}
-          {user && (
+          {user && !isLocal && (
             <WaveInstallButton
               installed={installed}
               busy={installAnimating}
@@ -424,9 +427,10 @@ export default function SkillDetailPage() {
             />
           )}
           {/* 管理操作按 can_manage（Gitea 写权限）显示：上传新版本 / 设正式版 /
-              删除。无写权限的登录用户显示 fork。比较/下载所有人可见。 */}
+              删除。无写权限的登录用户显示 fork。比较/下载所有人可见。
+              本地模式无版本/release/diff/fork——只留下载与删除。 */}
           <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
-            {skill.can_manage === true &&
+            {!isLocal && skill.can_manage === true &&
               selectedVersion &&
               selectedVersion !== releaseVersion &&
               versions.some((v) => v.version === selectedVersion) && (
@@ -440,7 +444,7 @@ export default function SkillDetailPage() {
                   <Tag className="w-4 h-4" />
                 </button>
               )}
-            {skill.can_manage === true && (
+            {!isLocal && skill.can_manage === true && (
               <button
                 onClick={() => setShowUpload(true)}
                 title="上传新版本"
@@ -450,7 +454,7 @@ export default function SkillDetailPage() {
                 <UploadCloud className="w-4 h-4" />
               </button>
             )}
-            {versions.length >= 2 && (
+            {!isLocal && versions.length >= 2 && (
               <button
                 onClick={() => {
                   setShowDiff((v) => !v);
@@ -466,7 +470,7 @@ export default function SkillDetailPage() {
                 <GitCompare className="w-4 h-4" />
               </button>
             )}
-            {user && !skill.can_manage && (
+            {user && !isLocal && !skill.can_manage && (
               <button
                 onClick={() => setShowForkDialog(true)}
                 title="Fork 到我的空间"

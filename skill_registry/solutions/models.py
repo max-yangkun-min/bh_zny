@@ -53,6 +53,7 @@ class SolutionSummary(BaseModel):
     name: str
     description: str
     org: str
+    org_display_name: str | None = None
     version: str | None = None
     layout_type: str = "default"
     role_count: int = 0

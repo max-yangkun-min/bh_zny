@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # 避免浏览器前端凭 cookie 直接薅到明文 PAT。
     internal_api_secret: str = ""
 
+    # ---- 本地模式 ----
+    # `gitea_base_url` 未配时 fallback 到本地文件夹后端——一个 root 下挂
+    # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、
+    # 无 star/team/release/diff/fork，敏捷开发临时调试用。
+    local_data_path: str = "./data/local"
+
+    def runtime_mode(self) -> str:
+        """`gitea` 或 `local`——Gitea base url 配了就是 gitea，否则 local。"""
+        return "gitea" if self.gitea_base_url.strip() else "local"
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _parse_origin_lists(cls, value):

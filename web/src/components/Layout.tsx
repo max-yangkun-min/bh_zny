@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LogOut, Moon, Settings2, Sun } from "lucide-react";
+import { HardDrive, LogOut, Moon, Settings2, Sun } from "lucide-react";
 import { useAuth } from "../AuthContext";
+import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 
@@ -10,6 +11,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
+  const { isLocal } = useRuntime();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -61,6 +63,15 @@ export default function Layout({ children }: { children: ReactNode }) {
             </nav>
           </div>
           <div className="flex items-center gap-3">
+            {isLocal && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2.5 py-1 text-xs font-medium text-purple-300 border border-purple-500/30 light:bg-purple-100 light:text-purple-700 light:border-purple-300"
+                title="未配置 Gitea，数据从本地目录读"
+              >
+                <HardDrive className="w-3 h-3" />
+                本地模式
+              </span>
+            )}
             {authEnabled && user && (
               <div className="relative hidden sm:block" ref={menuRef}>
                 <button
@@ -91,18 +102,20 @@ export default function Layout({ children }: { children: ReactNode }) {
                     role="menu"
                     className="absolute right-0 mt-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 shadow-lg py-1 z-50"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setShowOrgManage(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
-                      role="menuitem"
-                    >
-                      <Settings2 className="h-4 w-4" />
-                      管理 Skill 组织
-                    </button>
+                    {!isLocal && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setShowOrgManage(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
+                        role="menuitem"
+                      >
+                        <Settings2 className="h-4 w-4" />
+                        管理 Skill 组织
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleLogout}

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { fetchCategories, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
+import { useRuntime } from "../RuntimeContext";
 import { useInstallState } from "../InstallContext";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
@@ -188,6 +189,7 @@ export default function SkillListPage() {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const { user } = useAuth();
+  const { isLocal } = useRuntime();
   const { isInstalled } = useInstallState();
   const { isHidden } = useHiddenOrgs(user?.id ?? null);
 
@@ -488,26 +490,28 @@ export default function SkillListPage() {
             )}
           </div>
           <div className="flex items-center gap-3 shrink-0 ml-3">
-            {/* Install-state filter (全部 / 已安装 / 未安装) */}
-            <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
-              {([
-                { v: "all", label: "不限" },
-                { v: "installed", label: "已安装" },
-                { v: "uninstalled", label: "未安装" },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.v}
-                  onClick={() => setInstallFilter(opt.v)}
-                  className={`px-2.5 py-1 rounded text-xs transition-colors ${
-                    installFilter === opt.v
-                      ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
-                      : "text-gray-400 hover:text-gray-50"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+            {/* Install-state filter (全部 / 已安装 / 未安装)——本地模式无意义，隐藏 */}
+            {!isLocal && (
+              <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
+                {([
+                  { v: "all", label: "不限" },
+                  { v: "installed", label: "已安装" },
+                  { v: "uninstalled", label: "未安装" },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.v}
+                    onClick={() => setInstallFilter(opt.v)}
+                    className={`px-2.5 py-1 rounded text-xs transition-colors ${
+                      installFilter === opt.v
+                        ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+                        : "text-gray-400 hover:text-gray-50"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex items-center gap-1 bg-gray-900 rounded-lg p-1">
               <button
                 onClick={() => setViewMode("grid")}

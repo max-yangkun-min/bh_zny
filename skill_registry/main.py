@@ -14,11 +14,13 @@ from .auth.db import configure_user_db
 from .bootstrap import run_bootstrap
 from .config import settings
 from .gitea.runtime import close_gitea_client, get_gitea_client
+from .local.routers.skills import router as local_skills_router
+from .local.routers.solutions import router as local_solutions_router
 from .routers.internal import router as internal_router
 from .routers.me import router as me_router
 from .routers.orgs import router as orgs_router
-from .routers.skills import router as skills_router
-from .solutions.routers.solutions import router as solutions_router
+from .routers.skills import router as gitea_skills_router
+from .solutions.routers.solutions import router as gitea_solutions_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
 for _lib in ("httpcore", "httpx"):
@@ -28,22 +30,33 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Starting skill registry...")
+    mode = settings.runtime_mode()
+    logger.info("Starting skill registry (mode=%s)...", mode)
     configure_user_db(settings.auth_db_path)
-    # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
-    get_gitea_client()
-    # 启动期 bootstrap——preset org / seed repo / topics。Gitea 不可达时不抛，
-    # 由 bootstrap 内部 log warning 后继续。
-    try:
-        await run_bootstrap()
-    except Exception:
-        logger.exception("bootstrap 抛出未捕获异常——继续启动")
-    logger.info("Startup complete: auth_enabled=%s", settings.auth_enabled())
+    if mode == "gitea":
+        # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
+        get_gitea_client()
+        # 启动期 bootstrap——preset org / seed repo / topics。Gitea 不可达时不抛，
+        # 由 bootstrap 内部 log warning 后继续。
+        try:
+            await run_bootstrap()
+        except Exception:
+            logger.exception("bootstrap 抛出未捕获异常——继续启动")
+    else:
+        # 本地模式：确保目录存在，提示用户在哪儿放 skill / solution
+        from pathlib import Path as _Path
+
+        root = _Path(settings.local_data_path)
+        (root / "skills").mkdir(parents=True, exist_ok=True)
+        (root / "solutions").mkdir(parents=True, exist_ok=True)
+        logger.info("本地模式数据根目录: %s", root.resolve())
+    logger.info("Startup complete: mode=%s auth_enabled=%s", mode, settings.auth_enabled())
 
     yield
 
     await close_auth_runtime()
-    await close_gitea_client()
+    if mode == "gitea":
+        await close_gitea_client()
     logger.info("Skill registry shut down")
 
 
@@ -58,15 +71,32 @@ app.add_middleware(
 )
 
 app.include_router(build_auth_router())
-app.include_router(skills_router, prefix="/api")
-app.include_router(me_router, prefix="/api")
-app.include_router(orgs_router, prefix="/api")
-app.include_router(internal_router, prefix="/api")
-app.include_router(solutions_router, prefix="/api")
+# 按 runtime mode 挂载 skills/solutions 路由：Gitea 配了走 Gitea 版（需鉴权 + 业务全集），
+# 否则走 local 版（无鉴权、无版本、文件系统直读）。运行时不切换——重启换模式。
+if settings.runtime_mode() == "gitea":
+    app.include_router(gitea_skills_router, prefix="/api")
+    app.include_router(gitea_solutions_router, prefix="/api")
+    app.include_router(me_router, prefix="/api")
+    app.include_router(orgs_router, prefix="/api")
+    app.include_router(internal_router, prefix="/api")
+else:
+    app.include_router(local_skills_router, prefix="/api")
+    app.include_router(local_solutions_router, prefix="/api")
+
+
+@app.get("/api/runtime")
+async def runtime_info():
+    """前端启动时拿来判断 UI 该露哪些入口。"""
+    return {
+        "mode": settings.runtime_mode(),
+        "auth_enabled": settings.runtime_mode() == "gitea" and settings.auth_enabled(),
+    }
 
 
 @app.get("/api/health")
 async def health():
+    if settings.runtime_mode() == "local":
+        return {"status": "ok", "mode": "local"}
     client = get_gitea_client()
     gitea_reachable = False
     if client is not None:
@@ -76,6 +106,7 @@ async def health():
             gitea_reachable = False
     return {
         "status": "ok",
+        "mode": "gitea",
         "gitea_configured": client is not None,
         "gitea_reachable": gitea_reachable,
     }

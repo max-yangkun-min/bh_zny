@@ -23,7 +23,14 @@ from .setup import get_auth
 
 
 def build_auth_router() -> APIRouter:
+    from ..config import settings as _settings
+
     auth = get_auth()
+    # 本地模式硬要求无鉴权——即使运维忘了删 OAUTH_CONFIG_YAML_PATH，也不能让
+    # `/oauth/providers` 暴露 casdoor、`/me` 走 SDK 401。强制按"auth 未启用"走。
+    if _settings.runtime_mode() == "local":
+        auth = None
+
     router = APIRouter(prefix="/api/auth", tags=["auth"])
 
     if auth is not None:
@@ -56,8 +63,19 @@ def build_auth_router() -> APIRouter:
         async def logout_disabled() -> Response:
             return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-        @router.get("/me")
-        async def me_disabled() -> Response:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+        if _settings.runtime_mode() == "local":
+            # 本地模式：返回一个固定的"本地用户"占位，让前端 AuthGuard 直接放行。
+            @router.get("/me")
+            async def me_local() -> dict:
+                return {
+                    "id": "local-user",
+                    "username": "本地用户",
+                    "display_name": "本地用户",
+                    "avatar_url": None,
+                }
+        else:
+            @router.get("/me")
+            async def me_disabled() -> Response:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
     return router

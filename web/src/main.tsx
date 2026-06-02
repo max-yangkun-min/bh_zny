@@ -1,5 +1,6 @@
 import { AuthProvider } from "./AuthContext";
 import { InstallProvider } from "./InstallContext";
+import { RuntimeProvider } from "./RuntimeContext";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
@@ -12,13 +13,15 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
       <ThemeProvider>
-        <AuthProvider>
-          <InstallProvider>
-            <BrowserRouter>
-              <App />
-            </BrowserRouter>
-          </InstallProvider>
-        </AuthProvider>
+        <RuntimeProvider>
+          <AuthProvider>
+            <InstallProvider>
+              <BrowserRouter>
+                <App />
+              </BrowserRouter>
+            </InstallProvider>
+          </AuthProvider>
+        </RuntimeProvider>
       </ThemeProvider>
     </ErrorBoundary>
   </StrictMode>

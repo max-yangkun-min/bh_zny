@@ -4,10 +4,12 @@ import { ChevronRight, Loader2, Upload } from "lucide-react";
 import { createSkill, fetchOrgs } from "../api/client";
 import { orgOptionsFromResponse } from "../lib/org-display";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
+import { useRuntime } from "../RuntimeContext";
 import type { OrgOption } from "../api/types";
 
 export default function UploadPage() {
   const navigate = useNavigate();
+  const { isLocal } = useRuntime();
   const [displayName, setDisplayName] = useState("");
   const [version, setVersion] = useState("v1");
   const [file, setFile] = useState<File | null>(null);
@@ -18,6 +20,7 @@ export default function UploadPage() {
   const [targetOrg, setTargetOrg] = useState("");
 
   useEffect(() => {
+    if (isLocal) return; // 本地模式无 org/团队概念，不调 /api/skills/orgs
     const load = () => {
       fetchOrgs()
         .then((res) => {
@@ -30,9 +33,10 @@ export default function UploadPage() {
     // 别处建/删 org 后刷新归属选项（org 管理弹窗会广播该事件）
     window.addEventListener(ORG_MUTATION_EVENT, load);
     return () => window.removeEventListener(ORG_MUTATION_EVENT, load);
-  }, []);
+  }, [isLocal]);
 
-  const canSubmit = displayName.trim() && version.trim() && file && !saving;
+  // 本地模式：版本/org 都被后端忽略，不要求填。
+  const canSubmit = displayName.trim() && file && !saving && (isLocal || version.trim());
 
   async function handleSubmit() {
     if (!file || !displayName.trim()) return;
@@ -59,9 +63,9 @@ export default function UploadPage() {
 
       <h1 className="text-2xl font-bold text-gray-50 mb-2">新建 Skill</h1>
       <p className="text-sm text-gray-400 mb-6">
-        上传一个 zip 包（包含 SKILL.md 及相关文件）。默认建在你的个人空间，也可选
-        归属到你所在的组织（组织维护者可共同更新）；仓库名按中文名自动转拼音。
-        后续可在详情页上传新版本、设为正式版。
+        {isLocal
+          ? "上传一个 zip 包（包含 SKILL.md 及相关文件）。本地模式直接落到本地目录，没有版本/归属概念。"
+          : "上传一个 zip 包（包含 SKILL.md 及相关文件）。默认建在你的个人空间，也可选归属到你所在的组织（组织维护者可共同更新）；仓库名按中文名自动转拼音。后续可在详情页上传新版本、设为正式版。"}
       </p>
 
       <div className="space-y-5 bg-gray-900 rounded-xl border border-gray-800 p-6">
@@ -75,7 +79,7 @@ export default function UploadPage() {
             className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
-        {authorOrgs.length > 1 && (
+        {!isLocal && authorOrgs.length > 1 && (
           <div>
             <label className="block text-sm text-gray-300 mb-1">归属</label>
             <select
@@ -94,16 +98,18 @@ export default function UploadPage() {
             </p>
           </div>
         )}
-        <div>
-          <label className="block text-sm text-gray-300 mb-1">初始版本号</label>
-          <input
-            type="text"
-            value={version}
-            onChange={(e) => setVersion(e.target.value)}
-            placeholder="v1"
-            className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
-        </div>
+        {!isLocal && (
+          <div>
+            <label className="block text-sm text-gray-300 mb-1">初始版本号</label>
+            <input
+              type="text"
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              placeholder="v1"
+              className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+        )}
         <div>
           <label className="block text-sm text-gray-300 mb-1">内容 zip</label>
           <input
