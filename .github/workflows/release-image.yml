@@ -77,19 +77,193 @@ jobs:
             "oci-archive:/tmp/${ARTIFACT_NAME}.tar" \
             "docker://${TARGET_IMAGE}:${RELEASE_TAG}"
 
-  notify:
+  prepare-notify:
     needs:
       - prepare
       - push-aliyun
     if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      event_key: ${{ steps.render.outputs.event_key }}
+      status_text: ${{ steps.render.outputs.status_text }}
+      color: ${{ steps.render.outputs.color }}
+      summary: ${{ steps.render.outputs.summary }}
+      details: ${{ steps.render.outputs.details }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Aliyun registry
+        continue-on-error: true
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Analyze layer reuse vs previous release
+        continue-on-error: true
+        id: layer_reuse
+        shell: bash
+        env:
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          prev_tag="$(git tag -l 'v*' --sort=-v:refname | grep -v "${RELEASE_TAG}" | head -1 || true)"
+          if [ -z "${prev_tag}" ]; then
+            echo "summary=（首次发布，无历史版本可比较）" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "比较镜像层: ${prev_tag} → ${RELEASE_TAG}"
+
+          fetch_layers() {
+            local tag="$1"
+            docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}" 2>/dev/null \
+              | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          if data.get('mediaType', '').endswith('.list.v2+json') or 'manifests' in data:
+              for m in data.get('manifests', []):
+                  mt = m.get('mediaType', '')
+                  if 'image.manifest' in mt or 'oci.image' in mt:
+                      print('NEED_RESOLVE:' + m['digest']); break
+              else:
+                  print('INSPECT_FAILED')
+              sys.exit(0)
+          for l in data.get('layers', []):
+              print(f\"{l['digest']}\t{l.get('size', 0)}\")
+          " 2>/dev/null || echo "INSPECT_FAILED"
+          }
+
+          resolve_layers() {
+            local tag="$1"
+            local result
+            result="$(fetch_layers "${tag}")"
+            if echo "${result}" | grep -q "^NEED_RESOLVE:"; then
+              local digest="${result#NEED_RESOLVE:}"
+              docker buildx imagetools inspect --raw "${ALIYUN_IMAGE}:${tag}@${digest}" 2>/dev/null \
+                | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          for l in data.get('layers', []):
+              print(f\"{l['digest']}\t{l.get('size', 0)}\")
+          " 2>/dev/null || echo "INSPECT_FAILED"
+            else
+              echo "${result}"
+            fi
+          }
+
+          new_layers="$(resolve_layers "${RELEASE_TAG}")"
+          old_layers="$(resolve_layers "${prev_tag}")"
+
+          if echo "${new_layers}" | grep -q "INSPECT_FAILED" || echo "${old_layers}" | grep -q "INSPECT_FAILED"; then
+            echo "summary=（镜像层分析失败，跳过）" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python3 - <<'PY' "${new_layers}" "${old_layers}" "${prev_tag}"
+          import sys, os
+
+          new_raw, old_raw, prev_tag = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def parse_layers(raw):
+              result = {}
+              for line in raw.strip().split('\n'):
+                  if not line or '\t' not in line:
+                      continue
+                  digest, size = line.split('\t', 1)
+                  result[digest] = int(size)
+              return result
+
+          new = parse_layers(new_raw)
+          old = parse_layers(old_raw)
+          shared = set(new.keys()) & set(old.keys())
+          new_only = set(new.keys()) - shared
+          shared_size = sum(new[d] for d in shared)
+          new_size = sum(new[d] for d in new_only)
+          total_size = sum(new.values())
+
+          def fmt(b):
+              if b >= 1024**3: return f"{b / 1024**3:.1f} GB"
+              return f"{b / 1024**2:.1f} MB"
+
+          reuse_pct = (shared_size / total_size * 100) if total_size > 0 else 0
+          summary = (
+              f"与 {prev_tag} 相比：复用 {fmt(shared_size)}（{reuse_pct:.0f}%），"
+              f"新拉取 {fmt(new_size)}，总大小 {fmt(total_size)}"
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"summary={summary}\n")
+          PY
+
+      - name: Render notification payload
+        id: render
+        shell: bash
+        env:
+          PUSH_STATUS: ${{ needs.push-aliyun.result }}
+          ALIYUN_IMAGE: ${{ needs.prepare.outputs.aliyun_image }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          LAYER_REUSE: ${{ steps.layer_reuse.outputs.summary }}
+        run: |
+          trigger_time="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')"
+          commit_sha="${GITHUB_SHA:0:7}"
+
+          if [ "${PUSH_STATUS}" = "success" ]; then
+            event_key="release_succeeded"; status_text="发布成功"; color="green"
+            summary="release 镜像已完成构建并推送到阿里云。"
+          elif [ "${PUSH_STATUS}" = "cancelled" ]; then
+            event_key="workflow_cancelled"; status_text="发布取消"; color="yellow"
+            summary="release 流水线已取消。"
+          else
+            event_key="release_failed"; status_text="发布失败"; color="red"
+            summary="release 镜像构建或推送失败。"
+          fi
+
+          details="$(cat <<EOF
+          版本：${RELEASE_TAG}
+          提交：${commit_sha}
+          触发人：${GITHUB_ACTOR}
+          触发时间：${trigger_time}
+
+          阿里云镜像：
+          - ${ALIYUN_IMAGE}:${RELEASE_TAG}
+
+          镜像层复用：
+          ${LAYER_REUSE:-（分析不可用）}
+          EOF
+          )"
+
+          {
+            echo "event_key=${event_key}"
+            echo "status_text=${status_text}"
+            echo "color=${color}"
+            echo "summary=${summary}"
+            echo "details<<EOF"
+            printf '%s\n' "${details}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+  notify:
+    needs:
+      - prepare-notify
+    if: always()
     uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
       title: "【持续交付】skill-registry"
-      event_key: ${{ needs.push-aliyun.result == 'success' && 'release_succeeded' || needs.push-aliyun.result == 'cancelled' && 'workflow_cancelled' || 'release_failed' }}
-      status_text: ${{ needs.push-aliyun.result == 'success' && '发布成功' || needs.push-aliyun.result == 'cancelled' && '发布取消' || '发布失败' }}
-      color: ${{ needs.push-aliyun.result == 'success' && 'green' || needs.push-aliyun.result == 'cancelled' && 'yellow' || 'red' }}
-      summary: "release tag 只推阿里云；镜像先在 Blacksmith 构建，再由 GitHub 默认 runner 推到阿里云。"
-      details: "镜像：${{ needs.prepare.outputs.aliyun_image }}:${{ needs.prepare.outputs.release_tag }}"
+      event_key: ${{ needs.prepare-notify.outputs.event_key }}
+      status_text: ${{ needs.prepare-notify.outputs.status_text }}
+      color: ${{ needs.prepare-notify.outputs.color }}
+      summary: ${{ needs.prepare-notify.outputs.summary }}
+      details: ${{ needs.prepare-notify.outputs.details }}
       button_label: "查看部署文档"
       button_url: "https://da8nsjf46u4.feishu.cn/wiki/NprxwwkGciAc9mknlMGczSxcn7f?preview_comment_id=7628536539492912080"
       run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
