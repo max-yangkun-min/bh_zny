@@ -148,9 +148,48 @@ def is_preset_org(org: str) -> bool:
     return org in preset_org_names()
 
 
+@lru_cache(maxsize=1)
+def preset_skill_rank() -> dict[tuple[str, str], int]:
+    """``(org_name, gitea_repo_name) -> 展示序号``，取自 presets.yaml 里 seed_repos
+    的出现顺序——让前端预置 skill 按 yaml 顺序展示（改 yaml + 重启即重排）。
+
+    slug 推导跟 bootstrap 一致：显式 ``name`` 优先，否则 ``display_name`` 转拼音。
+    未在 yaml 声明的 skill 不进此表，列表里会排到所有已声明的之后（保持创建序）。
+    """
+    cfg = _load_presets_config()
+    rank: dict[tuple[str, str], int] = {}
+    counter = 0
+    for org_entry in cfg.get("preset_orgs") or []:
+        if not isinstance(org_entry, dict):
+            continue  # 纯字符串 org 没有 seed_repos
+        org_name = org_entry.get("name")
+        if not org_name:
+            continue
+        for repo_entry in org_entry.get("seed_repos") or []:
+            if isinstance(repo_entry, str):
+                slug = repo_entry
+            elif isinstance(repo_entry, dict):
+                explicit = repo_entry.get("name")
+                display_name = repo_entry.get("display_name")
+                if explicit:
+                    slug = str(explicit)
+                elif display_name:
+                    slug = pinyin_slug(str(display_name))
+                else:
+                    continue
+            else:
+                continue
+            key = (str(org_name), to_gitea_repo(slug))
+            if key not in rank:  # 撞名时以首次出现为准
+                rank[key] = counter
+                counter += 1
+    return rank
+
+
 def reset_presets_cache() -> None:
     """测试用——presets.yaml 在测试间会变。"""
     _load_presets_config.cache_clear()
+    preset_skill_rank.cache_clear()
 
 
 def is_user_namespace(org: str, gitea_username: str | None) -> bool:

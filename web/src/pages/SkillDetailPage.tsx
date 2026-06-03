@@ -473,7 +473,7 @@ export default function SkillDetailPage() {
             {user && !isLocal && !skill.can_manage && (
               <button
                 onClick={() => setShowForkDialog(true)}
-                title="Fork 到我的空间"
+                title="Fork 到我的空间或所在组织"
                 aria-label="Fork"
                 className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
               >

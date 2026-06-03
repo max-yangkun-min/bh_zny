@@ -306,10 +306,14 @@ export function fetchDiff(
   );
 }
 
-/** Fork 到当前用户的 Gitea personal namespace（同名）。 */
+/**
+ * Fork skill。targetOrg 缺省（空串）→ fork 到当前用户的 personal namespace（同名）；
+ * 传某个 org slug → fork 到该组织（须对其有建 repo 权限，否则后端 403）。
+ */
 export async function forkSkill(
   org: string,
   name: string,
+  targetOrg = "",
 ): Promise<{ id: string; org: string; name: string }> {
   const res = await fetch(
     buildApiUrl(
@@ -319,7 +323,7 @@ export async function forkSkill(
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify(targetOrg ? { target_org: targetOrg } : {}),
     },
   );
   if (!res.ok) {

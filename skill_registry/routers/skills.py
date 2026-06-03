@@ -447,6 +447,15 @@ async def list_skills(
     all_repos = await _fetch_repos_for_listing(access, org=org)
     # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
     all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
+
+    # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
+    # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
+    # 用户自己的 repo）——稳定排序保证这点，不是严格的全局创建时间序。
+    rank = gitea_service.preset_skill_rank()
+    if rank:
+        unranked = len(rank)
+        all_repos.sort(key=lambda r: rank.get((r.owner_login, r.name), unranked))
+
     starred_ids = await _maybe_starred_ids(access)
 
     total = len(all_repos)
@@ -907,12 +916,14 @@ async def set_release(
 
 
 class ForkRequest(BaseModel):
-    """Gitea fork API 不支持 rename——fork 总是同名进入 personal namespace。
+    """Gitea fork API 不支持 rename——fork 总是同名进入目标 namespace。
 
-    若你的个人空间已有同名 repo，先删旧的再 fork，或在 Gitea Web 里手动 rename。
+    target_org 缺省 → fork 到当前用户的 personal namespace（原行为）。
+    指定 target_org → fork 到该 org（须对其有 can_create_repository 权限）。
+    若目标 namespace 已有同名 repo，先删旧的再 fork，或在 Gitea Web 里手动 rename。
     """
 
-    pass
+    target_org: str | None = None
 
 
 class ForkResponse(BaseModel):
@@ -928,16 +939,51 @@ async def fork_skill(
     body: ForkRequest = ForkRequest(),
     access: SkillsAccess = Depends(require_skills_write),
 ):
-    """Fork 到当前用户的 personal namespace。Gitea 原生 fork 自动维护 parent 关系。"""
+    """Fork Skill。缺省进当前用户的 personal namespace；指定 target_org 且对其有
+    建 repo 权限时，fork 进该 org。Gitea 原生 fork 自动维护 parent 关系。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
 
     assert access.gitea_username is not None  # require_skills_write 已保证
 
+    # 目标 namespace：缺省（或 target_org == 自己用户名）= 个人空间；否则按 org 处理。
+    # 约定跟 create_skill 一致：org 选择器里「我的」传的是自己的 gitea 用户名。
+    target_org = (body.target_org or "").strip()
+    in_org = bool(target_org) and target_org != access.gitea_username
+    if in_org:
+        _validate_path_component(target_org, "target_org")
+        # preset org 由运维铺设，不让普通用户往里 fork（与 create_skill 一致）
+        if gitea_service.is_preset_org(target_org):
+            raise HTTPException(status_code=403, detail="不能 fork 到预置组织")
+        # 先验「能否在该 org 建 repo」——维护者 write team 不含建 repo 权，仅 owner 默认有
+        try:
+            perms = await access.client.get_org_permissions(
+                target_org, access.gitea_username, token=access.token
+            )
+        except GiteaNotFound:
+            raise HTTPException(status_code=404, detail=f"组织不存在：{target_org}")
+        except GiteaError as exc:
+            # Gitea 对该 endpoint 也会用 403 表示"无权查看此 org 的权限"——
+            # 等同无权在此 org fork，按 403 处理而非笼统 500。
+            if exc.status_code == 403:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"你在组织「{target_org}」没有创建 Skill 的权限",
+                )
+            logger.exception("查询 org 权限失败 org=%s user=%s", target_org, access.gitea_username)
+            raise HTTPException(status_code=500, detail="后端调用失败")
+        if not perms.get("can_create_repository"):
+            raise HTTPException(
+                status_code=403,
+                detail=f"你在组织「{target_org}」没有创建 Skill 的权限",
+            )
+    organization = target_org if in_org else None
+    dest_label = f"组织「{target_org}」" if in_org else "你的空间"
+
     repo_name = gitea_service.to_gitea_repo(skill_name)
     try:
         forked = await access.client.fork_repo(
-            org, repo_name, token=access.token, organization=None
+            org, repo_name, token=access.token, organization=organization
         )
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Source skill not found: {org}/{skill_name}")
@@ -945,9 +991,16 @@ async def fork_skill(
         if exc.status_code == 409:
             raise HTTPException(
                 status_code=409,
-                detail=f"你的空间里已经有同名 Skill：{skill_name}（fork 不支持改名）",
+                detail=f"{dest_label}里已经有同名 Skill：{skill_name}（fork 不支持改名）",
             )
-        logger.exception("fork repo 失败 %s/%s", org, skill_name)
+        # 预检查只是事前快照——真正的写入门是 Gitea。撤权 / TOCTOU / scope 不足时
+        # fork 本身仍可能 403，按无权处理而非笼统 500。
+        if exc.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=f"你没有 fork 到{dest_label}的权限",
+            )
+        logger.exception("fork repo 失败 %s/%s → %s", org, skill_name, organization or "personal")
         raise HTTPException(status_code=500, detail="后端调用失败")
 
     # forked.name 带 skill-- 前缀，对外剥掉。fork 源是 skill repo，结果必然也带
@@ -956,9 +1009,11 @@ async def fork_skill(
     if out_name is None:
         logger.error("fork 结果非 skill repo: %s", forked.full_name)
         raise HTTPException(status_code=502, detail="fork 返回了非预期的名称")
+    # 用 Gitea 返回的真实 owner（target_org 时即该 org），别假定个人空间。
+    dest_owner = forked.owner_login
     return ForkResponse(
-        id=f"{access.gitea_username}/{out_name}",
-        org=access.gitea_username,
+        id=f"{dest_owner}/{out_name}",
+        org=dest_owner,
         name=out_name,
     )
 

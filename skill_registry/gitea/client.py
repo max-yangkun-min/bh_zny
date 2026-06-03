@@ -288,6 +288,19 @@ class GiteaClient:
         data = await self._request("GET", "/user/orgs", token=token)
         return [GiteaOrg.model_validate(item) for item in (data or [])]
 
+    async def get_org_permissions(
+        self, org: str, username: str, *, token: str
+    ) -> dict[str, Any]:
+        """某用户对某 org 的权限位：is_owner / is_member / can_create_repository
+        / can_read / can_write 等。fork 到 org 前用 can_create_repository 判权
+        （维护者 write team 不含建 repo 权，只有 owner 默认有）。org 不存在抛
+        GiteaNotFound。"""
+        return await self._request(
+            "GET",
+            f"/users/{_q(username)}/orgs/{_q(org)}/permissions",
+            token=token,
+        )
+
     async def get_repo(self, owner: str, name: str, *, token: str) -> GiteaRepo | None:
         try:
             data = await self._request(
