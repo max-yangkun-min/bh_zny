@@ -17,7 +17,13 @@ build/
 
 # Project
 models/
-data/
+# 只忽略 repo 根 / web/ 下的 data/（auth.db / resources.db / 旧 fixtures）；
+# web/src/data/ 是前端模板 ts 数据，要进 git。
+/data/
+/web/data/
+*.db
+*.db-shm
+*.db-wal
 
 # Local bootstrap config (configs/presets.yaml.example is committed)
 configs/presets.yaml

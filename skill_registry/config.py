@@ -39,6 +39,12 @@ class Settings(BaseSettings):
 
     # ---- Auth ----
     auth_db_path: str = "./data/auth.db"
+
+    # ---- Resources DB ----
+    # 用户私有 resource（datasource / tool / knowledge_base / agent...）的
+    # 元数据 + 凭据存储，SQLModel + aiosqlite。和 auth_db_path 分文件，
+    # 避免裸 sqlite3 与 async sqlalchemy 在同一文件上抢锁/连接管理。
+    resources_db_path: str = "./data/resources.db"
     # OAuth 配置统一由 blade-auth-client 从 YAML 读取；env 变量名跟 SDK 约定保持
     # 一致（``OAUTH_CONFIG_YAML_PATH``，无 SKILL_REGISTRY_ 前缀）。
     oauth_config_yaml_path: str = Field(
@@ -95,6 +101,10 @@ class Settings(BaseSettings):
         return value
 
     def auth_enabled(self) -> bool:
+        # local mode 永远不开 auth——即使运维忘删 oauth yaml 也不应该有副作用，
+        # 跟 auth/routes.py 的"local mode 强制无鉴权"语义对齐。
+        if self.runtime_mode() == "local":
+            return False
         return Path(self.oauth_config_yaml_path).is_file()
 
 

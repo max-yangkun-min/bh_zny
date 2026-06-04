@@ -111,8 +111,13 @@ async def require_write_access(request: Request) -> str | None:
 
     旧版的 `ensure_user_space` 已废弃——用户的私有空间现在是 Gitea 上的个人
     namespace，由 `ensure_gitea_user` 在登录回调里幂等创建。
+
+    local runtime mode 下即使 oauth yaml 还在，也按"未启用"处理（跟
+    settings.auth_enabled() 一致），保证 local dev 仍可裸写。
     """
-    if get_auth() is None:
+    from ..config import settings as _settings
+
+    if get_auth() is None or not _settings.auth_enabled():
         return None
 
     user = await _resolve_current_user(request)
@@ -195,8 +200,10 @@ async def require_gitea_session(
 
 async def optional_user_id(request: Request) -> str | None:
     """Resolve a user_id if a valid token is present, otherwise None."""
+    from ..config import settings as _settings
+
     auth = get_auth()
-    if auth is None:
+    if auth is None or not _settings.auth_enabled():
         return None
     if (
         not request.headers.get("authorization")
@@ -207,3 +214,24 @@ async def optional_user_id(request: Request) -> str | None:
         return await require_write_access(request)
     except HTTPException:
         return None
+
+
+async def optional_user_id_strict_token(request: Request) -> str | None:
+    """Like ``optional_user_id`` 但不吞 token 鉴权错误。
+
+    场景：read 路由想兼容匿名 + 登录两种 caller，但在 token 已存在却失效/过期时，
+    不能静默把请求当匿名处理——否则前端的 401 刷新逻辑没机会跑，过期 token 的
+    用户会看到他自己资源神秘消失（被当成"非 owner"返 404）。
+    """
+    from ..config import settings as _settings
+
+    auth = get_auth()
+    if auth is None or not _settings.auth_enabled():
+        return None
+    if (
+        not request.headers.get("authorization")
+        and not request.cookies.get(auth.config.cookie.name)
+    ):
+        return None
+    # 有 token 但无效时 require_write_access 抛 401，原样透出。
+    return await require_write_access(request)

@@ -13,12 +13,14 @@ from .auth import build_auth_router, close_auth_runtime
 from .auth.db import configure_user_db
 from .bootstrap import run_bootstrap
 from .config import settings
+from .database import configure_database, init_db
 from .gitea.runtime import close_gitea_client, get_gitea_client
 from .local.routers.skills import router as local_skills_router
 from .local.routers.solutions import router as local_solutions_router
 from .routers.internal import router as internal_router
 from .routers.me import router as me_router
 from .routers.orgs import router as orgs_router
+from .routers.resources import router as resources_router
 from .routers.skills import router as gitea_skills_router
 from .solutions.routers.solutions import router as gitea_solutions_router
 
@@ -33,6 +35,10 @@ async def lifespan(app: FastAPI):
     mode = settings.runtime_mode()
     logger.info("Starting skill registry (mode=%s)...", mode)
     configure_user_db(settings.auth_db_path)
+    # Resource 表（datasource / tool / kb / agent...）跑在独立的 sqlite 文件，
+    # 启动时确保 schema 存在；后期接 alembic 时改成只跑 migrations。
+    configure_database(settings.resources_db_path)
+    await init_db()
     if mode == "gitea":
         # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
         get_gitea_client()
@@ -83,13 +89,16 @@ else:
     app.include_router(local_skills_router, prefix="/api")
     app.include_router(local_solutions_router, prefix="/api")
 
+# Resource 路由在两种 mode 下都暴露——存储独立、不依赖 Gitea。
+app.include_router(resources_router, prefix="/api")
+
 
 @app.get("/api/runtime")
 async def runtime_info():
     """前端启动时拿来判断 UI 该露哪些入口。"""
     return {
         "mode": settings.runtime_mode(),
-        "auth_enabled": settings.runtime_mode() == "gitea" and settings.auth_enabled(),
+        "auth_enabled": settings.auth_enabled(),
     }
 
 

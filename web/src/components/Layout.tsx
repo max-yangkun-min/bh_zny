@@ -60,6 +60,18 @@ export default function Layout({ children }: { children: ReactNode }) {
               <Link to="/solutions" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 解决方案
               </Link>
+              <Link to="/data-sources" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                数据源
+              </Link>
+              <Link to="/tools" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                工具
+              </Link>
+              <Link to="/knowledge-bases" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                知识库
+              </Link>
+              <Link to="/agents" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                Agent
+              </Link>
             </nav>
           </div>
           <div className="flex items-center gap-3">
