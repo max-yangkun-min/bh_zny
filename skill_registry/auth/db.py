@@ -482,6 +482,30 @@ class UserDB:
         )
         self._conn.commit()
 
+    def set_gitea_identity(
+        self, user_id: str, gitea_username: str, gitea_pat_encrypted: str, scope_version: int
+    ) -> bool:
+        """单条 UPDATE 原子写入 gitea_username + 加密 PAT + scope 版本。
+
+        相比"先 reserve 用户名、再 set_gitea_pat"两步：切换用户名时不会出现
+        "新用户名 + 旧 PAT"的中间错配（即便进程在两步之间崩溃）。
+        UNIQUE 冲突（用户名已被别的 user 占）→ 返回 False，调用方据此中止。
+        """
+        try:
+            self._conn.execute(
+                """
+                UPDATE oauth_accounts
+                SET gitea_username = ?, gitea_pat_encrypted = ?, gitea_pat_scope_version = ?
+                WHERE user_id = ?
+                """,
+                (gitea_username, gitea_pat_encrypted, scope_version, user_id),
+            )
+            self._conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self._conn.rollback()
+            return False
+
     def get_gitea_pat_scope_version(self, user_id: str) -> int | None:
         """已签 PAT 的 scope 版本；没签或远古无版本列返回 None。"""
         row = self._conn.execute(

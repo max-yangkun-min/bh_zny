@@ -22,6 +22,7 @@ import logging
 import re
 import secrets
 
+import httpx
 from blade_auth_client import CasdoorClaims
 
 from ..config import settings
@@ -115,6 +116,51 @@ async def _allocate_username(
     return None
 
 
+async def _provision_via_bo(user: User, claims: CasdoorClaims, *, udb: UserDB) -> None:
+    """委托 bo 经纪人：带 sub + 内部密钥取该用户的 Gitea 账号 + PAT，存进本地库。
+    bh 不再持 Gitea admin token、不再自建账号——账号由 bo 统一管理。"""
+    try:
+        assert_encryption_ready()
+    except RuntimeError as exc:
+        logger.error("PAT 加密未就绪，跳过 provisioning user=%s: %s", user.id, exc)
+        return
+
+    url = settings.bo_internal_url.rstrip("/") + "/api/v1/internal/gitea/pat"
+    try:
+        async with httpx.AsyncClient(timeout=settings.gitea_http_timeout) as cli:
+            resp = await cli.post(
+                url,
+                headers={"X-Internal-Secret": settings.bo_internal_secret},
+                json={"sub": claims.sub},
+            )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception:
+        logger.exception("向 bo 取 Gitea PAT 失败 user=%s", user.id)
+        return
+
+    gitea_username = (data.get("gitea_username") or "").strip()
+    pat = data.get("token") or ""
+    if not gitea_username or not pat:
+        # 不打印 data（含明文 PAT），只报字段缺失。
+        logger.error("bo 返回缺 gitea_username/token user=%s", user.id)
+        return
+
+    # 原子写入 用户名 + 加密PAT + 版本(单条 UPDATE)：
+    # ① 切换用户名时不会出现"新名 + 旧PAT"的中间错配(即便崩在两步之间);
+    # ② UNIQUE 撞别的 user 时返回 False → 中止,不落错配凭证。
+    # encrypt_pat 先算,失败则不触发任何写入。
+    if not udb.set_gitea_identity(user.id, gitea_username, encrypt_pat(pat), PAT_SCOPES_VERSION):
+        logger.error(
+            "Gitea 用户名 %s 已被占用，中止 provision user=%s", gitea_username, user.id,
+        )
+        return
+    logger.info(
+        "Provisioned Gitea creds via bo for user %s -> %s (scope v%d)",
+        user.id, gitea_username, PAT_SCOPES_VERSION,
+    )
+
+
 async def _ensure_gitea_user_locked(
     user: User,
     claims: CasdoorClaims,
@@ -122,6 +168,11 @@ async def _ensure_gitea_user_locked(
     udb: UserDB,
 ) -> None:
     """主流程；调用方负责拿 _provision_lock。fast path 不进这里。"""
+    # 配了 bo 经纪人 → 不自建，改向 bo 取该用户的 Gitea 账号 + PAT。
+    if settings.delegate_pat_to_bo():
+        await _provision_via_bo(user, claims, udb=udb)
+        return
+
     client = get_gitea_client()
     if client is None:
         logger.info("Gitea not configured; skipping provisioning for user %s", user.id)

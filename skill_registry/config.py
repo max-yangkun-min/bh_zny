@@ -65,6 +65,16 @@ class Settings(BaseSettings):
     # 预置 org / skill 的 YAML 清单路径；缺省时启动 bootstrap 跳过。
     presets_yaml_path: str = "./configs/presets.yaml"
 
+    # ---- 委托给 Blade OAuth(bo) 经纪人取 Gitea PAT ----
+    # 两者都配了 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
+    # POST /api/v1/internal/gitea/pat 取该用户的 Gitea 账号 + PAT（由 bo 统一管理）。
+    # 留空则维持本地自建逻辑（需 gitea_admin_token）。
+    bo_internal_url: str = ""
+    bo_internal_secret: str = ""
+
+    def delegate_pat_to_bo(self) -> bool:
+        return bool(self.bo_internal_url.strip() and self.bo_internal_secret.strip())
+
     # 内部 service-to-service 接口（/api/internal/*）的共享密钥。
     # 别的 app（如 blade-agent）调 bh 取用户 Gitea PAT 时，除了转发用户 JWT，
     # 还要带 X-Internal-Secret header。留空 = 内部接口整体关闭（404），
