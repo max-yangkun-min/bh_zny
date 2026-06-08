@@ -26,7 +26,7 @@ import httpx
 from blade_auth_client import CasdoorClaims
 
 from ..config import settings
-from ..gitea.crypto import assert_encryption_ready, encrypt_pat
+from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
 from ..gitea.errors import GiteaError
 from ..gitea.runtime import get_gitea_client
 from .db import User, UserDB
@@ -297,20 +297,62 @@ async def ensure_gitea_user(
     *,
     udb: UserDB,
 ) -> None:
-    """已 ready 且 scope 版本最新走 fast path；其余路径由进程级 lock 串行化。"""
-    # Fast path: 已有凭证且 scope 版本最新才跳过。版本落后（如新增了
-    # write:organization）→ 落锁重签，拿到带新 scope 的 PAT。
-    if (
-        udb.get_gitea_credentials(user.id) is not None
-        and (udb.get_gitea_pat_scope_version(user.id) or 0) >= PAT_SCOPES_VERSION
-    ):
-        return
+    """已 ready 且 scope 版本最新走 fast path；其余路径由进程级 lock 串行化。
+    PAT 就位后再做一次幂等的 preset 预装（标志位守卫）。"""
 
-    async with _provision_lock:
-        # 拿锁后再查一次——并发同 user_id 的另一个请求可能刚刚完成
-        if (
+    def _ready() -> bool:
+        # 已有凭证且 scope 版本最新。版本落后（如新增了 write:organization）→
+        # 需落锁重签，拿到带新 scope 的 PAT。
+        return (
             udb.get_gitea_credentials(user.id) is not None
             and (udb.get_gitea_pat_scope_version(user.id) or 0) >= PAT_SCOPES_VERSION
-        ):
-            return
-        await _ensure_gitea_user_locked(user, claims, udb=udb)
+        )
+
+    # Fast path：已 ready 不抢锁，直接落到下面的预装检查。
+    if not _ready():
+        async with _provision_lock:
+            # 拿锁后再查一次——并发同 user_id 的另一个请求可能刚刚完成
+            if not _ready():
+                await _ensure_gitea_user_locked(user, claims, udb=udb)
+
+    # PAT 此刻就位（本来就有 或 刚建好）→ 幂等预装 preset。
+    await _maybe_install_presets(user, udb=udb)
+
+
+async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
+    """首次 PAT 就位后，用「用户自己的 PAT」把 preset org 下的 repo 全 star 一遍。
+
+    - 标志位守卫：每个用户只装一次；用户事后卸载不会被重装。
+    - 失败不抛：log warning，标志位不置位 → 下次 provisioning 自动重试。
+    - 用用户 PAT（非 admin token）列 + star，所以委托 bo 模式下 bh 没 admin token 也能跑。
+    """
+    if udb.has_installed_presets(user.id):
+        return
+    creds = udb.get_gitea_credentials(user.id)
+    if creds is None:
+        return  # PAT 还没就位（provisioning 没成功）——下次再说
+    client = get_gitea_client()
+    if client is None:
+        return
+
+    from ..gitea.service import preset_org_names
+
+    try:
+        token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
+        for org in preset_org_names():
+            page = 1
+            while True:
+                repos = await client.list_repos_in_org(org, token=token, page=page, limit=50)
+                if not repos:
+                    break
+                for repo in repos:
+                    await client.star_repo(org, repo.name, token=token)
+                if len(repos) < 50:
+                    break
+                page += 1
+        udb.mark_presets_installed(user.id)
+        logger.info("Preset 预装完成 user=%s", user.id)
+    except Exception:
+        logger.warning(
+            "Preset 预装失败 user=%s（不阻断登录，下次请求重试）", user.id, exc_info=True
+        )

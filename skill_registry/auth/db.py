@@ -80,6 +80,8 @@ class UserDB:
         # PAT 签发时的 scope 版本。改了 PAT_SCOPES（如新增 write:organization）后
         # bump 版本号，老 PAT 的版本落后 → provisioning 自动重签。NULL = 远古版本。
         self._ensure_column("oauth_accounts", "gitea_pat_scope_version", "INTEGER")
+        # 首次 PAT 就位后给用户预装 preset skill 的标志位（NULL=未装，时间戳=已装过一次）。
+        self._ensure_column("oauth_accounts", "presets_installed_at", "TEXT")
         # 跨进程屏障：同一个 gitea_username 不允许属于多个 user_id。NULL 不参与
         # UNIQUE 约束（SQLite 默认行为），所以"已分配""未分配"用户可共存。
         self._conn.execute(
@@ -444,6 +446,24 @@ class UserDB:
     # ------------------------------------------------------------------
     # Gitea 凭证存取
     # ------------------------------------------------------------------
+
+    def has_installed_presets(self, user_id: str) -> bool:
+        """该用户是否已做过一次 preset 预装（标志位）。"""
+        row = self._conn.execute(
+            "SELECT 1 FROM oauth_accounts "
+            "WHERE user_id = ? AND presets_installed_at IS NOT NULL LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        return row is not None
+
+    def mark_presets_installed(self, user_id: str) -> None:
+        """标记该用户已预装 preset（时间戳写到其所有 oauth 行）。"""
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute(
+            "UPDATE oauth_accounts SET presets_installed_at = ? WHERE user_id = ?",
+            (now, user_id),
+        )
+        self._conn.commit()
 
     def reserve_gitea_username(self, user_id: str, gitea_username: str) -> bool:
         """把 gitea_username 预占给这个 user_id（PAT 仍空）。
