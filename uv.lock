@@ -53,7 +53,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.6"
+version = "0.4.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -63,9 +63,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/28/969b8c4ec7f29efc731fb4233e926ffbef32498c1bbaa172c8b23895fe92/blade_auth_client-0.4.6.tar.gz", hash = "sha256:6601fa4085eef3987f141cae5b097addf9eb4ba312a8ebe6c2a3323932312830", size = 128522, upload-time = "2026-05-25T12:00:37.357Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/98/b9/ed64bbf2309b6d98e8209cd0e3d2f920f9b3aa948c7be6bf6dda9352a80b/blade_auth_client-0.4.9.tar.gz", hash = "sha256:746843c7adb7cae493b4b3e1fe7a16808853c34c11112bba9612a8516f8646a8", size = 129267, upload-time = "2026-06-08T08:32:48.914Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/21/c16a8425eaf86a0a30c8d0c6915dc819f8418febf217dd83e6a4ae4baf71/blade_auth_client-0.4.6-py3-none-any.whl", hash = "sha256:84fc4e0ead57c16882435c23d53fabf24762dfa6ccbcf847fb0b522d5d4cd83f", size = 45854, upload-time = "2026-05-25T12:00:35.849Z" },
+    { url = "https://files.pythonhosted.org/packages/19/07/028092d4de65ffacc32c95c83795d310d6db040083c7d3c357041ac11d73/blade_auth_client-0.4.9-py3-none-any.whl", hash = "sha256:1a69aa6df505a95f19e5fe1d7ab675aabf9a2c3b9c074372bbdfcf918892cf36", size = 46144, upload-time = "2026-06-08T08:32:47.586Z" },
 ]
 
 [package.optional-dependencies]
