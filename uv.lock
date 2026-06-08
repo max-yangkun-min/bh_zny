@@ -689,7 +689,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.6,<0.5" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.9,<0.5" },
     { name = "cryptography", specifier = ">=42.0" },
     { name = "fastapi", specifier = ">=0.104" },
     { name = "greenlet", specifier = ">=3.0" },
