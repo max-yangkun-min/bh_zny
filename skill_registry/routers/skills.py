@@ -657,7 +657,9 @@ async def search_skills(
             id=skill_id,
             name=name_by_id[skill_id],
             display_name=by_id[skill_id][0],
-            description=by_id[skill_id][1],
+            # 简介为空（repo.description 只有中文名一行，无第二行）时回退到中文名，
+            # 避免给 LLM/前端返回空 description。
+            description=by_id[skill_id][1] or by_id[skill_id][0],
             score=score,
             type="skill",
         )
@@ -1178,10 +1180,14 @@ async def _download_filtered_archive(
         logger.exception("Gitea 归档不是合法 zip %s/%s", owner, repo_name)
         raise HTTPException(status_code=502, detail="归档解析失败") from exc
 
-    # 找单顶层目录（Gitea 归档约定）
+    # 找单顶层目录（Gitea 归档约定：顶层是 repo 名 `skill--<slug>`）
     names = [n for n in zin.namelist() if not n.endswith("/")]
     tops = {n.split("/", 1)[0] for n in names if "/" in n}
     top = (next(iter(tops)) + "/") if len(tops) == 1 else ""
+
+    # 重写顶层目录为对外 slug（去 `skill--` 前缀）。前缀只活在 Gitea 一侧、不该泄漏
+    # 对外——下游（ba）按对外 skill_id 的 slug 找目录解压，带前缀会导致解压失败。
+    public_top = gitea_service.public_skill_name(repo_name)
 
     out_buf = io.BytesIO()
     with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -1192,5 +1198,7 @@ async def _download_filtered_archive(
             rel = name[len(top):] if top and name.startswith(top) else name
             if not rel or gitea_service.is_sensitive_archive_path(rel):
                 continue
-            zout.writestr(info, zin.read(info))
+            data = zin.read(info)
+            info.filename = f"{public_top}/{rel}"  # 保留 mode 等元数据，仅换路径
+            zout.writestr(info, data)
     return out_buf.getvalue()
