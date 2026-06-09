@@ -32,6 +32,7 @@ from ..gitea.client import GiteaClient
 from ..gitea.crypto import decrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
+from ..search import bm25 as bm25_search
 from ..models import (
     DiffEntry,
     FileContentResponse,
@@ -581,77 +582,89 @@ async def create_skill(
     )
 
 
+# 精确命中（q == skill_id 或 q == 中文 display_name）的置顶加权——远高于任何
+# BM25 + 子串 bonus，保证智能体拿 id/全名精确搜时该项一定排第一。
+_EXACT_MATCH_BONUS = 1000.0
+
+
 @router.get("/search", response_model=SearchResponse)
 async def search_skills(
     q: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=100),
+    installed_only: bool = Query(False),
+    candidates: list[str] | None = Query(None),
     access: SkillsAccess = Depends(get_skills_access),
 ):
-    """关键字搜索——直接走 Gitea repo search（按名字/描述匹配）。
+    """本地 BM25 关键字搜索（jieba 分词），返回中文 display_name。
 
-    visibility:
-        - 登录用户：用 PAT 调 Gitea，Gitea 自己判定可见性。
-        - 匿名：按 preset_org 一个个搜，累积到 limit；不能用 admin token 全局搜
-          后过滤——会漏 ranking 在后面的 preset 结果。
+    召回对齐旧架构：不再甩给 Gitea repo search（子串匹配、多词/中文召回为 0），而是
+    先列出一个有界 candidate 集、再本地 BM25 + 子串 bonus 打分。
+
+    candidate 集 / visibility：
+        - ``installed_only=true`` 且已登录：用户已 star 且当前仍可读的 skill。
+          （匿名时已安装无意义 → 空结果。）
+        - 否则（浏览搜索）：当前可见的全部 skill——匿名=preset orgs；登录=preset +
+          用户自己可访问的。可见性在 Gitea 拉列表时已过滤。
+
+    candidates: 可选 skill_id（org/slug）白名单——ba 按场景收窄时传；提供时只在交集
+    内搜。
     """
-    results: list[SearchResult] = []
-    seen: set[int] = set()
-
-    def _add(repo) -> bool:
-        """非 skill repo 跳过；其余剥前缀后加入结果（去重）。返回是否实际加入。"""
-        if repo.id in seen:
-            return False
-        skill_name = gitea_service.from_gitea_repo(repo.name)
-        if skill_name is None:  # 不是 skill repo（软件等），忽略
-            return False
-        seen.add(repo.id)
-        results.append(
-            SearchResult(
-                id=f"{repo.owner_login}/{skill_name}",
-                name=skill_name,
-                description=repo.description or "",
-                score=1.0,
-                type="skill",
-            )
+    if installed_only:
+        if not access.is_authenticated:
+            return SearchResponse(results=[], total=0)
+        repos = await gitea_service.readable_starred_skill_repos(
+            access.client, token=access.token
         )
-        return True
-
-    async def _search_until_limit(**search_kwargs) -> None:
-        """翻页 over-fetch：Gitea 混存非 skill repo，按 limit 取一页可能全是非
-        skill；翻页直到凑够 limit 个 skill 或 Gitea 无更多结果。"""
-        for page in range(1, _MAX_LIST_PAGES + 1):
-            if len(results) >= limit:
-                return
-            try:
-                repos = await access.client.search_repos(
-                    token=access.token, q=q, page=page, limit=_LIST_PAGE_SIZE,
-                    **search_kwargs,
-                )
-            except GiteaError:
-                logger.exception("search 失败 q=%r page=%d kwargs=%r", q, page, search_kwargs)
-                return
-            for repo in repos:
-                if len(results) >= limit:
-                    return
-                _add(repo)
-            if len(repos) < _LIST_PAGE_SIZE:
-                return
-
-    if access.is_authenticated:
-        await _search_until_limit()
     else:
-        for preset in gitea_service.preset_org_names():
-            if len(results) >= limit:
-                break
-            try:
-                org_info = await access.client.get_org(preset, token=access.token)
-            except GiteaError:
-                continue
-            if org_info is None:
-                continue
-            await _search_until_limit(owner_id=org_info.id, exclusive_owner=True)
+        repos = await _fetch_repos_for_listing(access, org=None)
 
-    return SearchResponse(results=results[:limit], total=len(results))
+    candidate_set = {c for c in candidates if c} if candidates else None
+
+    # repo → (skill_id, display_name, blurb)，按 skill_id 去重；同时备索引文本。
+    by_id: dict[str, tuple[str, str]] = {}  # skill_id -> (display_name, blurb)
+    name_by_id: dict[str, str] = {}  # skill_id -> 拼音 slug
+    docs: list[tuple[str, str]] = []  # (skill_id, 索引文本 = 中文名 + 简介)
+    for repo in repos:
+        skill_name = gitea_service.from_gitea_repo(repo.name)
+        if skill_name is None:  # 非 skill repo（软件等），忽略
+            continue
+        skill_id = f"{repo.owner_login}/{skill_name}"
+        if skill_id in by_id:
+            continue
+        if candidate_set is not None and skill_id not in candidate_set:
+            continue
+        display, blurb = gitea_service.split_repo_description(
+            repo.description, fallback=skill_name
+        )
+        by_id[skill_id] = (display, blurb)
+        name_by_id[skill_id] = skill_name
+        # 索引文本含拼音 slug——让 q=拼音（如 "ppt"）也能召回，且对齐"id/name 供精确搜"。
+        docs.append((skill_id, f"{display} {blurb} {skill_name}".strip()))
+
+    scored = bm25_search.rank(q, docs)
+
+    # 精确搜短路：q 精确等于 skill_id / 拼音 slug / 中文 display_name 时强制置顶
+    # （即便 BM25=0）——智能体拿稳定 id 或全名精确搜时该项必排第一。
+    q_norm = q.strip()
+    for skill_id, (display, _blurb) in by_id.items():
+        if q_norm in (skill_id, name_by_id[skill_id], display):
+            scored[skill_id] = scored.get(skill_id, 0.0) + _EXACT_MATCH_BONUS
+
+    total = len(scored)
+    ordered = sorted(scored.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+    results = [
+        SearchResult(
+            id=skill_id,
+            name=name_by_id[skill_id],
+            display_name=by_id[skill_id][0],
+            description=by_id[skill_id][1],
+            score=score,
+            type="skill",
+        )
+        for skill_id, score in ordered
+    ]
+    # total = 命中总数（截断前），供"共 N 个"/分页消费者；results 仍按 limit 截断。
+    return SearchResponse(results=results, total=total)
 
 
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)

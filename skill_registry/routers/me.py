@@ -22,28 +22,18 @@ router = APIRouter(prefix="/me", tags=["me"])
 
 @router.get("/skills", response_model=SkillListResponse)
 async def list_my_skills(session: GiteaSession = Depends(require_gitea_session)):
-    """当前用户已 star 的所有 skill repo。"""
-    page = 1
-    starred = []
-    while True:
-        try:
-            chunk = await session.client.list_starred(
-                token=session.token, page=page, limit=50
-            )
-        except GiteaError:
-            logger.exception("list_starred 失败 user=%s", session.user.id)
-            break
-        starred.extend(chunk)
-        if len(chunk) < 50:
-            break
-        page += 1
+    """当前用户已 star 的所有 skill repo。
+
+    只列**当前仍可读**的——star 失去访问权后不自动清除，复核见
+    gitea_service.readable_starred_skill_repos。
+    """
+    starred = await gitea_service.readable_starred_skill_repos(
+        session.client, token=session.token
+    )
 
     summaries = []
     starred_ids = {r.id for r in starred}
     for repo in starred:
-        # 只保留 skill repo——用户可能 star 了非 skill 的仓库（软件等）
-        if not gitea_service.is_skill_repo(repo.name):
-            continue
         try:
             topics = await session.client.get_repo_topics(
                 repo.owner_login, repo.name, token=session.token

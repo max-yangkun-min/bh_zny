@@ -104,6 +104,8 @@ function SearchResultCard({
   const to = isTool ? `/tools/${providerId ?? ""}` : `/skills/${result.id.split("/").map(encodeURIComponent).join("/")}`;
   const org = !isTool ? result.id.split("/")[0] : null;
   const typeBadge = getTypeBadge(resultType);
+  // 标题优先中文 display_name（skill 结果有），回退拼音 slug name（tool 等无 display_name）。
+  const title = result.display_name || result.name;
 
   if (listView) {
     return (
@@ -117,7 +119,7 @@ function SearchResultCard({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 flex-1 truncate font-medium text-gray-50">
-              <HighlightText text={result.name} query={query} />
+              <HighlightText text={title} query={query} />
             </span>
             {isTool ? (
               <>
@@ -147,7 +149,7 @@ function SearchResultCard({
     >
       <div className="mb-2 flex min-w-0 items-center gap-2">
         <h3 className="min-w-0 flex-1 truncate text-lg font-semibold text-gray-50">
-          <HighlightText text={result.name} query={query} />
+          <HighlightText text={title} query={query} />
         </h3>
         {isTool ? (
           <span className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${typeBadge?.className ?? ""}`}>
@@ -243,10 +245,11 @@ export default function SkillListPage() {
         setSearchResults(
           skills.filter((s) => {
             const lq = q.toLowerCase();
-            return s.name.toLowerCase().includes(lq) || s.description.toLowerCase().includes(lq) || s.id.toLowerCase().includes(lq);
+            return s.name.toLowerCase().includes(lq) || (s.display_name ?? "").toLowerCase().includes(lq) || s.description.toLowerCase().includes(lq) || s.id.toLowerCase().includes(lq);
           }).map((s) => ({
             id: s.id,
             name: s.name,
+            display_name: s.display_name,
             description: s.description,
             score: 0,
             type: "skill",

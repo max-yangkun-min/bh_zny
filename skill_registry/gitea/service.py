@@ -374,6 +374,79 @@ def _org_display(
     return owner_display or repo_owner_login
 
 
+def split_repo_description(
+    description: str | None, *, fallback: str = ""
+) -> tuple[str, str]:
+    """约定 repo.description = "中文名" 或 "中文名\\n一句话简介"。
+
+    返回 ``(display_name, blurb)``：首行=中文展示名（空则回退 fallback，通常是拼音
+    slug），第二行起=简介。供 repo_to_summary 与 search 共用，避免两处剥离逻辑漂移。
+    """
+    lines = (description or "").split("\n", 1)
+    display = lines[0].strip() or fallback
+    blurb = lines[1].strip() if len(lines) > 1 else ""
+    return display, blurb
+
+
+def repo_readable(repo: GiteaRepo) -> bool | None:
+    """当前请求 token 对该 repo 是否仍有读权限——按 Gitea 返回的 permissions 判定。
+
+    star 是按用户存的，用户失去 org 访问权（被踢出维护者 team / org 转私有等）后
+    star **不会自动清除**，而 Gitea ``GET /user/starred`` 是 star 表纯 join、不按
+    当前权限过滤——直接信任会把用户已不该看到的 (private/limited org) skill 暴露到
+    installed 列表 / installed_only 搜索里。读 star 列表时据此复核、丢弃不可读项。
+
+    返回：``True``/``False`` = permissions 明确可读/不可读；``None`` = permissions
+    缺省（部分端点不返回 permissions）——**不能臆断**：可读会泄漏、不可读会误伤正常
+    已安装项。调用方拿到 None 时须二次确认（用当前 token 实拉一次 repo，404=不可读）。
+    这是安全边界，故不在缺省时 fail-open。
+    """
+    p = repo.permissions
+    if p is None:
+        return None
+    return p.pull or p.push or p.admin
+
+
+async def readable_starred_skill_repos(
+    client: GiteaClient, *, token: str
+) -> list[GiteaRepo]:
+    """用户已 star、且**当前仍可读**的 skill repo——installed 列表 / installed_only
+    搜索的可信候选集。
+
+    star 失去访问权后不自动清除、Gitea /user/starred 又是 star 表纯 join 不按权限
+    过滤（见 repo_readable）。逐个按 permissions 复核：明确可读才收；permissions 缺省
+    （None）时**用当前 token 实拉一次 repo 二次确认**（404 = 已失权 → 丢弃），既不
+    fail-open 泄漏、也不 fail-closed 误伤。注意：不能用 get_repo_topics 探活——它内部
+    吞掉 404 返回 []，无法区分"无 topics"和"无权限"。
+    """
+    repos: list[GiteaRepo] = []
+    page = 1
+    while True:
+        try:
+            chunk = await client.list_starred(token=token, page=page, limit=50)
+        except GiteaError:
+            logger.exception("list_starred 失败 page=%d", page)
+            break
+        for repo in chunk:
+            if not is_skill_repo(repo.name):
+                continue
+            readable = repo_readable(repo)
+            if readable is None:
+                try:
+                    readable = (
+                        await client.get_repo(repo.owner_login, repo.name, token=token)
+                        is not None
+                    )
+                except GiteaError:
+                    readable = False
+            if readable:
+                repos.append(repo)
+        if len(chunk) < 50:
+            break
+        page += 1
+    return repos
+
+
 def repo_to_summary(
     repo: GiteaRepo,
     *,
@@ -399,9 +472,7 @@ def repo_to_summary(
 
     # 约定：repo.description = "中文名" 或 "中文名\n一句话简介"。首行作列表标题
     # （避免露拼音 slug），其余作副标题简介。Gitea 保留 description 里的换行。
-    _desc_lines = (repo.description or "").split("\n", 1)
-    _display = _desc_lines[0].strip() or skill_name
-    _blurb = _desc_lines[1].strip() if len(_desc_lines) > 1 else ""
+    _display, _blurb = split_repo_description(repo.description, fallback=skill_name)
 
     return SkillSummary(
         id=f"{owner_login}/{skill_name}",

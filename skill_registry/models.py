@@ -30,9 +30,10 @@ class SkillDetail(BaseModel):
 
 
 class SearchResult(BaseModel):
-    id: str
-    name: str
-    description: str
+    id: str  # org/拼音slug——稳定 ID，供精确搜 / 安装路由用
+    name: str  # 拼音 slug（= id 去掉 org 前缀）
+    display_name: str = ""  # 中文展示名（= repo.description 首行）；ba/前端主展示用它
+    description: str  # 一句话简介（= repo.description 第二行起），不再含中文名
     score: float
     type: str = "skill"
     health_status: str | None = None
