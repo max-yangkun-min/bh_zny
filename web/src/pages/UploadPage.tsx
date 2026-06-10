@@ -11,7 +11,6 @@ export default function UploadPage() {
   const navigate = useNavigate();
   const { isLocal } = useRuntime();
   const [displayName, setDisplayName] = useState("");
-  const [version, setVersion] = useState("v1");
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,15 +34,15 @@ export default function UploadPage() {
     return () => window.removeEventListener(ORG_MUTATION_EVENT, load);
   }, [isLocal]);
 
-  // 本地模式：版本/org 都被后端忽略，不要求填。
-  const canSubmit = displayName.trim() && file && !saving && (isLocal || version.trim());
+  const canSubmit = displayName.trim() && file && !saving;
 
   async function handleSubmit() {
     if (!file || !displayName.trim()) return;
     setSaving(true);
     setError(null);
     try {
-      const res = await createSkill(displayName.trim(), version.trim() || "v1", file, targetOrg);
+      // 不传版本号——内容直接同步到 main（"发布=更新到最新"）。
+      const res = await createSkill(displayName.trim(), file, targetOrg);
       const [org, name] = res.id.split("/");
       navigate(`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`);
     } catch (err) {
@@ -65,7 +64,7 @@ export default function UploadPage() {
       <p className="text-sm text-gray-400 mb-6">
         {isLocal
           ? "上传一个 zip 包（包含 SKILL.md 及相关文件）。本地模式直接落到本地目录，没有版本/归属概念。"
-          : "上传一个 zip 包（包含 SKILL.md 及相关文件）。默认建在你的个人空间，也可选归属到你所在的组织（组织维护者可共同更新）；仓库名按中文名自动转拼音。后续可在详情页上传新版本、设为正式版。"}
+          : "上传一个 zip 包（包含 SKILL.md 及相关文件）。默认建在你的个人空间，也可选归属到你所在的组织（组织维护者可共同更新）；仓库名按中文名自动转拼音。发布即更新到最新内容。"}
       </p>
 
       <div className="space-y-5 bg-gray-900 rounded-xl border border-gray-800 p-6">
@@ -96,18 +95,6 @@ export default function UploadPage() {
             <p className="text-xs text-gray-500 mt-1">
               建在组织下后，该组织的维护者都能更新它。
             </p>
-          </div>
-        )}
-        {!isLocal && (
-          <div>
-            <label className="block text-sm text-gray-300 mb-1">初始版本号</label>
-            <input
-              type="text"
-              value={version}
-              onChange={(e) => setVersion(e.target.value)}
-              placeholder="v1"
-              className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
           </div>
         )}
         <div>

@@ -5,7 +5,6 @@ import {
   Download,
   FileText,
   FolderTree,
-  GitBranch,
   GitCompare,
   GitFork,
   Loader2,
@@ -83,6 +82,9 @@ export default function SkillDetailPage() {
   const [releaseVersion, setReleaseVersion] = useState<string | null>(null);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
+  // 默认分支 ref（main）——main-only 下作为下拉里的"最新内容"选项，让有 tag 的 skill
+  // 也能在 main 与各 tag 之间切换、且默认选中项与实际加载的 ref 一致。
+  const [defaultRef, setDefaultRef] = useState<string | null>(null);
   const [editingCategory, setEditingCategory] = useState(false);
   const [categoryInput, setCategoryInput] = useState("");
   const [knownCategories, setKnownCategories] = useState<string[]>([]);
@@ -176,15 +178,10 @@ export default function SkillDetailPage() {
         setVersions(versionData.versions);
         setReleaseVersion(versionData.release);
         setLatestVersion(versionData.latest);
-        // 选中的版本必须是真实 tag——detail.version 在无 release 时是默认分支名
-        // （如 "main"），不能据此「设正式版」。优先用它（若是 tag），否则用最新 tag。
-        const tagNames = versionData.versions.map((v) => v.version);
-        const initialVersion =
-          detail.version && tagNames.includes(detail.version)
-            ? detail.version
-            : versionData.latest && tagNames.includes(versionData.latest)
-              ? versionData.latest
-              : tagNames[0] ?? detail.version ?? null;
+        // main-only：默认就用后端返回的 detail.version（无显式版本时 = 默认分支 main），
+        // 让正文/文件树/下载一律对齐 main；只有用户从下拉显式切到某 tag 才换 ref。
+        const initialVersion = detail.version ?? null;
+        setDefaultRef(initialVersion);
         setSelectedVersion(initialVersion);
         // file list 跟着选中版本走，保证 README/files/download 都同步
         return fetchSkillFiles(org, name, initialVersion);
@@ -313,12 +310,6 @@ export default function SkillDetailPage() {
               {skill.org_display_name || org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
-            {!isLocal && selectedVersion && (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-300">
-                <GitBranch className="w-3 h-3" />
-                {selectedVersion}
-              </span>
-            )}
             {!isLocal && selectedVersion && releaseVersion === selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
                 <Tag className="w-3 h-3" />
@@ -341,11 +332,6 @@ export default function SkillDetailPage() {
                 未安装
               </span>
             ))}
-            {skill.preinstalled && (
-              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300" title="系统精选 Skill">
-                精选
-              </span>
-            )}
             {/* 分类：展示 + owner 可改（owner 才显示编辑铅笔/编辑态）。
                 本地模式无分类概念，整段隐藏。 */}
             {!isLocal && (editingCategory ? (
@@ -400,12 +386,17 @@ export default function SkillDetailPage() {
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {versions.length > 1 && (
+          {/* 有 tag 时才显示下拉：含"main（最新内容）"+ 各 tag，可来回切换；
+              main-only（无 tag）的 skill 不显示，无版本概念。 */}
+          {versions.length > 0 && (
             <select
               value={selectedVersion ?? ""}
               onChange={(e) => handleVersionChange(e.target.value)}
               className="px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
             >
+              {defaultRef && (
+                <option value={defaultRef}>{defaultRef}（最新内容）</option>
+              )}
               {[...versions].reverse().map((v) => (
                 <option key={v.version} value={v.version}>
                   {v.version}

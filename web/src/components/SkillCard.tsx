@@ -87,17 +87,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             </p>
           </div>
         </Link>
-        {/* 精选 + org pill hoisted out of the title row so they align with the
-            install button on the outer flex's vertical center, instead of
-            sitting in the title row's top-aligned position. */}
-        {preinstalled && (
-          <span
-            className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0 light:bg-amber-100 light:text-amber-700 relative z-10"
-            title="系统精选 Skill"
-          >
-            精选
-          </span>
-        )}
+        {/* org pill hoisted out of the title row so it aligns with the install
+            button on the outer flex's vertical center. */}
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 ${
           orgIsMine
             ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
@@ -132,14 +123,6 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
             <HighlightText text={displayName} query={query} />
           </h3>
-          {preinstalled && (
-            <span
-              className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 shrink-0 light:bg-amber-100 light:text-amber-700"
-              title="系统精选 Skill"
-            >
-              精选
-            </span>
-          )}
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
             orgIsMine
               ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"

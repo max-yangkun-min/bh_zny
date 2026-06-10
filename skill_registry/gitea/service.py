@@ -520,7 +520,9 @@ async def fetch_skill_view(
 ) -> SkillView | None:
     """统一抓 repo + topics + release + SKILL.md。
 
-    version 未指定时：有 release 用 release tag，没有用 default branch。
+    version 未指定时：**一律读 default branch（main）的最新提交**——检索/下载/展示都
+    对齐 main，版本/release 只是可选语义层，不再因为有 release 就改读 release tag
+    （避免"详情看的是 tag、下载跑的是 main"的不一致）。
     version 指定时：精确按那个 tag 读，找不到 None。
     """
     repo = await client.get_repo(owner, name, token=token)
@@ -529,19 +531,16 @@ async def fetch_skill_view(
 
     topics = await client.get_repo_topics(owner, name, token=token)
 
+    # latest_release 仍抓来填详情的 release/latest 字段（"正式版"徽标用），但**不**拿它
+    # 当读取 ref——内容一律读 main（或显式 version）。
     latest_release = None
-    ref = repo.default_branch
-    if version is not None:
-        # 显式指定版本——按 tag 读
-        ref = version
-    else:
+    ref = version if version is not None else repo.default_branch
+    if version is None:
         try:
             latest_release = await client.get_latest_release(owner, name, token=token)
         except GiteaError:
             logger.exception("拉取 latest release 失败 %s/%s", owner, name)
             latest_release = None
-        if latest_release is not None:
-            ref = latest_release.tag_name
 
     skill_md = await client.get_file(owner, name, SKILL_FILENAME, ref=ref, token=token)
     if skill_md is None:

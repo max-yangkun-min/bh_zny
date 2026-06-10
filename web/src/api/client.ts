@@ -228,13 +228,12 @@ export async function removeOrgMember(org: string, username: string): Promise<vo
 /** 新建 skill：上传 zip + 中文展示名 + 初始版本。 */
 export async function createSkill(
   displayName: string,
-  version: string,
   file: File,
   org = "",
 ): Promise<UploadResponse> {
+  // 不传 version——后端只把内容同步到 main、不打 tag（"发布=更新到最新"）。
   const form = new FormData();
   form.append("display_name", displayName);
-  form.append("version", version);
   if (org) form.append("org", org);
   form.append("file", file);
   const res = await fetch(buildApiUrl(`${BASE}/skills`), {

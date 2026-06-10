@@ -188,18 +188,20 @@ async def _rollback_repo(access: SkillsAccess, owner: str, repo_name: str) -> No
     logger.exception("回滚删除 repo 失败 %s/%s", owner, repo_name)
 
 
-async def _upload_version(
+async def _sync_skill_to_branch(
     access: SkillsAccess,
     *,
     org: str,
     repo_name: str,
-    version: str,
     zip_bytes: bytes,
     branch: str = "main",
-) -> None:
-    """把 zip 同步进 repo 的工作分支（一次 commit）再对该 commit 打版本 tag。
+    message: str = "publish skill content",
+) -> str | None:
+    """把 zip 同步进 repo 的工作分支（一次 commit），**不打 tag**。
 
-    调用方已保证 repo 存在 + 用户有写权限。
+    返回新 commit 的 sha；无写操作（内容无变化）时返回 None。
+    调用方已保证 repo 存在 + 用户有写权限。这是"发布=更新到 main 最新"的核心——
+    检索/下载/展示都读 main，版本 tag 只是可选语义层（见 _upload_version）。
     """
     try:
         new_files = gitea_service.unpack_skill_zip(zip_bytes)
@@ -211,29 +213,49 @@ async def _upload_version(
     if "SKILL.md" not in new_files:
         raise HTTPException(status_code=400, detail="zip 里缺 SKILL.md")
 
+    current_tree = await access.client.get_tree(org, repo_name, branch, token=access.token)
+    ops = gitea_service.build_sync_operations(current_tree, new_files)
+    if not ops:
+        return None
+    try:
+        result = await access.client.batch_contents(
+            org, repo_name, files=ops,
+            message=message, branch=branch, token=access.token,
+        )
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权上传该 skill")
+        logger.exception("批量写内容失败 %s/%s", org, repo_name)
+        raise HTTPException(status_code=500, detail="内容写入失败")
+    return ((result.get("commit") or {}).get("sha")) or None
+
+
+async def _upload_version(
+    access: SkillsAccess,
+    *,
+    org: str,
+    repo_name: str,
+    version: str,
+    zip_bytes: bytes,
+    branch: str = "main",
+) -> None:
+    """把 zip 同步进工作分支再对该 commit 打版本 tag（= 同步 + tag）。
+
+    调用方已保证 repo 存在 + 用户有写权限。
+    """
     # 先确认 tag 不存在，避免「改了工作分支才发现版本号重复」留下未 tag 的内容。
     # 与下面 create_tag 的 409 互为兜底（并发同名上传仍可能漏过这层检查）。
     existing = await _list_all_tags(access, org, repo_name)
     if any(t.get("name") == version for t in existing):
         raise HTTPException(status_code=409, detail=f"版本 {version} 已存在")
 
-    current_tree = await access.client.get_tree(org, repo_name, branch, token=access.token)
-    ops = gitea_service.build_sync_operations(current_tree, new_files)
-    # 默认对分支名打 tag；若有写操作则对刚产生的 commit sha 打，避免并发上传
-    # 把本次 tag 指向别人的 commit。
-    tag_target = branch
-    if ops:
-        try:
-            result = await access.client.batch_contents(
-                org, repo_name, files=ops,
-                message=f"upload version {version}", branch=branch, token=access.token,
-            )
-        except GiteaError as exc:
-            if exc.status_code == 403:
-                raise HTTPException(status_code=403, detail="无权上传该 skill")
-            logger.exception("批量写内容失败 %s/%s", org, repo_name)
-            raise HTTPException(status_code=500, detail="内容写入失败")
-        tag_target = ((result.get("commit") or {}).get("sha")) or branch
+    sha = await _sync_skill_to_branch(
+        access, org=org, repo_name=repo_name, zip_bytes=zip_bytes,
+        branch=branch, message=f"upload version {version}",
+    )
+    # 有写操作就对新 commit sha 打 tag（避免并发把 tag 指向别人的 commit）；
+    # 无写操作（内容没变）则对分支名打 tag。
+    tag_target = sha or branch
     try:
         await access.client.create_tag(
             org, repo_name, tag_name=version, target=tag_target, token=access.token
@@ -485,21 +507,22 @@ async def list_skills(
 @router.post("", response_model=UploadResponse, status_code=201)
 async def create_skill(
     display_name: str = Form(..., description="skill 中文/展示名"),
-    version: str = Form("v1", description="初始版本号"),
+    version: str | None = Form(None, description="可选版本号；给了才打 tag，不给只同步 main"),
     org: str = Form("", description="归属 org slug；空=个人空间"),
     file: UploadFile = File(..., description="skill 内容 zip"),
     access: SkillsAccess = Depends(require_skills_write),
 ):
-    """新建 skill = 建 repo + 首次上传。归属可选：
+    """新建 skill = 建 repo + 首次上传内容到 main。归属可选：
 
     - org 空 / 等于个人 namespace → 建在用户个人空间
     - org 给定 → 建在该 org（用户须对其有建 repo 权限，否则 Gitea 403）
 
-    repo slug 由中文名转拼音得到（加 skill-- 前缀），用户不填 slug；展示名进
-    repo description + SKILL.md frontmatter（由上传内容决定）。
+    version 可选：不给（默认）= 只把内容同步到 main、不打 tag（"发布=更新到最新"的
+    简单模型）；给了才额外打版本 tag。repo slug 由中文名转拼音得到（加 skill-- 前缀）。
     """
     assert access.gitea_username is not None
-    _validate_version(version)
+    if version is not None:
+        _validate_version(version)
     slug = gitea_service.pinyin_slug(display_name)
     repo_name = gitea_service.to_gitea_repo(slug)
 
@@ -565,10 +588,16 @@ async def create_skill(
     # org repo 下「能建」未必「能删」（取决于 team 配置），用户 PAT 删失败时退回
     # admin token 兜底，保证不留孤儿。
     try:
-        await _upload_version(
-            access, org=owner, repo_name=repo_name,
-            version=version, zip_bytes=zip_bytes, branch="main",
-        )
+        if version is not None:
+            await _upload_version(
+                access, org=owner, repo_name=repo_name,
+                version=version, zip_bytes=zip_bytes, branch="main",
+            )
+        else:
+            await _sync_skill_to_branch(
+                access, org=owner, repo_name=repo_name,
+                zip_bytes=zip_bytes, branch="main",
+            )
     except Exception:
         await _rollback_repo(access, owner, repo_name)
         raise
@@ -578,7 +607,7 @@ async def create_skill(
     except GiteaError:
         logger.warning("auto-star 失败 %s/%s（用户可手动安装）", owner, repo_name)
     return UploadResponse(
-        id=f"{owner}/{slug}", version=version, message="created",
+        id=f"{owner}/{slug}", version=version or "main", message="created",
     )
 
 
@@ -754,6 +783,65 @@ async def upload_version(
         zip_bytes=zip_bytes, branch=repo.default_branch,
     )
     return UploadResponse(id=f"{org}/{skill_name}", version=version, message="uploaded")
+
+
+@router.put("/{org}/{skill_name}/content", response_model=UploadResponse)
+async def sync_skill_content(
+    org: str,
+    skill_name: str,
+    file: UploadFile = File(...),
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """把 zip 内容同步到 skill 的 default branch（main），**不打 tag、不建 release**。
+
+    "发布 = 更新到最新"的简单模型——检索/下载/展示都读 main。repo 须已存在（不存在
+    用 POST /api/skills 新建）。写权限由 Gitea 判。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    zip_bytes = await file.read()
+    if len(zip_bytes) > gitea_service.MAX_UPLOAD_TOTAL_BYTES:
+        raise HTTPException(status_code=400, detail="上传文件过大")
+    await _sync_skill_to_branch(
+        access, org=org, repo_name=repo_name,
+        zip_bytes=zip_bytes, branch=repo.default_branch,
+    )
+    # 顺带按新内容刷新 repo.description（"展示名\n简介"）——否则改了 SKILL.md 的
+    # 描述再发布，列表卡片/搜索仍是旧 description（search 索引的就是它）。失败不阻断。
+    await _refresh_repo_description(access, org, repo_name, zip_bytes)
+    return UploadResponse(id=f"{org}/{skill_name}", version=repo.default_branch, message="synced")
+
+
+async def _refresh_repo_description(
+    access: SkillsAccess, org: str, repo_name: str, zip_bytes: bytes
+) -> None:
+    """从 zip 里的 SKILL.md frontmatter 重算 repo.description = "展示名\\n简介" 并写回。
+
+    与 create_skill 的拼法一致；解析/写入失败只 log、不抛（内容已同步成功，描述
+    刷新是 best-effort）。
+    """
+    try:
+        files = gitea_service.unpack_skill_zip(zip_bytes)
+        skill_md = files.get("SKILL.md") or files.get("skill.md")
+        if not skill_md:
+            return
+        parsed = gitea_service.parse_skill_md_text(
+            skill_md.decode("utf-8", errors="replace"), fallback_id=""
+        )
+        name_line = (parsed.name or "").strip() or gitea_service.public_skill_name(repo_name)
+        blurb = " ".join((parsed.description or "").split())
+        description = f"{name_line}\n{blurb}" if blurb else name_line
+        await access.client.update_repo(
+            org, repo_name, token=access.token, description=description
+        )
+    except Exception:
+        logger.warning("刷新 repo.description 失败 %s/%s", org, repo_name)
 
 
 @router.get("/{org}/{skill_name}/diff", response_model=VersionDiffResponse)

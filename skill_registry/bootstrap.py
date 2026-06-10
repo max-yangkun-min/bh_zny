@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ from .gitea.client import GiteaClient
 from .gitea.errors import GiteaError, GiteaNotFound
 from .gitea.runtime import get_gitea_client
 from .gitea.service import (
+    SKILL_FILENAME,
     TOOLS_FILENAME,
     TOPIC_HAS_TOOLS,
     pinyin_slug,
@@ -58,6 +60,33 @@ _IGNORE_SUFFIXES = (".pyc", ".pyo")
 # 单个种子文件上限——超过的跳过并 log warning；避免把意外大文件
 # base64 一次性塞进 JSON body 撑爆内存
 _MAX_SEED_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _skill_md_description(source_dir: Path) -> str:
+    """从 source_dir/SKILL.md 的 YAML frontmatter 读 ``description``（无则空串）。
+
+    让预装 skill 的 repo.description 也带上一句话简介（取自 SKILL.md），而不是只有
+    一行光秃秃的中文名——和用户上传的 skill 表现一致。容错：文件/frontmatter 缺失
+    或解析失败都返回空串，不阻断 seeding。
+    """
+    md = source_dir / SKILL_FILENAME
+    if not md.is_file():
+        return ""
+    try:
+        text = md.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    if not m:
+        return ""
+    try:
+        fm = yaml.safe_load(m.group(1))
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(fm, dict):
+        return ""
+    desc = fm.get("description")
+    return str(desc).strip() if desc else ""
 
 
 def _load_presets() -> dict[str, Any]:
@@ -307,10 +336,16 @@ async def run_bootstrap() -> dict[str, Any]:
                     name, gitea_repo_name, display_name,
                 )
             seen_repo_names.add(gitea_repo_name)
-            # description 优先显式，其次用中文 display_name（repo description 可存中文）
-            repo_description = repo_entry.get("description") or display_name or ""
             source_dir_raw = repo_entry.get("source_dir")
             source_dir = Path(source_dir_raw).resolve() if source_dir_raw else None
+            # repo.description 约定 = "中文名\n一句话简介"。简介优先用 presets 显式
+            # description，否则从 source_dir 的 SKILL.md frontmatter 读——让预装 skill
+            # 也有简介（和上传 skill 一致），不只一行光秃秃的名字。
+            blurb = (repo_entry.get("description") or "").strip()
+            if not blurb and source_dir is not None:
+                blurb = _skill_md_description(source_dir)
+            title = (display_name or slug).strip()
+            repo_description = f"{title}\n{blurb}" if blurb else title
             try:
                 created = await _ensure_repo_with_seed(
                     client,
