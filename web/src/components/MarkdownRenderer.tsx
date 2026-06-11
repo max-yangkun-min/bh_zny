@@ -1,78 +1,25 @@
-import { useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import {
-  oneDark,
-  oneLight,
-} from "react-syntax-highlighter/dist/esm/styles/prism";
-import { Copy, Check } from "lucide-react";
-import type { Components } from "react-markdown";
-import { useTheme } from "../ThemeContext";
+import { Streamdown } from "streamdown";
+import { code } from "@streamdown/code";
+import { mermaid } from "@streamdown/mermaid";
+import { createMathPlugin } from "@streamdown/math";
+import { cjk } from "@streamdown/cjk";
+import "streamdown/styles.css";
+import "katex/dist/katex.min.css";
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-  return (
-    <button
-      onClick={handleCopy}
-      className="absolute top-2 right-2 p-1.5 rounded bg-gray-700/80 hover:bg-gray-600 text-gray-300 transition-colors opacity-0 group-hover:opacity-100"
-    >
-      {copied ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-    </button>
-  );
-}
+// 默认只认块级 $$…$$；开 singleDollarTextMath 让行内 $…$ 也渲染（skill 文档里
+// 行内公式比 $ 货币符号常见）。
+const math = createMathPlugin({ singleDollarTextMath: true });
 
-function makeComponents(isLight: boolean): Components {
-  return {
-    code({ className, children, ...props }) {
-      const match = /language-(\w+)/.exec(className || "");
-      const code = String(children).replace(/\n$/, "");
-
-      if (match) {
-        return (
-          <div className="relative group">
-            <CopyButton text={code} />
-            <SyntaxHighlighter
-              style={isLight ? oneLight : oneDark}
-              language={match[1]}
-              PreTag="div"
-              customStyle={{ borderRadius: "0.5rem", fontSize: "0.875rem" }}
-            >
-              {code}
-            </SyntaxHighlighter>
-          </div>
-        );
-      }
-
-      return (
-        <code className="bg-gray-800 px-1.5 py-0.5 rounded text-sm" {...props}>
-          {children}
-        </code>
-      );
-    },
-  };
-}
+// 渲染 skill 文档（SKILL.md / README）。从 react-markdown 切到 streamdown：
+// 自带 shiki 代码高亮、mermaid 流程图、KaTeX 数学公式、CJK 排版，并对链接/图片
+// 做安全加固。这些内容是已完整的静态文本，不走流式，但 streamdown 渲染质量更高。
+// 主题颜色由 index.css 里映射到 [data-theme] 的 shadcn 设计令牌驱动（不用 dark: 类）。
+const plugins = { code, mermaid, math, cjk };
 
 export default function MarkdownRenderer({ content }: { content: string }) {
-  const { theme } = useTheme();
-  const isLight = theme === "light";
-  const proseClass = isLight
-    ? "prose prose-sm max-w-none prose-headings:text-gray-100 prose-a:text-indigo-600 prose-code:text-indigo-600 prose-pre:bg-transparent prose-pre:p-0"
-    : "prose prose-invert prose-sm max-w-none prose-headings:text-gray-100 prose-a:text-indigo-400 prose-code:text-indigo-300 prose-pre:bg-transparent prose-pre:p-0";
-
   return (
-    <div className={proseClass}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={makeComponents(isLight)}
-      >
-        {content}
-      </ReactMarkdown>
+    <div className="streamdown-body max-w-none text-foreground">
+      <Streamdown plugins={plugins}>{content}</Streamdown>
     </div>
   );
 }

@@ -26,6 +26,35 @@ export function buildApiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
+// blade-agent 技能编辑器的站点地址（含 scheme/host，可带子路径）。配置了才显示
+// 详情页「编辑」入口——跳到 {base}/studio/skill-editor?skill_id=org/name，由
+// 编辑器深链拉取该 skill 进工作区修改。未配置则隐藏入口，避免坏链接。
+export function getBaEditorBaseUrl(): string {
+  return String(import.meta.env.VITE_BA_EDITOR_URL ?? "").replace(/\/$/, "");
+}
+
+// 用 BA 编辑器地址 + skillId 拼出深链。用 URL 构造而非字符串拼接，以正确处理
+// base 带子路径/查询串的情况，并拒绝非 http(s) 协议。配置缺失或非法时返回 null，
+// 调用方据此隐藏入口。
+export function buildBaSkillEditUrl(skillId: string): string | null {
+  const base = getBaEditorBaseUrl();
+  if (!base || !skillId) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const basePath = parsed.pathname.replace(/\/$/, "");
+  const url = new URL(`${basePath}/studio/skill-editor`, parsed.origin);
+  // 保留 base 自带的查询参数（如 ?tenant=acme），再叠加 skill_id——否则带租户/
+  // 工作区选择器的编辑器地址会丢上下文，打开错误的编辑器实例。
+  url.search = parsed.search;
+  url.searchParams.set("skill_id", skillId);
+  return url.toString();
+}
+
 export function clearLegacyAuthStorage(): void {
   if (typeof window === "undefined") {
     return;

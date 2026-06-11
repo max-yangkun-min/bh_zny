@@ -283,7 +283,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                           {org.display_name}
                         </span>
                         {isMine && (
-                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700">
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200">
                             私人空间
                           </span>
                         )}

@@ -34,6 +34,7 @@ import type {
   SkillDetail,
   VersionInfo,
 } from "../api/types";
+import { buildBaSkillEditUrl } from "../api/http";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
 import ForkDialog from "../components/ForkDialog";
@@ -304,14 +305,14 @@ export default function SkillDetailPage() {
           <div className="flex items-center gap-2">
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
               skill.org_is_mine
-                ? "bg-emerald-500/20 text-emerald-300"
-                : "bg-indigo-500/20 text-indigo-300"
+                ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
+                : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
             }`}>
               {skill.org_display_name || org}
             </span>
             <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
             {!isLocal && selectedVersion && releaseVersion === selectedVersion && (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/20 text-green-300">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/15 text-green-200 border border-green-400/30 light:bg-green-100 light:text-green-700 light:border-green-200">
                 <Tag className="w-3 h-3" />
                 正式版
               </span>
@@ -319,16 +320,16 @@ export default function SkillDetailPage() {
             {!isLocal && selectedVersion &&
               latestVersion === selectedVersion &&
               selectedVersion !== releaseVersion && (
-                <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/20 text-yellow-300">
+                <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-yellow-500/15 text-yellow-200 border border-yellow-400/30 light:bg-yellow-100 light:text-yellow-700 light:border-yellow-200">
                   最新
                 </span>
               )}
             {!isLocal && (installed ? (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/60">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/40 light:bg-emerald-100 light:text-emerald-800 light:border-emerald-700">
                 已安装
               </span>
             ) : (
-              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-400">
+              <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-gray-800/40 text-gray-500 border border-gray-700/40">
                 未安装
               </span>
             ))}
@@ -421,6 +422,21 @@ export default function SkillDetailPage() {
               删除。无写权限的登录用户显示 fork。比较/下载所有人可见。
               本地模式无版本/release/diff/fork——只留下载与删除。 */}
           <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
+            {(() => {
+              const editUrl = buildBaSkillEditUrl(skillId);
+              return !isLocal && skill.can_manage === true && editUrl ? (
+                <a
+                  href={editUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="在编辑器中修改"
+                  aria-label="编辑"
+                  className="flex items-center justify-center w-9 h-9 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 rounded-lg transition-colors border border-blue-700/50"
+                >
+                  <Pencil className="w-4 h-4" />
+                </a>
+              ) : null;
+            })()}
             {!isLocal && skill.can_manage === true &&
               selectedVersion &&
               selectedVersion !== releaseVersion &&

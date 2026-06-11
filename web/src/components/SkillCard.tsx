@@ -69,7 +69,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   if (listView) {
     return (
       <div
-        className={`relative overflow-hidden flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group ${installed ? "bg-emerald-500/5 border-l-2 border-emerald-500/60" : ""}`}
+        className={`relative overflow-hidden flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group ${installed ? "bg-emerald-500/5 border-l-2 border-emerald-500/40 light:border-emerald-600" : ""}`}
       >
         <WaterOverlay active={animating} />
         <Link to={`/skills/${org}/${name}`} className="flex items-center gap-4 flex-1 min-w-0 relative z-10">
@@ -91,8 +91,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             button on the outer flex's vertical center. */}
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 ${
           orgIsMine
-            ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
-            : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+            ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
+            : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
         }`}>
           {orgLabel}
         </span>
@@ -125,8 +125,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           </h3>
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
             orgIsMine
-              ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
-              : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+              ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
+              : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
           }`}>
             {orgLabel}
           </span>

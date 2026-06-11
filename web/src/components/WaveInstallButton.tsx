@@ -77,7 +77,7 @@ export default function WaveInstallButton({
         disabled
         aria-disabled="true"
         title="系统精选 Skill，禁止卸载"
-        className={`inline-flex items-center ${base} border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 cursor-not-allowed light:border-emerald-600 light:bg-emerald-100 light:text-emerald-700 ${className}`}
+        className={`inline-flex items-center ${base} border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 cursor-not-allowed light:border-emerald-700 light:bg-emerald-100 light:text-emerald-800 ${className}`}
       >
         <Lock className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
         <span>已安装</span>
@@ -120,7 +120,7 @@ export default function WaveInstallButton({
       <button
         type="button"
         onClick={handleClick}
-        className={`inline-flex items-center ${base} border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition-colors light:border-emerald-600 light:bg-emerald-100 light:text-emerald-700 light:hover:bg-emerald-200 ${className}`}
+        className={`inline-flex items-center ${base} border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition-colors light:border-emerald-700 light:bg-emerald-100 light:text-emerald-800 light:hover:bg-emerald-200 ${className}`}
       >
         <Check className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
         <span>已安装</span>

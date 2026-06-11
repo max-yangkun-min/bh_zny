@@ -1,6 +1,52 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* Streamdown markdown renderer: let Tailwind detect the utility classes baked
+   into streamdown + its plugins so they get generated in our build. */
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
+@source "../node_modules/@streamdown/mermaid/dist/*.js";
+@source "../node_modules/@streamdown/math/dist/*.js";
+@source "../node_modules/@streamdown/cjk/dist/*.js";
+
+/* Streamdown is built on shadcn/ui design tokens. Map them to Tailwind color
+   utilities (bg-background, text-foreground, border-border, …). `inline` so the
+   generated utilities reference the vars live — theme switches update instantly. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-border: var(--border);
+  --color-sidebar: var(--sidebar);
+}
+
+/* Token values. Dark is this UI's historical default (lives on :root); the
+   light theme overrides them under [data-theme="light"], mirroring the gray
+   palette swap below. Values from shadcn's neutral base palette. */
+:root {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --primary: oklch(0.985 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --border: oklch(0.269 0 0);
+  --sidebar: oklch(0.205 0 0);
+}
+[data-theme="light"] {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0 0);
+  --sidebar: oklch(0.985 0 0);
+}
+
 /* `light:` modifier targets explicit light theme (data-theme="light"). The
    default styles assume dark mode (the historical baseline of this UI), so
    light-mode-specific overrides ride on `light:` classes. Required because
@@ -8,6 +54,13 @@
    (emerald/indigo/amber) need explicit light-mode pairings to stay
    WCAG-AA-readable on light backgrounds. */
 @custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
+/* Streamdown's Shiki output uses Tailwind's `dark:` variant internally
+   (dark:text-[var(--shiki-dark)] …). Tailwind would otherwise compile that to a
+   `prefers-color-scheme` media query, so code colors would track the OS instead
+   of our in-app toggle. Re-point `dark:` at [data-theme="dark"] so it follows
+   the app theme, consistent with the `light:` variant above. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* Light theme: swap the gray palette so all bg-gray-*, text-gray-*, border-gray-* adapt */
 [data-theme="light"] {
