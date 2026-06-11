@@ -21,8 +21,9 @@ export function fetchMe(): Promise<AuthSessionResponse> {
   return fetchJSON("/api/auth/me");
 }
 
-export function logout(): Promise<void> {
-  return fetchJSON("/api/auth/logout", { method: "POST" }, { skipAuth: true });
+export async function logout(): Promise<string | null> {
+  const data = await fetchJSON<{ logout_url?: string }>("/api/auth/logout", { method: "POST" }, { skipAuth: true });
+  return data?.logout_url || null;
 }
 
 export function buildAuthorizeUrl(provider: string, redirectUri: string): string {

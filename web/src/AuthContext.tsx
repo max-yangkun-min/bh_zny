@@ -108,7 +108,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshSession]);
 
   const logout = useCallback(async () => {
-    await requestLogout();
+    const logoutUrl = await requestLogout();
+    if (logoutUrl) {
+      // 跳 OAuth 清 SSO cookie，清完后回首页
+      const redirect = encodeURIComponent(window.location.origin);
+      const sep = logoutUrl.includes("?") ? "&" : "?";
+      window.location.href = `${logoutUrl}${sep}redirect=${redirect}`;
+      return; // 跳转中，不触发 resetAuthState 导致竞态
+    }
     resetAuthState();
   }, [resetAuthState]);
 
