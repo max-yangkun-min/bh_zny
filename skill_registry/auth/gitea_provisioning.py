@@ -116,34 +116,62 @@ async def _allocate_username(
     return None
 
 
+class GiteaAccessRevoked(Exception):
+    """bo 报告该用户的 Gitea 访问已被管理员撤销（持久禁用）。
+
+    与"bo 不可达/出错"区分开：撤销是权威的拒绝信号，调用方应直接拒绝、
+    不要回退到 bh 本地缓存的旧 PAT。"""
+
+
+async def fetch_gitea_pat_from_bo(user_id: str) -> tuple[str, str]:
+    """delegate 模式：直接问 bo 要该用户当前的 Gitea 账号 + 明文 PAT（bo 权威）。
+
+    返回 (gitea_username, pat)。
+        - 被管理员撤销 → raise GiteaAccessRevoked（调用方应 403 拒绝，不吃本地缓存）。
+        - bo 不可达 / 其它错误 → raise（调用方可回退本地缓存做 best-effort 可用性）。
+    每次都问 bo，使撤销/重签即时生效——不依赖 bh 本地缓存的陈旧 PAT。
+    """
+    url = settings.bo_internal_url.rstrip("/") + "/api/v1/internal/gitea/pat"
+    async with httpx.AsyncClient(timeout=settings.gitea_http_timeout) as cli:
+        resp = await cli.post(
+            url,
+            headers={"X-Internal-Secret": settings.bo_internal_secret},
+            json={"sub": user_id},
+        )
+    if resp.status_code == 403:
+        err = None
+        try:
+            err = resp.json().get("error")
+        except Exception:
+            pass
+        if err == "gitea_disabled":
+            raise GiteaAccessRevoked(user_id)
+    resp.raise_for_status()
+    data = resp.json()
+    gitea_username = (data.get("gitea_username") or "").strip()
+    pat = data.get("token") or ""
+    if not gitea_username or not pat:
+        raise RuntimeError("bo 返回缺 gitea_username/token")
+    return gitea_username, pat
+
+
 async def _provision_via_bo(user: User, claims: CasdoorClaims, *, udb: UserDB) -> None:
     """委托 bo 经纪人：带 sub + 内部密钥取该用户的 Gitea 账号 + PAT，存进本地库。
-    bh 不再持 Gitea admin token、不再自建账号——账号由 bo 统一管理。"""
+    bh 不再持 Gitea admin token、不再自建账号——账号由 bo 统一管理。
+    本地库主要作 bo 不可达时的兜底缓存（读路径优先走 bo，见 require_gitea_session）。"""
     try:
         assert_encryption_ready()
     except RuntimeError as exc:
         logger.error("PAT 加密未就绪，跳过 provisioning user=%s: %s", user.id, exc)
         return
 
-    url = settings.bo_internal_url.rstrip("/") + "/api/v1/internal/gitea/pat"
     try:
-        async with httpx.AsyncClient(timeout=settings.gitea_http_timeout) as cli:
-            resp = await cli.post(
-                url,
-                headers={"X-Internal-Secret": settings.bo_internal_secret},
-                json={"sub": claims.sub},
-            )
-        resp.raise_for_status()
-        data = resp.json()
+        gitea_username, pat = await fetch_gitea_pat_from_bo(claims.sub)
+    except GiteaAccessRevoked:
+        logger.info("bo 报告 user=%s 的 Gitea 已被撤销，跳过 provision", user.id)
+        return
     except Exception:
         logger.exception("向 bo 取 Gitea PAT 失败 user=%s", user.id)
-        return
-
-    gitea_username = (data.get("gitea_username") or "").strip()
-    pat = data.get("token") or ""
-    if not gitea_username or not pat:
-        # 不打印 data（含明文 PAT），只报字段缺失。
-        logger.error("bo 返回缺 gitea_username/token user=%s", user.id)
         return
 
     # 原子写入 用户名 + 加密PAT + 版本(单条 UPDATE)：

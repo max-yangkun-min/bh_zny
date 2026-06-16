@@ -7,6 +7,17 @@
 > star / 用户 / 权限都实现好了，应用不再二次造轮子，退化为一层「业务编排 +
 > 鉴权代理」。
 
+> ⚠️ **架构已变更（`feat/provisioning-rewrite`）：Gitea 账号/PAT 经纪人已从 bh 迁到
+> blade-oauth（bo）。** 现在由 bo 持 Gitea admin token，在**用户登录时** eager 建号+签 PAT、
+> 加密落库，并在管理员后台提供撤销/重签。下游各 app 改向 **bo** 取 PAT：
+> 服务间 `POST /api/v1/internal/gitea/pat`（`X-Internal-Secret` + `sub`），用户态
+> `GET /api/v1/gitea/pat`。
+> **bh 侧变化**：① 对外的 `GET /api/internal/gitea-credentials` 已**删除**；
+> ② 配了 bo（`bo_internal_url`/`bo_internal_secret`）时，bh 读路径每次向 bo 取当前 PAT
+> （bo 权威，撤销即时生效），bo 不可达才回退本地缓存；③ 未配 bo 时 bh 仍可用自带
+> admin token 自建账号（fallback）。本文下面描述的"bh 充当统一 provisioning 单点"
+> 为历史设计，仅在未接 bo 的退化模式下成立。
+
 ---
 
 ## 0. 一句话总览
@@ -144,7 +155,7 @@ Casdoor 首登
 
 | 端点 | 作用 |
 |---|---|
-| `GET /api/internal/gitea-credentials` | 别的 app（blade-agent 等）转发用户 Casdoor JWT 来取该用户的 Gitea 用户名 + 明文 PAT。bh 充当统一 provisioning 单点，调用方不自己建 Gitea 账号。需带 `X-Internal-Secret` header；密钥未配置则 404 |
+| ~~`GET /api/internal/gitea-credentials`~~ | **已删除（`feat/provisioning-rewrite`）。** 经纪人迁到 bo：别的 app 改向 bo 取 PAT —— 服务间走 `POST {bo}/api/v1/internal/gitea/pat`（`X-Internal-Secret` + `sub`），返回 `{gitea_base_url, gitea_username, token}`。 |
 
 > 详见 [auth-flow-login-to-gitea.md](./auth-flow-login-to-gitea.md)。
 
