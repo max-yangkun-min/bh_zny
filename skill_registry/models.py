@@ -27,6 +27,7 @@ class SkillDetail(BaseModel):
     uninstall_disabled: bool = False
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     can_manage: bool = False  # 当前用户能否管理此 skill（改分类/发版等），按 Gitea 权限判
+    can_share: bool = False  # 当前用户能否点对点分享此 skill（需 repo admin：个人 owner / org owner）
 
 
 class SearchResult(BaseModel):
@@ -60,6 +61,7 @@ class SkillSummary(BaseModel):
     uninstall_disabled: bool = False
     has_tools: bool = False
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
+    shared_by: str | None = None  # 非空 = 别人点对点分享给我的，值为分享者 bh 用户名
 
 
 class SkillListResponse(BaseModel):

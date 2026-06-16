@@ -48,6 +48,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const [animating, setAnimating] = useState(false);
   const orgLabel = skill.org_display_name || org;
   const orgIsMine = Boolean(skill.org_is_mine);
+  const sharedBy = skill.shared_by?.trim() || "";
   // 标题显示中文名（不露拼音 slug），副标题显示一句话简介（来自 repo.description
   // 次行）。后端已拆分：display_name=首行，description=简介。
   const displayName = skill.display_name?.trim() || skill.name;
@@ -87,6 +88,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             </p>
           </div>
         </Link>
+        {sharedBy && (
+          <span
+            title={`由 ${sharedBy} 分享给我`}
+            className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 bg-amber-500/15 text-amber-200 border border-amber-400/30 light:bg-amber-100 light:text-amber-700 light:border-amber-200"
+          >
+            分享
+          </span>
+        )}
         {/* org pill hoisted out of the title row so it aligns with the install
             button on the outer flex's vertical center. */}
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 ${
@@ -123,6 +132,14 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
             <HighlightText text={displayName} query={query} />
           </h3>
+          {sharedBy && (
+            <span
+              title={`由 ${sharedBy} 分享给我`}
+              className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0 bg-amber-500/15 text-amber-200 border border-amber-400/30 light:bg-amber-100 light:text-amber-700 light:border-amber-200"
+            >
+              分享
+            </span>
+          )}
           <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
             orgIsMine
               ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"

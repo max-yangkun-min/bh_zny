@@ -78,8 +78,9 @@ def configure_database(db_path: str | Path | None = None) -> None:
 
 
 async def init_db() -> None:
-    # 导入触发 SQLModel.metadata 注册表；不导入则 create_all 看不到 Resource。
+    # 导入触发 SQLModel.metadata 注册表；不导入则 create_all 看不到这些表。
     from . import resource_models  # noqa: F401
+    from . import skill_share_models  # noqa: F401
 
     if database_url.startswith("sqlite") and not _is_memory_sqlite_url(database_url):
         db_file = Path(database_url.split("///", 1)[1].split("?", 1)[0])

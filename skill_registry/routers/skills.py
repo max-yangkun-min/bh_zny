@@ -23,16 +23,21 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.db import User, get_user_db
 from ..auth.deps import _resolve_current_user
 from ..config import settings
+from ..database import get_session
 from ..gitea import service as gitea_service
 from ..gitea.client import GiteaClient
 from ..gitea.crypto import decrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
 from ..search import bm25 as bm25_search
+from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
     FileContentResponse,
@@ -452,6 +457,32 @@ async def _fetch_repos_for_listing(
     return all_repos
 
 
+async def _shared_to_me_repos(access: SkillsAccess, session: AsyncSession) -> list[tuple]:
+    """当前用户被点对点分享的 skill repo（按 skill_shares 表驱动可见性——Gitea
+    /user/repos 不返回协作者 repo）。返回 (repo, sharer_bh_username) 列表，仅当前仍
+    可读、仍是 skill repo 的；失权/被删的自动剔除（自愈）。"""
+    if not access.is_authenticated or access.user is None:
+        return []
+    rows = (
+        await session.exec(
+            select(SkillShare).where(SkillShare.recipient_user_id == access.user.id)
+        )
+    ).all()
+    udb = get_user_db()
+    out: list[tuple] = []
+    for row in rows:
+        repo_name = gitea_service.to_gitea_repo(row.skill_name)
+        try:
+            repo = await access.client.get_repo(row.skill_org, repo_name, token=access.token)
+        except GiteaError:
+            repo = None
+        if repo is None or not gitea_service.is_skill_repo(repo.name):
+            continue
+        sharer = udb.get_by_id(row.sharer_user_id)
+        out.append((repo, sharer.username if sharer else None))
+    return out
+
+
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
     response: Response,
@@ -459,6 +490,7 @@ async def list_skills(
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     if access.is_authenticated:
         response.headers["Cache-Control"] = "private, no-store"
@@ -470,6 +502,17 @@ async def list_skills(
     all_repos = await _fetch_repos_for_listing(access, org=org)
     # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
     all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
+
+    # 把「分享给我的」skill 拼进总列表（仅"全部"视图，按 org 过滤时不注入别处的）。
+    # 去重：已因自有/org 可见的不重复加，也不打分享标。
+    shared_by_id: dict[int, str | None] = {}
+    if org is None:
+        existing_ids = {r.id for r in all_repos}
+        for repo, sharer in await _shared_to_me_repos(access, session):
+            if repo.id not in existing_ids:
+                all_repos.append(repo)
+                existing_ids.add(repo.id)
+                shared_by_id[repo.id] = sharer
 
     # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
     # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
@@ -492,14 +535,15 @@ async def list_skills(
             )
         except GiteaError:
             topics = []
-        summaries.append(
-            gitea_service.repo_to_summary(
-                repo,
-                topics=topics,
-                gitea_username=access.gitea_username,
-                starred_repo_ids=starred_ids,
-            )
+        summary = gitea_service.repo_to_summary(
+            repo,
+            topics=topics,
+            gitea_username=access.gitea_username,
+            starred_repo_ids=starred_ids,
         )
+        if repo.id in shared_by_id:
+            summary.shared_by = shared_by_id[repo.id]
+        summaries.append(summary)
 
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
@@ -623,6 +667,7 @@ async def search_skills(
     installed_only: bool = Query(False),
     candidates: list[str] | None = Query(None),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     """本地 BM25 关键字搜索（jieba 分词），返回中文 display_name。
 
@@ -646,6 +691,12 @@ async def search_skills(
         )
     else:
         repos = await _fetch_repos_for_listing(access, org=None)
+        # 分享给我的也纳入浏览搜索候选集
+        seen_ids = {r.id for r in repos}
+        for repo, _sharer in await _shared_to_me_repos(access, session):
+            if repo.id not in seen_ids:
+                repos.append(repo)
+                seen_ids.add(repo.id)
 
     candidate_set = {c for c in candidates if c} if candidates else None
 
@@ -911,6 +962,7 @@ async def delete_skill(
     org: str,
     skill_name: str,
     access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
 ):
     """删除 skill 等于 Gitea 删 repo——权限由 Gitea 判（admin token 不可用于此路径）。"""
     _validate_path_component(org, "org")
@@ -926,6 +978,20 @@ async def delete_skill(
             raise HTTPException(status_code=403, detail="无权删除该 skill")
         logger.exception("删除 repo 失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
+
+    # 连带清掉该 skill 的分享记录——否则同名 repo 重建会继承旧分享 + 错误徽标。
+    rows = (
+        await session.exec(
+            select(SkillShare).where(
+                SkillShare.skill_org == org,
+                SkillShare.skill_name == skill_name,
+            )
+        )
+    ).all()
+    for r in rows:
+        await session.delete(r)
+    if rows:
+        await session.commit()
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
 
 
@@ -1118,6 +1184,259 @@ async def fork_skill(
         id=f"{dest_owner}/{out_name}",
         org=dest_owner,
         name=out_name,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 点对点分享（BH 记录 + Gitea read 协作者）
+#
+# 把单个 skill 定向分享给某个用户：
+#   1) 给 skill repo 加一个 read 协作者 —— 保证对方真能读/拉取（私有 skill 必需）。
+#   2) 在 BH 的 skill_shares 表记一条 —— **驱动可见性**：被分享方的列表/搜索会按本表
+#      主动把分享来的 skill 拼进去。Gitea 的 /user/repos 不返回协作者 repo（实测），
+#      所以可见性不能靠它，必须 BH 自己记。
+#
+# 谁能分享：仅对 repo 有 **admin** 权的人——个人空间 owner、org owner。org 维护者
+# 只有 push（可编辑/发版）没有 admin，不能分享/查看/撤销。三个路由都先用
+# _require_skill_admin 显式判 admin（fail-closed，给清楚报错）。分享名单从 BH 表读，
+# 不读 Gitea 协作者，故不会把后台手加的外部/机器人协作者混进来，也无枚举泄漏。
+# ---------------------------------------------------------------------------
+
+# bh 用户名允许中文，沿用 org 成员一致的 Unicode 规则（非 Gitea ASCII slug）
+_SHARE_USERNAME_RE = re.compile(r"^\w[\w.\-]*$", re.UNICODE)
+
+
+def _validate_share_username(name: str) -> str:
+    name = (name or "").strip()
+    if not name or len(name) > 40 or not _SHARE_USERNAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="无效的用户名")
+    return name
+
+
+def _resolve_recipient(bh_username: str) -> tuple[str, str]:
+    """被分享方 bh 用户名 → (user_id, gitea_username)。用户不存在→404；
+    没登录过本系统（无 Gitea 账号）→409。"""
+    udb = get_user_db()
+    uid = udb.find_user_id_by_username(bh_username)
+    if uid is None:
+        raise HTTPException(status_code=404, detail=f"用户不存在: {bh_username}")
+    gitea_username = udb.get_gitea_username(uid)
+    if gitea_username is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"用户 {bh_username} 尚未登录过本系统，无法分享（需对方先登录一次）",
+        )
+    return uid, gitea_username
+
+
+async def _require_skill_admin(access: SkillsAccess, org: str, skill_name: str) -> str:
+    """确认当前用户对该 skill repo 有 admin 权（= 能管理分享）。返回 Gitea repo 名。
+    无 repo→404；非 admin→403。"""
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    try:
+        repo = await access.client.get_repo(org, repo_name, token=access.token)
+    except GiteaError:
+        logger.exception("拉 repo 权限失败 %s/%s", org, skill_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    perms = repo.permissions
+    if not (perms and perms.admin):
+        raise HTTPException(status_code=403, detail="无权管理该 skill 的分享（仅 owner 可分享）")
+    return repo_name
+
+
+class ShareRequest(BaseModel):
+    username: str  # 被分享者的 bh 用户名
+
+
+class ShareInfo(BaseModel):
+    username: str  # bh 用户名（对外不暴露 Gitea 用户名）
+
+
+class ShareListResponse(BaseModel):
+    shares: list[ShareInfo]
+
+
+@router.post("/{org}/{skill_name}/share", status_code=204)
+async def share_skill(
+    org: str,
+    skill_name: str,
+    body: ShareRequest,
+    access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
+):
+    """点对点分享 skill 给某用户（被分享方获 read 权，可查看 / 安装 / 使用）。仅
+    repo admin（owner）可分享。按 bh 用户名指定，对方须已登录过本系统。幂等。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    bh_username = _validate_share_username(body.username)
+
+    recipient_uid, target_gitea = _resolve_recipient(bh_username)
+    assert access.user is not None  # require_skills_write 已保证
+    if recipient_uid == access.user.id:
+        raise HTTPException(status_code=400, detail="不能分享给自己")
+
+    repo_name = await _require_skill_admin(access, org, skill_name)
+    # 1) 给 Gitea repo 加 read 协作者（保证对方真能读，私有 skill 必需）。先查是否
+    #    已是协作者：是 → 不重复 PUT，避免把运维/外部手加的 write/admin 降级成 read，
+    #    且撤销时不会误删（created_collaborator=False）。
+    try:
+        already = await access.client.is_collaborator(
+            org, repo_name, target_gitea, token=access.token
+        )
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    except GiteaError:
+        logger.exception("查协作者失败 %s/%s → %s", org, skill_name, bh_username)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+
+    created_collab = False
+    if not already:
+        try:
+            await access.client.add_collaborator(
+                org, repo_name, target_gitea, permission="read", token=access.token
+            )
+            created_collab = True
+        except GiteaNotFound:
+            raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+        except GiteaError as exc:
+            if exc.status_code == 403:
+                raise HTTPException(status_code=403, detail="无权分享该 skill（仅 owner 可分享）")
+            if exc.status_code == 422:
+                # Gitea 对"目标是 repo owner 本人 / org repo 加自身"等的兜底
+                raise HTTPException(status_code=400, detail="无法分享给该用户")
+            logger.exception("分享 skill 失败 %s/%s → %s", org, skill_name, bh_username)
+            raise HTTPException(status_code=500, detail="后端调用失败")
+
+    # 2) 记录分享关系（驱动可见性）。已存在则幂等跳过；DB 写失败时补偿撤回刚加的
+    #    协作者，避免「返回失败但已授予读权限」的孤儿状态。
+    existing = (
+        await session.exec(
+            select(SkillShare).where(
+                SkillShare.skill_org == org,
+                SkillShare.skill_name == skill_name,
+                SkillShare.recipient_user_id == recipient_uid,
+            )
+        )
+    ).first()
+    if existing is None:
+        session.add(
+            SkillShare(
+                skill_org=org,
+                skill_name=skill_name,
+                recipient_user_id=recipient_uid,
+                sharer_user_id=access.user.id,
+                created_collaborator=created_collab,
+            )
+        )
+        try:
+            await session.commit()
+        except IntegrityError:
+            # 并发下另一请求已插入同一 (skill, recipient) → 唯一约束撞了，幂等成功
+            await session.rollback()
+        except Exception:
+            await session.rollback()
+            if created_collab:
+                # 补偿：DB 没记上，撤回刚加的协作者，别留下不可见/不可撤的读权限
+                try:
+                    await access.client.remove_collaborator(
+                        org, repo_name, target_gitea, token=access.token
+                    )
+                except GiteaError:
+                    logger.exception(
+                        "分享 DB 写失败后补偿移除协作者也失败 %s/%s → %s",
+                        org, skill_name, bh_username,
+                    )
+            logger.exception("分享写库失败 %s/%s → %s", org, skill_name, bh_username)
+            raise HTTPException(status_code=500, detail="后端调用失败")
+    logger.info(
+        "Shared skill %s/%s with %s by %s",
+        org, skill_name, bh_username, access.user.id,
+    )
+
+
+@router.get("/{org}/{skill_name}/shares", response_model=ShareListResponse)
+async def list_skill_shares(
+    org: str,
+    skill_name: str,
+    access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
+):
+    """列出该 skill 被点对点分享给了哪些用户（从 BH skill_shares 表读）。仅 repo
+    admin（owner）可查看——否则只读被分享方也能枚举名单。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    await _require_skill_admin(access, org, skill_name)
+    rows = (
+        await session.exec(
+            select(SkillShare).where(
+                SkillShare.skill_org == org,
+                SkillShare.skill_name == skill_name,
+            )
+        )
+    ).all()
+    udb = get_user_db()
+    shares: list[ShareInfo] = []
+    for row in rows:
+        user = udb.get_by_id(row.recipient_user_id)
+        if user is None:
+            continue  # 用户已注销，跳过
+        shares.append(ShareInfo(username=user.username))
+    return ShareListResponse(shares=shares)
+
+
+@router.delete("/{org}/{skill_name}/shares/{username}", status_code=204)
+async def revoke_skill_share(
+    org: str,
+    skill_name: str,
+    username: str,
+    access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
+):
+    """撤销点对点分享：以 BH 表为准。没有这条分享记录 → 不动 Gitea（幂等返回，
+    避免误删运维/外部手加的协作者）。有记录且协作者是本功能加的 → 一并移除 Gitea
+    协作者。仅 repo admin 可撤销。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    bh_username = _validate_share_username(username)
+    recipient_uid, target_gitea = _resolve_recipient(bh_username)
+    await _require_skill_admin(access, org, skill_name)
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+
+    # 1) 以表为真源：没有分享记录就不碰 Gitea（不误删非本功能建立的协作者）。
+    row = (
+        await session.exec(
+            select(SkillShare).where(
+                SkillShare.skill_org == org,
+                SkillShare.skill_name == skill_name,
+                SkillShare.recipient_user_id == recipient_uid,
+            )
+        )
+    ).first()
+    if row is None:
+        return  # 没这条分享，幂等
+
+    # 2) 仅移除「本功能加的」协作者；分享前对方已是协作者的不动 Gitea。先移除再删行
+    #    （移除失败则保留行，可重试；不会出现已失权但仍显示已分享之外的更糟态）。
+    if row.created_collaborator:
+        try:
+            await access.client.remove_collaborator(
+                org, repo_name, target_gitea, token=access.token
+            )
+        except GiteaNotFound:
+            pass  # repo/协作者已不在 → 视作已撤
+        except GiteaError as exc:
+            if exc.status_code == 403:
+                raise HTTPException(status_code=403, detail="无权撤销该 skill 的分享")
+            logger.exception("撤销分享 %s/%s → %s 失败", org, skill_name, bh_username)
+            raise HTTPException(status_code=500, detail="后端调用失败")
+
+    await session.delete(row)
+    await session.commit()
+    logger.info(
+        "Revoked share of skill %s/%s from %s by %s",
+        org, skill_name, bh_username, access.user.id if access.user else "?",
     )
 
 

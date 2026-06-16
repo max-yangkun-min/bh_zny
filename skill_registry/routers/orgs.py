@@ -12,10 +12,11 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth.db import get_user_db
 from ..auth.deps import GiteaSession, require_gitea_session
 from ..gitea import service as gitea_service
 from ..gitea.errors import GiteaError, GiteaNotFound
+from ..user_identity import bh_username_to_gitea as _bh_username_to_gitea
+from ..user_identity import gitea_username_to_bh as _gitea_username_to_bh
 
 logger = logging.getLogger(__name__)
 
@@ -175,32 +176,6 @@ def _map_team_admin_error(
         return HTTPException(status_code=404, detail=f"组织不存在: {display}")
     logger.exception("org 成员操作失败 org=%s", display)
     return HTTPException(status_code=500, detail="后端调用失败")
-
-
-def _bh_username_to_gitea(bh_username: str) -> str:
-    """bh 用户名 → 其已配发的 Gitea 用户名。用户只认 bh 身份，不碰 Gitea；
-    Gitea 用户名是 email 派生 + 可能加后缀，不能让 owner 直接填。"""
-    udb = get_user_db()
-    uid = udb.find_user_id_by_username(bh_username)
-    if uid is None:
-        raise HTTPException(status_code=404, detail=f"用户不存在: {bh_username}")
-    gitea_username = udb.get_gitea_username(uid)
-    if gitea_username is None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"用户 {bh_username} 尚未登录过本系统，无法授权（需对方先登录一次）",
-        )
-    return gitea_username
-
-
-def _gitea_username_to_bh(gitea_username: str) -> str:
-    """Gitea 用户名 → bh 用户名（展示用）。查不到 bh 归属则原样回退。"""
-    udb = get_user_db()
-    uid = udb.find_gitea_username_owner(gitea_username)
-    if uid is None:
-        return gitea_username
-    user = udb.get_by_id(uid)
-    return user.username if user else gitea_username
 
 
 @router.get("/{name}/members", response_model=MemberListResponse)

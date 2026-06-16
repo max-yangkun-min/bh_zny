@@ -588,6 +588,11 @@ def view_to_detail(
     # can_manage 必须真登录用户才可能 True：匿名走 admin token 时 repo.permissions
     # 是 admin 的（对所有 repo 有 push），不 gate 会让匿名 UI 误显管理按钮。
     can_manage = gitea_username is not None and view.repo.can_manage
+    # can_share 比 can_manage 更窄：点对点分享 = 加 repo 协作者，Gitea 要求 repo
+    # admin 权（个人 owner / org owner 有；org 维护者只有 push，没有）。同样 gate
+    # 掉匿名 admin token。
+    perms = view.repo.permissions
+    can_share = gitea_username is not None and bool(perms and perms.admin)
 
     release_tag = view.latest_release.tag_name if view.latest_release else None
     # latest = release tag 如有；否则 default branch 名
@@ -613,6 +618,7 @@ def view_to_detail(
         uninstall_disabled=uninstall_disabled,
         category=repo_category(view.repo),
         can_manage=can_manage,
+        can_share=can_share,
     )
 
 
