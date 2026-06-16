@@ -1350,6 +1350,12 @@ async def share_skill(
                     )
             logger.exception("分享写库失败 %s/%s → %s", org, skill_name, bh_username)
             raise HTTPException(status_code=500, detail="后端调用失败")
+    elif created_collab and not existing.created_collaborator:
+        # 行已存在但标记为「非本功能建协作者」，而本次又确实新建了协作者（如：之前
+        # 对方是外部协作者→存了 False，后被移除，现重新分享）。把标记升为 True，否则
+        # 撤销时只删行不移协作者，留下不可撤的孤儿读权限。只升不降。
+        existing.created_collaborator = True
+        await session.commit()
     logger.info(
         "Shared skill %s/%s with %s by %s",
         org, skill_name, bh_username, access.user.id,
