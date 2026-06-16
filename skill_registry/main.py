@@ -1,10 +1,12 @@
 import argparse
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -14,6 +16,7 @@ from .auth.db import configure_user_db
 from .bootstrap import run_bootstrap
 from .config import settings
 from .database import configure_database, init_db
+from .gitea.crypto import assert_encryption_ready
 from .gitea.runtime import close_gitea_client, get_gitea_client
 from .local.routers.skills import router as local_skills_router
 from .local.routers.solutions import router as local_solutions_router
@@ -134,20 +137,117 @@ async def runtime_info():
 
 @app.get("/api/health")
 async def health():
-    if settings.runtime_mode() == "local":
-        return {"status": "ok", "mode": "local"}
+    """存活探针（liveness）：进程能响应就 200，**绝不探后端**（不碰 Gitea）。
+
+    容器 HEALTHCHECK 用它——Gitea 抖动/卡顿不该把容器判成 unhealthy，也不该让探测
+    被一次 5s 的 Gitea 调用拖住甚至堆积。要判断"后端真的可用"（部署验收/就绪）用
+    ``/api/ready``。
+    """
+    return {"status": "ok", "mode": settings.runtime_mode()}
+
+
+def _pat_encryption_ready() -> bool:
+    """PAT 加密钥能否加载。OAuth 开启时登录会触发供给，供给存 PAT 前必须能加密——
+    钥缺失/无效会让供给静默跳过、用户拿不到 gitea 凭证，过门后写路径全 503。"""
+    try:
+        assert_encryption_ready()
+        return True
+    except Exception:
+        return False
+
+
+async def _bo_link_healthy() -> bool:
+    """委托模式下探一把 BO 内部端点可达性（GET {bo_internal_url}/health）。
+
+    委托部署的供给依赖 BO 真能返回 PAT；BO 宕机或 bo_internal_url 配错时，供给会静默
+    失败、随后请求回退到缺 admin token 路径报 503——就绪必须在此之前判失败。
+    （secret 是否正确没有无副作用的认证端点可探，这里只保证可达性。）
+    """
+    base = settings.bo_internal_url.strip().rstrip("/")
+    if not base:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=settings.gitea_http_timeout) as cli:
+            resp = await cli.get(f"{base}/health")
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+@app.get("/api/ready")
+async def ready(response: Response):
+    """就绪探针（readiness）：后端真的可用才 200，否则 503。
+
+    - gitea 模式（配了 ``gitea_base_url``）：Gitea 必须可达 **且 admin token 必须有效**。
+      只"可达"不够——token 空/失效时匿名/未配发请求仍会 503（见 routers/skills.py），
+      所以这里实打一把鉴权调用（GET /user）确认 token 真能用，避免空 token 蒙混成就绪。
+    - local 模式（没配 gitea）：``local_data_path`` 必须可用——已是目录，或尚不存在但父
+      目录存在且可写（首次写时 lazily 建 skills/solutions）。存在却是普通文件 = 配错 → 503。
+
+    部署验收门用这个而非 /api/health：让"起来但后端不可用"的 bh 在部署阶段红灯，
+    而不是靠 /api/health 永远 200 蒙混过关。
+    """
+    mode = settings.runtime_mode()
+    if mode == "local":
+        local_path = Path(settings.local_data_path)
+        if local_path.exists():
+            # 存在须是目录且可写——只读挂载会过门却在 lazily 建 skills/solutions 时写失败。
+            local_ok = local_path.is_dir() and os.access(local_path, os.W_OK)
+        else:
+            parent = local_path.parent
+            local_ok = parent.is_dir() and os.access(parent, os.W_OK)  # 可 lazily 创建
+        if not local_ok:
+            response.status_code = 503
+        return {
+            "status": "ok" if local_ok else "error",
+            "mode": "local",
+            "local_data_path": str(local_path),
+            "local_configured": local_ok,
+        }
+
     client = get_gitea_client()
     gitea_reachable = False
+    token_valid = False
     if client is not None:
         try:
             gitea_reachable = await client.ping()
         except Exception:
             gitea_reachable = False
+        # 可达后再验 admin token：token 是匿名/预装路径的兜底凭证，空/失效 = 后端不可用。
+        # 且必须是 admin——这把 token 后面要做 POST /admin/users 等管理操作，普通用户
+        # token 能登录但建用户会失败，不能让它蒙混成就绪。
+        if gitea_reachable and settings.gitea_admin_token:
+            try:
+                admin_user = await client.get_authenticated_user(
+                    token=settings.gitea_admin_token
+                )
+                token_valid = admin_user.is_admin
+            except Exception:
+                token_valid = False
+    # broker 模式（自管）要求 admin token 真可用；委托 BO 模式（配了 bo_internal_*）
+    # 供给走 BO、本就不配本地 admin token，可达即就绪，不强制 token_valid。
+    # OAuth 开启时登录会触发供给，加密钥缺失会让供给静默跳过、用户拿不到凭证——
+    # 纳入就绪判定；auth 关闭则无供给，无需此钥。
+    enc_ready = (not settings.auth_enabled()) or _pat_encryption_ready()
+    if settings.delegate_pat_to_bo():
+        # 委托模式：本就不配本地 admin token，但供给依赖 BO 真能返回 PAT——探一把 BO
+        # 可达性，BO 挂/URL 配错时别误报就绪（否则过门后首登仍 503）。
+        bo_reachable = await _bo_link_healthy()
+        ready_ok = client is not None and gitea_reachable and bo_reachable and enc_ready
+    else:
+        bo_reachable = None
+        ready_ok = client is not None and gitea_reachable and token_valid and enc_ready
+    if not ready_ok:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if ready_ok else "error",
         "mode": "gitea",
         "gitea_configured": client is not None,
         "gitea_reachable": gitea_reachable,
+        "admin_token_valid": token_valid,
+        "delegated": settings.delegate_pat_to_bo(),
+        "bo_reachable": bo_reachable,
+        "pat_encryption_ready": enc_ready,
     }
 
 
