@@ -552,6 +552,15 @@ class UserDB:
         ).fetchone()
         return row[0] if row else None
 
+    def get_provider_sub(self, user_id: str) -> str | None:
+        """返回该 user_id 对应的 OAuth subject（provider_user_id）——即 bo 侧的用户 id。
+        delegate 取 PAT 要用这个 sub 去问 bo，而不是 bh 内部的 user.id（两者不相等）。"""
+        row = self._conn.execute(
+            "SELECT provider_user_id FROM oauth_accounts WHERE user_id = ? LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        return row[0] if row else None
+
     def get_gitea_credentials(self, user_id: str) -> tuple[str, str] | None:
         """完成态：username + PAT 都 ready 时返回 (username, encrypted_pat)。
 
