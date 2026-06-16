@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { HardDrive, LogOut, Moon, Settings2, Sun } from "lucide-react";
+import { DatabaseBackup, HardDrive, LogOut, Moon, Settings2, Sun } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
+import MigrationDialog from "./MigrationDialog";
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
-  const { isLocal } = useRuntime();
+  const { isLocal, legacyMigrationEnabled } = useRuntime();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showOrgManage, setShowOrgManage] = useState(false);
+  const [showMigration, setShowMigration] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const displayName =
     user?.display_name?.trim() || user?.username?.trim() || "未登录";
@@ -128,6 +130,20 @@ export default function Layout({ children }: { children: ReactNode }) {
                         管理 Skill 组织
                       </button>
                     )}
+                    {!isLocal && legacyMigrationEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setShowMigration(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
+                        role="menuitem"
+                      >
+                        <DatabaseBackup className="h-4 w-4" />
+                        旧版数据迁移
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleLogout}
@@ -163,6 +179,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         {children}
       </main>
       {showOrgManage && <OrgManageDialog onClose={() => setShowOrgManage(false)} />}
+      {showMigration && <MigrationDialog onClose={() => setShowMigration(false)} />}
       <footer className="border-t border-gray-800 py-6 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
           <span>&copy; {new Date().getFullYear()} Blade AI</span>

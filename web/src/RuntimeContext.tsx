@@ -7,11 +7,13 @@ export type RuntimeMode = "gitea" | "local";
 interface RuntimeInfo {
   mode: RuntimeMode;
   auth_enabled: boolean;
+  legacy_migration_enabled?: boolean;
 }
 
 interface RuntimeContextValue extends RuntimeInfo {
   loaded: boolean;
   isLocal: boolean;
+  legacyMigrationEnabled: boolean;
 }
 
 // 默认按 gitea 假定——后端探测前先 render 一下没问题（loaded=false 阻塞看用的话也行）。
@@ -20,6 +22,7 @@ const DEFAULT: RuntimeContextValue = {
   auth_enabled: true,
   loaded: false,
   isLocal: false,
+  legacyMigrationEnabled: false,
 };
 
 const RuntimeContext = createContext<RuntimeContextValue>(DEFAULT);
@@ -40,6 +43,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           auth_enabled: data.auth_enabled,
           loaded: true,
           isLocal: data.mode === "local",
+          legacyMigrationEnabled: Boolean(data.legacy_migration_enabled),
         });
       })
       .catch(() => setInfo({ ...DEFAULT, loaded: true }));

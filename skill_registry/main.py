@@ -30,15 +30,39 @@ for _lib in ("httpcore", "httpx"):
 logger = logging.getLogger(__name__)
 
 
+def _app_version() -> str | None:
+    """当前应用版本（仅审计用，盖进 schema_meta.app_version）。"""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("skill-registry")
+    except PackageNotFoundError:
+        return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     mode = settings.runtime_mode()
     logger.info("Starting skill registry (mode=%s)...", mode)
+    # 降级保护必须在任何 schema 写入【之前】:若数据代号比本程序新（如用旧镜像启动
+    # 了 V3 数据），先抛错拒启动，绝不让老程序碰新库 schema（Codex P2）。
+    from .migration.generation import precheck_downgrade, run_startup_generation
+
+    precheck_downgrade(settings.auth_db_path)
     configure_user_db(settings.auth_db_path)
     # Resource 表（datasource / tool / kb / agent...）跑在独立的 sqlite 文件，
     # 启动时确保 schema 存在；后期接 alembic 时改成只跑 migrations。
     configure_database(settings.resources_db_path)
     await init_db()
+    # 数据架构代(generation)：盖初始代号 + 跑迁移链。教训——V1 没盖戳导致 V2 瞎眼，
+    # 从这版起每代都有据可查，V2→V3 自动升级。详见
+    # docs/legacy-data-migration-and-generation.md。
+    gen = run_startup_generation(
+        settings.auth_db_path,
+        legacy_present=False,  # 迁移走页面拖拽上传，启动期无固定 legacy 源
+        app_version=_app_version(),
+    )
+    logger.info("数据架构代: V%d", gen)
     if mode == "gitea":
         # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
         get_gitea_client()
@@ -85,6 +109,10 @@ if settings.runtime_mode() == "gitea":
     app.include_router(me_router, prefix="/api")
     app.include_router(orgs_router, prefix="/api")
     app.include_router(internal_router, prefix="/api")
+    # 旧版(V1)数据迁移——gitea 模式下常驻（走拖拽上传备份包，不再依赖 LEGACY_DATA_PATH）。
+    from .routers.migration import router as migration_router
+
+    app.include_router(migration_router, prefix="/api")
 else:
     app.include_router(local_skills_router, prefix="/api")
     app.include_router(local_solutions_router, prefix="/api")
@@ -99,6 +127,8 @@ async def runtime_info():
     return {
         "mode": settings.runtime_mode(),
         "auth_enabled": settings.auth_enabled(),
+        # gitea 模式下迁移入口常驻（拖拽上传备份包即可，无需配 LEGACY_DATA_PATH）。
+        "legacy_migration_enabled": settings.runtime_mode() == "gitea",
     }
 
 
