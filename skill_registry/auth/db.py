@@ -552,6 +552,20 @@ class UserDB:
         ).fetchone()
         return row[0] if row else None
 
+    # blade-oauth(bo) 在 oauth_accounts 里的 provider 名（casdoor 兼容口，历史命名）。
+    BO_PROVIDER = "casdoor"
+
+    def get_provider_sub(self, user_id: str) -> str | None:
+        """返回该 user_id 在 bo(BO_PROVIDER) 下的 subject（provider_user_id）——即 bo 侧用户 id。
+        delegate 取 PAT 要用这个 sub 去问 bo，而不是 bh 内部的 user.id（两者不相等）。
+        必须按 provider 过滤：一个 user_id 可能绑多个 provider（如同时 GitHub），不限定会
+        取错别家的 subject、问 bo 查无此人。"""
+        row = self._conn.execute(
+            "SELECT provider_user_id FROM oauth_accounts WHERE user_id = ? AND provider = ? LIMIT 1",
+            (user_id, self.BO_PROVIDER),
+        ).fetchone()
+        return row[0] if row else None
+
     def get_gitea_credentials(self, user_id: str) -> tuple[str, str] | None:
         """完成态：username + PAT 都 ready 时返回 (username, encrypted_pat)。
 

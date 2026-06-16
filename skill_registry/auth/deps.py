@@ -175,6 +175,28 @@ async def require_gitea_session(
             detail="存储后端未配置",
         )
 
+    from ..config import settings as _settings
+
+    # delegate 模式：每次问 bo 要当前 PAT（bo 权威）。这样管理员在 bo 撤销/重签后
+    # 即时生效，不会被 bh 本地缓存的陈旧 PAT 蒙混。bo 不可达时回退本地缓存做兜底。
+    sub = get_user_db().get_provider_sub(user.id) if _settings.delegate_pat_to_bo() else None
+    if sub:
+        from .gitea_provisioning import GiteaAccessRevoked, fetch_gitea_pat_from_bo
+
+        try:
+            username, token = await fetch_gitea_pat_from_bo(sub)
+            return GiteaSession(client=client, user=user, username=username, token=token)
+        except GiteaAccessRevoked as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="您的 Gitea 访问已被管理员撤销，请联系运维。",
+            ) from exc
+        except HTTPException:
+            raise
+        except Exception:
+            # bo 不可达/出错 → 回退本地缓存（best-effort 可用性），不让 bo 抖动全挂。
+            logger.warning("向 bo 取 PAT 失败 user=%s，回退本地缓存", user.id)
+
     creds = get_user_db().get_gitea_credentials(user.id)
     if creds is None:
         raise HTTPException(

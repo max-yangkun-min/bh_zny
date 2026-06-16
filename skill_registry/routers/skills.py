@@ -114,6 +114,28 @@ async def get_skills_access(request: Request) -> SkillsAccess:
 
     user = await _resolve_current_user(request)
     if user is not None:
+        # delegate 模式：每次问 bo 要当前 PAT（bo 权威，撤销/重签即时生效），不吃本地陈旧缓存。
+        # 用 OAuth sub（= bo 侧用户 id）去问 bo，而非 bh 内部 user.id（两者不相等）。
+        sub = get_user_db().get_provider_sub(user.id) if settings.delegate_pat_to_bo() else None
+        if sub:
+            from ..auth.gitea_provisioning import (
+                GiteaAccessRevoked,
+                fetch_gitea_pat_from_bo,
+            )
+
+            try:
+                username, pat = await fetch_gitea_pat_from_bo(sub)
+                return SkillsAccess(client, pat, user, username)
+            except GiteaAccessRevoked as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail="您的 Gitea 访问已被管理员撤销，请联系运维。",
+                ) from exc
+            except HTTPException:
+                raise
+            except Exception:
+                logger.warning("向 bo 取 PAT 失败 user=%s，回退本地缓存", user.id)
+
         creds = get_user_db().get_gitea_credentials(user.id)
         if creds is not None:
             username, encrypted = creds

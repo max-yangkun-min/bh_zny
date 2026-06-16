@@ -20,7 +20,6 @@ from .gitea.crypto import assert_encryption_ready
 from .gitea.runtime import close_gitea_client, get_gitea_client
 from .local.routers.skills import router as local_skills_router
 from .local.routers.solutions import router as local_solutions_router
-from .routers.internal import router as internal_router
 from .routers.me import router as me_router
 from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
@@ -111,7 +110,6 @@ if settings.runtime_mode() == "gitea":
     app.include_router(gitea_solutions_router, prefix="/api")
     app.include_router(me_router, prefix="/api")
     app.include_router(orgs_router, prefix="/api")
-    app.include_router(internal_router, prefix="/api")
     # 旧版(V1)数据迁移——gitea 模式下常驻（走拖拽上传备份包，不再依赖 LEGACY_DATA_PATH）。
     from .routers.migration import router as migration_router
 
