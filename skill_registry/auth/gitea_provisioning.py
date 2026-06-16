@@ -117,9 +117,10 @@ async def _allocate_username(
 
 
 class GiteaAccessRevoked(Exception):
-    """bo 报告该用户的 Gitea 访问已被管理员撤销（持久禁用）。
+    """bo 用 401/403 权威拒绝了该用户的 Gitea PAT 请求：管理员撤销、账号非活跃，
+    或服务间内部密钥不符等。
 
-    与"bo 不可达/出错"区分开：撤销是权威的拒绝信号，调用方应直接拒绝、
+    与"bo 不可达/出错"区分开：这是权威的拒绝信号，调用方应直接拒绝、
     不要回退到 bh 本地缓存的旧 PAT。"""
 
 
@@ -132,20 +133,27 @@ async def fetch_gitea_pat_from_bo(user_id: str) -> tuple[str, str]:
     每次都问 bo，使撤销/重签即时生效——不依赖 bh 本地缓存的陈旧 PAT。
     """
     url = settings.bo_internal_url.rstrip("/") + "/api/v1/internal/gitea/pat"
-    async with httpx.AsyncClient(timeout=settings.gitea_http_timeout) as cli:
+    # trust_env=False：这是带 X-Internal-Secret 的内部服务调用，别被部署/开发 shell 里的
+    # HTTP(S)_PROXY 劫持去走代理（既有 gitea 内部客户端同样 trust_env=False）。
+    async with httpx.AsyncClient(
+        timeout=settings.gitea_http_timeout, trust_env=False
+    ) as cli:
         resp = await cli.post(
             url,
             headers={"X-Internal-Secret": settings.bo_internal_secret},
             json={"sub": user_id},
         )
-    if resp.status_code == 403:
+    # bo 用 401/403 明确拒绝本次请求（撤销 / 账号非活跃 / 内部密钥不符）——这是权威拒绝，
+    # 调用方必须硬失败，绝不能回退到本地缓存的旧 PAT；仅 bo 不可达/5xx/网络错误才回退。
+    if resp.status_code in (401, 403):
         err = None
         try:
             err = resp.json().get("error")
         except Exception:
             pass
-        if err == "gitea_disabled":
-            raise GiteaAccessRevoked(user_id)
+        raise GiteaAccessRevoked(
+            user_id if err == "gitea_disabled" else f"{user_id}: bo 拒绝 {resp.status_code}/{err}"
+        )
     resp.raise_for_status()
     data = resp.json()
     gitea_username = (data.get("gitea_username") or "").strip()
