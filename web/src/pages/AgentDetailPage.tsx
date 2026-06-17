@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import { deleteResource, fetchResource, updateResource } from "../api/resourceClient";
 import type { ResourceDetail } from "../api/resourceTypes";
+import { TestBadge } from "../components/TestBadge";
+import { TestConnectionButton } from "../components/TestConnectionButton";
+import { ResourceChatButton } from "../components/ResourceChatButton";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -218,9 +221,27 @@ export default function AgentDetailPage() {
                 {item.description || "暂无描述"}
               </p>
             )}
+            {!editing && (
+              <div className="mt-4">
+                <TestBadge resource={item} variant="full" />
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {!editing && (
+              <TestConnectionButton
+                target={{ id: item.id }}
+                onTested={(r) =>
+                  setItem((d) =>
+                    d
+                      ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
+                      : d,
+                  )
+                }
+              />
+            )}
+            {!editing && <ResourceChatButton resource={item} />}
             {editing ? (
               <>
                 <button

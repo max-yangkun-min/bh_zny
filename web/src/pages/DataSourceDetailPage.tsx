@@ -19,6 +19,9 @@ import {
 import { deleteResource, fetchResource, fetchTemplate, updateResource } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
+import { TestBadge } from "../components/TestBadge";
+import { TestConnectionButton } from "../components/TestConnectionButton";
+import { ResourceChatButton } from "../components/ResourceChatButton";
 
 /* ------------------------------------------------------------------ */
 /*  Labels & styles                                                    */
@@ -325,9 +328,25 @@ export default function DataSourceDetailPage() {
             <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
               {dataSource.description || "暂无描述"}
             </p>
+
+            <div className="mt-4">
+              <TestBadge resource={dataSource} variant="full" />
+            </div>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {/* 测试连接：可见即可测（含公共资源），不限 owner。 */}
+            <TestConnectionButton
+              target={{ id: dataSource.id }}
+              onTested={(r) =>
+                setDataSource((d) =>
+                  d
+                    ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
+                    : d,
+                )
+              }
+            />
+            <ResourceChatButton resource={dataSource} />
             {/* 只对真 owner 显示 mutate 按钮——auth 模式下登录用户对别人
                 的 null-owner 公共资源 PUT/DELETE 会被 server 拒 403。 */}
             {dataSource.is_owner && (editing ? (

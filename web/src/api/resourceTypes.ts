@@ -37,6 +37,25 @@ export interface ResourceItem {
   created_at: string;
   updated_at: string;
   is_owner?: boolean;
+  last_tested_at?: string | null;
+  last_test_ok?: boolean | null;
+  last_test_msg?: string | null;
+}
+
+export interface TestResult {
+  ok: boolean;
+  message: string;
+  latency_ms: number;
+  tested_at: string;
+}
+
+// discover 返回项：http 工具有 method/path，mcp 工具有 input_schema。
+export interface DiscoveredTool {
+  name: string;
+  summary?: string;
+  method?: string;
+  path?: string;
+  input_schema?: unknown;
 }
 
 export type ResourceDetail = ResourceItem;

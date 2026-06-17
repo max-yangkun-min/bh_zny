@@ -55,6 +55,30 @@ export function buildBaSkillEditUrl(skillId: string): string | null {
   return url.toString();
 }
 
+// blade-agent 嵌入式聊天入口（含 scheme/host）。配置了才在资源详情页显示「用 AI
+// 操作」入口——打开 {base}/?mode=embed&intent=...，BA 自动建会话并预填开场白。
+export function getBaEmbedBaseUrl(): string {
+  return String(import.meta.env.VITE_BA_EMBED_URL ?? "").replace(/\/$/, "");
+}
+
+// 用 BA 嵌入地址 + 开场白拼深链。配置缺失/非 http(s) 返回 null，调用方据此隐藏入口。
+export function buildBaResourceChatUrl(intent: string): string | null {
+  const base = getBaEmbedBaseUrl();
+  if (!base) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const url = new URL(parsed.pathname, parsed.origin);
+  url.search = parsed.search; // 保留 base 自带查询（如 ?tenant=）
+  url.searchParams.set("mode", "embed");
+  url.searchParams.set("intent", intent);
+  return url.toString();
+}
+
 export function clearLegacyAuthStorage(): void {
   if (typeof window === "undefined") {
     return;

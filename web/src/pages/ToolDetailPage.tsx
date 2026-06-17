@@ -15,6 +15,10 @@ import {
 } from "lucide-react";
 import { deleteResource, fetchResource, updateResource } from "../api/resourceClient";
 import type { ResourceDetail } from "../api/resourceTypes";
+import { TestBadge } from "../components/TestBadge";
+import { TestConnectionButton } from "../components/TestConnectionButton";
+import { ResourceToolPanel } from "../components/ResourceToolPanel";
+import { ResourceChatButton } from "../components/ResourceChatButton";
 
 const providerStyle: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
   mcp: {
@@ -236,9 +240,27 @@ export default function ToolDetailPage() {
                 {provider.description || "暂无描述"}
               </p>
             )}
+            {!editing && (
+              <div className="mt-4">
+                <TestBadge resource={provider} variant="full" />
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {!editing && (
+              <TestConnectionButton
+                target={{ id: provider.id }}
+                onTested={(r) =>
+                  setProvider((d) =>
+                    d
+                      ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
+                      : d,
+                  )
+                }
+              />
+            )}
+            {!editing && <ResourceChatButton resource={provider} />}
             {editing ? (
               <>
                 <button
@@ -345,6 +367,10 @@ export default function ToolDetailPage() {
           )
         )}
       </section>
+
+      {!editing && provider.is_owner && (
+        <ResourceToolPanel id={provider.id} subtype={provider.subtype} />
+      )}
 
       {(configEntries.length > 0 || editing) && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">

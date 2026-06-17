@@ -40,6 +40,25 @@ class ResourceResponse(BaseModel):
     created_at: str
     updated_at: str
     is_owner: bool | None = None
+    last_tested_at: str | None = None
+    last_test_ok: bool | None = None
+    last_test_msg: str | None = None
+
+
+class TestResourceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 只测已存资源（读库解密 secret、结果落库）。注册前预检（传 config）暂未做——
+    # 见 adversarial-review：匿名 config 分支=未鉴权 SSRF，且没接进任何注册页，故删。
+    id: int
+
+
+class TestResourceResult(BaseModel):
+    ok: bool
+    message: str
+    latency_ms: float
+    # 服务端落库后的时间——前端用它更新徽章，避免客户端时钟漂移/未截断 message。
+    tested_at: str
 
 
 class ResourceListResponse(BaseModel):
