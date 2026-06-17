@@ -837,6 +837,56 @@ class GiteaClient:
             expect_json=False,
         )
 
+    # ---- 协作者（点对点分享：给被分享方 read 权）--------------------------
+
+    async def is_collaborator(
+        self, owner: str, repo: str, username: str, *, token: str
+    ) -> bool:
+        """username 是否已是 repo 的直接协作者。用于分享前判断，避免覆盖/降级
+        既有协作者权限。"""
+        try:
+            await self._request(
+                "GET",
+                f"/repos/{_q(owner)}/{_q(repo)}/collaborators/{_q(username)}",
+                token=token,
+                expect_json=False,
+            )
+            return True
+        except GiteaNotFound:
+            return False
+
+    async def add_collaborator(
+        self,
+        owner: str,
+        repo: str,
+        username: str,
+        *,
+        permission: str = "read",
+        token: str,
+    ) -> None:
+        """把 username 加为 repo 直接协作者（点对点分享）。permission:
+        read / write / admin。需调用者对 repo 有 admin 权限。幂等：重复 PUT
+        覆盖为新权限。"""
+        await self._request(
+            "PUT",
+            f"/repos/{_q(owner)}/{_q(repo)}/collaborators/{_q(username)}",
+            token=token,
+            json_body={"permission": permission},
+            expect_json=False,
+        )
+
+    async def remove_collaborator(
+        self, owner: str, repo: str, username: str, *, token: str
+    ) -> None:
+        """移除 repo 直接协作者（撤销分享）。目标本就不是协作者时 Gitea 返回
+        204，天然幂等。"""
+        await self._request(
+            "DELETE",
+            f"/repos/{_q(owner)}/{_q(repo)}/collaborators/{_q(username)}",
+            token=token,
+            expect_json=False,
+        )
+
     # ---- 健康检查 ----------------------------------------------------------
 
     async def ping(self) -> bool:

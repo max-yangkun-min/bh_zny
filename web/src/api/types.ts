@@ -13,6 +13,7 @@ export interface SkillSummary {
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
   category?: string | null;
+  shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
 }
 
 export interface SkillListResponse {
@@ -40,6 +41,15 @@ export interface OrgMember {
 
 export interface OrgMemberListResponse {
   members: OrgMember[];
+}
+
+// 点对点分享：被分享方获 read 权，可查看/安装/使用该 skill
+export interface SkillShare {
+  username: string;
+}
+
+export interface SkillShareListResponse {
+  shares: SkillShare[];
 }
 
 export interface SearchResult {
@@ -75,6 +85,7 @@ export interface SkillDetail {
   uninstall_disabled?: boolean;
   category?: string | null;
   can_manage?: boolean;
+  can_share?: boolean; // 能否点对点分享（需 repo admin：个人 owner / org owner）
 }
 
 export interface FileEntry {

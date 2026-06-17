@@ -10,6 +10,7 @@ import {
   Loader2,
   PackageOpen,
   Pencil,
+  Share2,
   Tag,
   Trash2,
   UploadCloud,
@@ -38,6 +39,7 @@ import { buildBaSkillEditUrl } from "../api/http";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
 import ForkDialog from "../components/ForkDialog";
+import ShareDialog from "../components/ShareDialog";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import WaveInstallButton from "../components/WaveInstallButton";
 import { useAuth } from "../AuthContext";
@@ -56,6 +58,7 @@ export default function SkillDetailPage() {
   const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
   const [installAnimating, setInstallAnimating] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
+  const [showShareDialog, setShowShareDialog] = useState(false);
 
   async function handleInstall() {
     if (!skillId || installAnimating) return;
@@ -487,6 +490,16 @@ export default function SkillDetailPage() {
                 <GitFork className="w-4 h-4" />
               </button>
             )}
+            {!isLocal && skill.can_share === true && (
+              <button
+                onClick={() => setShowShareDialog(true)}
+                title="分享给其他用户"
+                aria-label="分享"
+                className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+            )}
             <a
               href={
                 `/api/skills/${encodeURIComponent(org!)}/${encodeURIComponent(name!)}/download` +
@@ -680,6 +693,14 @@ export default function SkillDetailPage() {
             setShowForkDialog(false);
             navigate(`/skills/${encodeURIComponent(targetOrg)}/${encodeURIComponent(targetName)}`);
           }}
+        />
+      )}
+
+      {showShareDialog && org && name && (
+        <ShareDialog
+          skillOrg={org}
+          skillName={name}
+          onClose={() => setShowShareDialog(false)}
         />
       )}
     </div>

@@ -9,6 +9,7 @@ import type {
   OrgMemberListResponse,
   UploadResponse,
   VersionDiffResponse,
+  SkillShareListResponse,
 } from "./types";
 import {
   buildApiUrl,
@@ -221,6 +222,61 @@ export async function removeOrgMember(org: string, username: string): Promise<vo
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail || `移除成员失败: ${res.status}`);
   }
+}
+
+// --- 点对点分享 API ---
+
+/** 列出某 skill 被点对点分享给了哪些用户（仅 owner/维护者可查看）。 */
+export function listSkillShares(
+  org: string,
+  name: string,
+): Promise<SkillShareListResponse> {
+  return fetchJSON(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/shares`,
+  );
+}
+
+/** 把 skill 点对点分享给某用户（对方获 read 权，可查看/安装/使用）。 */
+export async function shareSkill(
+  org: string,
+  name: string,
+  username: string,
+): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/share`),
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `分享失败: ${res.status}`);
+  }
+  cache.clear();
+}
+
+/** 撤销点对点分享（移除某用户）。 */
+export async function revokeSkillShare(
+  org: string,
+  name: string,
+  username: string,
+): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(
+      `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/shares/${encodeURIComponent(username)}`,
+    ),
+    { method: "DELETE", credentials: "include" },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `撤销分享失败: ${res.status}`);
+  }
+  cache.clear();
 }
 
 // --- Fork API ---
