@@ -335,18 +335,23 @@ export default function DataSourceDetailPage() {
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
-            {/* 测试连接：可见即可测（含公共资源），不限 owner。 */}
-            <TestConnectionButton
-              target={{ id: dataSource.id }}
-              onTested={(r) =>
-                setDataSource((d) =>
-                  d
-                    ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
-                    : d,
-                )
-              }
-            />
-            <ResourceChatButton resource={dataSource} />
+            {/* 测试连接 / AI 辅助：非编辑态显示（编辑中 config 未保存，避免用旧状态）。
+                可见即可测（含公共资源），不限 owner。跟 Tool/KB/Agent 三页一致。 */}
+            {!editing && (
+              <>
+                <TestConnectionButton
+                  target={{ id: dataSource.id }}
+                  onTested={(r) =>
+                    setDataSource((d) =>
+                      d
+                        ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
+                        : d,
+                    )
+                  }
+                />
+                <ResourceChatButton resource={dataSource} />
+              </>
+            )}
             {/* 只对真 owner 显示 mutate 按钮——auth 模式下登录用户对别人
                 的 null-owner 公共资源 PUT/DELETE 会被 server 拒 403。 */}
             {dataSource.is_owner && (editing ? (
