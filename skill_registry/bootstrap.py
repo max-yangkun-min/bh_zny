@@ -109,6 +109,10 @@ def _iter_repo_files(source_dir: Path):
             continue
         if any(part in _IGNORE_NAMES for part in path.parts):
             continue
+        # macOS AppleDouble 伴随文件（在 Mac 上打包/解包时为每个文件生成 ._xxx），
+        # 不是 skill 内容，丢掉
+        if any(part.startswith("._") for part in path.parts):
+            continue
         if path.suffix in _IGNORE_SUFFIXES:
             continue
         try:
@@ -206,26 +210,35 @@ async def _ensure_repo_with_seed(
     upload_error = False
     has_tools_file = False
     if source_dir is not None:
+        files = []
         for rel_path, raw in _iter_repo_files(source_dir):
             if rel_path == TOOLS_FILENAME:
                 has_tools_file = True
-            content_b64 = base64.b64encode(raw).decode("ascii")
+            files.append({
+                "operation": "create",
+                "path": rel_path,
+                "content": base64.b64encode(raw).decode("ascii"),
+            })
+        if not files:
+            # source_dir 声明了却没有任何有效文件（全是 ._*/.DS_Store/超大文件等被过滤），
+            # auto_init=False 的 repo 会是空壳；标记失败走下面回滚，否则空 repo 会被
+            # 下次 "已存在跳过" 永久卡住（违反 docstring 的回滚不变量）。
+            logger.error("preset repo %s/%s 无有效种子文件，回滚", org, name)
+            upload_error = True
+        else:
             try:
-                await client.put_file(
+                # 一次 commit 推全部种子文件，而不是每个文件一个 commit
+                await client.batch_contents(
                     org,
                     name,
-                    rel_path,
-                    content_b64=content_b64,
-                    message=f"bootstrap: add {rel_path}",
+                    files=files,
+                    message=f"bootstrap: seed {name} ({len(files)} files)",
                     branch="main",
                     token=admin_token,
                 )
             except GiteaError:
-                logger.exception(
-                    "上传种子文件失败 %s/%s path=%s", org, name, rel_path
-                )
+                logger.exception("上传种子内容失败 %s/%s", org, name)
                 upload_error = True
-                break  # 出错立即停，准备回滚
 
     if upload_error:
         # 回滚：删掉本次创建的 repo——否则下次启动 get_repo 命中跳过，
