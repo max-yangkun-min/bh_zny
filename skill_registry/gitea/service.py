@@ -802,14 +802,12 @@ async def starred_repo_ids(client: GiteaClient, *, token: str) -> set[int]:
 
     一次调用拿全部页——单用户 star 数量通常不大；后续若量级失控再做分页缓存。
     """
+    # GiteaError 不在这吞——直接上抛给唯一调用方 _maybe_starred_ids，由它决定
+    # 策略（fail-open 返回 _STARS_ERROR 哨兵）。在这吞成空集会让 gate 误判「真没装」。
     ids: set[int] = set()
     page = 1
     while True:
-        try:
-            repos = await client.list_starred(token=token, page=page, limit=50)
-        except GiteaError:
-            logger.exception("list_starred 失败 page=%d", page)
-            break
+        repos = await client.list_starred(token=token, page=page, limit=50)
         ids.update(r.id for r in repos)
         if len(repos) < 50:
             break
