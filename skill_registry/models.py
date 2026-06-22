@@ -82,6 +82,20 @@ class FileListResponse(BaseModel):
     truncated: bool = False  # 文件/目录数超过上限时设 true，提示客户端展示不全
 
 
+class DirEntry(BaseModel):
+    """文件树「单层」条目——目录或文件。懒加载文件树用，点开哪层才拉哪层。"""
+
+    name: str
+    path: str
+    type: str  # "dir" | "file"
+    size: int = 0
+    is_binary: bool = False
+
+
+class DirListResponse(BaseModel):
+    entries: list[DirEntry]
+
+
 class FileContentResponse(BaseModel):
     path: str
     content: str

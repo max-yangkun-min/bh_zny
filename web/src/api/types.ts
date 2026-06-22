@@ -99,6 +99,19 @@ export interface FileListResponse {
   truncated?: boolean;
 }
 
+// 文件树「单层」条目——懒加载用，点开哪层拉哪层
+export interface DirEntry {
+  name: string;
+  path: string;
+  type: "dir" | "file";
+  size: number;
+  is_binary: boolean;
+}
+
+export interface DirListResponse {
+  entries: DirEntry[];
+}
+
 export interface FileContentResponse {
   path: string;
   content: string;

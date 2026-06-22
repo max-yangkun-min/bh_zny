@@ -2,6 +2,7 @@ import type {
   SkillListResponse,
   SkillDetail,
   FileListResponse,
+  DirListResponse,
   FileContentResponse,
   SearchResponse,
   VersionListResponse,
@@ -75,6 +76,23 @@ export function fetchSkillFiles(
   const suffix = ref ? `?ref=${encodeURIComponent(ref)}` : "";
   return fetchJSON(
     `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/files${suffix}`,
+    true,
+  );
+}
+
+// 懒加载文件树：只列单层目录（path 空=根）。点开文件夹才拉该层，毫秒级。
+export function fetchSkillTree(
+  org: string,
+  name: string,
+  path: string,
+  ref?: string | null,
+): Promise<DirListResponse> {
+  const params = new URLSearchParams();
+  if (path) params.set("path", path);
+  if (ref) params.set("ref", ref);
+  const q = params.toString();
+  return fetchJSON(
+    `${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/tree${q ? `?${q}` : ""}`,
     true,
   );
 }

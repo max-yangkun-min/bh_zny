@@ -40,6 +40,7 @@ from ..search import bm25 as bm25_search
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
+    DirListResponse,
     FileContentResponse,
     FileListResponse,
     SearchResponse,
@@ -86,6 +87,13 @@ def _validate_repo_file_path(file_path: str) -> str:
         if any(ord(c) < 0x20 for c in seg):
             raise HTTPException(status_code=400, detail="Invalid file_path characters")
     return file_path
+
+
+def _validate_repo_dir_path(dir_path: str) -> str:
+    """目录路径校验：空串=仓库根（合法）；非空走与文件同款的 traversal 防护。"""
+    if not dir_path:
+        return ""
+    return _validate_repo_file_path(dir_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1509,6 +1517,38 @@ async def revoke_skill_share(
         "Revoked share of skill %s/%s from %s by %s",
         org, skill_name, bh_username, access.user.id if access.user else "?",
     )
+
+
+@router.get("/{org}/{skill_name}/tree", response_model=DirListResponse)
+async def list_skill_dir(
+    org: str,
+    skill_name: str,
+    path: str = Query("", description="目录路径；空=仓库根。非递归，只列这一层（懒加载文件树）"),
+    ref: str | None = Query(None, description="tag / branch；缺省取默认分支"),
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    """列单层目录——文件树懒加载用，点开哪层拉哪层。
+
+    替代递归全量 /files：后者对含上万文件的 repo 要逐目录串行调 gitea contents，
+    动辄数十秒且会被 2000 文件上限截断。本接口一次 contents 调用只取一层（毫秒级）。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _enforce_anonymous_org_allowlist(org, access)
+    dir_path = _validate_repo_dir_path(path)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    effective_ref = ref or repo.default_branch
+    items = await access.client.list_dir(
+        org, repo_name, dir_path, ref=effective_ref, token=access.token
+    )
+    return DirListResponse(entries=gitea_service.dir_entries_from_contents(items))
 
 
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)

@@ -22,6 +22,7 @@ from pypinyin import Style, lazy_pinyin
 
 from ..config import settings
 from ..models import (
+    DirEntry,
     FileEntry,
     FileListResponse,
     SkillDetail,
@@ -722,6 +723,34 @@ async def list_repo_files_recursive(
 
     entries.sort(key=lambda e: e.path)
     return RecursiveListing(files=entries, truncated=truncated, error=error)
+
+
+def dir_entries_from_contents(items: list[GiteaContent]) -> list[DirEntry]:
+    """把一层 Gitea contents 结果转成文件树条目（懒加载文件树用，非递归）。
+
+    - 只保留 dir / file，跳过 symlink / submodule（前端没法展开/预览）；
+    - dir 与 file 都走 is_sensitive_archive_path 过滤：既挡敏感文件（.env/凭据），
+      也挡噪声目录（.git/node_modules/.venv 等）——否则用户能展开这些目录、还触发
+      大量无谓的懒加载请求（旧递归 /files 是按全路径过滤的，这里要对齐）；
+    - 目录在前、同类按名排序，和旧 buildTree 的展示顺序一致。
+    """
+    out: list[DirEntry] = []
+    for it in items:
+        if it.type not in ("dir", "file"):
+            continue
+        if is_sensitive_archive_path(it.path):
+            continue
+        out.append(
+            DirEntry(
+                name=it.name,
+                path=it.path,
+                type=it.type,
+                size=it.size,
+                is_binary=is_binary_path(it.path) if it.type == "file" else False,
+            )
+        )
+    out.sort(key=lambda e: (e.type != "dir", e.name.lower()))
+    return out
 
 
 # ---------------------------------------------------------------------------
