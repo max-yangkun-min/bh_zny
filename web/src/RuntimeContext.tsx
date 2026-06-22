@@ -8,12 +8,15 @@ interface RuntimeInfo {
   mode: RuntimeMode;
   auth_enabled: boolean;
   legacy_migration_enabled?: boolean;
+  ba_editor_url?: string;
 }
 
 interface RuntimeContextValue extends RuntimeInfo {
   loaded: boolean;
   isLocal: boolean;
   legacyMigrationEnabled: boolean;
+  // BA 技能编辑器地址（运行时由后端 /api/runtime 下发，空=隐藏详情页「编辑」入口）。
+  baEditorUrl: string;
 }
 
 // 默认按 gitea 假定——后端探测前先 render 一下没问题（loaded=false 阻塞看用的话也行）。
@@ -23,6 +26,7 @@ const DEFAULT: RuntimeContextValue = {
   loaded: false,
   isLocal: false,
   legacyMigrationEnabled: false,
+  baEditorUrl: "",
 };
 
 const RuntimeContext = createContext<RuntimeContextValue>(DEFAULT);
@@ -44,6 +48,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           loaded: true,
           isLocal: data.mode === "local",
           legacyMigrationEnabled: Boolean(data.legacy_migration_enabled),
+          baEditorUrl: (data.ba_editor_url ?? "").trim(),
         });
       })
       .catch(() => setInfo({ ...DEFAULT, loaded: true }));
