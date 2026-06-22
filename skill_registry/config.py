@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     # 预置 org / skill 的 YAML 清单路径；缺省时启动 bootstrap 跳过。
     presets_yaml_path: str = "./configs/presets.yaml"
 
+    # ---- 前端运行时配置（经 /api/runtime 下发，前端不再 build 时烤）----
+    # blade-agent 技能编辑器站点地址（含 scheme/host，可带子路径）。配了才在 skill
+    # 详情页显示「编辑」入口——跳 {base}/studio/skill-editor?skill_id=org/name。
+    # 留空则隐藏入口。每套部署各自配（env SKILL_REGISTRY_BA_EDITOR_URL），这样同一
+    # 镜像能对不同 box，不必 build 时写死。
+    ba_editor_url: str = ""
+
     # ---- 委托给 Blade OAuth(bo) 经纪人取 Gitea PAT ----
     # 两者都配了 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
     # POST /api/v1/internal/gitea/pat 取该用户的 Gitea 账号 + PAT（由 bo 统一管理）。
