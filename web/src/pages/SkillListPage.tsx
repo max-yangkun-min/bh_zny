@@ -14,7 +14,7 @@ type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SearchBar from "../components/SearchBar";
 import SkillCard from "../components/SkillCard";
-import { Sparkles, List, LayoutGrid, Search, PackageOpen, ChevronDown, Upload } from "lucide-react";
+import { List, LayoutGrid, Search, PackageOpen, ChevronDown, Upload } from "lucide-react";
 
 // Cap the number of mounted-org chips visible inline; the rest fold into a
 // "更多" dropdown so the row never overflows or wraps.
@@ -385,22 +385,18 @@ export default function SkillListPage() {
 
   return (
     <div>
-      {/* Hero Section */}
-      <div className="text-center mb-12 pt-8">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-sm mb-6">
-          <Sparkles className="w-4 h-4" />
-          <span>开放的 Agent Skill 生态</span>
-        </div>
-        <h1 className="text-5xl sm:text-6xl font-extrabold text-gray-50 mb-4 tracking-tight">
-          BladeHub
-        </h1>
-        <p className="text-gray-400 text-lg mb-8 max-w-2xl mx-auto">
-          发现、探索并安装适用于你 AI Agent 的 Skill
+      {/* Header */}
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-gray-50 light:text-gray-900">Skill 商店</h1>
+        <p className="mt-1 text-sm text-gray-400 light:text-gray-500">
+          浏览、安装并管理团队沉淀的 Skill 能力。
         </p>
+      </div>
+      <div className="mb-6">
         <SearchBar value={query} onChange={handleSearch} />
         {searching && (
-          <div className="flex items-center justify-center gap-2 mt-4 text-gray-400 text-sm">
-            <div className="w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+          <div className="flex items-center gap-2 mt-3 text-gray-400 text-sm">
+            <div className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
             <span>搜索中...</span>
           </div>
         )}

@@ -1,12 +1,38 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { DatabaseBackup, HardDrive, LogOut, Moon, Settings2, Sun } from "lucide-react";
+import { NavLink, useNavigate } from "react-router-dom";
+import {
+  Bot,
+  BookOpen,
+  Database,
+  DatabaseBackup,
+  HardDrive,
+  LayoutDashboard,
+  LayoutGrid,
+  LogOut,
+  Menu,
+  Moon,
+  Settings2,
+  Store,
+  Sun,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
+
+const NAV = [
+  { to: "/", label: "首页", icon: LayoutDashboard, end: true },
+  { to: "/skills", label: "Skill 商店", icon: Store },
+  { to: "/solutions", label: "解决方案", icon: LayoutGrid },
+  { to: "/data-sources", label: "数据源", icon: Database },
+  { to: "/tools", label: "工具", icon: Wrench },
+  { to: "/knowledge-bases", label: "知识库", icon: BookOpen },
+  { to: "/agents", label: "智能体", icon: Bot },
+];
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
@@ -18,9 +44,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showOrgManage, setShowOrgManage] = useState(false);
   const [showMigration, setShowMigration] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const displayName =
-    user?.display_name?.trim() || user?.username?.trim() || "未登录";
+  const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -47,77 +73,84 @@ export default function Layout({ children }: { children: ReactNode }) {
     }
   }
 
+  const navBase =
+    "flex items-center gap-2.5 rounded-[10px] px-2.5 py-3 text-sm transition-colors";
+  const navInactive =
+    "text-gray-300 hover:bg-gray-800/60 light:text-gray-700 light:hover:bg-gray-50";
+  const navActive =
+    "bg-blue-500/10 text-blue-400 font-semibold light:bg-blue-50 light:text-blue-600";
+
   return (
-    <div className="min-h-screen bg-gray-950 flex flex-col">
-      <header className="border-b border-gray-800 bg-gray-950/80 backdrop-blur-sm sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-6">
-            <Link to="/" className="flex items-center gap-2 text-gray-50 hover:text-indigo-400 transition-colors">
-              <img src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"} className="h-8" alt="Blade AI" />
-            </Link>
-            <nav className="hidden sm:flex items-center gap-4">
-              <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                首页
-              </Link>
-              <Link to="/skills" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                Skills
-              </Link>
-              <Link to="/solutions" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                解决方案
-              </Link>
-              <Link to="/data-sources" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                数据源
-              </Link>
-              <Link to="/tools" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                工具
-              </Link>
-              <Link to="/knowledge-bases" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                知识库
-              </Link>
-              <Link to="/agents" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
-                Agent
-              </Link>
-            </nav>
+    <div className="min-h-screen flex bg-gray-950 light:bg-gray-50">
+      {/* 左侧边栏 */}
+      <aside className="hidden sm:flex w-60 shrink-0 flex-col border-r border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white sticky top-0 h-screen">
+        {/* Logo */}
+        <div className="flex items-center gap-2.5 px-[18px] py-4">
+          <img
+            src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"}
+            className="h-[34px] w-9 object-contain"
+            alt="Blade Hub"
+          />
+          <div className="flex flex-col gap-px leading-tight">
+            <span className="text-[10px] font-semibold text-blue-500">Blade Hub</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13px] font-bold text-gray-50 light:text-gray-900">能力中心</span>
+              <span className="font-mono text-[10px] text-gray-500 light:text-gray-400">v0.5.17</span>
+            </div>
           </div>
-          <div className="flex items-center gap-3">
-            {isLocal && (
-              <span
-                className="hidden sm:inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2.5 py-1 text-xs font-medium text-purple-300 border border-purple-500/30 light:bg-purple-100 light:text-purple-700 light:border-purple-300"
-                title="未配置 Gitea，数据从本地目录读"
-              >
-                <HardDrive className="w-3 h-3" />
-                本地模式
-              </span>
-            )}
-            {authEnabled && user && (
-              <div className="relative hidden sm:block" ref={menuRef}>
+        </div>
+
+        {/* Nav（可滚动，挤不下底部控件时不会被裁切） */}
+        <nav className="flex-1 overflow-y-auto flex flex-col gap-0.5 px-2 py-2.5">
+          {NAV.map(({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
+            >
+              <Icon className="w-[17px] h-[17px] shrink-0" />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+
+        {/* 底部：本地模式徽章 + 用户 + 主题 */}
+        <div className="border-t border-gray-800 light:border-gray-200 p-3.5 flex flex-col gap-3">
+          {isLocal && (
+            <span
+              className="inline-flex items-center gap-1 self-start rounded-full bg-purple-500/20 px-2.5 py-1 text-xs font-medium text-purple-300 border border-purple-500/30 light:bg-purple-100 light:text-purple-700 light:border-purple-300"
+              title="未配置 Gitea，数据从本地目录读"
+            >
+              <HardDrive className="w-3 h-3" />
+              本地模式
+            </span>
+          )}
+          <div className="flex items-center gap-2">
+            {authEnabled && user ? (
+              <div className="relative flex-1 min-w-0" ref={menuRef}>
                 <button
                   type="button"
                   onClick={() => setMenuOpen((v) => !v)}
-                  className="flex items-center gap-3 rounded-full border border-gray-800 bg-gray-900 px-3 py-1.5 hover:bg-gray-800 transition-colors"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-gray-800/60 light:hover:bg-gray-50 transition-colors"
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                 >
                   {user.avatar_url ? (
-                    <img
-                      src={user.avatar_url}
-                      alt={displayName}
-                      className="h-8 w-8 rounded-full object-cover"
-                    />
+                    <img src={user.avatar_url} alt={displayName} className="h-8 w-8 rounded-full object-cover" />
                   ) : (
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-sm font-semibold text-indigo-300">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-500/20 text-sm font-semibold text-blue-400 light:text-blue-600">
                       {displayName.slice(0, 1).toUpperCase()}
                     </div>
                   )}
-                  <div className="min-w-0 text-left">
-                    <p className="max-w-36 truncate text-sm font-medium text-gray-100">{displayName}</p>
-                    <p className="text-xs text-gray-500">已登录</p>
-                  </div>
+                  <span className="min-w-0 flex-1 truncate text-left text-sm font-medium text-gray-100 light:text-gray-800">
+                    {displayName}
+                  </span>
                 </button>
                 {menuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 shadow-lg py-1 z-50"
+                    className="absolute bottom-full left-0 mb-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white shadow-lg py-1 z-50"
                   >
                     {!isLocal && (
                       <button
@@ -126,7 +159,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                           setMenuOpen(false);
                           setShowOrgManage(true);
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors"
                         role="menuitem"
                       >
                         <Settings2 className="h-4 w-4" />
@@ -140,7 +173,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                           setMenuOpen(false);
                           setShowMigration(true);
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors"
                         role="menuitem"
                       >
                         <DatabaseBackup className="h-4 w-4" />
@@ -151,7 +184,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                       type="button"
                       onClick={handleLogout}
                       disabled={loggingOut}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors disabled:opacity-50"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors disabled:opacity-50"
                       role="menuitem"
                     >
                       <LogOut className="h-4 w-4" />
@@ -160,44 +193,82 @@ export default function Layout({ children }: { children: ReactNode }) {
                   </div>
                 )}
               </div>
+            ) : (
+              <div className="flex-1" />
             )}
             <button
               onClick={toggle}
-              className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
+              className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 light:hover:bg-gray-100 light:hover:text-gray-900 transition-colors shrink-0"
               title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
             >
-              {theme === "dark" ? <Sun className="w-6 h-6" /> : <Moon className="w-6 h-6" />}
+              {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+          </div>
+          <a
+            href="http://www.bladeai.com.cn/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-center text-[10px] text-gray-600 hover:text-gray-400 light:text-gray-400 light:hover:text-gray-600 transition-colors"
+          >
+            &copy; {new Date().getFullYear()} BladeAI
+          </a>
+        </div>
+      </aside>
+
+      {/* 右侧主区 */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* 移动端顶栏 + 抽屉（侧边栏在 <640px 隐藏，靠这个保留导航/主题/退出） */}
+        <div className="sm:hidden sticky top-0 z-40 flex items-center justify-between h-14 px-4 border-b border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white">
+          <div className="flex items-center gap-2">
+            <img src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"} className="h-7" alt="Blade Hub" />
+            <span className="text-sm font-bold text-gray-50 light:text-gray-900">能力中心</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button onClick={toggle} className="p-2 rounded-lg text-gray-400 hover:bg-gray-800 light:hover:bg-gray-100" title="切换主题">
+              {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            </button>
+            <button onClick={() => setMobileOpen((v) => !v)} className="p-2 rounded-lg text-gray-300 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100" aria-label="菜单" aria-expanded={mobileOpen}>
+              {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
+        {mobileOpen && (
+          <nav className="sm:hidden border-b border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white px-2 py-2 flex flex-col gap-0.5">
+            {NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                onClick={() => setMobileOpen(false)}
+                className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
+              >
+                <Icon className="w-[17px] h-[17px] shrink-0" />
+                <span>{label}</span>
+              </NavLink>
+            ))}
+            {authEnabled && user && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={loggingOut}
+                className={`${navBase} ${navInactive} disabled:opacity-50`}
+              >
+                <LogOut className="w-[17px] h-[17px] shrink-0" />
+                <span>退出登录</span>
+              </button>
+            )}
+          </nav>
+        )}
         {logoutError && (
-          <div className="border-t border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-200" role="alert">
-            <div className="mx-auto max-w-7xl sm:px-2 lg:px-4">
-              {logoutError}
-            </div>
+          <div className="border-b border-red-900/60 bg-red-950/40 px-6 py-3 text-sm text-red-200 light:border-red-200 light:bg-red-50 light:text-red-700" role="alert">
+            {logoutError}
           </div>
         )}
-      </header>
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1 w-full">
-        {children}
-      </main>
+        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">{children}</main>
+      </div>
+
       {showOrgManage && <OrgManageDialog onClose={() => setShowOrgManage(false)} />}
       {showMigration && <MigrationDialog onClose={() => setShowMigration(false)} />}
-      <footer className="border-t border-gray-800 py-6 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
-          <span>&copy; {new Date().getFullYear()} Blade AI</span>
-          <div className="flex items-center gap-4">
-            <a
-              href="http://www.bladeai.com.cn/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-gray-300 transition-colors"
-            >
-              BladeAI
-            </a>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }
