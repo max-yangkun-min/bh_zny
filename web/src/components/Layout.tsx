@@ -57,6 +57,9 @@ export default function Layout({ children }: { children: ReactNode }) {
             </Link>
             <nav className="hidden sm:flex items-center gap-4">
               <Link to="/" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
+                首页
+              </Link>
+              <Link to="/skills" className="text-base text-gray-400 hover:text-gray-50 transition-colors">
                 Skills
               </Link>
               <Link to="/solutions" className="text-base text-gray-400 hover:text-gray-50 transition-colors">

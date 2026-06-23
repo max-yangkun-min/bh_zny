@@ -23,6 +23,7 @@ from .local.routers.solutions import router as local_solutions_router
 from .routers.me import router as me_router
 from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
+from .routers.skill_stats_router import router as skill_stats_router
 from .routers.skills import router as gitea_skills_router
 from .solutions.routers.solutions import router as gitea_solutions_router
 
@@ -106,6 +107,7 @@ app.include_router(build_auth_router())
 # 按 runtime mode 挂载 skills/solutions 路由：Gitea 配了走 Gitea 版（需鉴权 + 业务全集），
 # 否则走 local 版（无鉴权、无版本、文件系统直读）。运行时不切换——重启换模式。
 if settings.runtime_mode() == "gitea":
+    app.include_router(skill_stats_router, prefix="/api")
     app.include_router(gitea_skills_router, prefix="/api")
     app.include_router(gitea_solutions_router, prefix="/api")
     app.include_router(me_router, prefix="/api")

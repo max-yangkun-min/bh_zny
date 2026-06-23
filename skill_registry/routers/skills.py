@@ -37,6 +37,7 @@ from ..gitea.crypto import decrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
 from ..search import bm25 as bm25_search
+from .. import skill_stats
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -609,6 +610,15 @@ async def list_skills(
             summary.shared_by = shared_by_id[repo.id]
         summaries.append(summary)
 
+    # 批量回填调用量（一条 group-by 查询），卡片「调用量」用。统计失败不能拖垮列表。
+    try:
+        counts = await skill_stats.call_counts(session, [s.id for s in summaries])
+        for s in summaries:
+            s.call_count = counts.get(s.id, 0)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("批量回填调用量失败", exc_info=True)
+
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -822,6 +832,7 @@ async def get_skill(
         description="为 true 时，未安装（未 star）则 content 返回占位提示而非真内容（与 search 的 installed_only 对齐）",
     ),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
@@ -842,7 +853,21 @@ async def get_skill(
     )
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
-    if installed_only and not detail.is_installed and starred_ids is not _STARS_ERROR:
+    serving_placeholder = (
+        installed_only and not detail.is_installed and starred_ids is not _STARS_ERROR
+    )
+    # 这是 getcontent——真正吐出正文时才记一次调用量（占位提示不算）。
+    # ponytail: 不区分 UI 浏览 vs agent 取用；要更准可让 ba 带个标头再 gate。
+    # 写库失败绝不影响取 skill：吞掉记日志（失败后 record_call 内部已 rollback，session 可复用）。
+    # 调用量统计整段失败都不能影响取 skill（Gitea 已成功返回）——record + 读取都吞掉。
+    try:
+        if not serving_placeholder:
+            await skill_stats.record_call(session, detail.id, detail.category or "")
+        detail.call_count = (await skill_stats.call_counts(session, [detail.id])).get(detail.id, 0)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("调用量统计失败 %s", detail.id, exc_info=True)
+    if serving_placeholder:
         return detail.model_copy(update={"content": _not_installed_notice(detail.id)})
     return detail
 

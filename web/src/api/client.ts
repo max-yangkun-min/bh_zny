@@ -11,6 +11,10 @@ import type {
   UploadResponse,
   VersionDiffResponse,
   SkillShareListResponse,
+  StatsSummary,
+  TrendPoint,
+  CategoryCount,
+  TopSkill,
 } from "./types";
 import {
   buildApiUrl,
@@ -47,6 +51,20 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
 
 export function fetchSkills(): Promise<SkillListResponse> {
   return fetchJSON(`${BASE}/skills?limit=1000`, true);
+}
+
+// ---- 成果墙调用量统计 ----
+export function fetchStatsSummary(window = 30): Promise<StatsSummary> {
+  return fetchJSON(`${BASE}/stats/skills/summary?window=${window}`, true);
+}
+export function fetchStatsTrend(days = 30): Promise<{ points: TrendPoint[] }> {
+  return fetchJSON(`${BASE}/stats/skills/trend?days=${days}`, true);
+}
+export function fetchStatsByCategory(days = 30): Promise<{ items: CategoryCount[] }> {
+  return fetchJSON(`${BASE}/stats/skills/by_category?days=${days}`, true);
+}
+export function fetchStatsTop(days = 30, limit = 10): Promise<{ items: TopSkill[] }> {
+  return fetchJSON(`${BASE}/stats/skills/top?days=${days}&limit=${limit}`, true);
 }
 
 // #12: Use backend search API

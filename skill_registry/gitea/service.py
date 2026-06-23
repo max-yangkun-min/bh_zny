@@ -491,6 +491,8 @@ def repo_to_summary(
         uninstall_disabled=uninstall_disabled,
         has_tools=has_tools,
         category=repo_category(repo),
+        updated_at=repo.updated_at.isoformat() if repo.updated_at else None,
+        install_count=repo.stars_count,
     )
 
 
@@ -620,6 +622,8 @@ def view_to_detail(
         category=repo_category(view.repo),
         can_manage=can_manage,
         can_share=can_share,
+        updated_at=view.repo.updated_at.isoformat() if view.repo.updated_at else None,
+        install_count=view.repo.stars_count,
     )
 
 
