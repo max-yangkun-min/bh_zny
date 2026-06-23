@@ -387,8 +387,8 @@ export default function SkillListPage() {
     <div>
       {/* Header */}
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-50 light:text-gray-900">Skill 商店</h1>
-        <p className="mt-1 text-sm text-gray-400 light:text-gray-500">
+        <h1 className="text-2xl font-bold text-gray-50">Skill 商店</h1>
+        <p className="mt-1 text-sm text-gray-400">
           浏览、安装并管理团队沉淀的 Skill 能力。
         </p>
       </div>
