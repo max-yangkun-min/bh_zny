@@ -62,3 +62,7 @@ class Resource(SQLModel, table=True):
     )
     created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
     updated_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+    # 上次「测试连接」结果——给列表/详情徽章用，点一次测试刷新一次。
+    last_tested_at: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+    last_test_ok: Optional[bool] = Field(default=None, sa_column=sa.Column(sa.Boolean(), nullable=True))
+    last_test_msg: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))

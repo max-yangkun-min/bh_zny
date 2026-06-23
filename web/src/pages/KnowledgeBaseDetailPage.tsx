@@ -4,6 +4,9 @@ import { ArrowLeft, Brain, CalendarClock, Eye, EyeOff, Pencil, Trash2 } from "lu
 import { fetchResource, deleteResource, updateResource, fetchTemplate } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
+import { TestBadge } from "../components/TestBadge";
+import { TestConnectionButton } from "../components/TestConnectionButton";
+import { ResourceChatButton } from "../components/ResourceChatButton";
 
 const subtypeStyles: Record<string, { label: string; className: string }> = {
   dify: { label: "Dify", className: "bg-purple-500/15 text-purple-300 border-purple-500/30" },
@@ -252,9 +255,27 @@ export default function KnowledgeBaseDetailPage() {
                 {item.description || "暂无描述"}
               </p>
             )}
+            {!editing && (
+              <div className="mt-4">
+                <TestBadge resource={item} variant="full" />
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
+            {!editing && (
+              <TestConnectionButton
+                target={{ id: item.id }}
+                onTested={(r) =>
+                  setItem((d) =>
+                    d
+                      ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
+                      : d,
+                  )
+                }
+              />
+            )}
+            {!editing && <ResourceChatButton resource={item} />}
             {/* 只对真 owner 显示 mutate 按钮——auth 模式下登录用户对别人
                 的 null-owner 公共资源 PUT/DELETE 会被 server 拒 403。 */}
             {item.is_owner && !editing && (

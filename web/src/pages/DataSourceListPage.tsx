@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { fetchResources } from "../api/resourceClient";
 import type { ResourceItem } from "../api/resourceTypes";
+import { TestBadge } from "../components/TestBadge";
 
 type SubtypeKey = "db" | "file" | "email" | "mq";
 
@@ -255,6 +256,7 @@ export default function DataSourceListPage() {
                           <h2 className="truncate text-lg font-semibold text-gray-50">
                             {ds.name}
                           </h2>
+                          <TestBadge resource={ds} />
                         </div>
                         {drLabel && (
                           <p className="truncate text-sm text-gray-500">{drLabel}</p>

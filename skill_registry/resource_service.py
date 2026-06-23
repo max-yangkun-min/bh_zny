@@ -255,4 +255,7 @@ def resource_to_response(
         "config": config,
         "created_at": resource.created_at,
         "updated_at": resource.updated_at,
+        "last_tested_at": resource.last_tested_at,
+        "last_test_ok": resource.last_test_ok,
+        "last_test_msg": resource.last_test_msg,
     }

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from sqlalchemy.exc import IntegrityError
 
@@ -23,9 +23,13 @@ from ..resource_schemas import (
     ResourceDetailResponse,
     ResourceListResponse,
     ResourceResponse,
+    TestResourceRequest,
+    TestResourceResult,
     UpdateResourceRequest,
 )
 from ..resource_service import (
+    _safe_json_loads,
+    _utcnow_iso,
     count_resources,
     create_resource,
     delete_resource,
@@ -34,8 +38,44 @@ from ..resource_service import (
     resource_to_response,
     update_resource,
 )
+from ..resource_test import probe
+from .. import resource_tools
 
 router = APIRouter(tags=["resources"])
+
+
+def _require_visible(resource: Resource, user_id: str | None) -> None:
+    """测试/探查类（test/discover/invoke，会用资源自身的连接信息外连）的 gate：
+    **可见即可**——自己的 + 公共（owner=null）。
+
+    比 update/delete 松（那俩改/删数据，必须真 owner）。本产品是自托管单组织盒子：
+    owner=null 是共享/种子资源（不是「别人的私有数据」），组织成员理应能测它的连通性；
+    而别人的私有资源对你不可见（404），所以可见性 gate 不会让你借到他人私有 secret。
+    端点已要求 require_write_access（须登录），匿名 SSRF 入口不存在；外连另有
+    resource_test.guard_host 挡 link-local。"""
+    visible = resource.owner_user_id is None or (
+        user_id is not None and resource.owner_user_id == user_id
+    )
+    if not visible:
+        # 同 GET：不可见报 404，不泄漏存在性。
+        raise HTTPException(status_code=404, detail=f"Resource not found: {resource.id}")
+
+
+def _explain(exc: BaseException) -> str:
+    """把 MCP/anyio 的 ExceptionGroup（"unhandled errors in a TaskGroup"）摊平到叶子
+    异常，让 discover/invoke 的 502 能显示真实原因（如 SSE content-type 不对、404、
+    连不上），而不是无用的 TaskGroup 包装。"""
+    if isinstance(exc, BaseExceptionGroup):
+        return "; ".join(_explain(e) for e in exc.exceptions)
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+def _decrypted_config(resource: Resource) -> dict:
+    return {
+        **_safe_json_loads(resource.config_json),
+        **_safe_json_loads(resource.secrets_json),
+    }
 
 
 @router.post("/resources", response_model=ResourceResponse)
@@ -125,6 +165,87 @@ async def list_resources_endpoint(
         resp["is_owner"] = is_owner
         responses.append(resp)
     return ResourceListResponse(items=responses, total=total)
+
+
+@router.post("/resources/test", response_model=TestResourceResult)
+async def test_resource_endpoint(
+    request: TestResourceRequest,
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
+    """测试连接（可达性探活，不验账号），结果写回 last_test_*。
+
+    定义在 ``/resources/{resource_id}`` 之前，避免 "test" 被 int 路由吃掉。
+    需登录（require_write_access）——探活会用资源里的 secret 向外发起连接，匿名
+    可调会变成 SSRF/端口探测器（adversarial-review high）。
+    """
+    resource = await session.get(Resource, request.id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail=f"Resource not found: {request.id}")
+    # 可见即可测（自己的 + 公共种子资源）；别人的私有资源不可见→404。须登录
+    # （require_write_access），匿名 SSRF 入口不存在。
+    _require_visible(resource, user_id)
+
+    result = await probe(_decrypted_config(resource))
+    resource.last_tested_at = _utcnow_iso()
+    resource.last_test_ok = result["ok"]
+    resource.last_test_msg = result["message"][:500]
+    await session.commit()
+    # 回服务端落库后的值（截断 message + 服务端时间），前端据此更新徽章。
+    return {
+        "ok": result["ok"],
+        "message": resource.last_test_msg,
+        "latency_ms": result["latency_ms"],
+        "tested_at": resource.last_tested_at,
+    }
+
+
+async def _load_tool_resource(resource_id: int, user_id: str | None, session) -> Resource:
+    """discover/invoke 共用：取资源 + 可见性 gate + 限定 tool/http|mcp。"""
+    resource = await session.get(Resource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail=f"Resource not found: {resource_id}")
+    _require_visible(resource, user_id)
+    if not resource_tools.supports_tools(resource.type, resource.subtype):
+        raise HTTPException(
+            status_code=400,
+            detail=f"深度交互仅支持 tool/http 和 tool/mcp，当前是 {resource.type}/{resource.subtype}",
+        )
+    return resource
+
+
+@router.post("/resources/{resource_id}/discover")
+async def discover_resource_endpoint(
+    resource_id: int,
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
+    """列出 http 工具的端点 / mcp 工具的 tools。需登录 + owner（会用 secret 外连）。"""
+    resource = await _load_tool_resource(resource_id, user_id, session)
+    try:
+        return await resource_tools.discover(resource.subtype, _decrypted_config(resource))
+    except ValueError as exc:  # 配置/请求错误（如缺 url、link-local 拦截）
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — 上游/网络失败回 502
+        raise HTTPException(status_code=502, detail=f"discover 失败: {_explain(exc)}") from exc
+
+
+@router.post("/resources/{resource_id}/invoke")
+async def invoke_resource_endpoint(
+    resource_id: int,
+    call: dict = Body(default_factory=dict),
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
+    """试调用 http 端点 / mcp 工具。call 体：http={method,path,query,body,headers}，
+    mcp={name,args}。需登录 + owner。"""
+    resource = await _load_tool_resource(resource_id, user_id, session)
+    try:
+        return await resource_tools.invoke(resource.subtype, _decrypted_config(resource), call)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"invoke 失败: {_explain(exc)}") from exc
 
 
 @router.get("/resources/{resource_id}", response_model=ResourceDetailResponse)

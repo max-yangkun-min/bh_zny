@@ -5,7 +5,9 @@ import type {
   ResourceDetail,
   ResourceItem,
   ResourceListResponse,
+  DiscoveredTool,
   TemplateInfo,
+  TestResult,
   UpdateResourceRequest,
 } from "./resourceTypes";
 
@@ -57,6 +59,31 @@ export async function updateResource(
 
 export async function deleteResource(id: number): Promise<void> {
   await fetchJSON(`${BASE}/resources/${id}`, { method: "DELETE" });
+}
+
+// 测试连接：测已存资源（需登录，结果落库）。
+export async function testResource(body: { id: number }): Promise<TestResult> {
+  return fetchJSON<TestResult>(`${BASE}/resources/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// 深度交互（仅 tool/http、tool/mcp）：列工具 + 试调用。
+export async function discoverResourceTools(id: number): Promise<DiscoveredTool[]> {
+  return fetchJSON<DiscoveredTool[]>(`${BASE}/resources/${id}/discover`, { method: "POST" });
+}
+
+export async function invokeResourceTool(
+  id: number,
+  call: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return fetchJSON<Record<string, unknown>>(`${BASE}/resources/${id}/invoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(call),
+  });
 }
 
 // ---------------------------------------------------------------------------

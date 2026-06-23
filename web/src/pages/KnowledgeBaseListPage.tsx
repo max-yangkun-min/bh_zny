@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Brain, CalendarClock, CirclePlus, Database } from "lucide-react";
 import { fetchResources } from "../api/resourceClient";
+import { TestBadge } from "../components/TestBadge";
 import type { ResourceItem } from "../api/resourceTypes";
 
 const subtypeStyles: Record<string, { label: string; className: string; icon: typeof Brain }> = {
@@ -135,6 +136,7 @@ export default function KnowledgeBaseListPage() {
                     <h2 className="truncate text-lg font-semibold text-gray-50">
                       {item.name}
                     </h2>
+                    <TestBadge resource={item} />
                   </div>
                   <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${style.className}`}>
                     <Icon className="h-3 w-3" />

@@ -8,6 +8,7 @@ import {
   HeartPulse,
 } from "lucide-react";
 import { fetchResources } from "../api/resourceClient";
+import { TestBadge } from "../components/TestBadge";
 import type { ResourceItem } from "../api/resourceTypes";
 
 const providerTypeStyles: Record<string, { label: string; className: string; icon: typeof Cpu }> = {
@@ -161,9 +162,12 @@ export default function ToolListPage() {
                         <Icon className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <h2 className="truncate text-lg font-semibold text-gray-50">
-                          {provider.name}
-                        </h2>
+                        <div className="flex items-center gap-2">
+                          <h2 className="truncate text-lg font-semibold text-gray-50">
+                            {provider.name}
+                          </h2>
+                          <TestBadge resource={provider} />
+                        </div>
                         <p className="truncate text-sm text-gray-500">{String(provider.config.url ?? "")}</p>
                       </div>
                     </div>

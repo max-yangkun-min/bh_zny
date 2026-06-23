@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
@@ -88,6 +89,23 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+        # create_all 不会给已存在的表加列。给老 resources.db 补 3 个测试状态列。
+        # 先 PRAGMA 查现有列只补缺的——避免「列已存在」的报错污染事务连接。
+        rows = await conn.exec_driver_sql("PRAGMA table_info(resources)")
+        have = {r[1] for r in rows}
+        for col, decl in (
+            ("last_tested_at", "TEXT"),
+            ("last_test_ok", "BOOLEAN"),
+            ("last_test_msg", "TEXT"),
+        ):
+            if col in have:
+                continue
+            try:
+                await conn.exec_driver_sql(f"ALTER TABLE resources ADD COLUMN {col} {decl}")
+            except OperationalError:
+                # 多 worker 同时首启同一旧库：另一个 worker 先 ADD 了这列，这里
+                # 撞 "duplicate column name"。SQLite 下失败的 DDL 不污染事务，吞掉即可。
+                pass
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
