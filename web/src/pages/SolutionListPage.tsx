@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Boxes, Layers, Users, Package, Upload, Search } from "lucide-react";
+import PageHeader, { headerActionClass } from "../components/PageHeader";
+import { Layers, Users, Package, Upload, Search } from "lucide-react";
 import { fetchSolutionOrgs, fetchSolutions } from "../api/solutionClient";
 import type { SolutionOrg, SolutionSummary } from "../api/solutionTypes";
 import { useAuth } from "../AuthContext";
@@ -55,29 +56,19 @@ export default function SolutionListPage() {
   }, [solutions, activeOrg, query]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-indigo-500/20 p-2.5">
-              <Boxes className="h-6 w-6 text-indigo-300" />
-            </div>
-            <h1 className="text-3xl font-bold text-gray-50">解决方案</h1>
-          </div>
-          <p className="mt-2 text-base text-gray-400">
-            按业务工作台打包的「解决方案」：含角色、内置 skill、初始化脚本
-          </p>
-        </div>
-        {canUpload && (
-          <Link
-            to="/solutions/upload"
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-400 transition-colors"
-          >
-            <Upload className="h-4 w-4" />
-            上传解决方案
-          </Link>
-        )}
-      </div>
+    <div>
+      <PageHeader
+        title="解决方案"
+        subtitle="按业务工作台打包的方案：含角色、内置 skill、初始化脚本。"
+        action={
+          canUpload && (
+            <Link to="/solutions/upload" className={headerActionClass}>
+              <Upload className="h-4 w-4" />
+              <span>上传解决方案</span>
+            </Link>
+          )
+        }
+      />
 
       <div className="mb-6 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[240px] max-w-xl">

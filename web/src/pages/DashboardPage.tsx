@@ -37,9 +37,9 @@ function relTime(iso?: string | null): string {
 }
 
 const CARD =
-  "rounded-2xl border border-gray-800 bg-gray-900 p-5 light:border-gray-200 light:bg-white";
-const TITLE = "text-gray-50 light:text-gray-900";
-const SUB = "text-gray-400 light:text-gray-500";
+  "rounded-2xl border border-gray-800 bg-gray-900 p-5 light:bg-white";
+const TITLE = "text-gray-50";
+const SUB = "text-gray-400";
 
 function StatCard({
   icon,
@@ -131,7 +131,7 @@ function Bars({ rows }: { rows: { label: string; value: number }[] }) {
         <li key={r.label} className="flex items-center gap-3 text-sm">
           <span className={`w-4 text-right font-semibold ${SUB}`}>{i + 1}</span>
           <span className={`w-28 truncate ${TITLE}`}>{r.label}</span>
-          <div className="flex-1 h-2 rounded-full bg-gray-800 light:bg-gray-100 overflow-hidden">
+          <div className="flex-1 h-2 rounded-full bg-gray-800 overflow-hidden">
             <div
               className="h-full rounded-full bg-blue-500"
               style={{ width: `${(r.value / max) * 100}%` }}
@@ -292,7 +292,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className={`${CARD} lg:col-span-2`}>
           <h2 className={`font-semibold mb-4 ${TITLE}`}>最新贡献</h2>
-          <ul className="divide-y divide-gray-800 light:divide-gray-100">
+          <ul className="divide-y divide-gray-800">
             {latest.map((s) => {
               const [org, name] = s.id.split("/");
               return (
@@ -316,11 +316,11 @@ export default function DashboardPage() {
         <div className={CARD}>
           <h2 className={`font-semibold mb-4 ${TITLE}`}>快捷入口</h2>
           <div className="grid grid-cols-2 gap-3">
-            <Link to="/upload" className="flex flex-col items-center gap-2 rounded-xl border border-gray-800 light:border-gray-200 p-4 hover:border-blue-500 transition-colors">
+            <Link to="/upload" className="flex flex-col items-center gap-2 rounded-xl border border-gray-800 p-4 hover:border-blue-500 transition-colors">
               <Plus className="w-5 h-5 text-blue-500" />
               <span className={`text-sm ${TITLE}`}>新建 Skill</span>
             </Link>
-            <Link to="/solutions/upload" className="flex flex-col items-center gap-2 rounded-xl border border-gray-800 light:border-gray-200 p-4 hover:border-blue-500 transition-colors">
+            <Link to="/solutions/upload" className="flex flex-col items-center gap-2 rounded-xl border border-gray-800 p-4 hover:border-blue-500 transition-colors">
               <Upload className="w-5 h-5 text-blue-500" />
               <span className={`text-sm ${TITLE}`}>上传解决方案</span>
             </Link>

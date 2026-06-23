@@ -133,7 +133,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
       className={`relative overflow-hidden flex flex-col gap-3 rounded-2xl border p-[18px] shadow-sm transition-shadow hover:shadow-md ${
         installed
           ? "border-emerald-500/40 bg-emerald-500/[0.04] light:border-emerald-200 light:bg-emerald-50/40"
-          : "border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white"
+          : "border-gray-800 bg-gray-900 light:bg-white"
       }`}
     >
       <WaterOverlay active={animating} />
@@ -144,7 +144,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex items-center gap-2 min-w-0">
-              <h3 className="truncate text-sm font-semibold text-gray-50 light:text-gray-900">
+              <h3 className="truncate text-sm font-semibold text-gray-50">
                 <HighlightText text={displayName} query={query} />
               </h3>
               {sharedBy && (
@@ -160,20 +160,20 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               className={`truncate text-[11px] ${
                 orgIsMine
                   ? "text-emerald-500 light:text-emerald-600"
-                  : "text-gray-500 light:text-gray-400"
+                  : "text-gray-500"
               }`}
             >
               {orgLabel}
             </span>
           </div>
         </div>
-        <p className="mt-3 line-clamp-2 text-xs leading-relaxed text-gray-400 light:text-gray-500">
+        <p className="mt-3 line-clamp-2 text-xs leading-relaxed text-gray-400">
           <HighlightText text={subtitle} query={query} />
         </p>
       </Link>
-      <div className="h-px w-full bg-gray-800 light:bg-gray-100" />
+      <div className="h-px w-full bg-gray-800" />
       <div className="relative z-10 flex items-center justify-between">
-        <span className="flex items-center gap-1.5 text-xs text-gray-500 light:text-gray-500">
+        <span className="flex items-center gap-1.5 text-xs text-gray-500">
           <Activity className="h-3.5 w-3.5" />
           {callsLabel(calls)}
         </span>

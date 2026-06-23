@@ -5,8 +5,8 @@ import {
   CirclePlus,
   Cpu,
   Globe,
-  HeartPulse,
 } from "lucide-react";
+import PageHeader, { headerActionClass } from "../components/PageHeader";
 import { fetchResources } from "../api/resourceClient";
 import { TestBadge } from "../components/TestBadge";
 import type { ResourceItem } from "../api/resourceTypes";
@@ -81,29 +81,16 @@ export default function ToolListPage() {
 
   return (
     <div className="space-y-8">
-      <section className="pt-8">
-        <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/20 bg-indigo-500/10 px-3 py-1 text-sm text-indigo-300">
-              <HeartPulse className="h-4 w-4" />
-              <span>统一管理工具服务</span>
-            </div>
-            <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-gray-50 sm:text-5xl">
-              工具注册中心
-            </h1>
-            <p className="mt-3 max-w-2xl text-base text-gray-400 sm:text-lg">
-              管理和发现各类工具服务
-            </p>
-          </div>
-          <Link
-            to="/tools/register"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
-          >
+      <PageHeader
+        title="工具"
+        subtitle="注册 HTTP / MCP 工具，连接后可被 Skill 调用。"
+        action={
+          <Link to="/tools/register" className={headerActionClass}>
             <CirclePlus className="h-4 w-4" />
-            <span>注册工具</span>
+            <span>新建工具</span>
           </Link>
-        </div>
-      </section>
+        }
+      />
 
       {error && (
         <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">

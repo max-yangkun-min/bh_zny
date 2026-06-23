@@ -76,14 +76,14 @@ export default function Layout({ children }: { children: ReactNode }) {
   const navBase =
     "flex items-center gap-2.5 rounded-[10px] px-2.5 py-3 text-sm transition-colors";
   const navInactive =
-    "text-gray-300 hover:bg-gray-800/60 light:text-gray-700 light:hover:bg-gray-50";
+    "text-gray-300 hover:bg-gray-800/60";
   const navActive =
     "bg-blue-500/10 text-blue-400 font-semibold light:bg-blue-50 light:text-blue-600";
 
   return (
-    <div className="min-h-screen flex bg-gray-950 light:bg-gray-50">
+    <div className="min-h-screen flex bg-gray-950">
       {/* 左侧边栏 */}
-      <aside className="hidden sm:flex w-60 shrink-0 flex-col border-r border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white sticky top-0 h-screen">
+      <aside className="hidden sm:flex w-60 shrink-0 flex-col border-r border-gray-800 bg-gray-900 light:bg-white sticky top-0 h-screen">
         {/* Logo */}
         <div className="flex items-center gap-2.5 px-[18px] py-4">
           <img
@@ -94,8 +94,8 @@ export default function Layout({ children }: { children: ReactNode }) {
           <div className="flex flex-col gap-px leading-tight">
             <span className="text-[10px] font-semibold text-blue-500">Blade Hub</span>
             <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-bold text-gray-50 light:text-gray-900">能力中心</span>
-              <span className="font-mono text-[10px] text-gray-500 light:text-gray-400">v0.5.17</span>
+              <span className="text-[13px] font-bold text-gray-50">能力中心</span>
+              <span className="font-mono text-[10px] text-gray-500">v0.5.17</span>
             </div>
           </div>
         </div>
@@ -116,7 +116,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         {/* 底部：本地模式徽章 + 用户 + 主题 */}
-        <div className="border-t border-gray-800 light:border-gray-200 p-3.5 flex flex-col gap-3">
+        <div className="border-t border-gray-800 p-3.5 flex flex-col gap-3">
           {isLocal && (
             <span
               className="inline-flex items-center gap-1 self-start rounded-full bg-purple-500/20 px-2.5 py-1 text-xs font-medium text-purple-300 border border-purple-500/30 light:bg-purple-100 light:text-purple-700 light:border-purple-300"
@@ -132,7 +132,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setMenuOpen((v) => !v)}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-gray-800/60 light:hover:bg-gray-50 transition-colors"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-gray-800/60 transition-colors"
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                 >
@@ -143,14 +143,14 @@ export default function Layout({ children }: { children: ReactNode }) {
                       {displayName.slice(0, 1).toUpperCase()}
                     </div>
                   )}
-                  <span className="min-w-0 flex-1 truncate text-left text-sm font-medium text-gray-100 light:text-gray-800">
+                  <span className="min-w-0 flex-1 truncate text-left text-sm font-medium text-gray-100">
                     {displayName}
                   </span>
                 </button>
                 {menuOpen && (
                   <div
                     role="menu"
-                    className="absolute bottom-full left-0 mb-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white shadow-lg py-1 z-50"
+                    className="absolute bottom-full left-0 mb-2 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 light:bg-white shadow-lg py-1 z-50"
                   >
                     {!isLocal && (
                       <button
@@ -159,7 +159,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                           setMenuOpen(false);
                           setShowOrgManage(true);
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
                         role="menuitem"
                       >
                         <Settings2 className="h-4 w-4" />
@@ -173,7 +173,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                           setMenuOpen(false);
                           setShowMigration(true);
                         }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors"
+                        className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors"
                         role="menuitem"
                       >
                         <DatabaseBackup className="h-4 w-4" />
@@ -184,7 +184,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                       type="button"
                       onClick={handleLogout}
                       disabled={loggingOut}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 light:text-gray-700 light:hover:bg-gray-50 transition-colors disabled:opacity-50"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800 transition-colors disabled:opacity-50"
                       role="menuitem"
                     >
                       <LogOut className="h-4 w-4" />
@@ -198,7 +198,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             )}
             <button
               onClick={toggle}
-              className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 light:hover:bg-gray-100 light:hover:text-gray-900 transition-colors shrink-0"
+              className="p-2 rounded-lg text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors shrink-0"
               title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
             >
               {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
@@ -208,7 +208,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             href="http://www.bladeai.com.cn/"
             target="_blank"
             rel="noopener noreferrer"
-            className="text-center text-[10px] text-gray-600 hover:text-gray-400 light:text-gray-400 light:hover:text-gray-600 transition-colors"
+            className="text-center text-[10px] text-gray-600 hover:text-gray-400 transition-colors"
           >
             &copy; {new Date().getFullYear()} BladeAI
           </a>
@@ -218,22 +218,22 @@ export default function Layout({ children }: { children: ReactNode }) {
       {/* 右侧主区 */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* 移动端顶栏 + 抽屉（侧边栏在 <640px 隐藏，靠这个保留导航/主题/退出） */}
-        <div className="sm:hidden sticky top-0 z-40 flex items-center justify-between h-14 px-4 border-b border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white">
+        <div className="sm:hidden sticky top-0 z-40 flex items-center justify-between h-14 px-4 border-b border-gray-800 bg-gray-900 light:bg-white">
           <div className="flex items-center gap-2">
             <img src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"} className="h-7" alt="Blade Hub" />
-            <span className="text-sm font-bold text-gray-50 light:text-gray-900">能力中心</span>
+            <span className="text-sm font-bold text-gray-50">能力中心</span>
           </div>
           <div className="flex items-center gap-1">
-            <button onClick={toggle} className="p-2 rounded-lg text-gray-400 hover:bg-gray-800 light:hover:bg-gray-100" title="切换主题">
+            <button onClick={toggle} className="p-2 rounded-lg text-gray-400 hover:bg-gray-800" title="切换主题">
               {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
-            <button onClick={() => setMobileOpen((v) => !v)} className="p-2 rounded-lg text-gray-300 light:text-gray-700 hover:bg-gray-800 light:hover:bg-gray-100" aria-label="菜单" aria-expanded={mobileOpen}>
+            <button onClick={() => setMobileOpen((v) => !v)} className="p-2 rounded-lg text-gray-300 hover:bg-gray-800" aria-label="菜单" aria-expanded={mobileOpen}>
               {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
         {mobileOpen && (
-          <nav className="sm:hidden border-b border-gray-800 bg-gray-900 light:border-gray-200 light:bg-white px-2 py-2 flex flex-col gap-0.5">
+          <nav className="sm:hidden border-b border-gray-800 bg-gray-900 light:bg-white px-2 py-2 flex flex-col gap-0.5">
             {NAV.map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
