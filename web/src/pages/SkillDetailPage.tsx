@@ -21,7 +21,6 @@ import {
   fetchDiff,
   fetchFileContent,
   fetchSkillDetail,
-  fetchSkillFiles,
   fetchSkillVersion,
   fetchVersions,
   setCategory,
@@ -31,7 +30,6 @@ import {
 import type {
   DiffEntry,
   FileContentResponse,
-  FileEntry,
   SkillDetail,
   VersionInfo,
 } from "../api/types";
@@ -52,7 +50,7 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isLocal } = useRuntime();
+  const { isLocal, baEditorUrl } = useRuntime();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
   const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
@@ -73,7 +71,6 @@ export default function SkillDetailPage() {
 
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [files, setFiles] = useState<FileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<FileContentResponse | null>(
     null,
   );
@@ -166,9 +163,10 @@ export default function SkillDetailPage() {
     setError(null);
     // 清掉旧 skill 的状态，避免 fetch 失败时还显示前一条 skill 的内容
     setSkill(null);
-    setFiles([]);
     setSelectedFile(null);
     setSelectedPath(null);
+    // 文件树不再随主链拉取——FileTree 按 org/name/selectedVersion 自行懒加载，
+    // 整页 loading 只等正文(SKILL.md)+版本，秒开；含上万文件的 skill 不再阻塞详情页。
     Promise.all([
       fetchSkillDetail(org, name),
       fetchVersions(org, name).catch(() => ({
@@ -187,10 +185,7 @@ export default function SkillDetailPage() {
         const initialVersion = detail.version ?? null;
         setDefaultRef(initialVersion);
         setSelectedVersion(initialVersion);
-        // file list 跟着选中版本走，保证 README/files/download 都同步
-        return fetchSkillFiles(org, name, initialVersion);
       })
-      .then((fileList) => setFiles(fileList.files))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
@@ -203,14 +198,9 @@ export default function SkillDetailPage() {
     setLoading(true);
     setSelectedFile(null);
     setSelectedPath(null);
+    // 文件树跟随 selectedVersion(=gitRef) 自动重载；这里只换正文。
     fetchSkillVersion(org, name, version)
-      .then((detail) => {
-        setSkill(detail);
-        // 用同一个 ref 拉 file tree——之前默认 main 会造成"README 是 v1.0.0，
-        // 但文件列表/下载却是 HEAD"的不一致。
-        return fetchSkillFiles(org, name, version);
-      })
-      .then((fileList) => setFiles(fileList.files))
+      .then((detail) => setSkill(detail))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
@@ -426,7 +416,7 @@ export default function SkillDetailPage() {
               本地模式无版本/release/diff/fork——只留下载与删除。 */}
           <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
             {(() => {
-              const editUrl = buildBaSkillEditUrl(skillId);
+              const editUrl = buildBaSkillEditUrl(skillId, baEditorUrl);
               return !isLocal && skill.can_manage === true && editUrl ? (
                 <a
                   href={editUrl}
@@ -619,7 +609,7 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {files.length > 0 && (
+      {(
         <div className="flex items-center gap-1 mb-4 border-b border-gray-800">
           <button
             onClick={() => setActiveTab("readme")}
@@ -642,9 +632,6 @@ export default function SkillDetailPage() {
           >
             <FolderTree className="w-4 h-4" />
             文件
-            <span className="text-xs text-gray-500 bg-gray-800 px-1.5 py-0.5 rounded-full">
-              {files.length}
-            </span>
           </button>
         </div>
       )}
@@ -655,11 +642,18 @@ export default function SkillDetailPage() {
         </div>
       )}
 
-      {activeTab === "files" && files.length > 0 && (
+      {activeTab === "files" && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 overflow-hidden">
           <div className="flex" style={{ height: "calc(100vh - 280px)", minHeight: "400px" }}>
             <div className="w-64 shrink-0 border-r border-gray-800 overflow-y-auto">
-              <FileTree files={files} selectedPath={selectedPath} onSelect={handleSelectFile} />
+              <FileTree
+                key={`${org}/${name}/${selectedVersion ?? ""}`}
+                org={org!}
+                name={name!}
+                gitRef={selectedVersion}
+                selectedPath={selectedPath}
+                onSelect={handleSelectFile}
+              />
             </div>
             <div className="flex-1 overflow-hidden">
               {fileLoading ? (

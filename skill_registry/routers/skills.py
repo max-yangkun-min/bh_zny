@@ -40,6 +40,7 @@ from ..search import bm25 as bm25_search
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
+    DirListResponse,
     FileContentResponse,
     FileListResponse,
     SearchResponse,
@@ -86,6 +87,13 @@ def _validate_repo_file_path(file_path: str) -> str:
         if any(ord(c) < 0x20 for c in seg):
             raise HTTPException(status_code=400, detail="Invalid file_path characters")
     return file_path
+
+
+def _validate_repo_dir_path(dir_path: str) -> str:
+    """目录路径校验：空串=仓库根（合法）；非空走与文件同款的 traversal 防护。"""
+    if not dir_path:
+        return ""
+    return _validate_repo_file_path(dir_path)
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +318,15 @@ def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
     raise HTTPException(status_code=404, detail=f"Org not found: {org}")
 
 
-async def _maybe_starred_ids(access: SkillsAccess) -> set[int] | None:
-    """登录用户拉一次 star 集合用于 is_installed 标注；匿名返回 None。"""
+# Gitea 拉 star 失败时的哨兵：行为上等同空 set（is_installed=False，不影响展示），
+# 但靠 `is _STARS_ERROR` 身份判定可与「真没 star（空 set）」区分开——installed_only
+# 的 gate 据此 fail-open 放行，避免 Gitea 抖一下就误把已装用户挡在占位页。
+_STARS_ERROR: frozenset[int] = frozenset()
+
+
+async def _maybe_starred_ids(access: SkillsAccess) -> set[int] | frozenset[int] | None:
+    """登录用户拉一次 star 集合用于 is_installed 标注；匿名返回 None；
+    Gitea 出错返回 _STARS_ERROR 哨兵（展示按空集，gate 按放行）。"""
     if not access.is_authenticated:
         return None
     try:
@@ -321,7 +336,34 @@ async def _maybe_starred_ids(access: SkillsAccess) -> set[int] | None:
             "拉 starred 列表失败 user=%s",
             access.user.id if access.user else None,
         )
-        return set()
+        return _STARS_ERROR
+
+
+# 未安装时返回给「内容」字段的占位提示（get 的 content / download 的 SKILL.md）。
+# 与 search 的 installed_only 语义对齐：调用方传 installed_only=true 时，没安装就只
+# 给提示、不给真内容，引导用户去能力中心安装。
+_NOT_INSTALLED_NOTICE = (
+    "# 该技能尚未安装\n\n"
+    "技能 `{skill_id}` 你还没有安装，无法获取其内容。\n\n"
+    "请前往**能力中心**安装该技能后再使用。\n"
+)
+
+
+def _not_installed_notice(skill_id: str) -> str:
+    return _NOT_INSTALLED_NOTICE.format(skill_id=skill_id)
+
+
+def _not_installed_zip(skill_id: str, top_dir: str) -> bytes:
+    """未安装时 download 返回的 zip——SKILL.md 套一层顶层目录，和真 Gitea 归档结构
+    （``<repo>/...``）一致：消费方（agent/编辑器）剥掉顶层目录后就拿到提示 SKILL.md，
+    否则会因「顶层有裸文件」被拒。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{top_dir}/SKILL.md", _not_installed_notice(skill_id))
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +817,10 @@ async def search_skills(
 async def get_skill(
     org: str,
     skill_name: str,
+    installed_only: bool = Query(
+        False,
+        description="为 true 时，未安装（未 star）则 content 返回占位提示而非真内容（与 search 的 installed_only 对齐）",
+    ),
     access: SkillsAccess = Depends(get_skills_access),
 ):
     _validate_path_component(org, "org")
@@ -789,11 +835,16 @@ async def get_skill(
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
 
     starred_ids = await _maybe_starred_ids(access)
-    return gitea_service.view_to_detail(
+    detail = gitea_service.view_to_detail(
         view,
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
     )
+    # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
+    # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
+    if installed_only and not detail.is_installed and starred_ids is not _STARS_ERROR:
+        return detail.model_copy(update={"content": _not_installed_notice(detail.id)})
+    return detail
 
 
 @router.get("/{org}/{skill_name}/versions", response_model=VersionListResponse)
@@ -1468,6 +1519,38 @@ async def revoke_skill_share(
     )
 
 
+@router.get("/{org}/{skill_name}/tree", response_model=DirListResponse)
+async def list_skill_dir(
+    org: str,
+    skill_name: str,
+    path: str = Query("", description="目录路径；空=仓库根。非递归，只列这一层（懒加载文件树）"),
+    ref: str | None = Query(None, description="tag / branch；缺省取默认分支"),
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    """列单层目录——文件树懒加载用，点开哪层拉哪层。
+
+    替代递归全量 /files：后者对含上万文件的 repo 要逐目录串行调 gitea contents，
+    动辄数十秒且会被 2000 文件上限截断。本接口一次 contents 调用只取一层（毫秒级）。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _enforce_anonymous_org_allowlist(org, access)
+    dir_path = _validate_repo_dir_path(path)
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(
+        access.client, org, repo_name, token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    effective_ref = ref or repo.default_branch
+    items = await access.client.list_dir(
+        org, repo_name, dir_path, ref=effective_ref, token=access.token
+    )
+    return DirListResponse(entries=gitea_service.dir_entries_from_contents(items))
+
+
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)
 async def list_skill_files(
     org: str,
@@ -1552,6 +1635,10 @@ async def download_skill(
     org: str,
     skill_name: str,
     ref: str | None = Query(None),
+    installed_only: bool = Query(
+        False,
+        description="为 true 时，未安装（未 star）则返回只含提示 SKILL.md 的 zip 而非真内容",
+    ),
     access: SkillsAccess = Depends(get_skills_access),
 ):
     """后端代理流式下载——不要把 Gitea token 放进 redirect URL 让浏览器/代理日志看到。
@@ -1569,6 +1656,21 @@ async def download_skill(
     )
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    # installed_only：没安装就返回只含提示 SKILL.md 的 zip（匿名无 star→视为没装）。
+    # Gitea 拉 star 失败（哨兵）→ fail-open 放行，照常下发真 zip。
+    if installed_only:
+        starred_ids = await _maybe_starred_ids(access)
+        if starred_ids is not _STARS_ERROR and not (starred_ids and repo.id in starred_ids):
+            return Response(
+                content=_not_installed_zip(f"{org}/{skill_name}", skill_name),
+                media_type="application/zip",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{skill_name}-not-installed.zip"',
+                    # 让消费方（BA download）能识别这是「未安装」占位，不当真 skill 落盘。
+                    "X-Skill-Installed": "false",
+                },
+            )
 
     effective_ref = ref or repo.default_branch
     # 下载要过滤掉 .env/凭据等敏感文件——直接代理 Gitea 归档会把这些原样发出去

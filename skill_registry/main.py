@@ -130,6 +130,8 @@ async def runtime_info():
         "auth_enabled": settings.auth_enabled(),
         # gitea 模式下迁移入口常驻（拖拽上传备份包即可，无需配 LEGACY_DATA_PATH）。
         "legacy_migration_enabled": settings.runtime_mode() == "gitea",
+        # 前端运行时配置：BA 技能编辑器地址（空=详情页隐藏「编辑」入口）。
+        "ba_editor_url": settings.ba_editor_url,
     }
 
 

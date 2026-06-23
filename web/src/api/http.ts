@@ -26,18 +26,14 @@ export function buildApiUrl(path: string): string {
   return base ? `${base}${path}` : path;
 }
 
-// blade-agent 技能编辑器的站点地址（含 scheme/host，可带子路径）。配置了才显示
-// 详情页「编辑」入口——跳到 {base}/studio/skill-editor?skill_id=org/name，由
-// 编辑器深链拉取该 skill 进工作区修改。未配置则隐藏入口，避免坏链接。
-export function getBaEditorBaseUrl(): string {
-  return String(import.meta.env.VITE_BA_EDITOR_URL ?? "").replace(/\/$/, "");
-}
-
 // 用 BA 编辑器地址 + skillId 拼出深链。用 URL 构造而非字符串拼接，以正确处理
-// base 带子路径/查询串的情况，并拒绝非 http(s) 协议。配置缺失或非法时返回 null，
+// base 带子路径/查询串的情况，并拒绝非 http(s) 协议。base 缺失或非法时返回 null，
 // 调用方据此隐藏入口。
-export function buildBaSkillEditUrl(skillId: string): string | null {
-  const base = getBaEditorBaseUrl();
+//
+// base 由后端 /api/runtime 在运行时下发（见 RuntimeContext.baEditorUrl），不再走
+// build 时的 VITE_BA_EDITOR_URL——那样会把 URL 烤死在镜像里、各 box 无法各配。
+export function buildBaSkillEditUrl(skillId: string, base: string): string | null {
+  base = String(base ?? "").replace(/\/$/, "");
   if (!base || !skillId) return null;
   let parsed: URL;
   try {

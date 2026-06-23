@@ -1,142 +1,185 @@
-import { useMemo, useState } from "react";
-import { ChevronRight, File, Folder, FolderOpen } from "lucide-react";
-import type { FileEntry } from "../api/types";
+import { useEffect, useRef, useState } from "react";
+import { ChevronRight, File, Folder, FolderOpen, Loader2 } from "lucide-react";
+import { fetchSkillTree } from "../api/client";
+import type { DirEntry } from "../api/types";
 
-interface TreeNode {
+// 懒加载文件树：挂载只拉根目录一层，点开文件夹才拉那一层。
+// 不再一次性递归拉全 repo——含上万文件的 skill 详情页因此从数十秒降到秒开。
+//
+// 版本(gitRef)切换时的状态重置走「父层 key」而非 effect 内重置：父组件以
+// `key={org/name/gitRef}` 渲染本组件，ref 一变整棵树重挂载，所有展开/已加载状态
+// 自动归零。如此既符合 react-hooks/set-state-in-effect（effect 体不同步 setState），
+// 也省掉每个 FolderNode 的重置 effect。
+
+interface NodeProps {
+  org: string;
   name: string;
-  path?: string;
-  is_binary?: boolean;
-  children: Map<string, TreeNode>;
-}
-
-function buildTree(files: FileEntry[]): TreeNode {
-  const root: TreeNode = { name: "", children: new Map() };
-  for (const f of files) {
-    const parts = f.path.split("/");
-    let node = root;
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (!node.children.has(part)) {
-        const isFile = i === parts.length - 1;
-        node.children.set(part, {
-          name: part,
-          path: isFile ? f.path : undefined,
-          is_binary: isFile ? f.is_binary : undefined,
-          children: new Map(),
-        });
-      }
-      node = node.children.get(part)!;
-    }
-  }
-  return root;
-}
-
-function sortChildren(node: TreeNode) {
-  return [...node.children.values()].sort((a, b) => {
-    const aIsFolder = !a.path;
-    const bIsFolder = !b.path;
-    if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
-    return a.name.localeCompare(b.name);
-  });
-}
-
-function TreeItem({
-  node,
-  selectedPath,
-  onSelect,
-  depth,
-  modifiedPaths,
-}: {
-  node: TreeNode;
+  gitRef: string | null;
+  entry: DirEntry;
+  depth: number;
   selectedPath: string | null;
   onSelect: (path: string) => void;
-  depth: number;
-  modifiedPaths?: Set<string>;
-}) {
-  const [open, setOpen] = useState(depth < 1);
-  const isFolder = node.children.size > 0 && !node.path;
-  const isSelected = node.path === selectedPath;
+}
 
-  const sorted = sortChildren(node);
-
-  if (isFolder) {
-    return (
-      <div>
-        <button
-          onClick={() => setOpen(!open)}
-          className="flex items-center gap-1 w-full px-2 py-1 hover:bg-gray-800 rounded text-sm text-gray-300 text-left"
-          style={{ paddingLeft: `${depth * 12 + 8}px` }}
-        >
-          <ChevronRight
-            className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-          />
-          {open ? (
-            <FolderOpen className="w-4 h-4 shrink-0 text-indigo-400" />
-          ) : (
-            <Folder className="w-4 h-4 shrink-0 text-indigo-400" />
-          )}
-          <span className="truncate">{node.name}</span>
-        </button>
-        {open && sorted.map((child) => (
-          <TreeItem
-            key={child.name}
-            node={child}
-            selectedPath={selectedPath}
-            onSelect={onSelect}
-            depth={depth + 1}
-            modifiedPaths={modifiedPaths}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  // #23: Binary file tooltip
+function FileNode({ entry, depth, selectedPath, onSelect }: NodeProps) {
+  const isSelected = entry.path === selectedPath;
   return (
     <button
-      onClick={() => node.path && !node.is_binary && onSelect(node.path)}
+      onClick={() => !entry.is_binary && onSelect(entry.path)}
       className={`flex items-center gap-1 w-full px-2 py-1 rounded text-sm text-left ${
-        isSelected ? "bg-indigo-500/20 text-indigo-300" : "text-gray-400 hover:bg-gray-800 hover:text-gray-300"
-      } ${node.is_binary ? "opacity-50 cursor-not-allowed" : ""}`}
+        isSelected
+          ? "bg-indigo-500/20 text-indigo-300"
+          : "text-gray-400 hover:bg-gray-800 hover:text-gray-300"
+      } ${entry.is_binary ? "opacity-50 cursor-not-allowed" : ""}`}
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
-      disabled={node.is_binary}
-      title={node.is_binary ? "二进制文件 - 无法预览" : undefined}
+      disabled={entry.is_binary}
+      title={entry.is_binary ? "二进制文件 - 无法预览" : undefined}
     >
       <span className="w-3.5 shrink-0" />
       <File className="w-4 h-4 shrink-0" />
-      <span className="truncate">{node.name}</span>
-      {node.path && modifiedPaths?.has(node.path) && (
-        <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0 ml-auto" />
-      )}
+      <span className="truncate">{entry.name}</span>
     </button>
   );
 }
 
+function FolderNode(props: NodeProps) {
+  const { org, name, gitRef, entry, depth, selectedPath, onSelect } = props;
+  const [open, setOpen] = useState(false);
+  const [children, setChildren] = useState<DirEntry[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 父文件夹收起会卸载本节点；用 ref 守卫，避免请求未回时对已卸载组件 setState。
+  const mounted = useRef(true);
+  useEffect(() => () => {
+    mounted.current = false;
+  }, []);
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && children === null && !loading) {
+      setLoading(true);
+      setError(null);
+      fetchSkillTree(org, name, entry.path, gitRef)
+        .then((r) => mounted.current && setChildren(r.entries))
+        .catch((e) => mounted.current && setError(e.message))
+        .finally(() => mounted.current && setLoading(false));
+    }
+  };
+
+  return (
+    <div>
+      <button
+        onClick={toggle}
+        className="flex items-center gap-1 w-full px-2 py-1 hover:bg-gray-800 rounded text-sm text-gray-300 text-left"
+        style={{ paddingLeft: `${depth * 12 + 8}px` }}
+      >
+        <ChevronRight
+          className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+        />
+        {open ? (
+          <FolderOpen className="w-4 h-4 shrink-0 text-indigo-400" />
+        ) : (
+          <Folder className="w-4 h-4 shrink-0 text-indigo-400" />
+        )}
+        <span className="truncate">{entry.name}</span>
+        {loading && (
+          <Loader2 className="w-3.5 h-3.5 shrink-0 ml-auto animate-spin text-gray-500" />
+        )}
+      </button>
+      {open && (
+        <>
+          {error && (
+            <p
+              className="px-2 py-1 text-xs text-red-400"
+              style={{ paddingLeft: `${(depth + 1) * 12 + 8}px` }}
+            >
+              加载失败：{error}
+            </p>
+          )}
+          {children?.map((child) => (
+            <TreeNode
+              key={child.path}
+              org={org}
+              name={name}
+              gitRef={gitRef}
+              entry={child}
+              depth={depth + 1}
+              selectedPath={selectedPath}
+              onSelect={onSelect}
+            />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function TreeNode(props: NodeProps) {
+  return props.entry.type === "dir" ? <FolderNode {...props} /> : <FileNode {...props} />;
+}
+
 export default function FileTree({
-  files,
+  org,
+  name,
+  gitRef,
   selectedPath,
   onSelect,
-  modifiedPaths,
 }: {
-  files: FileEntry[];
+  org: string;
+  name: string;
+  gitRef: string | null;
   selectedPath: string | null;
   onSelect: (path: string) => void;
-  modifiedPaths?: Set<string>;
 }) {
-  // #20: useMemo for buildTree
-  const tree = useMemo(() => buildTree(files), [files]);
-  const sorted = sortChildren(tree);
+  const [roots, setRoots] = useState<DirEntry[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // loading 初值即 true；本组件由父层按 org/name/gitRef 作 key 重挂载，故 effect
+  // 每次挂载只跑一次、只在 async 回调里 setState（不在 effect 体内同步 setState）。
+  useEffect(() => {
+    let alive = true;
+    fetchSkillTree(org, name, "", gitRef)
+      .then((r) => {
+        if (alive) {
+          setRoots(r.entries);
+          setError(null);
+        }
+      })
+      .catch((e) => alive && setError(e.message))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [org, name, gitRef]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-6 text-gray-500">
+        <Loader2 className="w-5 h-5 animate-spin" />
+      </div>
+    );
+  }
+  if (error) {
+    return <p className="px-3 py-2 text-xs text-red-400">加载失败：{error}</p>;
+  }
+  if (!roots || roots.length === 0) {
+    return <p className="px-3 py-2 text-xs text-gray-500">空仓库</p>;
+  }
 
   return (
     <div className="py-2 overflow-y-auto h-full">
-      {sorted.map((node) => (
-        <TreeItem
-          key={node.name}
-          node={node}
+      {roots.map((entry) => (
+        <TreeNode
+          key={entry.path}
+          org={org}
+          name={name}
+          gitRef={gitRef}
+          entry={entry}
+          depth={0}
           selectedPath={selectedPath}
           onSelect={onSelect}
-          depth={0}
-          modifiedPaths={modifiedPaths}
         />
       ))}
     </div>
