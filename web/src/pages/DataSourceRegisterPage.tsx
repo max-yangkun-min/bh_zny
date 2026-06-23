@@ -242,7 +242,7 @@ export default function DataSourceRegisterPage() {
 
       {/* Title */}
       <div>
-        <h1 className="text-4xl font-extrabold tracking-tight text-gray-50">
+        <h1 className="text-2xl font-bold text-gray-50">
           新建数据源
         </h1>
         <p className="mt-3 text-base text-gray-400">

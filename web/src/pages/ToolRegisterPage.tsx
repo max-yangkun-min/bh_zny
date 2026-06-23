@@ -176,7 +176,7 @@ export default function ToolRegisterPage() {
           <ShieldCheck className="h-4 w-4" />
           <span>注册 Provider</span>
         </div>
-        <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-gray-50">
+        <h1 className="text-2xl font-bold text-gray-50">
           注册工具服务
         </h1>
         <p className="mt-3 text-base text-gray-400">

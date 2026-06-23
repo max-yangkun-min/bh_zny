@@ -38,7 +38,7 @@ oauth:
   # 详见 docs/设计-mock模式.md。
   # -----------------------------------------------------------------
   mock: true # 本地测试时候开启为true
-  mock_login_page: true            # 0.4.3+：渲染静态登录页，要求输用户名+密码
+  mock_login_page: false            # 0.4.3+：渲染静态登录页，要求输用户名+密码
   # 多 mock 用户：每个 sub 在 bh 里映射到一个独立的 Gitea 账号，各自 fork/自建
   # 落在自己的 namespace（dev/* alice/* bob/*），互不干扰。登录页用
   # preferred_username + password 校验。第一个是默认用户（零交互模式取它）。
