@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>解决方案 · UI 原型</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#11151f; --panel2:#161b27; --line:#232a39;
+    --txt:#e6eaf2; --muted:#9aa4b8; --faint:#6b7488;
+    --accent:#6366f1; --accent2:#8b5cf6;
+    --gray:#9ca3af; --yellow:#f59e0b; --green:#22c55e; --red:#ef4444;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    background:radial-gradient(1200px 600px at 80% -10%,#1a2030 0,var(--bg) 60%);color:var(--txt);min-height:100vh}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 24px 80px}
+
+  /* top bar */
+  .top{display:flex;align-items:center;gap:16px;margin-bottom:26px}
+  .brand{font-weight:700;font-size:20px;letter-spacing:.3px}
+  .brand b{background:linear-gradient(90deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .grow{flex:1}
+  .search{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 14px;color:var(--txt);width:240px;font-size:13px}
+  .search::placeholder{color:var(--faint)}
+  .sel{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:10px;padding:9px 12px;font-size:13px;cursor:pointer}
+
+  /* badges */
+  .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;white-space:nowrap}
+  .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+  .s-draft{color:var(--gray);background:rgba(156,163,175,.12)} .s-draft .dot{background:var(--gray)}
+  .s-starting{color:var(--yellow);background:rgba(245,158,11,.12)} .s-starting .dot{background:var(--yellow);animation:pulse 1.1s infinite}
+  .s-running{color:var(--green);background:rgba(34,197,94,.13)} .s-running .dot{background:var(--green);box-shadow:0 0 0 0 rgba(34,197,94,.5);animation:glow 1.8s infinite}
+  .s-error{color:var(--red);background:rgba(239,68,68,.13)} .s-error .dot{background:var(--red)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+  @keyframes glow{0%{box-shadow:0 0 0 0 rgba(34,197,94,.45)}70%{box-shadow:0 0 0 6px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+
+  /* cards grid */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px}
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px;cursor:pointer;transition:.18s;position:relative;overflow:hidden}
+  .card:hover{transform:translateY(-3px);border-color:#34405a;box-shadow:0 12px 30px -12px rgba(0,0,0,.6)}
+  .card .row1{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .card h3{margin:0;font-size:16px}
+  .card .desc{color:var(--muted);font-size:13px;line-height:1.6;margin:10px 0 14px;min-height:40px}
+  .meta{display:flex;gap:14px;color:var(--faint);font-size:12px;margin-bottom:14px;flex-wrap:wrap}
+  .card .foot{display:flex;align-items:center;justify-content:space-between}
+  .ver{color:var(--faint);font-size:12px}
+  .btn{border:1px solid var(--line);background:var(--panel2);color:var(--txt);border-radius:9px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;transition:.15s}
+  .btn:hover{border-color:#3a4660}
+  .btn.primary{background:linear-gradient(90deg,var(--accent),var(--accent2));border:none;color:#fff}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.ghost{background:transparent}
+  .btn[disabled]{opacity:.4;cursor:not-allowed;filter:grayscale(.4)}
+
+  /* detail */
+  .hidden{display:none}
+  .back{color:var(--muted);font-size:13px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;margin-bottom:18px}
+  .back:hover{color:var(--txt)}
+  .dhead{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+  .dhead h1{font-size:24px;margin:0}
+  .dactions{margin-left:auto;display:flex;gap:10px}
+
+  .statusbar{display:flex;align-items:center;gap:18px;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:12px 18px;margin-bottom:18px;font-size:13px;color:var(--muted);flex-wrap:wrap}
+  .statusbar .url{color:var(--txt);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--panel2);
+    padding:3px 9px;border-radius:7px;border:1px solid var(--line)}
+  .mini{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:7px;padding:3px 9px;font-size:12px;cursor:pointer}
+  .mini:hover{color:var(--txt)}
+
+  .layout{display:grid;grid-template-columns:1fr 320px;gap:22px;align-items:start}
+  .readme{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:26px 30px;line-height:1.75}
+  .readme h1{font-size:22px;margin:.2em 0 .6em} .readme h2{font-size:16px;margin:1.4em 0 .5em;color:#cdd5e6}
+  .readme p{color:var(--muted)} .readme ul{color:var(--muted);padding-left:20px} .readme li{margin:4px 0}
+  .readme code{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;font-size:12px;font-family:ui-monospace,monospace}
+
+  .side{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;font-size:13px}
+  .side h4{margin:0 0 12px;font-size:12px;letter-spacing:1px;color:var(--faint);text-transform:uppercase}
+  .kv{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed var(--line)}
+  .kv:last-child{border:none}
+  .kv span:first-child{color:var(--faint)} .kv span:last-child{color:var(--txt);text-align:right}
+  .side .group{margin-top:18px}
+  .pill{display:inline-block;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:4px 10px;margin:0 6px 6px 0;font-size:12px;color:var(--muted)}
+
+  /* modal */
+  .mask{position:fixed;inset:0;background:rgba(4,6,12,.62);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:50}
+  .modal{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:16px;
+    width:420px;max-width:92vw;padding:24px;box-shadow:0 30px 80px -20px #000}
+  .modal h3{margin:0 0 4px;font-size:17px}
+  .modal .sub{color:var(--faint);font-size:12px;margin-bottom:16px}
+  .checkline{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:13px;padding:6px 0}
+  .checkline .ck{color:var(--green)}
+  .selrow{margin:14px 0;display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+  .modal .acts{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+  .urlbox{font-family:ui-monospace,monospace;font-size:13px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:11px 13px;color:var(--txt);margin:6px 0 4px;word-break:break-all}
+  .hint{font-size:12px;color:var(--faint)}
+  .progress{height:6px;background:var(--panel);border-radius:99px;overflow:hidden;margin:18px 0 4px}
+  .progress > i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .4s}
+  .log{font-family:ui-monospace,monospace;font-size:12px;color:var(--faint);margin-top:10px;min-height:60px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ============ LIST ============ -->
+  <div id="list">
+    <div class="top">
+      <div class="brand">解决方案 <b>市场</b></div>
+      <div class="grow"></div>
+      <input class="search" placeholder="🔍 搜索解决方案…" />
+      <div class="sel">组织 ▾</div>
+      <div class="sel">状态 ▾</div>
+    </div>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <!-- ============ DETAIL ============ -->
+  <div id="detail" class="hidden"></div>
+
+</div>
+
+<script>
+const SOLUTIONS = [
+  {
+    id:"blade/cs-helper", name:"客服助手", org:"blade", version:"v1.0.0",
+    desc:"一套面向客服场景的多角色协作方案，自动分派与 FAQ 作答。",
+    roles:[{id:"dispatcher",name:"分派员",desc:"分派来访问题"},{id:"answerer",name:"应答员",desc:"基于 FAQ 作答"}],
+    skills:[{id:"faq-lookup",name:"FAQ 检索"},{id:"intent",name:"意图识别"},{id:"handoff",name:"转人工"}],
+    deploy:{ install_required:true, service_url:"http://localhost:8080", health:{type:"http",target:"/healthz",status:200} },
+    state:"running",
+    readme:`<h1>客服助手解决方案</h1><p>一套面向客服场景的多角色协作方案。</p>
+      <h2>角色</h2><ul><li><code>dispatcher</code>：分派来访问题</li><li><code>answerer</code>：基于 FAQ 作答</li></ul>
+      <h2>部署</h2><p>见 <code>deploy/docker-compose.yaml</code>，启动后探活 <code>/healthz</code>。</p>
+      <h2>源码</h2><p>见 <code>source_codes/</code>。</p>`
+  },
+  {
+    id:"blade/data-report", name:"数据分析", org:"blade", version:"v0.2.0",
+    desc:"一键生成数据分析报告，纯技能方案，无需部署服务。",
+    roles:[{id:"analyst",name:"分析师",desc:"读数生成报告"}],
+    skills:[{id:"sql",name:"SQL 查询"},{id:"chart",name:"图表生成"},{id:"summarize",name:"摘要"},{id:"export",name:"导出"},{id:"schedule",name:"定时"}],
+    deploy:{ install_required:false, service_url:null, health:null },
+    state:"draft",
+    readme:`<h1>数据分析解决方案</h1><p>一键生成分析报告。安装即把角色与技能装入工作区，无外部服务。</p>
+      <h2>角色</h2><ul><li><code>analyst</code>：读数生成报告</li></ul>
+      <h2>源码</h2><p>见 <code>source_codes/</code>。</p>`
+  },
+  {
+    id:"blade/translate", name:"翻译工作流", org:"blade", version:"v1.3.1",
+    desc:"多语种翻译与术语校对流水线。",
+    roles:[{id:"translator",name:"译者",desc:"翻译"},{id:"reviewer",name:"校对",desc:"术语校对"}],
+    skills:[{id:"glossary",name:"术语库"},{id:"qa",name:"质检"}],
+    deploy:{ install_required:true, service_url:"http://localhost:8090", health:{type:"http",target:"/health",status:200} },
+    state:"error",
+    readme:`<h1>翻译工作流</h1><p>多语种翻译与术语校对流水线。</p><h2>部署</h2><p>见 <code>deploy/docker-compose.yaml</code>。</p>`
+  },
+  {
+    id:"blade/kb-qa", name:"知识问答", org:"blade", version:"v0.9.0",
+    desc:"基于知识库的问答机器人，正在启动中。",
+    roles:[{id:"qa",name:"问答",desc:"检索作答"}],
+    skills:[{id:"rag",name:"RAG 检索"}],
+    deploy:{ install_required:true, service_url:"http://localhost:8100", health:{type:"http",target:"/ready",status:200} },
+    state:"starting",
+    readme:`<h1>知识问答</h1><p>基于知识库的问答机器人。</p><h2>部署</h2><p>见 <code>deploy/docker-compose.yaml</code>。</p>`
+  }
+];
+
+const STATE = {
+  draft:   {cls:"s-draft",    label:"未上线"},
+  starting:{cls:"s-starting", label:"启动中"},
+  running: {cls:"s-running",  label:"运行中"},
+  error:   {cls:"s-error",    label:"异常"},
+};
+
+function badge(state){const s=STATE[state];return `<span class="badge ${s.cls}"><i class="dot"></i>${s.label}</span>`}
+
+function cardBtn(s){
+  if(s.state==="running") return `<button class="btn primary" onclick="event.stopPropagation();open('${s.id}')">打开 ↗</button>`;
+  if(s.state==="error")   return `<button class="btn" disabled>打开 ↗</button>`;
+  if(s.state==="starting")return `<button class="btn ghost" onclick="event.stopPropagation();open('${s.id}')">查看</button>`;
+  return `<button class="btn ghost" onclick="event.stopPropagation();open('${s.id}')">查看</button>`;
+}
+
+function renderList(){
+  document.getElementById("grid").innerHTML = SOLUTIONS.map(s=>`
+    <div class="card" onclick="open('${s.id}')">
+      <div class="row1"><h3>${s.name}</h3>${badge(s.state)}</div>
+      <div class="desc">${s.desc}</div>
+      <div class="meta"><span>👤 ${s.roles.length} 角色</span><span>🧩 ${s.skills.length} 技能</span>
+        <span>${s.deploy.install_required?"🐳 需安装":"📦 免部署"}</span></div>
+      <div class="foot"><span class="ver">${s.version} · ${s.org}</span>${cardBtn(s)}</div>
+    </div>`).join("");
+}
+
+function find(id){return SOLUTIONS.find(s=>s.id===id)}
+
+function open(id){
+  const s=find(id);
+  const running = s.state==="running";
+  const statusBar = (s.state!=="draft") ? `
+    <div class="statusbar">
+      ${badge(s.state)}
+      ${s.deploy.service_url?`<span>服务地址 <span class="url">${s.deploy.service_url}</span></span>
+      <button class="mini" onclick="navigator.clipboard&&navigator.clipboard.writeText('${s.deploy.service_url}')">复制</button>`:""}
+      ${s.deploy.health?`<span>探活 ${s.deploy.health.type} ${s.deploy.health.target} ${running?'<span style="color:var(--green)">✓</span>':s.state==="error"?'<span style="color:var(--red)">✗</span>':'<span style="color:var(--yellow)">…</span>'}</span>`:""}
+      <span style="color:var(--faint)">最近探活 2s 前 · 间隔 10s</span>
+    </div>` : "";
+
+  const actions = s.state==="draft"
+    ? `<button class="btn ghost">编辑</button><button class="btn ghost">预览</button><button class="btn primary" onclick="goLive('${s.id}')">上线</button>`
+    : `<button class="btn ghost" onclick="install('${s.id}')">安装</button>
+       <button class="btn primary" ${running?`onclick="install('${s.id}')"`:"disabled"}>${s.deploy.install_required?"打开服务 ↗":"安装"}</button>
+       <button class="btn ghost">⋯</button>`;
+
+  document.getElementById("detail").innerHTML = `
+    <div class="back" onclick="show('list')">← 返回</div>
+    <div class="dhead"><h1>${s.name}</h1>${badge(s.state)}<div class="dactions">${actions}</div></div>
+    ${statusBar}
+    <div class="layout">
+      <div class="readme">${s.readme}</div>
+      <div class="side">
+        <h4>概要</h4>
+        <div class="kv"><span>版本</span><span>${s.version}</span></div>
+        <div class="kv"><span>组织</span><span>${s.org}</span></div>
+        <div class="kv"><span>角色</span><span>${s.roles.length}</span></div>
+        <div class="kv"><span>内嵌技能</span><span>${s.skills.length}</span></div>
+        <div class="kv"><span>部署</span><span>${s.deploy.install_required?"需安装 (compose)":"免部署"}</span></div>
+        <div class="kv"><span>服务地址</span><span>${s.deploy.service_url?`<a class="url" href="${s.deploy.service_url}" target="_blank">↗</a>`:"—"}</span></div>
+        <div class="group"><h4>角色</h4>${s.roles.map(r=>`<span class="pill">▸ ${r.id}</span>`).join("")}</div>
+        <div class="group"><h4>内嵌技能</h4>${s.skills.map(k=>`<span class="pill">▸ ${k.id}</span>`).join("")}</div>
+      </div>
+    </div>`;
+  show("detail");
+}
+
+function show(which){
+  document.getElementById("list").classList.toggle("hidden",which!=="list");
+  document.getElementById("detail").classList.toggle("hidden",which!=="detail");
+  window.scrollTo(0,0);
+}
+
+/* ---- 上线：部署 + 探活进度 ---- */
+function goLive(id){
+  const s=find(id);
+  if(!s.deploy.install_required){ s.state="running"; closeModal(); open(id); return; }
+  modal(`
+    <h3>上线「${s.name}」</h3>
+    <div class="sub">将按 deploy/docker-compose.yaml 拉起服务并探活</div>
+    <div class="progress"><i id="bar"></i></div>
+    <div class="log" id="log"></div>
+    <div class="acts"><button class="btn ghost" onclick="closeModal()">取消</button></div>
+  `);
+  const steps=["拉取镜像…","创建容器 app…","启动服务…",`探活 ${s.deploy.health.target} …`,"探活通过 ✓ 服务就绪"];
+  let i=0;const bar=document.getElementById("bar"),log=document.getElementById("log");
+  const t=setInterval(()=>{
+    log.innerHTML+= (i? "<br>":"")+"› "+steps[i];
+    bar.style.width=((i+1)/steps.length*100)+"%";
+    if(++i>=steps.length){clearInterval(t);s.state="running";setTimeout(()=>{closeModal();open(id)},650);}
+  },560);
+}
+
+/* ---- 用户安装 / 打开 ---- */
+function install(id){
+  const s=find(id);
+  if(s.deploy.install_required){
+    const running=s.state==="running";
+    modal(`
+      <h3>打开「${s.name}」</h3>
+      <div class="sub">该服务已部署，所有用户共享，将在新标签页打开</div>
+      ${badge(s.state)}
+      <div class="urlbox">${s.deploy.service_url}</div>
+      <div class="hint">${running?"探活通过，可直接访问。":"服务探活失败，暂时无法打开，请稍后重试。"}</div>
+      <div class="acts">
+        <button class="btn ghost" onclick="closeModal()">取消</button>
+        <button class="btn primary" ${running?`onclick="window.open('${s.deploy.service_url}','_blank');closeModal()"`:"disabled"}>打开服务 ↗</button>
+      </div>`);
+  } else {
+    modal(`
+      <h3>安装「${s.name}」到工作区</h3>
+      <div class="sub">将把以下内容导入你的工作区（无外部服务）</div>
+      ${s.roles.map(r=>`<div class="checkline"><span class="ck">✓</span> 角色 · ${r.name}（${r.id}）</div>`).join("")}
+      ${s.skills.map(k=>`<div class="checkline"><span class="ck">✓</span> 技能 · ${k.name}</div>`).join("")}
+      <div class="selrow">目标工作区：<div class="sel">我的工作区 ▾</div></div>
+      <div class="acts">
+        <button class="btn ghost" onclick="closeModal()">取消</button>
+        <button class="btn primary" onclick="closeModal();toast()">确认安装</button>
+      </div>`);
+  }
+}
+
+function modal(html){
+  const m=document.createElement("div");m.className="mask";m.id="mask";
+  m.innerHTML=`<div class="modal">${html}</div>`;
+  m.onclick=e=>{if(e.target===m)closeModal()};
+  document.body.appendChild(m);
+}
+function closeModal(){const m=document.getElementById("mask");if(m)m.remove()}
+function toast(){
+  const t=document.createElement("div");
+  t.style.cssText="position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:var(--green);color:#04210f;padding:11px 22px;border-radius:10px;font-weight:600;z-index:99;box-shadow:0 12px 30px -8px rgba(34,197,94,.5)";
+  t.textContent="✓ 已安装到工作区";document.body.appendChild(t);
+  setTimeout(()=>t.remove(),1800);
+}
+
+renderList();
+</script>
+</body>
+</html>
