@@ -109,6 +109,9 @@ export interface SkillDetail {
   category?: string | null;
   can_manage?: boolean;
   can_share?: boolean; // 能否点对点分享（需 repo admin：个人 owner / org owner）
+  updated_at?: string | null; // Gitea repo 最后更新时间
+  install_count?: number; // = Gitea stars（star==安装），「安装数」
+  call_count?: number; // 累计调用量（getcontent 命中数）
 }
 
 export interface FileEntry {

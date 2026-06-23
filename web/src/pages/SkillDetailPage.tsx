@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  Activity,
   ChevronRight,
+  Clock,
   Download,
+  DownloadCloud,
   FileText,
   FolderTree,
   GitCompare,
@@ -45,6 +48,24 @@ import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
 
 type Tab = "readme" | "files";
+
+function fmtCount(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(n);
+}
+
+function relTime(iso?: string | null): string {
+  if (!iso) return "";
+  const ms = Date.now() - new Date(iso).getTime();
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  const d = Math.floor(h / 24);
+  if (d < 30) return `${d} 天前`;
+  const mo = Math.floor(d / 30);
+  return mo < 12 ? `${mo} 个月前` : `${Math.floor(mo / 12)} 年前`;
+}
 
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
@@ -378,6 +399,25 @@ export default function SkillDetailPage() {
             ))}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
+          {/* 调用量 / 安装数 / 更新时间——来自后端新字段 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-gray-500">
+            <span className="inline-flex items-center gap-1" title="累计调用量（getcontent 命中）">
+              <Activity className="w-3.5 h-3.5" />
+              {fmtCount(skill.call_count ?? 0)} 次调用
+            </span>
+            {!isLocal && (
+              <span className="inline-flex items-center gap-1" title="安装数（= star 数）">
+                <DownloadCloud className="w-3.5 h-3.5" />
+                {fmtCount(skill.install_count ?? 0)} 次安装
+              </span>
+            )}
+            {skill.updated_at && (
+              <span className="inline-flex items-center gap-1" title={skill.updated_at}>
+                <Clock className="w-3.5 h-3.5" />
+                更新于 {relTime(skill.updated_at)}
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {/* 有 tag 时才显示下拉：含"main（最新内容）"+ 各 tag，可来回切换；
