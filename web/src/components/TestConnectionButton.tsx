@@ -28,6 +28,8 @@ export function TestConnectionButton({
         ok: false,
         message: e instanceof Error ? e.message : String(e),
         latency_ms: 0,
+        // 客户端侧失败（未到服务端）：用本地时间补齐 tested_at，满足 TestResult。
+        tested_at: new Date().toISOString(),
       });
     } finally {
       setTesting(false);
