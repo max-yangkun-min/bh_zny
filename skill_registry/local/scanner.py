@@ -218,7 +218,7 @@ class LocalScanner:
         d = self.skill_dir(skill_id)
         if d is None:
             return None
-        return _archive_dir(d)
+        return _archive_dir(d, wrap=True)
 
     def write_skill_from_zip(
         self, skill_id: str, zip_bytes: bytes, *, overwrite: bool
@@ -548,18 +548,25 @@ def _read_file(root_dir: Path, rel: str) -> FileContentResponse | None:
     return FileContentResponse(path=rel, content=text, language=file_language(rel))
 
 
-def _archive_dir(d: Path) -> bytes:
+def _archive_dir(d: Path, *, wrap: bool = False) -> bytes:
     """打包整个目录成 zip。跳过 symlink + 敏感路径——避免 `notes.txt -> ~/.ssh/id_rsa`
-    把目标的字节内容塞进归档。"""
+    把目标的字节内容塞进归档。
+
+    `wrap=True` 时内容裹在一层 `<目录名>/` 顶级目录下，对齐 Gitea archive 的形状：
+    blade-agent 的 skill 解包器拒绝顶层裸文件、且要求顶级目录名 == skill basename
+    （registry.py `_validate_zip_member` / registry_download.py）。不裹会让本地模式
+    `blade skill use` 报「Zip top-level files are not supported」。
+    仅 skill 下载需要——solution 下载无该消费方，保持顶层 `solution.yaml` 不变。"""
     import zipfile
 
+    prefix = f"{d.name}/" if wrap else ""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in sorted(_walk_safe(d)):
             rel = p.relative_to(d).as_posix()
             if is_sensitive_archive_path(rel):
                 continue
-            zf.write(p, arcname=rel)
+            zf.write(p, arcname=f"{prefix}{rel}")
     return buf.getvalue()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 
@@ -123,5 +124,6 @@ async def download_solution(org: str, solution_name: str):
     return Response(
         content=blob,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{solution_name}.zip"'},
+        # RFC 5987：solution_name 允许 unicode，裸放进 latin-1 header 会 UnicodeEncodeError。
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(solution_name + '.zip')}"},
     )

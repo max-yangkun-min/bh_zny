@@ -118,6 +118,13 @@ else:
     app.include_router(local_skills_router, prefix="/api")
     app.include_router(local_solutions_router, prefix="/api")
 
+    # local 模式没有"已安装/star"概念，但 blade-agent 会调 /api/me/skills 计数来判断
+    # 技能商店是否连通——缺这条路由它会判 remote_connected=false，UI 显示「尚未登录技能
+    # 商店」。回个空列表即可：BA 收到 200 → 连通，显示「已安装 0 个技能」。
+    @app.get("/api/me/skills")
+    async def _local_me_skills() -> dict:
+        return {"skills": [], "total": 0}
+
 # Resource 路由在两种 mode 下都暴露——存储独立、不依赖 Gitea。
 app.include_router(resources_router, prefix="/api")
 
