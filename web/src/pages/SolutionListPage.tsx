@@ -71,21 +71,41 @@ export default function SolutionListPage() {
       />
 
       <div className="mb-6 flex flex-wrap items-center gap-3">
+        {/* 过滤 tab 与 Skill 商店同款：透明行 + 浅蓝选中 +「全部 / 我的 ｜ 其他 org」结构 */}
         {orgs.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1 text-sm">
+          <div className="flex flex-wrap items-center gap-1 text-sm">
             <OrgPill
               active={activeOrg === ORG_ALL}
               onClick={() => setActiveOrg(ORG_ALL)}
               label="全部"
+              variant="meta"
             />
-            {orgs.map((o) => (
-              <OrgPill
-                key={o.id}
-                active={activeOrg === o.id}
-                onClick={() => setActiveOrg(o.id)}
-                label={o.display_name}
-              />
-            ))}
+            {orgs
+              .filter((o) => o.display_name === "我的")
+              .map((o) => (
+                <OrgPill
+                  key={o.id}
+                  active={activeOrg === o.id}
+                  onClick={() => setActiveOrg(o.id)}
+                  label={o.display_name}
+                  variant="mine"
+                />
+              ))}
+            {orgs.some((o) => o.display_name === "我的") &&
+              orgs.some((o) => o.display_name !== "我的") && (
+                <span aria-hidden className="ml-1 mr-1 h-4 w-px bg-gray-700/80 light:bg-gray-300" />
+              )}
+            {orgs
+              .filter((o) => o.display_name !== "我的")
+              .map((o) => (
+                <OrgPill
+                  key={o.id}
+                  active={activeOrg === o.id}
+                  onClick={() => setActiveOrg(o.id)}
+                  label={o.display_name}
+                  variant="org"
+                />
+              ))}
           </div>
         )}
         {/* 单 org 时占满整行；多 org 时靠右、定宽，对齐 .pen */}
@@ -123,22 +143,33 @@ export default function SolutionListPage() {
   );
 }
 
+// 样式与 SkillListPage 的过滤 tab 一致：meta(全部)/org=蓝、我的=绿，选中浅底色，未选灰字。
 function OrgPill({
   active,
   onClick,
   label,
+  variant,
 }: {
   active: boolean;
   onClick: () => void;
   label: string;
+  variant: "meta" | "mine" | "org";
 }) {
+  const activeCls =
+    variant === "mine"
+      ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+      : "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700";
+  const inactiveCls =
+    variant === "org"
+      ? "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+      : "text-gray-300 hover:text-gray-50 hover:bg-gray-800";
+  const weight = variant === "org" ? "" : "font-medium";
   return (
     <button
       onClick={onClick}
-      className={`px-3 py-1.5 rounded-md transition-colors ${
-        active
-          ? "bg-blue-600 text-white"
-          : "text-gray-400 hover:text-gray-100"
+      aria-pressed={active}
+      className={`shrink-0 rounded-lg px-3 py-1.5 text-sm transition-colors ${weight} ${
+        active ? activeCls : inactiveCls
       }`}
     >
       {label}
