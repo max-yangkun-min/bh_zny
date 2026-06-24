@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PlugZap } from "lucide-react";
 import { testResource } from "../api/resourceClient";
 import type { TestResult } from "../api/resourceTypes";
 
@@ -42,8 +43,9 @@ export function TestConnectionButton({
         type="button"
         onClick={run}
         disabled={testing}
-        className="px-3 py-1.5 text-sm rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50"
+        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
       >
+        <PlugZap className="h-4 w-4" />
         {testing ? "测试中…" : "测试连接"}
       </button>
       {result && (
