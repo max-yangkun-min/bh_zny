@@ -10,6 +10,12 @@ RUN npm run build
 FROM python:3.12-slim AS runtime
 WORKDIR /app
 
+# 应用版本：发版时 CI 把 git release tag 透过 build-arg 传进来（见
+# .github/workflows/release-image.yml + ci.yml），运行时 _app_version() 读这个 env
+# 当版本号，确保镜像里显示的版本 = 发版 tag。本地裸 build 不传则为空，回退包元数据。
+ARG APP_VERSION=""
+ENV SKILL_REGISTRY_APP_VERSION=${APP_VERSION}
+
 # Install build dependencies for Python packages
 RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
     rm -rf /var/lib/apt/lists/*

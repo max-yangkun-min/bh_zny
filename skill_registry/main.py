@@ -34,7 +34,17 @@ logger = logging.getLogger(__name__)
 
 
 def _app_version() -> str | None:
-    """当前应用版本（仅审计用，盖进 schema_meta.app_version）。"""
+    """当前应用版本（侧边栏展示 + schema_meta 审计）。
+
+    优先读 env ``SKILL_REGISTRY_APP_VERSION``——发版时由镜像构建从 git release tag
+    塞入（见 Dockerfile + .github/workflows），保证「跑着的镜像版本 = 发版 tag」。
+    pyproject 的静态 version 没人 bump（团队只打 tag），所以包元数据只作本地兜底。
+    """
+    import os
+
+    env = (os.environ.get("SKILL_REGISTRY_APP_VERSION") or "").strip().lstrip("vV")
+    if env:
+        return env
     from importlib.metadata import PackageNotFoundError, version
 
     try:
