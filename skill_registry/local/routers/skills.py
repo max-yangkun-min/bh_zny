@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 
@@ -188,7 +189,9 @@ async def download_skill(org: str, skill_name: str, ref: str | None = Query(None
     return Response(
         content=blob,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{skill_name}.zip"'},
+        # RFC 5987：skill_name 允许 unicode（is_safe_id），裸放进 latin-1 的 header 会
+        # UnicodeEncodeError。filename* 走 UTF-8 百分号编码；CLI 不读文件名、浏览器认 filename*。
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(skill_name + '.zip')}"},
     )
 
 
