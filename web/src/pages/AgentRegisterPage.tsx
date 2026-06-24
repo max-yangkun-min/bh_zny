@@ -176,7 +176,7 @@ export default function AgentRegisterPage() {
           <Bot className="h-4 w-4" />
           <span>注册智能体</span>
         </div>
-        <h1 className="text-2xl font-bold text-gray-50">
+        <h1 className="mt-2 text-2xl font-bold text-gray-50">
           注册智能体
         </h1>
         <p className="mt-3 text-base text-gray-400">

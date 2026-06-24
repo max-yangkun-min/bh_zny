@@ -136,7 +136,7 @@ function OrgPill({
       onClick={onClick}
       className={`px-3 py-1.5 rounded-md transition-colors ${
         active
-          ? "bg-blue-500 text-white"
+          ? "bg-blue-600 text-white"
           : "text-gray-400 hover:text-gray-100"
       }`}
     >
