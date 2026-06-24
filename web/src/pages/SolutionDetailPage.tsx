@@ -163,7 +163,7 @@ export default function SolutionDetailPage() {
             </div>
             <h1 className="text-2xl font-bold text-gray-50">{detail.name}</h1>
             <span className="rounded-full bg-blue-500/20 px-2.5 py-0.5 text-xs font-medium text-blue-300">
-              {detail.org}
+              {detail.org_display_name || detail.org}
             </span>
             {detail.version && (
               <span className="rounded bg-gray-800 px-1.5 py-0.5 font-mono text-xs text-gray-400">

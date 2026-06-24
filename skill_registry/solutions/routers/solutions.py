@@ -77,12 +77,13 @@ def _validate_repo_file_path(file_path: str) -> str:
     return file_path
 
 
-def _info_to_summary(info, *, org: str) -> SolutionSummary:
+def _info_to_summary(info, *, org: str, org_display_name: str | None = None) -> SolutionSummary:
     return SolutionSummary(
         id=info.id,
         name=info.name,
         description=info.description,
         org=org,
+        org_display_name=org_display_name,
         version=info.version,
         layout_type=info.layout_type,
         role_count=len(info.roles),
@@ -90,12 +91,13 @@ def _info_to_summary(info, *, org: str) -> SolutionSummary:
     )
 
 
-def _info_to_detail(info, *, org: str) -> SolutionDetail:
+def _info_to_detail(info, *, org: str, org_display_name: str | None = None) -> SolutionDetail:
     return SolutionDetail(
         id=info.id,
         name=info.name,
         description=info.description,
         org=org,
+        org_display_name=org_display_name,
         version=info.version,
         manifest_version=info.manifest_version,
         layout_type=info.layout_type,
@@ -240,7 +242,11 @@ async def list_solutions(
             continue
         if info is None:
             continue
-        summaries.append(_info_to_summary(info, org=owner))
+        # org 展示名跟 skill 列表同源：个人 namespace 显示「我的」，否则 org 全名/slug。
+        org_display = gitea_service._org_display(
+            owner, access.gitea_username, repo.owner_display_name
+        )
+        summaries.append(_info_to_summary(info, org=owner, org_display_name=org_display))
     return SolutionListResponse(solutions=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -265,7 +271,10 @@ async def get_solution(
     info = await parse_solution(reader, org=org, solution_id=solution_name)
     if info is None:
         raise HTTPException(status_code=404, detail="solution.yaml 不存在或非法")
-    return _info_to_detail(info, org=org)
+    org_display = gitea_service._org_display(
+        org, access.gitea_username, repo.owner_display_name
+    )
+    return _info_to_detail(info, org=org, org_display_name=org_display)
 
 
 @router.post("/{org}/{solution_name}", response_model=SolutionUploadResponse, status_code=201)
