@@ -32,8 +32,9 @@ export function ResourceAIDrawer({
   const url = buildBaResourceChatUrl(intent);
   if (!url) return null;
 
+  // 上下贯通：lg 下用 sticky 钉在视口，full height 占满，跟随滚动；移动端退化为内联块。
   return (
-    <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-gray-800 bg-gray-900 lg:w-[420px]">
+    <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-gray-800 bg-gray-900 lg:sticky lg:top-6 lg:h-[calc(100vh-3rem)] lg:w-[420px] lg:self-start">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <Sparkles className="h-4 w-4 shrink-0 text-purple-500" />
@@ -51,7 +52,7 @@ export function ResourceAIDrawer({
           <X className="h-5 w-5" />
         </button>
       </header>
-      <iframe src={url} title="AI 辅助" className="min-h-[520px] w-full flex-1 border-0 bg-white" />
+      <iframe src={url} title="AI 辅助" className="min-h-[60vh] w-full flex-1 border-0 bg-white" />
     </aside>
   );
 }
