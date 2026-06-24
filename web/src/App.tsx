@@ -10,6 +10,7 @@ import DataSourceRegisterPage from "./pages/DataSourceRegisterPage";
 import KnowledgeBaseDetailPage from "./pages/KnowledgeBaseDetailPage";
 import KnowledgeBaseListPage from "./pages/KnowledgeBaseListPage";
 import KnowledgeBaseRegisterPage from "./pages/KnowledgeBaseRegisterPage";
+import HomePage from "./pages/HomePage";
 import DashboardPage from "./pages/DashboardPage";
 import LoginPage from "./pages/LoginPage";
 import ToolDetailPage from "./pages/ToolDetailPage";
@@ -39,7 +40,8 @@ export default function App() {
       <Route path="/auth/callback/:provider" element={<OAuthCallbackPage />} />
       <Route element={<AuthGuard />}>
         <Route element={<AppShell />}>
-          <Route path="/" element={<DashboardPage />} />
+          <Route path="/" element={<HomePage />} />
+          <Route path="/global-dashboard" element={<DashboardPage />} />
           <Route path="/skills" element={<SkillListPage />} />
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/skills/:org/:name" element={<SkillDetailPage />} />

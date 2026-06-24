@@ -5,6 +5,7 @@ export interface AuthUser {
   username: string;
   display_name?: string | null;
   avatar_url: string | null;
+  is_admin?: boolean; // /api/auth/me 透出（bo 身份声明）；平台管理员才看得到「全局看板」
 }
 
 export type AuthSessionResponse = AuthUser;

@@ -14,6 +14,7 @@ type AuthUser = {
   username: string;
   display_name?: string | null;
   avatar_url: string | null;
+  is_admin?: boolean; // bo 侧身份声明的平台管理员——决定是否显示「全局看板」
 };
 
 interface RefreshSessionOptions {

@@ -38,7 +38,7 @@ oauth:
   # 详见 docs/设计-mock模式.md。
   # -----------------------------------------------------------------
   mock: true # 本地测试时候开启为true
-  mock_login_page: false            # 0.4.3+：渲染静态登录页，要求输用户名+密码
+  mock_login_page: true             # 0.4.3+：渲染静态登录页，要求输用户名+密码（开了才能选 admin/dev 等不同身份）
   # 多 mock 用户：每个 sub 在 bh 里映射到一个独立的 Gitea 账号，各自 fork/自建
   # 落在自己的 namespace（dev/* alice/* bob/*），互不干扰。登录页用
   # preferred_username + password 校验。第一个是默认用户（零交互模式取它）。
@@ -67,6 +67,13 @@ oauth:
       preferred_username: 张三           # 中文用户名：bh.users.username 原样存中文，
       picture: null                     # Gitea slug 从 email 派生(zhangsan)，
       password: zhangsan                # full_name=张三 → 界面显示中文。
+    - sub: local-admin                  # 平台管理员：is_admin=true（bo 侧身份声明），用它看「全局看板」
+      email: admin@local
+      name: Admin
+      preferred_username: admin
+      picture: null
+      password: admin
+      is_admin: true
 
   # -----------------------------------------------------------------
   # 公开 URL 推断开关

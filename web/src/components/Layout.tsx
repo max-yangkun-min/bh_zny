@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  PieChart,
   Settings2,
   Store,
   Sun,
@@ -115,6 +116,25 @@ export default function Layout({ children }: { children: ReactNode }) {
               <span>{label}</span>
             </NavLink>
           ))}
+
+          {/* 管理分组——仅平台管理员（bo is_admin）可见，按设计图 */}
+          {user?.is_admin && (
+            <>
+              <div className="mt-3 mb-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500">
+                管理
+              </div>
+              <NavLink
+                to="/global-dashboard"
+                className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
+              >
+                <PieChart className="w-[17px] h-[17px] shrink-0" />
+                <span className="flex-1">全局看板</span>
+                <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-medium text-purple-500 light:bg-purple-100 light:text-purple-700">
+                  管理员
+                </span>
+              </NavLink>
+            </>
+          )}
         </nav>
 
         {/* 底部：本地模式徽章 + 用户 + 主题 */}
