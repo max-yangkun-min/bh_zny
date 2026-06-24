@@ -160,7 +160,7 @@ export default function ToolRegisterPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <div className="flex items-center gap-2 text-sm text-gray-500">
         <Link
           to="/tools"

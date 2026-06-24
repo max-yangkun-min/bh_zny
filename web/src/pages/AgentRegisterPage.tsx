@@ -163,7 +163,7 @@ export default function AgentRegisterPage() {
     "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none";
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <div className="flex items-center gap-2 text-sm text-gray-500">
         <Link to="/agents" className="inline-flex items-center gap-1 transition-colors hover:text-gray-200">
           <ArrowLeft className="h-4 w-4" />

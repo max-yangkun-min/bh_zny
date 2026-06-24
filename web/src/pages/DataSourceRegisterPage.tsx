@@ -231,7 +231,7 @@ export default function DataSourceRegisterPage() {
   const configFields = selectedDriverOption?.template?.fields ?? null;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-sm text-gray-500">
         <Link to="/data-sources" className="inline-flex items-center gap-1 transition-colors hover:text-gray-200">

@@ -53,9 +53,9 @@ export default function UploadPage() {
   }
 
   return (
-    <div className="max-w-2xl mx-auto">
+    <div className="max-w-3xl">
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-6">
-        <Link to="/" className="hover:text-gray-50 transition-colors">Skill 列表</Link>
+        <Link to="/skills" className="hover:text-gray-50 transition-colors">Skill 商店</Link>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-50">新建 Skill</span>
       </nav>

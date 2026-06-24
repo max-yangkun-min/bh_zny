@@ -48,7 +48,7 @@ export default function SolutionUploadPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-3xl">
       <Link
         to="/solutions"
         className="mb-6 inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-100"
