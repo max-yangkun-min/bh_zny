@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 class SkillDetail(BaseModel):
     id: str
-    name: str
+    name: str  # 对外 slug（拼音）——仅路由/标识用，不作主展示
+    display_name: str = ""  # 中文展示名（= repo.description 首行）；详情页标题用它
     description: str
     content: str
     org_display_name: str | None = None

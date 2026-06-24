@@ -603,9 +603,14 @@ def view_to_detail(
 
     is_user_owned_org = not is_preset_org(owner_login)
 
+    # 中文展示名跟列表一致：repo.description 首行；缺失回退拼音 slug。详情页标题用它，
+    # 而不是 SKILL.md frontmatter 里的英文/拼音 name（那个会露出拼音 slug）。
+    display_name, _ = split_repo_description(view.repo.description, fallback=skill_name)
+
     return SkillDetail(
         id=skill_id,
         name=parsed.name,
+        display_name=display_name,
         description=parsed.description,
         content=parsed.content,
         org_display_name=_org_display(owner_login, gitea_username, view.repo.owner_display_name),

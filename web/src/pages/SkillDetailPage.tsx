@@ -311,7 +311,7 @@ export default function SkillDetailPage() {
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-500">{skill.org_display_name || org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-50">{skill.name || name}</span>
+        <span className="text-gray-50">{skill.display_name || skill.name || name}</span>
       </nav>
 
       <div className="flex items-center justify-between mb-6">
@@ -324,7 +324,7 @@ export default function SkillDetailPage() {
             }`}>
               {skill.org_display_name || org}
             </span>
-            <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
+            <h1 className="text-2xl font-bold text-gray-50">{skill.display_name || skill.name}</h1>
             {!isLocal && selectedVersion && releaseVersion === selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/15 text-green-200 border border-green-400/30 light:bg-green-100 light:text-green-700 light:border-green-200">
                 <Tag className="w-3 h-3" />

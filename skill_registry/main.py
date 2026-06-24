@@ -274,7 +274,11 @@ class _SPAStaticFiles(StaticFiles):
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as ex:
-            if ex.status_code == 404:
+            # 未命中的 /api/* 必须返回真 404，绝不回退到 index.html：SPA 静态响应带
+            # ETag/Last-Modified（可缓存），浏览器会把它当成那条 API URL 的响应缓存下来，
+            # 之后该 API 调用全被这份 HTML 毒化（fetchJSON 解析失败→数据为空）。
+            # 典型触发：前端代理打到缺该路由的旧后端，或部署/重启竞态。
+            if ex.status_code == 404 and not (path == "api" or path.startswith("api/")):
                 return await super().get_response("index.html", scope)
             raise
 

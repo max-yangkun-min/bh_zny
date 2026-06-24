@@ -69,11 +69,15 @@ function StatCard({
 function TrendChart({ points }: { points: TrendPoint[] }) {
   const max = Math.max(1, ...points.map((p) => p.count));
   const n = points.length;
-  const coords = points.map((p, i) => {
-    const x = n <= 1 ? 0 : (i / (n - 1)) * 100;
-    const y = 38 - (p.count / max) * 34;
-    return [x, y] as const;
-  });
+  // 没数据 / 只有一个点时画一条贴底的水平基线（横跨整宽），不留空白——单点画不出
+  // 趋势，恒贴底；全 0 的正常序列同样落在贴底基线上，符合「即使没数据也显示一条直线」。
+  const coords: ReadonlyArray<readonly [number, number]> =
+    n >= 2
+      ? points.map((p, i) => [(i / (n - 1)) * 100, 38 - (p.count / max) * 34] as const)
+      : [
+          [0, 38],
+          [100, 38],
+        ];
   const line = coords.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
   const area = `0,40 ${line} 100,40`;
   return (

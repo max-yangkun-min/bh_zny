@@ -14,13 +14,12 @@ type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SkillCard from "../components/SkillCard";
 import { buildBaSkillNewUrl } from "../api/http";
-import { List, LayoutGrid, Search, PackageOpen, ChevronDown, Upload, Plus, SlidersHorizontal } from "lucide-react";
+import { Search, PackageOpen, ChevronDown, Upload, Plus, SlidersHorizontal } from "lucide-react";
 
 // Cap the number of mounted-org chips visible inline; the rest fold into a
 // "更多" dropdown so the row never overflows or wraps.
 const MAX_INLINE_ORGS = 6;
 
-type ViewMode = "grid" | "list";
 type SearchResultType = ToolProviderType | "skill" | "tool";
 
 const providerTypeStyles: Record<ToolProviderType, { label: string; className: string }> = {
@@ -187,7 +186,6 @@ export default function SkillListPage() {
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [serverCategories, setServerCategories] = useState<string[]>([]);
-  const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [moreOpen, setMoreOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
@@ -564,69 +562,53 @@ export default function SkillListPage() {
                       </div>
                     </div>
                   )}
-                  <div>
-                    <p className="mb-1.5 text-xs text-gray-500">视图</p>
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() => setViewMode("grid")}
-                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-xs ${viewMode === "grid" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-                      >
-                        <LayoutGrid className="h-3.5 w-3.5" />网格
-                      </button>
-                      <button
-                        onClick={() => setViewMode("list")}
-                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-xs ${viewMode === "list" ? "bg-gray-700 text-gray-50" : "text-gray-400 hover:text-gray-50"}`}
-                      >
-                        <List className="h-3.5 w-3.5" />列表
-                      </button>
+                  {/* 分类：从独立行收进高级筛选下拉，按用户要求 */}
+                  {(categories.length > 0 || hasUncategorized) && (
+                    <div>
+                      <p className="mb-1.5 text-xs text-gray-500">分类</p>
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          onClick={() => setCategoryFilter("all")}
+                          className={`rounded px-2 py-1 text-xs transition-colors ${
+                            effectiveCategoryFilter === "all"
+                              ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
+                              : "text-gray-400 hover:text-gray-50"
+                          }`}
+                        >
+                          全部
+                        </button>
+                        {categories.map((c) => (
+                          <button
+                            key={c}
+                            onClick={() => setCategoryFilter(c)}
+                            className={`rounded px-2 py-1 text-xs transition-colors ${
+                              effectiveCategoryFilter === c
+                                ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
+                                : "text-gray-400 hover:text-gray-50"
+                            }`}
+                          >
+                            {c}
+                          </button>
+                        ))}
+                        {hasUncategorized && (
+                          <button
+                            onClick={() => setCategoryFilter(UNCATEGORIZED)}
+                            className={`rounded px-2 py-1 text-xs transition-colors ${
+                              effectiveCategoryFilter === UNCATEGORIZED
+                                ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
+                                : "text-gray-500 hover:text-gray-50"
+                            }`}
+                          >
+                            未分类
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* 分类筛选行（独立于 org）——只有存在分类时才显示 */}
-      {!loading && !error && !showingSearchResults && (categories.length > 0 || hasUncategorized) && (
-        <div className="flex items-center gap-2 flex-wrap mb-6 -mt-2">
-          <span className="shrink-0 text-xs text-gray-500 mr-1">分类</span>
-          <button
-            onClick={() => setCategoryFilter("all")}
-            className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
-              effectiveCategoryFilter === "all"
-                ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
-                : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
-            }`}
-          >
-            全部
-          </button>
-          {categories.map((c) => (
-            <button
-              key={c}
-              onClick={() => setCategoryFilter(c)}
-              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
-                effectiveCategoryFilter === c
-                  ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
-                  : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
-              }`}
-            >
-              {c}
-            </button>
-          ))}
-          {hasUncategorized && (
-            <button
-              onClick={() => setCategoryFilter(UNCATEGORIZED)}
-              className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
-                effectiveCategoryFilter === UNCATEGORIZED
-                  ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
-                  : "text-gray-500 hover:text-gray-50 hover:bg-gray-800"
-              }`}
-            >
-              未分类
-            </button>
-          )}
         </div>
       )}
 
@@ -690,35 +672,19 @@ export default function SkillListPage() {
       )}
 
       {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
-        viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {visibleSearchResults!.map((result) => (
-              <SearchResultCard key={result.id} result={result} query={query} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
-            {visibleSearchResults!.map((result, index) => (
-              <SearchResultCard key={result.id} result={result} query={query} rank={index + 1} listView />
-            ))}
-          </div>
-        )
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {visibleSearchResults!.map((result) => (
+            <SearchResultCard key={result.id} result={result} query={query} />
+          ))}
+        </div>
       )}
 
       {!loading && !error && !showingSearchResults && sortedSkills.length > 0 && (
-        viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {sortedSkills.map((skill) => (
-              <SkillCard key={skill.id} skill={skill} query={query} />
-            ))}
-          </div>
-        ) : (
-          <div className="bg-gray-900 rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
-            {sortedSkills.map((skill, i) => (
-              <SkillCard key={skill.id} skill={skill} query={query} rank={i + 1} listView />
-            ))}
-          </div>
-        )
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {sortedSkills.map((skill) => (
+            <SkillCard key={skill.id} skill={skill} query={query} />
+          ))}
+        </div>
       )}
 
       {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (

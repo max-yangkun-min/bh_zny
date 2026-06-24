@@ -92,7 +92,8 @@ export interface SearchResponse {
 
 export interface SkillDetail {
   id: string;
-  name: string;
+  name: string; // 拼音 slug（标识用，不作主展示）
+  display_name?: string; // 中文展示名——详情页标题优先用它，回退 name
   description: string;
   content: string;
   org_display_name?: string | null;
