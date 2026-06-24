@@ -272,15 +272,23 @@ _web_dist = Path(__file__).parent.parent / "web" / "dist"
 class _SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         try:
-            return await super().get_response(path, scope)
+            resp = await super().get_response(path, scope)
         except StarletteHTTPException as ex:
             # 未命中的 /api/* 必须返回真 404，绝不回退到 index.html：SPA 静态响应带
             # ETag/Last-Modified（可缓存），浏览器会把它当成那条 API URL 的响应缓存下来，
             # 之后该 API 调用全被这份 HTML 毒化（fetchJSON 解析失败→数据为空）。
             # 典型触发：前端代理打到缺该路由的旧后端，或部署/重启竞态。
             if ex.status_code == 404 and not (path == "api" or path.startswith("api/")):
-                return await super().get_response("index.html", scope)
-            raise
+                resp = await super().get_response("index.html", scope)
+            else:
+                raise
+        # index.html（SPA 壳）绝不缓存：带 ETag/Last-Modified 的 HTML 一旦被浏览器缓存，
+        # 既让用户拿不到新构建，也会在 /api 误命中时毒化接口调用（JS fetch 直接复用磁盘
+        # 缓存、连 ignoreCache 刷新都绕不过）。哈希命名的 JS/CSS（非 text/html）仍可长缓存。
+        if resp.headers.get("content-type", "").startswith("text/html"):
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            resp.headers["Pragma"] = "no-cache"
+        return resp
 
 
 if _web_dist.is_dir():
