@@ -78,7 +78,7 @@ export default function SolutionListPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索名称、描述或标识..."
-            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-blue-500 focus:outline-none"
           />
         </div>
         {orgs.length > 1 && (
@@ -136,7 +136,7 @@ function OrgPill({
       onClick={onClick}
       className={`px-3 py-1.5 rounded-md transition-colors ${
         active
-          ? "bg-indigo-500 text-white"
+          ? "bg-blue-500 text-white"
           : "text-gray-400 hover:text-gray-100"
       }`}
     >
@@ -151,16 +151,16 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
   return (
     <Link
       to={`/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}`}
-      className="group relative flex h-full flex-col rounded-xl border border-gray-800 bg-gray-900 p-5 transition-colors hover:border-indigo-500/60"
+      className="group relative flex h-full flex-col rounded-xl border border-gray-800 bg-gray-900 p-5 transition-colors hover:border-blue-500/60"
     >
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="rounded-md bg-indigo-500/15 p-1.5">
-            <Layers className="h-4 w-4 text-indigo-300" />
+          <div className="rounded-md bg-blue-500/15 p-1.5">
+            <Layers className="h-4 w-4 text-blue-300" />
           </div>
           <h3 className="truncate text-base font-semibold text-gray-50">{solution.name}</h3>
         </div>
-        <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+        <span className="shrink-0 rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
           {solution.org_display_name || solution.org}
         </span>
       </div>

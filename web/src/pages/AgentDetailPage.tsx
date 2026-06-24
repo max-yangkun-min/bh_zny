@@ -270,7 +270,7 @@ export default function AgentDetailPage() {
                   <button
                     type="button"
                     onClick={handleEdit}
-                    className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 hover:bg-indigo-500/20"
+                    className="inline-flex items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-2.5 text-sm font-medium text-blue-300 hover:bg-blue-500/20"
                   >
                     <Pencil className="h-4 w-4" />
                     <span>编辑</span>
@@ -318,7 +318,7 @@ export default function AgentDetailPage() {
         {editing ? (
           <div className="mt-6 border-t border-gray-800 pt-6">
             <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-              <Tag className="h-4 w-4 text-indigo-300" />
+              <Tag className="h-4 w-4 text-blue-300" />
               <span>标签 (逗号分隔)</span>
             </div>
             <input
@@ -331,7 +331,7 @@ export default function AgentDetailPage() {
           item.tags.length > 0 && (
             <div className="mt-6 border-t border-gray-800 pt-6">
               <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-                <Tag className="h-4 w-4 text-indigo-300" />
+                <Tag className="h-4 w-4 text-blue-300" />
                 <span>标签</span>
               </div>
               <div className="mt-3 flex flex-wrap gap-2">

@@ -57,8 +57,8 @@ export default function SolutionUploadPage() {
       </Link>
 
       <div className="mb-6 flex items-center gap-3">
-        <div className="rounded-lg bg-indigo-500/20 p-2.5">
-          <Upload className="h-6 w-6 text-indigo-300" />
+        <div className="rounded-lg bg-blue-500/20 p-2.5">
+          <Upload className="h-6 w-6 text-blue-300" />
         </div>
         <h1 className="text-2xl font-bold text-gray-50">上传 Solution</h1>
       </div>
@@ -68,7 +68,7 @@ export default function SolutionUploadPage() {
           <select
             value={org}
             onChange={(e) => setOrg(e.target.value)}
-            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
           >
             {orgs.length === 0 && <option value="">（无可用 org）</option>}
             {orgs.map((o) => (
@@ -84,7 +84,7 @@ export default function SolutionUploadPage() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. meeting_minutes"
-            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-mono text-gray-100 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-mono text-gray-100 focus:border-blue-500 focus:outline-none"
           />
         </Field>
 
@@ -94,7 +94,7 @@ export default function SolutionUploadPage() {
             type="file"
             accept=".zip"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="block w-full text-sm text-gray-300 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-500 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-indigo-400"
+            className="block w-full text-sm text-gray-300 file:mr-3 file:rounded-md file:border-0 file:bg-blue-500 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white hover:file:bg-blue-400"
           />
           {file && (
             <p className="mt-1 text-xs text-gray-500">
@@ -108,7 +108,7 @@ export default function SolutionUploadPage() {
             type="checkbox"
             checked={overwrite}
             onChange={(e) => setOverwrite(e.target.checked)}
-            className="h-4 w-4 rounded border-gray-700 bg-gray-950 text-indigo-500 focus:ring-indigo-500"
+            className="h-4 w-4 rounded border-gray-700 bg-gray-950 text-blue-500 focus:ring-blue-500"
           />
           覆盖同名 solution（如果已存在）
         </label>
@@ -120,7 +120,7 @@ export default function SolutionUploadPage() {
         <button
           type="submit"
           disabled={submitting}
-          className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-500 px-4 py-2 text-sm font-medium text-white hover:bg-blue-400 disabled:opacity-50"
         >
           <Upload className="h-4 w-4" />
           {submitting ? "上传中..." : "上传"}

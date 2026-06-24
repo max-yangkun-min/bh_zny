@@ -158,11 +158,11 @@ export default function SolutionDetailPage() {
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="mb-2 flex flex-wrap items-center gap-3">
-            <div className="rounded-lg bg-indigo-500/20 p-2">
-              <Boxes className="h-5 w-5 text-indigo-300" />
+            <div className="rounded-lg bg-blue-500/20 p-2">
+              <Boxes className="h-5 w-5 text-blue-300" />
             </div>
             <h1 className="text-2xl font-bold text-gray-50">{detail.name}</h1>
-            <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-xs font-medium text-indigo-300">
+            <span className="rounded-full bg-blue-500/20 px-2.5 py-0.5 text-xs font-medium text-blue-300">
               {detail.org}
             </span>
             {detail.version && (
@@ -177,7 +177,7 @@ export default function SolutionDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleDownload}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-100 hover:border-indigo-500"
+            className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-100 hover:border-blue-500"
           >
             <Download className="h-4 w-4" /> 下载 zip
           </button>
@@ -206,7 +206,7 @@ export default function SolutionDetailPage() {
       <div className="space-y-6">
           <section>
             <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-              <Users className="h-5 w-5 text-indigo-300" /> 角色 · {detail.roles.length}
+              <Users className="h-5 w-5 text-blue-300" /> 角色 · {detail.roles.length}
             </h2>
             {detail.roles.length === 0 ? (
               <p className="text-sm text-gray-500">未声明任何角色</p>
@@ -222,7 +222,7 @@ export default function SolutionDetailPage() {
           {detail.builtin_skills.length > 0 && (
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-                <Package className="h-5 w-5 text-indigo-300" /> 内置 skill · {detail.builtin_skills.length}
+                <Package className="h-5 w-5 text-blue-300" /> 内置 skill · {detail.builtin_skills.length}
               </h2>
               <div className="grid gap-3 sm:grid-cols-2">
                 {detail.builtin_skills.map((s) => (
@@ -235,7 +235,7 @@ export default function SolutionDetailPage() {
           {dataEntries.length > 0 && (
             <section>
               <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-                <Code2 className="h-5 w-5 text-indigo-300" /> 业务扩展数据
+                <Code2 className="h-5 w-5 text-blue-300" /> 业务扩展数据
               </h2>
               <div className="space-y-3">
                 {dataEntries.map(([ns, payload]) => (
@@ -252,7 +252,7 @@ export default function SolutionDetailPage() {
 
           <section>
             <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-              <FileText className="h-5 w-5 text-indigo-300" /> 文件浏览
+              <FileText className="h-5 w-5 text-blue-300" /> 文件浏览
             </h2>
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-[280px_1fr]">
               <div className="max-h-[480px] overflow-y-auto rounded-lg border border-gray-800 bg-gray-900 p-1">
@@ -300,15 +300,15 @@ function SolutionStatsStrip({
       </span>
       <Sep />
       <span className="inline-flex items-center gap-1">
-        <Users className="h-3.5 w-3.5 text-indigo-300" /> 角色 {detail.roles.length}
+        <Users className="h-3.5 w-3.5 text-blue-300" /> 角色 {detail.roles.length}
       </span>
       <Sep />
       <span className="inline-flex items-center gap-1">
-        <Package className="h-3.5 w-3.5 text-indigo-300" /> 内置 skill {detail.builtin_skills.length}
+        <Package className="h-3.5 w-3.5 text-blue-300" /> 内置 skill {detail.builtin_skills.length}
       </span>
       <Sep />
       <span className="inline-flex items-center gap-1">
-        <Database className="h-3.5 w-3.5 text-indigo-300" /> 业务数据 {dataNamespaceCount} 段
+        <Database className="h-3.5 w-3.5 text-blue-300" /> 业务数据 {dataNamespaceCount} 段
       </span>
       {detail.initial_mode && (
         <>
@@ -343,10 +343,10 @@ function Sep() {
 
 function WelcomeQuote({ message }: { message: string }) {
   return (
-    <div className="mb-6 flex items-start gap-3 rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-4">
-      <Quote className="mt-0.5 h-5 w-5 shrink-0 text-indigo-400" />
+    <div className="mb-6 flex items-start gap-3 rounded-lg border border-blue-500/30 bg-blue-500/5 p-4">
+      <Quote className="mt-0.5 h-5 w-5 shrink-0 text-blue-400" />
       <div>
-        <div className="mb-1 text-xs font-medium uppercase tracking-wide text-indigo-300">欢迎语</div>
+        <div className="mb-1 text-xs font-medium uppercase tracking-wide text-blue-300">欢迎语</div>
         <p className="text-sm leading-relaxed text-gray-200">{message}</p>
       </div>
     </div>
@@ -362,7 +362,7 @@ function BuiltinSkillCard({ skill }: { skill: SolutionBuiltinSkill }) {
       <div className="flex items-start justify-between gap-3 p-4">
         <div className="min-w-0 flex-1">
           <div className="mb-1 flex items-center gap-2">
-            <Package className="h-4 w-4 text-indigo-300" />
+            <Package className="h-4 w-4 text-blue-300" />
             <h3 className="truncate text-sm font-semibold text-gray-100" title={skill.name}>
               {skill.summary || skill.name}
             </h3>
@@ -378,7 +378,7 @@ function BuiltinSkillCard({ skill }: { skill: SolutionBuiltinSkill }) {
           type="button"
           onClick={() => setOpen((v) => !v)}
           disabled={!skill.content}
-          className="shrink-0 rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:border-indigo-500 hover:text-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+          className="shrink-0 rounded-md border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:border-blue-500 hover:text-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {open ? "收起 ▲" : "展开 ▼"}
         </button>
@@ -412,9 +412,9 @@ function DataNamespaceCard({
   return (
     <div className="rounded-lg border border-gray-800 bg-gray-900">
       <div className="flex items-center gap-2 border-b border-gray-800 px-4 py-2">
-        <Database className="h-4 w-4 text-indigo-300" />
+        <Database className="h-4 w-4 text-blue-300" />
         <span className="text-sm font-semibold text-gray-100">业务数据 / </span>
-        <span className="font-mono text-sm text-indigo-300">{namespace}</span>
+        <span className="font-mono text-sm text-blue-300">{namespace}</span>
       </div>
       <div className="p-4">
         {moduleView ? (
@@ -507,7 +507,7 @@ function ModuleBlueprintView({
             <div className="rounded-lg border border-gray-800 bg-gray-950/60 p-3">
               <div className="mb-1 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-[10px] font-mono text-indigo-300">
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-500/20 text-[10px] font-mono text-blue-300">
                     {bp.order_index}
                   </span>
                   <span className="truncate text-sm font-medium text-gray-100">{bp.name}</span>
@@ -527,7 +527,7 @@ function ModuleBlueprintView({
               <div className="ml-7 flex flex-wrap items-center gap-1 text-xs text-gray-400">
                 {role && (
                   <span>
-                    关联角色：<span className="text-indigo-300">{role.name}</span>{" "}
+                    关联角色：<span className="text-blue-300">{role.name}</span>{" "}
                     <span className="font-mono text-[10px] text-gray-500">{role.id}</span>
                   </span>
                 )}
@@ -689,7 +689,7 @@ function FileTreeNode({
         onClick={() => !node.isBinary && onSelect(node.path)}
         className={`flex w-full items-center gap-1 rounded px-1.5 py-1 text-left transition-colors ${
           active
-            ? "bg-indigo-500/20 text-indigo-200"
+            ? "bg-blue-500/20 text-blue-200"
             : node.isBinary
               ? "text-gray-600 cursor-not-allowed"
               : "text-gray-400 hover:bg-gray-800 hover:text-gray-100"
@@ -754,7 +754,7 @@ function RoleCard({
         {role.local_skills.map((s) => (
           <span
             key={s}
-            className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300"
+            className="rounded bg-blue-500/15 px-1.5 py-0.5 font-mono text-[10px] text-blue-300"
           >
             {s}
           </span>

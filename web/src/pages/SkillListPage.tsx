@@ -129,7 +129,7 @@ function SearchResultCard({
                 <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${getHealthDotClass(result.health_status)}`} />
               </>
             ) : (
-              <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+              <span className="shrink-0 rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
                 {org}
               </span>
             )}
@@ -156,7 +156,7 @@ function SearchResultCard({
             {typeBadge?.label ?? "Tool"}
           </span>
         ) : (
-          <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+          <span className="shrink-0 rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
             {org}
           </span>
         )}
@@ -414,7 +414,7 @@ export default function SkillListPage() {
             <button
               onClick={() => setOrgFilter("all")}
               className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
-                effectiveOrgFilter === "all" ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
+                effectiveOrgFilter === "all" ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
               全部
@@ -432,7 +432,7 @@ export default function SkillListPage() {
                       effectiveOrgFilter === o
                         ? isMine
                           ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
-                          : "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                          : "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                         : isMine
                           ? "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
                           : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
@@ -457,7 +457,7 @@ export default function SkillListPage() {
                   onClick={() => setMoreOpen((v) => !v)}
                   className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm transition-colors ${
                     activeOverflowOrg
-                      ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                      ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                       : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
                   }`}
                   title={activeOverflowOrg ? orgLabel(activeOverflowOrg, orgOptions) : "更多组织"}
@@ -476,7 +476,7 @@ export default function SkillListPage() {
                         }}
                         className={`block w-full text-left px-3 py-1.5 text-sm transition-colors ${
                           effectiveOrgFilter === o
-                            ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                            ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                             : "text-gray-300 hover:bg-gray-800 hover:text-gray-50"
                         }`}
                       >
@@ -530,7 +530,7 @@ export default function SkillListPage() {
             {user && (
               <Link
                 to="/upload"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-500"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>新建 Skill</span>
@@ -548,7 +548,7 @@ export default function SkillListPage() {
             onClick={() => setCategoryFilter("all")}
             className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
               effectiveCategoryFilter === "all"
-                ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                 : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
             }`}
           >
@@ -560,7 +560,7 @@ export default function SkillListPage() {
               onClick={() => setCategoryFilter(c)}
               className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
                 effectiveCategoryFilter === c
-                  ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                  ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                   : "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
@@ -572,7 +572,7 @@ export default function SkillListPage() {
               onClick={() => setCategoryFilter(UNCATEGORIZED)}
               className={`shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors ${
                 effectiveCategoryFilter === UNCATEGORIZED
-                  ? "bg-indigo-500/20 text-indigo-300 light:bg-indigo-100 light:text-indigo-700"
+                  ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                   : "text-gray-500 hover:text-gray-50 hover:bg-gray-800"
               }`}
             >
@@ -591,7 +591,7 @@ export default function SkillListPage() {
           <p className="text-red-400 mb-4">{error}</p>
           <button
             onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
           >
             重试
           </button>

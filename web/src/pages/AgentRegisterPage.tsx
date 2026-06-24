@@ -160,7 +160,7 @@ export default function AgentRegisterPage() {
   }
 
   const inputClass =
-    "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none";
+    "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none";
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -193,16 +193,16 @@ export default function AgentRegisterPage() {
           return (
             <div key={i} className="flex items-center gap-3">
               {i > 0 && (
-                <div className={`h-px w-8 ${isDone ? "bg-indigo-500" : "bg-gray-800"}`} />
+                <div className={`h-px w-8 ${isDone ? "bg-blue-500" : "bg-gray-800"}`} />
               )}
               <button
                 type="button"
                 onClick={() => { if (i <= step) setStep(i); }}
                 className={`flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
                   isActive
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-blue-600 text-white"
                     : isDone
-                      ? "bg-indigo-500/20 text-indigo-300"
+                      ? "bg-blue-500/20 text-blue-300"
                       : "bg-gray-900 text-gray-500 border border-gray-800"
                 }`}
               >
@@ -236,7 +236,7 @@ export default function AgentRegisterPage() {
       {step === 0 && !templatesLoading && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Sparkles className="h-4 w-4 text-indigo-300" />
+            <Sparkles className="h-4 w-4 text-blue-300" />
             <span>智能体类型</span>
           </div>
           <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -274,7 +274,7 @@ export default function AgentRegisterPage() {
               type="button"
               onClick={goNext}
               disabled={!canNext()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
@@ -287,7 +287,7 @@ export default function AgentRegisterPage() {
       {step === 1 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Tags className="h-4 w-4 text-indigo-300" />
+            <Tags className="h-4 w-4 text-blue-300" />
             <span>基本信息</span>
           </div>
 
@@ -314,7 +314,7 @@ export default function AgentRegisterPage() {
               <ArrowLeft className="h-4 w-4" />
               <span>上一步</span>
             </button>
-            <button type="button" onClick={goNext} disabled={!canNext()} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
+            <button type="button" onClick={goNext} disabled={!canNext()} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60">
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
             </button>
@@ -326,7 +326,7 @@ export default function AgentRegisterPage() {
       {step === 2 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Settings2 className="h-4 w-4 text-indigo-300" />
+            <Settings2 className="h-4 w-4 text-blue-300" />
             <span>连接配置 — {selected?.label}</span>
           </div>
 
@@ -341,7 +341,7 @@ export default function AgentRegisterPage() {
               <ArrowLeft className="h-4 w-4" />
               <span>上一步</span>
             </button>
-            <button type="button" onClick={handleSubmit} disabled={submitting || !canNext()} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
+            <button type="button" onClick={handleSubmit} disabled={submitting || !canNext()} className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60">
               <Send className="h-4 w-4" />
               <span>{submitting ? "注册中..." : "注册智能体"}</span>
             </button>

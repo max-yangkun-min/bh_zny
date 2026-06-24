@@ -93,7 +93,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
           type="button"
           onClick={discover}
           disabled={discovering}
-          className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2 text-sm font-medium text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
+          className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-2 text-sm font-medium text-blue-300 hover:bg-blue-500/20 disabled:opacity-50"
         >
           {discovering ? "发现中…" : tools ? "重新发现" : "发现工具"}
         </button>
@@ -119,7 +119,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                   type="button"
                   onClick={() => select(t)}
                   className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
-                    selected === t ? "bg-indigo-500/20 text-indigo-200" : "text-gray-300 hover:bg-gray-800"
+                    selected === t ? "bg-blue-500/20 text-blue-200" : "text-gray-300 hover:bg-gray-800"
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -200,7 +200,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                   type="button"
                   onClick={invoke}
                   disabled={invoking}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                 >
                   {invoking ? "调用中…" : "调用"}
                 </button>

@@ -41,7 +41,7 @@ const providerOptions: Array<{
 ];
 
 const inputClass =
-  "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none";
+  "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none";
 
 export default function ToolRegisterPage() {
   const navigate = useNavigate();
@@ -172,7 +172,7 @@ export default function ToolRegisterPage() {
       </div>
 
       <div>
-        <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/20 bg-indigo-500/10 px-3 py-1 text-sm text-indigo-300">
+        <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-sm text-blue-300">
           <ShieldCheck className="h-4 w-4" />
           <span>注册 Provider</span>
         </div>
@@ -194,7 +194,7 @@ export default function ToolRegisterPage() {
             <div key={s.num} className="flex items-center gap-2">
               {i > 0 && (
                 <div
-                  className={`h-px w-12 ${done ? "bg-indigo-500" : "bg-gray-700"}`}
+                  className={`h-px w-12 ${done ? "bg-blue-500" : "bg-gray-700"}`}
                 />
               )}
               <button
@@ -204,9 +204,9 @@ export default function ToolRegisterPage() {
                 }}
                 className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
                   active
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-blue-600 text-white"
                     : done
-                      ? "bg-indigo-500/20 text-indigo-300"
+                      ? "bg-blue-500/20 text-blue-300"
                       : "bg-gray-800 text-gray-500"
                 }`}
               >
@@ -265,7 +265,7 @@ export default function ToolRegisterPage() {
             <button
               type="button"
               onClick={() => setStep(2)}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
@@ -329,7 +329,7 @@ export default function ToolRegisterPage() {
               type="button"
               onClick={() => setStep(3)}
               disabled={!canGoStep3}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
@@ -392,7 +392,7 @@ export default function ToolRegisterPage() {
                   )}
                 </label>
                 <div className="flex items-center gap-4">
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm text-gray-300 transition-colors hover:border-indigo-500 hover:text-white">
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm text-gray-300 transition-colors hover:border-blue-500 hover:text-white">
                     <Upload className="h-4 w-4" />
                     <span>选择文件</span>
                     <input
@@ -465,7 +465,7 @@ export default function ToolRegisterPage() {
               type="button"
               onClick={handleSubmit}
               disabled={!canSubmit || submitting}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Send className="h-4 w-4" />
               <span>{submitting ? "注册中..." : "注册 Provider"}</span>

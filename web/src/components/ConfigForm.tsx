@@ -12,7 +12,7 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
   }
 
   const inputClass =
-    "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none";
+    "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none";
 
   return (
     <div className="grid gap-5 md:grid-cols-2">
@@ -26,7 +26,7 @@ export default function ConfigForm({ fields, values, onChange }: Props) {
                 type="checkbox"
                 checked={!!val}
                 onChange={(e) => setValue(field.key, e.target.checked)}
-                className="h-4 w-4 accent-indigo-500"
+                className="h-4 w-4 accent-blue-500"
               />
               <span className="text-sm text-gray-300">{field.label}</span>
             </label>

@@ -168,7 +168,7 @@ export default function DataSourceListPage() {
             onClick={() => setActiveTab(tab.key)}
             className={`rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
               activeTab === tab.key
-                ? "bg-indigo-600 text-white"
+                ? "bg-blue-600 text-white"
                 : "border border-gray-800 bg-gray-900 text-gray-400 hover:border-gray-700 hover:text-gray-200"
             }`}
           >

@@ -106,7 +106,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 ${
           orgIsMine
             ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
-            : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
+            : "bg-blue-500/15 text-blue-200 border border-blue-400/30 light:bg-blue-100 light:text-blue-700 light:border-blue-200"
         }`}>
           {orgLabel}
         </span>

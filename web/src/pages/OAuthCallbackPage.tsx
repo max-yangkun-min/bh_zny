@@ -43,7 +43,7 @@ export default function OAuthCallbackPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-950 px-6">
         <div className="w-full max-w-md rounded-[2rem] border border-gray-800 bg-gray-900 p-8 text-center">
-          <LoaderCircle className="mx-auto h-10 w-10 animate-spin text-indigo-400" />
+          <LoaderCircle className="mx-auto h-10 w-10 animate-spin text-blue-400" />
           <h1 className="mt-5 text-2xl font-semibold text-gray-50">
             正在完成 {provider ?? "OAuth"} 登录
           </h1>
@@ -63,7 +63,7 @@ export default function OAuthCallbackPage() {
         <p className="mt-3 text-sm leading-6 text-gray-400">{error}</p>
         <Link
           to="/login"
-          className="mt-6 inline-flex items-center justify-center rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+          className="mt-6 inline-flex items-center justify-center rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-500"
         >
           返回登录页
         </Link>

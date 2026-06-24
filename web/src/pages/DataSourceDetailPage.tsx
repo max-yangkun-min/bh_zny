@@ -379,7 +379,7 @@ export default function DataSourceDetailPage() {
                 <button
                   type="button"
                   onClick={handleEdit}
-                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
+                  className="inline-flex items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-2.5 text-sm font-medium text-blue-300 transition-colors hover:bg-blue-500/20"
                 >
                   <Pencil className="h-4 w-4" />
                   <span>编辑</span>
@@ -428,7 +428,7 @@ export default function DataSourceDetailPage() {
         {dataSource.tags.length > 0 && (
           <div className="mt-6 border-t border-gray-800 pt-6">
             <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-              <Tag className="h-4 w-4 text-indigo-300" />
+              <Tag className="h-4 w-4 text-blue-300" />
               <span>标签</span>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -449,7 +449,7 @@ export default function DataSourceDetailPage() {
       {editing && dataSource.is_owner && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Pencil className="h-4 w-4 text-indigo-300" />
+            <Pencil className="h-4 w-4 text-blue-300" />
             <span>基本信息</span>
           </div>
           <div className="mt-5 grid gap-4 md:grid-cols-2">
@@ -488,7 +488,7 @@ export default function DataSourceDetailPage() {
       {editing && dataSource.is_owner ? (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Settings className="h-4 w-4 text-indigo-300" />
+            <Settings className="h-4 w-4 text-blue-300" />
             <span>连接配置</span>
           </div>
           <div className="mt-5">
@@ -518,7 +518,7 @@ export default function DataSourceDetailPage() {
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-              <Settings className="h-4 w-4 text-indigo-300" />
+              <Settings className="h-4 w-4 text-blue-300" />
               <span>连接配置</span>
             </div>
             {/* owner 永远看得到 toggle——secret 字段默认被后端 redact，

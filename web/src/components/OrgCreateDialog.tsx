@@ -60,7 +60,7 @@ export default function OrgCreateDialog({ onClose, onCreated }: Props) {
               onChange={(e) => setName(e.target.value)}
               placeholder="例如 my-team"
               autoFocus
-              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && canSubmit && !saving) handleSubmit();
               }}
@@ -87,7 +87,7 @@ export default function OrgCreateDialog({ onClose, onCreated }: Props) {
             <button
               onClick={handleSubmit}
               disabled={saving || !canSubmit}
-              className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors disabled:opacity-50"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               {saving ? "创建中..." : "创建"}

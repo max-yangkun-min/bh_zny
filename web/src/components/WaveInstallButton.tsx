@@ -92,7 +92,7 @@ export default function WaveInstallButton({
           type="button"
           disabled
           aria-label="安装中"
-          className={`wave-install-btn is-animating relative overflow-hidden inline-flex items-center ${base} border border-indigo-500/60 bg-indigo-500/15 text-indigo-200 disabled:cursor-wait light:border-indigo-600 light:bg-indigo-100 light:text-indigo-700 ${className}`}
+          className={`wave-install-btn is-animating relative overflow-hidden inline-flex items-center ${base} border border-blue-500/60 bg-blue-500/15 text-blue-200 disabled:cursor-wait light:border-blue-600 light:bg-blue-100 light:text-blue-700 ${className}`}
         >
           <span className="relative z-10 inline-flex items-center gap-1.5">
             <Download className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
@@ -132,7 +132,7 @@ export default function WaveInstallButton({
     <button
       type="button"
       onClick={handleClick}
-      className={`inline-flex items-center ${base} border border-indigo-500/60 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25 transition-colors light:border-indigo-600 light:bg-indigo-100 light:text-indigo-700 light:hover:bg-indigo-200 ${className}`}
+      className={`inline-flex items-center ${base} border border-blue-500/60 bg-blue-500/15 text-blue-200 hover:bg-blue-500/25 transition-colors light:border-blue-600 light:bg-blue-100 light:text-blue-700 light:hover:bg-blue-200 ${className}`}
     >
       <Download className={compact ? "w-3 h-3" : "w-3.5 h-3.5"} />
       <span>安装</span>
