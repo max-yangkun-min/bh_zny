@@ -3,13 +3,11 @@ import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
+  Check,
+  ChevronLeft,
   Cpu,
   Globe,
   Send,
-  Settings2,
-  ShieldCheck,
-  Tags,
   Upload,
 } from "lucide-react";
 import { createResource } from "../api/resourceClient";
@@ -17,26 +15,24 @@ import { createResource } from "../api/resourceClient";
 type ProviderType = "mcp" | "http";
 type MCPTransport = "streamable_http" | "sse";
 
+// 顺序对齐 .pen：HTTP / OpenAPI 在前、默认选中；MCP 在后。
 const providerOptions: Array<{
   type: ProviderType;
   label: string;
   description: string;
-  className: string;
   icon: typeof Cpu;
 }> = [
   {
-    type: "mcp",
-    label: "MCP",
-    description: "连接 MCP Server，自动发现可调用工具",
-    className: "border-blue-500/30 bg-blue-500/10 text-blue-300",
-    icon: Cpu,
+    type: "http",
+    label: "HTTP / OpenAPI",
+    description: "通过 OpenAPI 描述，把 HTTP 接口注册为可调用工具。",
+    icon: Globe,
   },
   {
-    type: "http",
-    label: "HTTP",
-    description: "解析 OpenAPI 文档，将接口转换为工具",
-    className: "border-green-500/30 bg-green-500/10 text-green-300",
-    icon: Globe,
+    type: "mcp",
+    label: "MCP Tool Provider",
+    description: "连接 MCP Server，自动发现其提供的工具集。",
+    icon: Cpu,
   },
 ];
 
@@ -48,7 +44,7 @@ export default function ToolRegisterPage() {
   const [step, setStep] = useState(1);
 
   // Step 1
-  const [providerType, setProviderType] = useState<ProviderType>("mcp");
+  const [providerType, setProviderType] = useState<ProviderType>("http");
 
   // Step 2 — basic info
   const [name, setName] = useState("");
@@ -154,47 +150,38 @@ export default function ToolRegisterPage() {
   }
 
   const steps = [
-    { num: 1, label: "选择类型", icon: CheckCircle2 },
-    { num: 2, label: "基本信息", icon: Tags },
-    { num: 3, label: "连接配置", icon: Settings2 },
+    { num: 1, label: "选择类型" },
+    { num: 2, label: "基本信息" },
+    { num: 3, label: "连接配置" },
   ];
 
   return (
     <div className="max-w-5xl space-y-6">
-      <div className="flex items-center gap-2 text-sm text-gray-500">
-        <Link
-          to="/tools"
-          className="inline-flex items-center gap-1 transition-colors hover:text-gray-200"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>返回 Tool 列表</span>
-        </Link>
-      </div>
+      <Link
+        to="/tools"
+        className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-300"
+      >
+        <ChevronLeft className="h-4 w-4" />
+        <span>工具</span>
+      </Link>
 
       <div>
-        <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-sm text-blue-300">
-          <ShieldCheck className="h-4 w-4" />
-          <span>注册 Provider</span>
-        </div>
-        <h1 className="mt-2 text-2xl font-bold text-gray-50">
-          注册工具服务
-        </h1>
-        <p className="mt-3 text-base text-gray-400">
-          选择 Provider 类型并填写连接信息，系统会自动发现可用工具。
+        <h1 className="text-2xl font-bold text-gray-50">新建工具</h1>
+        <p className="mt-1 text-sm text-gray-400">
+          通过向导把 HTTP 接口或 MCP 服务注册为工具。
         </p>
       </div>
 
-      {/* Step indicator */}
-      <div className="flex items-center justify-center gap-2">
+      {/* Step indicator — 数字圆点，对齐 .pen */}
+      <div className="flex items-center gap-3">
         {steps.map((s, i) => {
-          const Icon = s.icon;
           const active = step === s.num;
           const done = step > s.num;
           return (
-            <div key={s.num} className="flex items-center gap-2">
+            <div key={s.num} className="flex items-center gap-3">
               {i > 0 && (
                 <div
-                  className={`h-px w-12 ${done ? "bg-blue-500" : "bg-gray-700"}`}
+                  className={`h-px w-10 ${done ? "bg-blue-500" : "bg-gray-700"}`}
                 />
               )}
               <button
@@ -202,16 +189,26 @@ export default function ToolRegisterPage() {
                 onClick={() => {
                   if (s.num <= step) setStep(s.num);
                 }}
-                className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-blue-600 text-white"
-                    : done
-                      ? "bg-blue-500/20 text-blue-300"
-                      : "bg-gray-800 text-gray-500"
-                }`}
+                className="inline-flex items-center gap-2"
               >
-                <Icon className="h-4 w-4" />
-                <span>{s.label}</span>
+                <span
+                  className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold transition-colors ${
+                    active
+                      ? "bg-blue-600 text-white"
+                      : done
+                        ? "bg-blue-500/20 text-blue-300"
+                        : "bg-gray-800 text-gray-500"
+                  }`}
+                >
+                  {s.num}
+                </span>
+                <span
+                  className={`text-sm font-medium ${
+                    active ? "text-gray-100" : done ? "text-blue-300" : "text-gray-500"
+                  }`}
+                >
+                  {s.label}
+                </span>
               </button>
             </div>
           );
@@ -226,52 +223,54 @@ export default function ToolRegisterPage() {
 
       {/* Step 1: Select provider type */}
       {step === 1 && (
-        <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <div className="mt-2 grid gap-4 md:grid-cols-2">
-            {providerOptions.map((option) => {
-              const Icon = option.icon;
-              const selected = option.type === providerType;
-              return (
-                <button
-                  key={option.type}
-                  type="button"
-                  onClick={() => setProviderType(option.type)}
-                  className={`rounded-2xl border p-5 text-left transition-colors ${
-                    selected
-                      ? option.className
-                      : "border-gray-800 bg-gray-950 text-gray-300 hover:border-gray-700"
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-11 w-11 items-center justify-center rounded-xl border ${selected ? "border-current/40 bg-black/10" : "border-gray-800 bg-gray-900"}`}
-                    >
-                      <Icon className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-lg font-semibold">{option.label}</p>
-                      <p
-                        className={`mt-1 text-sm ${selected ? "text-current/80" : "text-gray-500"}`}
+        <>
+          <section className="rounded-2xl border border-gray-800 bg-gray-900 p-6">
+            <p className="mb-4 text-sm font-medium text-gray-200">工具类型</p>
+            <div className="grid gap-4 md:grid-cols-2">
+              {providerOptions.map((option) => {
+                const Icon = option.icon;
+                const selected = option.type === providerType;
+                return (
+                  <button
+                    key={option.type}
+                    type="button"
+                    onClick={() => setProviderType(option.type)}
+                    className={`relative rounded-2xl border p-5 text-left transition-colors ${
+                      selected
+                        ? "border-blue-500 bg-blue-500/10"
+                        : "border-gray-800 bg-gray-950 hover:border-gray-700"
+                    }`}
+                  >
+                    {selected && (
+                      <Check className="absolute right-4 top-4 h-5 w-5 text-blue-400" />
+                    )}
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={`flex h-11 w-11 items-center justify-center rounded-xl ${selected ? "bg-blue-500/20 text-blue-300" : "bg-gray-900 text-gray-400"}`}
                       >
-                        {option.description}
-                      </p>
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0 pr-6">
+                        <p className="text-base font-semibold text-gray-50">{option.label}</p>
+                        <p className="mt-1 text-sm text-gray-400">{option.description}</p>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-6 flex justify-end">
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+          <div className="flex justify-end">
             <button
               type="button"
               onClick={() => setStep(2)}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500"
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
-        </section>
+        </>
       )}
 
       {/* Step 2: Basic info */}
@@ -468,7 +467,7 @@ export default function ToolRegisterPage() {
               className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Send className="h-4 w-4" />
-              <span>{submitting ? "注册中..." : "注册 Provider"}</span>
+              <span>{submitting ? "注册中..." : "完成注册"}</span>
             </button>
           </div>
         </section>

@@ -71,18 +71,8 @@ export default function SolutionListPage() {
       />
 
       <div className="mb-6 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[240px] max-w-xl">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索名称、描述或标识..."
-            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-blue-500 focus:outline-none"
-          />
-        </div>
         {orgs.length > 1 && (
-          <div className="ml-auto flex flex-wrap items-center gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1 text-sm">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1 text-sm">
             <OrgPill
               active={activeOrg === ORG_ALL}
               onClick={() => setActiveOrg(ORG_ALL)}
@@ -98,6 +88,17 @@ export default function SolutionListPage() {
             ))}
           </div>
         )}
+        {/* 单 org 时占满整行；多 org 时靠右、定宽，对齐 .pen */}
+        <div className={`relative min-w-[240px] ${orgs.length > 1 ? "ml-auto w-72" : "flex-1 max-w-xl"}`}>
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索名称、描述或标识..."
+            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-blue-500 focus:outline-none"
+          />
+        </div>
       </div>
 
       {loading && <p className="text-gray-500">加载中...</p>}
