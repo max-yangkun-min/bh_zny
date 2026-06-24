@@ -88,7 +88,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         <div className="flex items-center gap-2.5 px-[18px] py-4">
           <img
             src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"}
-            className="h-[34px] w-9 object-contain"
+            className="h-9 w-9 object-contain"
             alt="Blade Hub"
           />
           <div className="flex flex-col gap-px leading-tight">
