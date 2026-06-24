@@ -1,29 +1,45 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Brain, CalendarClock, Eye, EyeOff, Pencil, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  BookOpen,
+  CircleCheck,
+  Eye,
+  EyeOff,
+  Pencil,
+  Save,
+  Settings,
+  Sparkles,
+  Tag,
+  Trash2,
+  X,
+} from "lucide-react";
 import { fetchResource, deleteResource, updateResource, fetchTemplate } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
-import { TestBadge } from "../components/TestBadge";
 import { TestConnectionButton } from "../components/TestConnectionButton";
-import { ResourceChatButton } from "../components/ResourceChatButton";
+import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
 
-const subtypeStyles: Record<string, { label: string; className: string }> = {
-  dify: { label: "Dify", className: "bg-purple-500/15 text-purple-300 border-purple-500/30" },
-};
+function relTime(iso: string | null): string {
+  if (!iso) return "";
+  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+}
 
-function formatDate(value: string | null): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(date);
+const SENSITIVE = /password|secret|token|api_key|apikey|access_key/i;
+
+function formatValue(key: string, value: unknown, reveal: boolean): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) return value.join(", ");
+  if (typeof value === "object") return JSON.stringify(value);
+  const str = String(value);
+  if (!SENSITIVE.test(key) || reveal) return str;
+  return str.length <= 8 ? "••••••••" : str.slice(0, 4) + "••••" + str.slice(-4);
 }
 
 export default function KnowledgeBaseDetailPage() {
@@ -37,6 +53,7 @@ export default function KnowledgeBaseDetailPage() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [editForm, setEditForm] = useState({
     name: "",
     description: "",
@@ -47,7 +64,6 @@ export default function KnowledgeBaseDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
-
     async function load() {
       const numId = Number(id);
       if (!Number.isInteger(numId)) {
@@ -55,10 +71,8 @@ export default function KnowledgeBaseDetailPage() {
         setLoading(false);
         return;
       }
-
       setLoading(true);
       setError(null);
-
       try {
         const data = await fetchResource(numId, { reveal: showSecrets });
         const tmpl = await fetchTemplate("knowledgebase", data.subtype).catch(() => null);
@@ -72,19 +86,17 @@ export default function KnowledgeBaseDetailPage() {
         if (!cancelled) setLoading(false);
       }
     }
-
     void load();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [id, showSecrets]);
 
   async function handleDelete() {
     if (!item) return;
-    const confirmed = window.confirm(`确认删除知识库「${item.name}」吗？`);
-    if (!confirmed) return;
-
+    if (!window.confirm(`确认删除知识库「${item.name}」吗？`)) return;
     setDeleting(true);
     setError(null);
-
     try {
       await deleteResource(item.id);
       navigate("/knowledge-bases");
@@ -96,8 +108,6 @@ export default function KnowledgeBaseDetailPage() {
 
   async function handleEdit() {
     if (!item) return;
-    // 进入编辑前先用 reveal=true 拉一次完整 config（含 secret 明文），
-    // 否则保存时被 mask 隐藏的 secret 字段会被后端按 omit 删除。
     let full = item;
     try {
       full = await fetchResource(item.id, { reveal: true });
@@ -116,10 +126,6 @@ export default function KnowledgeBaseDetailPage() {
     setEditing(true);
   }
 
-  function handleCancelEdit() {
-    setEditing(false);
-  }
-
   async function handleSave() {
     if (!item) return;
     if (!editForm.name.trim()) {
@@ -128,12 +134,8 @@ export default function KnowledgeBaseDetailPage() {
     }
     setSaving(true);
     setError(null);
-
     try {
-      const tags = editForm.tags
-        .split(",")
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const tags = editForm.tags.split(",").map((t) => t.trim()).filter(Boolean);
       let config: Record<string, unknown>;
       if (template) {
         config = editForm.config;
@@ -152,7 +154,6 @@ export default function KnowledgeBaseDetailPage() {
         tags,
         config,
       });
-      // Re-fetch full detail after update
       const refreshed = await fetchResource(updated.id, { reveal: showSecrets });
       setItem(refreshed);
       setEditing(false);
@@ -167,273 +168,269 @@ export default function KnowledgeBaseDetailPage() {
     return (
       <div className="space-y-4">
         <div className="h-5 w-28 animate-pulse rounded bg-gray-800" />
-        <div className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
+        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-6">
           <div className="h-8 w-52 animate-pulse rounded bg-gray-800" />
-          <div className="mt-4 h-5 w-32 animate-pulse rounded bg-gray-800" />
-          <div className="mt-5 space-y-2">
-            <div className="h-4 w-full animate-pulse rounded bg-gray-800" />
-            <div className="h-4 w-4/5 animate-pulse rounded bg-gray-800" />
-          </div>
         </div>
       </div>
     );
   }
 
   if (error && !item) {
-    return (
-      <div className="rounded-3xl border border-red-800 bg-red-950/30 px-6 py-16 text-center">
-        <p className="text-lg text-red-200">{error}</p>
-        <Link
-          to="/knowledge-bases"
-          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gray-800 px-4 py-2 text-sm text-gray-200 transition-colors hover:bg-gray-700"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>返回列表</span>
-        </Link>
-      </div>
-    );
+    return <div className="rounded-2xl border border-red-800 bg-red-950/40 p-6 text-red-200">{error}</div>;
   }
 
   if (!item) return null;
 
-  const style = subtypeStyles[item.subtype] ?? {
-    label: item.subtype,
-    className: "bg-gray-500/15 text-gray-300 border-gray-500/30",
-  };
-
   const configEntries = Object.entries(item.config);
+  const c = item.config as Record<string, unknown>;
+  const metaLine = ["Dify", "知识库", [c.base_url, c.dataset_name].filter(Boolean).join(" / ")]
+    .filter(Boolean)
+    .join("  ·  ");
+  const ok = item.last_test_ok;
+  const status =
+    ok == null
+      ? { dot: "bg-gray-400", text: "未测试", cls: "border-gray-700 text-gray-400" }
+      : ok
+        ? { dot: "bg-green-500", text: "已连接", cls: "border-green-500/30 bg-green-500/5 text-green-600" }
+        : { dot: "bg-red-500", text: "连接失败", cls: "border-red-500/30 bg-red-500/5 text-red-500" };
+  const showAi = !editing && aiAssistAvailable();
+
+  const testBtn = (
+    <TestConnectionButton
+      target={{ id: item.id }}
+      onTested={(r) =>
+        setItem((d) => (d ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
+      }
+    />
+  );
 
   return (
-    <div className="space-y-6">
-      <Link
-        to="/knowledge-bases"
-        className="flex items-center gap-2 text-sm text-gray-500 transition-colors hover:text-gray-200"
-      >
+    <div className="space-y-5">
+      <Link to="/knowledge-bases" className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-300">
         <ArrowLeft className="h-4 w-4" />
         <span>返回知识库列表</span>
       </Link>
 
       {error && (
-        <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">
-          {error}
-        </div>
+        <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>
       )}
 
-      <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-100">
-                <Brain className="h-5 w-5" />
-              </div>
-              {editing ? (
-                <input
-                  type="text"
-                  value={editForm.name}
-                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-                  placeholder="知识库名称"
-                />
-              ) : (
-                <h1 className="truncate text-2xl font-bold text-gray-50">{item.name}</h1>
-              )}
-              <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${style.className}`}>
-                {style.label}
+      <div className="flex flex-col gap-5 lg:flex-row">
+        <div className="min-w-0 flex-1 space-y-5">
+          {/* Header */}
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
+                <BookOpen className="h-5 w-5" />
               </span>
-            </div>
-
-            {editing ? (
-              <textarea
-                value={editForm.description}
-                onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                rows={3}
-                className="mt-5 w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-                placeholder="描述"
-              />
-            ) : (
-              <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
-                {item.description || "暂无描述"}
-              </p>
-            )}
-            {!editing && (
-              <div className="mt-4">
-                <TestBadge resource={item} variant="full" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <h1 className="truncate text-2xl font-bold text-gray-50">{item.name}</h1>
+                  {!editing && (
+                    <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${status.cls}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
+                      {status.text}
+                    </span>
+                  )}
+                </div>
+                {!editing && metaLine && <p className="mt-1 truncate font-mono text-xs text-gray-500">{metaLine}</p>}
               </div>
-            )}
-          </div>
+            </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-3">
-            {!editing && (
-              <TestConnectionButton
-                target={{ id: item.id }}
-                onTested={(r) =>
-                  setItem((d) =>
-                    d
-                      ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
-                      : d,
-                  )
-                }
-              />
-            )}
-            {!editing && <ResourceChatButton resource={item} />}
-            {/* 只对真 owner 显示 mutate 按钮——auth 模式下登录用户对别人
-                的 null-owner 公共资源 PUT/DELETE 会被 server 拒 403。 */}
-            {item.is_owner && !editing && (
-              <button
-                type="button"
-                onClick={handleEdit}
-                className="inline-flex items-center gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-2.5 text-sm font-medium text-blue-300 transition-colors hover:bg-blue-500/20"
-              >
-                <Pencil className="h-4 w-4" />
-                <span>编辑</span>
-              </button>
-            )}
-            {item.is_owner && (
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={deleting}
-                className="inline-flex items-center gap-2 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-300 transition-colors hover:border-red-600 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Trash2 className="h-4 w-4" />
-                <span>{deleting ? "删除中..." : "删除"}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-<div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">子类型</p>
-            <p className="mt-2 text-sm text-gray-200">{style.label}</p>
-          </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">创建时间</p>
-            <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
-              <CalendarClock className="h-3.5 w-3.5 text-gray-500" />
-              <span>{formatDate(item.created_at)}</span>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {!editing && (
+                <>
+                  {testBtn}
+                  {showAi && (
+                    <button
+                      type="button"
+                      onClick={() => setAiOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium text-purple-500 transition-colors ${
+                        aiOpen ? "border-purple-500/40 bg-purple-500/20" : "border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/20"
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>AI 辅助</span>
+                    </button>
+                  )}
+                </>
+              )}
+              {item.is_owner && (editing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>{saving ? "保存中..." : "保存"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(false)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 transition-colors hover:bg-gray-800"
+                  >
+                    <X className="h-4 w-4" />
+                    <span>取消</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleEdit}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-4 py-2 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800"
+                  >
+                    <Pencil className="h-4 w-4" />
+                    <span>编辑</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={deleting}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-2 text-sm font-medium text-red-500 transition-colors hover:bg-red-500/15 disabled:opacity-60"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>{deleting ? "删除中..." : "删除"}</span>
+                  </button>
+                </>
+              ))}
             </div>
           </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">更新时间</p>
-            <div className="mt-2 flex items-center gap-2 text-sm text-gray-200">
-              <CalendarClock className="h-3.5 w-3.5 text-gray-500" />
-              <span>{formatDate(item.updated_at)}</span>
-            </div>
-          </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">标签</p>
-            {editing ? (
-              <input
-                type="text"
-                value={editForm.tags}
-                onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
-                className="mt-2 w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-                placeholder="标签，用逗号分隔"
-              />
-            ) : (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {item.tags.length > 0 ? (
-                  item.tags.map((tag) => (
+
+          {!editing && item.description && <p className="text-sm leading-7 text-gray-400">{item.description}</p>}
+
+          {editing && item.is_owner ? (
+            <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5 space-y-4">
+              <div className="grid gap-4 md:grid-cols-2">
+                <label className="space-y-2">
+                  <span className="text-xs text-gray-500">名称</span>
+                  <input
+                    type="text"
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                    className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                  />
+                </label>
+                <label className="space-y-2">
+                  <span className="text-xs text-gray-500">标签（逗号分隔）</span>
+                  <input
+                    type="text"
+                    value={editForm.tags}
+                    onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
+                    className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                  />
+                </label>
+                <label className="space-y-2 md:col-span-2">
+                  <span className="text-xs text-gray-500">描述</span>
+                  <textarea
+                    value={editForm.description}
+                    onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                    rows={3}
+                    className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                  />
+                </label>
+              </div>
+              <div className="border-t border-gray-800 pt-4">
+                <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                  <Settings className="h-4 w-4 text-blue-500" />
+                  <span>Dify 配置</span>
+                </div>
+                <div className="mt-4">
+                  {template ? (
+                    <ConfigForm
+                      fields={template.fields}
+                      values={editForm.config}
+                      onChange={(values) => setEditForm({ ...editForm, config: values })}
+                    />
+                  ) : (
+                    <textarea
+                      value={editForm.configJson}
+                      onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
+                      rows={10}
+                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 font-mono text-xs text-gray-200"
+                    />
+                  )}
+                </div>
+              </div>
+            </section>
+          ) : (
+            <>
+              <div className="grid gap-5 lg:grid-cols-3">
+                <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5 lg:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                      <Settings className="h-4 w-4 text-blue-500" />
+                      <span>Dify 配置</span>
+                    </div>
+                    {item.is_owner && configEntries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSecrets((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-gray-400 transition-colors hover:text-gray-200"
+                      >
+                        {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
+                      </button>
+                    )}
+                  </div>
+                  {configEntries.length > 0 ? (
+                    <dl className="mt-3 divide-y divide-gray-800/70">
+                      {configEntries.map(([key, value]) => (
+                        <div key={key} className="flex items-center justify-between gap-4 py-2.5">
+                          <dt className="shrink-0 text-sm text-gray-500">{key}</dt>
+                          <dd className="truncate text-right font-mono text-sm font-medium text-gray-200">
+                            {formatValue(key, value, showSecrets)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="mt-4 text-sm text-gray-500">暂无配置</p>
+                  )}
+                </section>
+
+                <section className="h-fit rounded-2xl border border-gray-800 bg-gray-900 p-5">
+                  <div className="flex items-start gap-2.5">
+                    <CircleCheck
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${ok ? "text-green-500" : ok === false ? "text-red-500" : "text-gray-500"}`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-gray-50">
+                        {ok == null ? "未测试" : ok ? "连接正常" : "连接失败"}
+                      </div>
+                      <div className="truncate text-xs text-gray-500">
+                        {item.last_test_msg || (ok ? "知识库可检索" : "点击下方按钮测试连接")}
+                      </div>
+                    </div>
+                  </div>
+                  <dl className="mt-4 space-y-2.5 border-t border-gray-800/70 pt-4 text-sm">
+                    <div className="flex items-center justify-between">
+                      <dt className="text-gray-500">上次测试</dt>
+                      <dd className="text-gray-200">{item.last_tested_at ? relTime(item.last_tested_at) : "—"}</dd>
+                    </div>
+                  </dl>
+                  <div className="mt-4">{testBtn}</div>
+                </section>
+              </div>
+
+              {item.tags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Tag className="h-4 w-4 text-gray-500" />
+                  {item.tags.map((tag) => (
                     <span key={tag} className="rounded-full border border-gray-800 bg-gray-900 px-2.5 py-1 text-xs text-gray-400">
                       {tag}
                     </span>
-                  ))
-                ) : (
-                  <span className="text-sm text-gray-500">暂无标签</span>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {editing ? (
-        <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
-          <div className="mt-5">
-            {template ? (
-              <ConfigForm
-                fields={template.fields}
-                values={editForm.config}
-                onChange={(values) => setEditForm({ ...editForm, config: values })}
-              />
-            ) : (
-              <textarea
-                value={editForm.configJson}
-                onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
-                rows={10}
-                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 font-mono text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-                placeholder="JSON 配置"
-              />
-            )}
-          </div>
-
-          <div className="mt-6 flex items-center gap-3">
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={saving}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {saving ? "保存中..." : "保存"}
-            </button>
-            <button
-              type="button"
-              onClick={handleCancelEdit}
-              disabled={saving}
-              className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-950 px-4 py-2.5 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-900"
-            >
-              取消
-            </button>
-          </div>
-        </section>
-      ) : (
-        configEntries.length > 0 && (
-          <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xl font-semibold text-gray-50">配置信息</h2>
-              {/* owner 永远看得到 toggle——secret 默认被后端 redact，
-                  configEntries 里没有，不能据此判断"是否有 secret"。 */}
-              {item.is_owner && (
-                <button
-                  type="button"
-                  onClick={() => setShowSecrets(!showSecrets)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200"
-                >
-                  {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
-                </button>
+                  ))}
+                </div>
               )}
-            </div>
-            <div className="mt-5 overflow-hidden rounded-xl border border-gray-800 bg-gray-950">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-gray-800 text-xs uppercase tracking-wider text-gray-500">
-                    <th className="px-4 py-3 font-medium">键</th>
-                    <th className="px-4 py-3 font-medium">值</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-800/60">
-                  {configEntries.map(([key, value]) => {
-                    const sensitive = /password|secret|token|api_key|apikey|access_key/i.test(key);
-                    const str = typeof value === "string" ? value : JSON.stringify(value);
-                    const display = sensitive && !showSecrets
-                      ? (str.length <= 8 ? "••••••••" : str.slice(0, 4) + "••••" + str.slice(-4))
-                      : str;
-                    return (
-                      <tr key={key} className="text-gray-300">
-                        <td className="whitespace-nowrap px-4 py-3 font-mono text-gray-100">{key}</td>
-                        <td className="px-4 py-3 text-gray-400 break-all">{display}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )
-      )}
+            </>
+          )}
+        </div>
+
+        {showAi && aiOpen && <ResourceAIDrawer resource={item} onClose={() => setAiOpen(false)} />}
+      </div>
     </div>
   );
 }
