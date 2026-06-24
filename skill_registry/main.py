@@ -134,6 +134,8 @@ async def runtime_info():
         "legacy_migration_enabled": settings.runtime_mode() == "gitea",
         # 前端运行时配置：BA 技能编辑器地址（空=详情页隐藏「编辑」入口）。
         "ba_editor_url": settings.ba_editor_url,
+        # 应用版本（= skill-registry 包版本，pyproject）。侧边栏展示，空=不显示。
+        "app_version": _app_version(),
     }
 
 

@@ -38,7 +38,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
-  const { isLocal, legacyMigrationEnabled } = useRuntime();
+  const { isLocal, legacyMigrationEnabled, appVersion } = useRuntime();
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -95,7 +95,9 @@ export default function Layout({ children }: { children: ReactNode }) {
             <span className="text-[10px] font-semibold text-blue-500">Blade Hub</span>
             <div className="flex items-center gap-1.5">
               <span className="text-[13px] font-bold text-gray-50">能力中心</span>
-              <span className="font-mono text-[10px] text-gray-500">v0.5.17</span>
+              {appVersion && (
+                <span className="font-mono text-[10px] text-gray-500">v{appVersion}</span>
+              )}
             </div>
           </div>
         </div>
