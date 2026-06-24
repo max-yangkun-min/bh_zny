@@ -1665,6 +1665,7 @@ async def download_skill(
         description="为 true 时，未安装（未 star）则返回只含提示 SKILL.md 的 zip 而非真内容",
     ),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     """后端代理流式下载——不要把 Gitea token 放进 redirect URL 让浏览器/代理日志看到。
 
@@ -1702,6 +1703,15 @@ async def download_skill(
     # （Codex P1 反馈）。这里 download → 内存重打包 → 返回过滤后的 zip。
     filtered = await _download_filtered_archive(access, org, repo_name, effective_ref)
     filename = f"{skill_name}-{effective_ref}.zip"
+
+    # 取真内容也算一次调用量——agent（BA）取 skill 走的就是这个 download 端点（不走详情）。
+    # skill_id/category 与详情端点同源，合并进同一行计数；占位 zip 已在上面 return、不到这。
+    # 统计失败绝不影响下载（zip 已生成）：吞掉 + rollback。
+    try:
+        skill_id = f"{repo.owner_login}/{gitea_service.public_skill_name(repo.name)}"
+        await skill_stats.record_call(session, skill_id, gitea_service.repo_category(repo) or "")
+    except Exception:  # noqa: BLE001
+        await session.rollback()
     return Response(
         content=filtered,
         media_type="application/zip",
