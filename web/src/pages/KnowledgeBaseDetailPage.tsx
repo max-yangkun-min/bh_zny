@@ -235,7 +235,7 @@ export default function KnowledgeBaseDetailPage() {
                   placeholder="知识库名称"
                 />
               ) : (
-                <h1 className="truncate text-3xl font-bold text-gray-50">{item.name}</h1>
+                <h1 className="truncate text-2xl font-bold text-gray-50">{item.name}</h1>
               )}
               <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${style.className}`}>
                 {style.label}

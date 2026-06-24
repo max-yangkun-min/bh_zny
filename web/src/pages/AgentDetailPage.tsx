@@ -202,7 +202,7 @@ export default function AgentDetailPage() {
                   onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
                 />
               ) : (
-                <h1 className="truncate text-3xl font-bold text-gray-50">{item.name}</h1>
+                <h1 className="truncate text-2xl font-bold text-gray-50">{item.name}</h1>
               )}
               <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-sm font-medium text-violet-300">
                 {item.subtype}

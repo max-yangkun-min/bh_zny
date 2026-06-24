@@ -314,7 +314,7 @@ export default function DataSourceDetailPage() {
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-100">
                 <Icon className="h-5 w-5" />
               </div>
-              <h1 className="truncate text-3xl font-bold text-gray-50">{dataSource.name}</h1>
+              <h1 className="truncate text-2xl font-bold text-gray-50">{dataSource.name}</h1>
               <span className={`rounded-full border px-3 py-1 text-sm font-medium ${stClass}`}>
                 {stLabel}
               </span>
