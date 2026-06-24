@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ChevronRight, Loader2, Upload } from "lucide-react";
+import { ChevronRight, Loader2, Upload, UploadCloud, FileArchive, X } from "lucide-react";
 import { createSkill, fetchOrgs } from "../api/client";
 import { orgOptionsFromResponse } from "../lib/org-display";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
@@ -14,6 +14,8 @@ export default function UploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   // 归属选择："" = 个人空间；否则是某个 org slug
   const [authorOrgs, setAuthorOrgs] = useState<OrgOption[]>([]);
   const [targetOrg, setTargetOrg] = useState("");
@@ -23,109 +25,152 @@ export default function UploadPage() {
     const load = () => {
       fetchOrgs()
         .then((res) => {
-          // 只列「能在其中新建」的空间：个人 + 已加入的非 preset org
           setAuthorOrgs(orgOptionsFromResponse(res).filter((o) => o.can_author));
         })
         .catch(() => setAuthorOrgs([]));
     };
     load();
-    // 别处建/删 org 后刷新归属选项（org 管理弹窗会广播该事件）
     window.addEventListener(ORG_MUTATION_EVENT, load);
     return () => window.removeEventListener(ORG_MUTATION_EVENT, load);
   }, [isLocal]);
 
   const canSubmit = displayName.trim() && file && !saving;
 
+  function pickFile(f: File | null | undefined) {
+    if (f && /\.zip$/i.test(f.name)) {
+      setFile(f);
+      setError(null);
+    } else if (f) {
+      setError("请选择 .zip 文件");
+    }
+  }
+
   async function handleSubmit() {
     if (!file || !displayName.trim()) return;
     setSaving(true);
     setError(null);
     try {
-      // 不传版本号——内容直接同步到 main（"发布=更新到最新"）。
       const res = await createSkill(displayName.trim(), file, targetOrg);
       const [org, name] = res.id.split("/");
       navigate(`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "新建失败");
+      setError(err instanceof Error ? err.message : "上传失败");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="max-w-3xl">
-      <nav className="flex items-center gap-1 text-sm text-gray-400 mb-6">
-        <Link to="/skills" className="hover:text-gray-50 transition-colors">Skill 商店</Link>
-        <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-50">新建 Skill</span>
+    <div className="max-w-4xl">
+      <nav className="mb-5 flex items-center gap-1 text-sm text-gray-500">
+        <Link to="/skills" className="transition-colors hover:text-gray-300">Skill 商店</Link>
+        <ChevronRight className="h-3.5 w-3.5" />
+        <span className="text-gray-300">上传 Skill</span>
       </nav>
 
-      <h1 className="text-2xl font-bold text-gray-50 mb-2">新建 Skill</h1>
-      <p className="text-sm text-gray-400 mb-6">
+      <h1 className="text-2xl font-bold text-gray-50">上传 Skill</h1>
+      <p className="mt-1 text-sm text-gray-400">
         {isLocal
-          ? "上传一个 zip 包（包含 SKILL.md 及相关文件）。本地模式直接落到本地目录，没有版本/归属概念。"
-          : "上传一个 zip 包（包含 SKILL.md 及相关文件）。默认建在你的个人空间，也可选归属到你所在的组织（组织维护者可共同更新）；仓库名按中文名自动转拼音。发布即更新到最新内容。"}
+          ? "上传一个 zip 包（含 SKILL.md 及相关文件）。本地模式直接落到本地目录，没有版本/归属概念。"
+          : "上传一个 zip 包（含 SKILL.md 及相关文件），发布即更新到最新内容。"}
       </p>
 
-      <div className="space-y-5 bg-gray-900 rounded-xl border border-gray-800 p-6">
+      <div className="mt-6 space-y-6 rounded-2xl border border-gray-800 bg-gray-900 p-6">
+        {/* 名称 */}
         <div>
-          <label className="block text-sm text-gray-300 mb-1">名称（中文）</label>
+          <label className="mb-1.5 block text-sm font-medium text-gray-200">
+            名称（中文）<span className="text-red-500">*</span>
+          </label>
           <input
             type="text"
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="如：报销助手"
-            className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2.5 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
           />
         </div>
-        {!isLocal && authorOrgs.length > 1 && (
+
+        {/* 归属 */}
+        {!isLocal && (
           <div>
-            <label className="block text-sm text-gray-300 mb-1">归属</label>
+            <label className="mb-1.5 block text-sm font-medium text-gray-200">归属</label>
             <select
               value={targetOrg}
               onChange={(e) => setTargetOrg(e.target.value)}
-              className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
             >
-              {authorOrgs.map((o) => (
-                <option key={o.id} value={o.is_mine ? "" : o.id}>
-                  {o.is_mine ? "我的个人空间" : o.display_name}
-                </option>
+              <option value="">个人空间</option>
+              {authorOrgs.filter((o) => !o.is_mine).map((o) => (
+                <option key={o.id} value={o.id}>{o.display_name}</option>
               ))}
             </select>
-            <p className="text-xs text-gray-500 mt-1">
-              建在组织下后，该组织的维护者都能更新它。
-            </p>
           </div>
         )}
+
+        {/* 内容 zip：拖拽区 */}
         <div>
-          <label className="block text-sm text-gray-300 mb-1">内容 zip</label>
+          <label className="mb-1.5 block text-sm font-medium text-gray-200">
+            内容 zip <span className="text-red-500">*</span>
+          </label>
           <input
+            ref={fileInputRef}
             type="file"
             accept=".zip,application/zip"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="block w-full text-sm text-gray-400 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white file:text-sm hover:file:bg-blue-500"
+            className="hidden"
+            onChange={(e) => pickFile(e.target.files?.[0])}
           />
+          {file ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-700 bg-gray-950 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <FileArchive className="h-5 w-5 shrink-0 text-blue-500" />
+                <span className="truncate text-sm text-gray-200">{file.name}</span>
+                <span className="shrink-0 text-xs text-gray-500">{(file.size / 1024).toFixed(0)} KB</span>
+              </div>
+              <button type="button" onClick={() => setFile(null)} className="shrink-0 rounded p-1 text-gray-400 hover:text-gray-200" aria-label="移除">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); pickFile(e.dataTransfer.files?.[0]); }}
+              className={`flex w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed px-6 py-12 transition-colors ${
+                dragging ? "border-blue-500 bg-blue-500/5" : "border-gray-700 bg-gray-950/40 hover:border-gray-600"
+              }`}
+            >
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-500">
+                <UploadCloud className="h-6 w-6" />
+              </span>
+              <span className="text-sm font-medium text-gray-300">拖拽 zip 文件到此处，或点击选择</span>
+              <span className="text-xs text-gray-500">支持 .zip · 包含 SKILL.md 及相关文件 · 最大 50MB</span>
+            </button>
+          )}
         </div>
 
         {error && (
-          <div className="p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
-            {error}
-          </div>
+          <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400">{error}</div>
         )}
+      </div>
 
-        <div className="flex justify-end gap-2">
-          <Link to="/" className="px-4 py-2 text-sm text-gray-300 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors">
-            取消
-          </Link>
-          <button
-            onClick={handleSubmit}
-            disabled={!canSubmit}
-            className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors disabled:opacity-50"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {saving ? "上传中..." : "创建"}
-          </button>
-        </div>
+      {/* 取消 / 创建（card 外，右下，按 .pen） */}
+      <div className="mt-6 flex justify-end gap-2">
+        <Link
+          to="/skills"
+          className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 transition-colors hover:bg-gray-800"
+        >
+          取消
+        </Link>
+        <button
+          onClick={handleSubmit}
+          disabled={!canSubmit}
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+        >
+          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+          {saving ? "上传中..." : "创建"}
+        </button>
       </div>
     </div>
   );
