@@ -36,8 +36,7 @@ function isLongText(key: string, value: unknown): boolean {
 }
 
 function maskValue(key: string, value: unknown, reveal: boolean): string {
-  if (typeof value === "object" && value !== null) return JSON.stringify(value, null, 2);
-  const str = String(value ?? "");
+  const str = typeof value === "object" && value !== null ? JSON.stringify(value, null, 2) : String(value ?? "");
   if (!isSecretKey(key) || reveal) return str;
   return str.length <= 8 ? "********" : `${str.slice(0, 4)}****${str.slice(-4)}`;
 }
@@ -98,6 +97,7 @@ export default function ToolDetailPage() {
       tags: full.tags.join(", "),
       configJson: JSON.stringify(full.config, null, 2),
     });
+    setAiOpen(false);
     setEditing(true);
   }
 
@@ -165,7 +165,7 @@ export default function ToolDetailPage() {
   const style = providerStyle[provider.subtype] ?? providerStyle.mcp;
   const Icon = style.icon;
   const configEntries = Object.entries(provider.config ?? {});
-  const c = provider.config as Record<string, unknown>;
+  const c = (provider.config ?? {}) as Record<string, unknown>;
   const metaLine = [
     `${style.label}${provider.subtype === "http" ? " · OpenAPI" : ""}`,
     String(c.url ?? c.endpoint ?? ""),

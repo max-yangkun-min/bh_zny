@@ -25,7 +25,9 @@ import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDra
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
-  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const m = Math.floor((Date.now() - t) / 60000);
   if (m < 1) return "刚刚";
   if (m < 60) return `${m} 分钟前`;
   const h = Math.floor(m / 60);
@@ -189,6 +191,7 @@ export default function DataSourceDetailPage() {
       config: { ...full.config },
       configJson: JSON.stringify(full.config, null, 2),
     });
+    setAiOpen(false);
     setEditing(true);
   }
 
@@ -276,7 +279,7 @@ export default function DataSourceDetailPage() {
   const Icon = subtypeIcons[dataSource.subtype] ?? Database;
   const stLabel = subtypeLabels[dataSource.subtype] ?? dataSource.subtype;
   const drLabel = dataSource.driver ? (driverLabels[dataSource.driver] ?? dataSource.driver) : null;
-  const configEntries = Object.entries(dataSource.config);
+  const configEntries = Object.entries(dataSource.config ?? {});
 
   // 标题旁的连接状态药丸（● 已连接 / 未测试 / 连接失败）
   const ok = dataSource.last_test_ok;
@@ -287,7 +290,7 @@ export default function DataSourceDetailPage() {
         ? { dot: "bg-green-500", text: "已连接", cls: "border-green-500/30 bg-green-500/5 text-green-600" }
         : { dot: "bg-red-500", text: "连接失败", cls: "border-red-500/30 bg-red-500/5 text-red-500" };
   // 标题下的元信息行：MySQL · 数据库 · host:port / database
-  const cfg = dataSource.config as Record<string, unknown>;
+  const cfg = (dataSource.config ?? {}) as Record<string, unknown>;
   const hostPort = [cfg.host, cfg.port].filter(Boolean).join(":");
   const metaLine = [drLabel, stLabel, hostPort && `${hostPort}${cfg.database ? ` / ${cfg.database}` : ""}`]
     .filter(Boolean)

@@ -22,7 +22,9 @@ import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDra
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
-  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const m = Math.floor((Date.now() - t) / 60000);
   if (m < 1) return "刚刚";
   if (m < 60) return `${m} 分钟前`;
   const h = Math.floor(m / 60);
@@ -35,9 +37,12 @@ const SENSITIVE = /password|secret|token|api_key|apikey|access_key/i;
 function formatValue(key: string, value: unknown, reveal: boolean): string {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return value ? "是" : "否";
-  if (Array.isArray(value)) return value.join(", ");
-  if (typeof value === "object") return JSON.stringify(value);
-  const str = String(value);
+  const str = Array.isArray(value)
+    ? value.join(", ")
+    : typeof value === "object"
+      ? JSON.stringify(value)
+      : String(value);
+  // 先判敏感再决定遮显——否则对象型的 secret（如 {value:"sk-..."}）会裸奔
   if (!SENSITIVE.test(key) || reveal) return str;
   return str.length <= 8 ? "••••••••" : str.slice(0, 4) + "••••" + str.slice(-4);
 }
@@ -123,6 +128,7 @@ export default function KnowledgeBaseDetailPage() {
       config: { ...full.config },
       configJson: JSON.stringify(full.config, null, 2),
     });
+    setAiOpen(false);
     setEditing(true);
   }
 
@@ -181,8 +187,8 @@ export default function KnowledgeBaseDetailPage() {
 
   if (!item) return null;
 
-  const configEntries = Object.entries(item.config);
-  const c = item.config as Record<string, unknown>;
+  const configEntries = Object.entries(item.config ?? {});
+  const c = (item.config ?? {}) as Record<string, unknown>;
   const metaLine = ["Dify", "知识库", [c.base_url, c.dataset_name].filter(Boolean).join(" / ")]
     .filter(Boolean)
     .join("  ·  ");
