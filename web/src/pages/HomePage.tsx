@@ -9,6 +9,8 @@ import {
   Layers,
   ServerCog,
   Star,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import GlobalSearch from "../components/GlobalSearch";
@@ -46,6 +48,7 @@ export default function HomePage() {
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [recent, setRecent] = useState<RecentSkill[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showAllRes, setShowAllRes] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -218,22 +221,37 @@ export default function HomePage() {
             ) : resources.length === 0 ? (
               <Empty text="还没接入资源" />
             ) : (
-              <ul className="divide-y divide-gray-800">
-                {resources.slice(0, 5).map((r) => (
-                  <li key={r.id} className="flex items-center gap-3 py-2.5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-800 text-gray-400">
-                      <Database className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-gray-100">{r.name}</div>
-                      <div className="truncate text-xs text-gray-500">
-                        {[r.driver || r.subtype, r.type].filter(Boolean).join(" · ")}
+              <>
+                <ul className="divide-y divide-gray-800">
+                  {(showAllRes ? resources : resources.slice(0, 5)).map((r) => (
+                    <li key={r.id} className="flex items-center gap-3 py-2.5">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-800 text-gray-400">
+                        <Database className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-gray-100">{r.name}</div>
+                        <div className="truncate text-xs text-gray-500">
+                          {[r.driver || r.subtype, r.type].filter(Boolean).join(" · ")}
+                        </div>
                       </div>
-                    </div>
-                    <HealthPill ok={r.last_test_ok} level={r.last_test_level} />
-                  </li>
-                ))}
-              </ul>
+                      <HealthPill ok={r.last_test_ok} level={r.last_test_level} />
+                    </li>
+                  ))}
+                </ul>
+                {resources.length > 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRes((v) => !v)}
+                    className="mt-3 flex w-full items-center justify-center gap-1 rounded-lg border border-gray-800 py-2 text-xs font-medium text-gray-400 transition-colors hover:bg-gray-800/60 hover:text-gray-200"
+                  >
+                    {showAllRes ? (
+                      <>收起 <ChevronUp className="h-3.5 w-3.5" /></>
+                    ) : (
+                      <>展开全部（{resources.length}）<ChevronDown className="h-3.5 w-3.5" /></>
+                    )}
+                  </button>
+                )}
+              </>
             )}
           </section>
         </div>
