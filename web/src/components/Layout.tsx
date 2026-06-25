@@ -226,14 +226,6 @@ export default function Layout({ children }: { children: ReactNode }) {
               {theme === "dark" ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
             </button>
           </div>
-          <a
-            href="http://www.bladeai.com.cn/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-center text-[10px] text-gray-600 hover:text-gray-400 transition-colors"
-          >
-            &copy; {new Date().getFullYear()} BladeAI
-          </a>
         </div>
       </aside>
 

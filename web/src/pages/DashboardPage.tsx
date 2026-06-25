@@ -278,7 +278,7 @@ export default function DashboardPage() {
           {hotRows.length ? <Bars rows={hotRows} /> : <p className={`text-sm ${SUB}`}>暂无数据</p>}
         </div>
         <div className={CARD}>
-          <h2 className={`font-semibold mb-4 ${TITLE}`}>贡献榜 · 部门</h2>
+          <h2 className={`font-semibold mb-4 ${TITLE}`}>贡献榜 · 贡献者</h2>
           {deptRows.length ? <Bars rows={deptRows} /> : <p className={`text-sm ${SUB}`}>暂无数据</p>}
         </div>
       </div>
