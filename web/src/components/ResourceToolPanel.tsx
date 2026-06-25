@@ -110,9 +110,9 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
       )}
 
       {tools && tools.length > 0 && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-[280px_1fr]">
+        <div className="mt-4 grid gap-4 lg:h-[32rem] lg:grid-cols-[280px_1fr]">
           {/* 工具列表 */}
-          <ul className="max-h-96 space-y-1 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-2">
+          <ul className="max-h-96 space-y-1 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-2 lg:h-full lg:max-h-none">
             {tools.map((t) => (
               <li key={`${t.method ?? ""}:${t.path ?? t.name}`}>
                 <button
@@ -137,11 +137,11 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
           </ul>
 
           {/* 试调用 */}
-          <div>
+          <div className="flex flex-col lg:h-full lg:min-h-0">
             {!selected ? (
               <p className="text-sm text-gray-500">从左侧选一个工具试调用</p>
             ) : (
-              <div className="space-y-3">
+              <div className="flex flex-1 flex-col gap-3 lg:min-h-0">
                 {subtype === "http" ? (
                   <>
                     <div className="flex gap-2">
@@ -206,7 +206,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                 </button>
 
                 {result != null && (
-                  <pre className="max-h-80 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200">
+                  <pre className="max-h-80 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200 lg:max-h-none lg:min-h-0 lg:flex-1">
                     {JSON.stringify(result, null, 2)}
                   </pre>
                 )}
