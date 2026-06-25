@@ -14,11 +14,34 @@ export interface SkillSummary {
   uninstall_disabled?: boolean;
   category?: string | null;
   shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
+  updated_at?: string | null; // Gitea repo 最后更新时间
+  install_count?: number; // = Gitea stars（star==安装），「安装数」
+  call_count?: number; // 累计调用量（getcontent 命中数）
 }
 
 export interface SkillListResponse {
   skills: SkillSummary[];
   total: number;
+}
+
+// ---- 成果墙调用量统计（/api/stats/skills/*） ----
+export interface StatsSummary {
+  total_calls: number;
+  window_calls: number;
+  prev_window_calls: number;
+  delta_pct: number | null; // null = 上一窗口无数据
+}
+export interface TrendPoint {
+  day: string; // YYYY-MM-DD
+  count: number;
+}
+export interface CategoryCount {
+  category: string;
+  count: number;
+}
+export interface TopSkill {
+  skill_id: string;
+  count: number;
 }
 
 export interface OrgOption {
@@ -69,7 +92,8 @@ export interface SearchResponse {
 
 export interface SkillDetail {
   id: string;
-  name: string;
+  name: string; // 拼音 slug（标识用，不作主展示）
+  display_name?: string; // 中文展示名——详情页标题优先用它，回退 name
   description: string;
   content: string;
   org_display_name?: string | null;
@@ -86,6 +110,9 @@ export interface SkillDetail {
   category?: string | null;
   can_manage?: boolean;
   can_share?: boolean; // 能否点对点分享（需 repo admin：个人 owner / org owner）
+  updated_at?: string | null; // Gitea repo 最后更新时间
+  install_count?: number; // = Gitea stars（star==安装），「安装数」
+  call_count?: number; // 累计调用量（getcontent 命中数）
 }
 
 export interface FileEntry {

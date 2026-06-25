@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
-  CalendarClock,
+  CircleCheck,
   Database,
   Eye,
   EyeOff,
@@ -12,6 +12,7 @@ import {
   Pencil,
   Save,
   Settings,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -19,9 +20,22 @@ import {
 import { deleteResource, fetchResource, fetchTemplate, updateResource } from "../api/resourceClient";
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
-import { TestBadge } from "../components/TestBadge";
 import { TestConnectionButton } from "../components/TestConnectionButton";
-import { ResourceChatButton } from "../components/ResourceChatButton";
+import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
+import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
+import { aiAssistAvailable } from "../api/http";
+
+function relTime(iso: string | null): string {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const m = Math.floor((Date.now() - t) / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+}
 
 /* ------------------------------------------------------------------ */
 /*  Labels & styles                                                    */
@@ -61,13 +75,6 @@ const subtypeIcons: Record<string, typeof Database> = {
   mq: MessageSquare,
 };
 
-const subtypeStyles: Record<string, string> = {
-  db: "bg-blue-500/15 text-blue-300 border-blue-500/30",
-  file: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-  email: "bg-green-500/15 text-green-300 border-green-500/30",
-  mq: "bg-purple-500/15 text-purple-300 border-purple-500/30",
-};
-
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -89,20 +96,6 @@ function formatValue(key: string, value: unknown, reveal: boolean): string {
   return str.slice(0, 4) + "••••" + str.slice(-4);
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(date);
-}
-
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
@@ -117,6 +110,7 @@ export default function DataSourceDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editForm, setEditForm] = useState({
     name: "",
@@ -199,6 +193,7 @@ export default function DataSourceDetailPage() {
       config: { ...full.config },
       configJson: JSON.stringify(full.config, null, 2),
     });
+    setAiOpen(false);
     setEditing(true);
   }
 
@@ -285,271 +280,287 @@ export default function DataSourceDetailPage() {
 
   const Icon = subtypeIcons[dataSource.subtype] ?? Database;
   const stLabel = subtypeLabels[dataSource.subtype] ?? dataSource.subtype;
-  const stClass = subtypeStyles[dataSource.subtype] ?? "bg-gray-500/15 text-gray-300 border-gray-500/30";
   const drLabel = dataSource.driver ? (driverLabels[dataSource.driver] ?? dataSource.driver) : null;
-  const configEntries = Object.entries(dataSource.config);
+  const configEntries = Object.entries(dataSource.config ?? {});
+
+  // 标题旁的连接状态药丸（● 已连接 / 未测试 / 连接失败）
+  const ok = dataSource.last_test_ok;
+  const tone = testTone(dataSource.last_test_level, ok);
+  const status = TEST_PILL[tone];
+  // 标题下的元信息行：MySQL · 数据库 · host:port / database
+  const cfg = (dataSource.config ?? {}) as Record<string, unknown>;
+  const hostPort = [cfg.host, cfg.port].filter(Boolean).join(":");
+  const metaLine = [drLabel, stLabel, hostPort && `${hostPort}${cfg.database ? ` / ${cfg.database}` : ""}`]
+    .filter(Boolean)
+    .join("  ·  ");
+  const showAi = !editing && aiAssistAvailable();
+
+  const testBtn = (
+    <TestConnectionButton
+      target={{ id: dataSource.id }}
+      onTested={(r) =>
+        setDataSource((d) =>
+          d ? { ...d, last_test_ok: r.ok, last_test_level: r.level, last_tested_at: r.tested_at, last_test_msg: r.message } : d,
+        )
+      }
+    />
+  );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-sm text-gray-500">
-        <Link to="/data-sources" className="inline-flex items-center gap-1 transition-colors hover:text-gray-200">
-          <ArrowLeft className="h-4 w-4" />
-          <span>返回数据源列表</span>
-        </Link>
-      </div>
+      <Link
+        to="/data-sources"
+        className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-300"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        <span>返回数据源列表</span>
+      </Link>
 
-      {/* Error banner */}
       {error && (
         <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">
           {error}
         </div>
       )}
 
-      {/* Header section */}
-      <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-gray-800 bg-gray-950 text-gray-100">
+      <div className="flex flex-col gap-5 lg:flex-row">
+        {/* 主区 */}
+        <div className="min-w-0 flex-1 space-y-5">
+          {/* Header：图标 + 标题 + 状态药丸 + 元信息行 | 操作按钮 */}
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
                 <Icon className="h-5 w-5" />
-              </div>
-              <h1 className="truncate text-3xl font-bold text-gray-50">{dataSource.name}</h1>
-              <span className={`rounded-full border px-3 py-1 text-sm font-medium ${stClass}`}>
-                {stLabel}
               </span>
-              {drLabel && (
-                <span className="rounded-full border border-gray-700 bg-gray-950 px-3 py-1 text-sm font-medium text-gray-300">
-                  {drLabel}
-                </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <h1 className="truncate text-2xl font-bold text-gray-50">{dataSource.name}</h1>
+                  <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${status.cls}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
+                    {status.text}
+                  </span>
+                </div>
+                {metaLine && <p className="mt-1 truncate font-mono text-xs text-gray-500">{metaLine}</p>}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {!editing && (
+                <>
+                  {testBtn}
+                  {showAi && (
+                    <button
+                      type="button"
+                      onClick={() => setAiOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium text-purple-500 transition-colors ${
+                        aiOpen ? "border-purple-500/40 bg-purple-500/20" : "border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/20"
+                      }`}
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>AI 辅助</span>
+                    </button>
+                  )}
+                </>
               )}
-            </div>
-
-            <p className="mt-5 max-w-3xl text-sm leading-7 text-gray-400">
-              {dataSource.description || "暂无描述"}
-            </p>
-
-            <div className="mt-4">
-              <TestBadge resource={dataSource} variant="full" />
-            </div>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-3">
-            {/* 测试连接 / AI 辅助：非编辑态显示（编辑中 config 未保存，避免用旧状态）。
-                可见即可测（含公共资源），不限 owner。跟 Tool/KB/Agent 三页一致。 */}
-            {!editing && (
-              <>
-                <TestConnectionButton
-                  target={{ id: dataSource.id }}
-                  onTested={(r) =>
-                    setDataSource((d) =>
-                      d
-                        ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message }
-                        : d,
-                    )
-                  }
-                />
-                <ResourceChatButton resource={dataSource} />
-              </>
-            )}
-            {/* 只对真 owner 显示 mutate 按钮——auth 模式下登录用户对别人
-                的 null-owner 公共资源 PUT/DELETE 会被 server 拒 403。 */}
-            {dataSource.is_owner && (editing ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className="inline-flex items-center gap-2 rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-2.5 text-sm font-medium text-green-300 transition-colors hover:bg-green-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Save className="h-4 w-4" />
-                  <span>{saving ? "保存中..." : "保存"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  className="inline-flex items-center gap-2 rounded-xl border border-gray-700 bg-gray-900 px-4 py-2.5 text-sm text-gray-300 transition-colors hover:bg-gray-800"
-                >
-                  <X className="h-4 w-4" />
-                  <span>取消</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={handleEdit}
-                  className="inline-flex items-center gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20"
-                >
-                  <Pencil className="h-4 w-4" />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDelete}
-                  disabled={deleting}
-                  className="inline-flex items-center gap-2 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2.5 text-sm font-medium text-red-200 transition-colors hover:bg-red-950/70 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  <span>{deleting ? "删除中..." : "删除"}</span>
-                </button>
-              </>
-            ))}
-          </div>
-        </div>
-
-        {/* Metadata cards */}
-        <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">类型</p>
-            <p className="mt-2 text-sm text-gray-200">{stLabel}</p>
-          </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-gray-500">驱动</p>
-            <p className="mt-2 text-sm text-gray-200">{drLabel ?? "—"}</p>
-          </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">
-              <CalendarClock className="h-3.5 w-3.5" />
-              <span>创建时间</span>
-            </div>
-            <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.created_at)}</p>
-          </div>
-          <div className="rounded-2xl border border-gray-800 bg-gray-950/60 px-4 py-4">
-            <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-gray-500">
-              <CalendarClock className="h-3.5 w-3.5" />
-              <span>更新时间</span>
-            </div>
-            <p className="mt-2 text-sm text-gray-200">{formatDate(dataSource.updated_at)}</p>
-          </div>
-        </div>
-
-        {/* Tags */}
-        {dataSource.tags.length > 0 && (
-          <div className="mt-6 border-t border-gray-800 pt-6">
-            <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-              <Tag className="h-4 w-4 text-indigo-300" />
-              <span>标签</span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {dataSource.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full border border-gray-800 bg-gray-950 px-2.5 py-1 text-xs text-gray-400"
-                >
-                  {tag}
-                </span>
+              {dataSource.is_owner && (editing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>{saving ? "保存中..." : "保存"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 transition-colors hover:bg-gray-800"
+                  >
+                    <X className="h-4 w-4" />
+                    <span>取消</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleEdit}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-4 py-2 text-sm font-medium text-gray-300 transition-colors hover:bg-gray-800"
+                  >
+                    <Pencil className="h-4 w-4" />
+                    <span>编辑</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={deleting}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/5 px-4 py-2 text-sm font-medium text-red-500 transition-colors hover:bg-red-500/15 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>{deleting ? "删除中..." : "删除"}</span>
+                  </button>
+                </>
               ))}
             </div>
           </div>
-        )}
-      </section>
 
-      {/* Edit form: 基本信息（editing 时显示） */}
-      {editing && dataSource.is_owner && (
-        <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Pencil className="h-4 w-4 text-indigo-300" />
-            <span>基本信息</span>
-          </div>
-          <div className="mt-5 grid gap-4 md:grid-cols-2">
-            <label className="space-y-2">
-              <span className="text-xs uppercase tracking-[0.18em] text-gray-500">名称</span>
-              <input
-                type="text"
-                value={editForm.name}
-                onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                className="w-full rounded-xl border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
-              />
-            </label>
-            <label className="space-y-2">
-              <span className="text-xs uppercase tracking-[0.18em] text-gray-500">标签（逗号分隔）</span>
-              <input
-                type="text"
-                value={editForm.tags}
-                onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
-                className="w-full rounded-xl border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
-              />
-            </label>
-            <label className="space-y-2 md:col-span-2">
-              <span className="text-xs uppercase tracking-[0.18em] text-gray-500">描述</span>
-              <textarea
-                value={editForm.description}
-                onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                rows={3}
-                className="w-full rounded-xl border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
-              />
-            </label>
-          </div>
-        </section>
-      )}
+          {!editing && dataSource.description && (
+            <p className="text-sm leading-7 text-gray-400">{dataSource.description}</p>
+          )}
 
-      {/* Config section */}
-      {editing && dataSource.is_owner ? (
-        <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Settings className="h-4 w-4 text-indigo-300" />
-            <span>连接配置</span>
-          </div>
-          <div className="mt-5">
-            {template ? (
-              <ConfigForm
-                fields={template.fields}
-                values={editForm.config}
-                onChange={(values) => setEditForm({ ...editForm, config: values })}
-              />
-            ) : (
-              <label className="space-y-2 block">
-                <span className="text-xs uppercase tracking-[0.18em] text-gray-500">配置 JSON</span>
-                <textarea
-                  value={editForm.configJson}
-                  onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
-                  rows={10}
-                  className="w-full rounded-xl border border-gray-700 bg-gray-950 px-3 py-2 font-mono text-xs text-gray-200"
-                />
-                <span className="text-xs text-gray-500">
-                  没找到此 driver 的 template，请直接编辑 JSON
-                </span>
-              </label>
-            )}
-          </div>
-        </section>
-      ) : configEntries.length > 0 && (
-        <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-              <Settings className="h-4 w-4 text-indigo-300" />
-              <span>连接配置</span>
-            </div>
-            {/* owner 永远看得到 toggle——secret 字段默认被后端 redact，
-                所以 configEntries 里看不到无法据此判断"是否有 secret"。 */}
-            {dataSource.is_owner && (
-              <button
-                type="button"
-                onClick={() => setShowSecrets(!showSecrets)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-950 px-3 py-1.5 text-xs text-gray-400 transition-colors hover:text-gray-200"
-              >
-                {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
-              </button>
-            )}
-          </div>
+          {editing && dataSource.is_owner ? (
+            <>
+              {/* 编辑：基本信息 */}
+              <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
+                <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                  <Pencil className="h-4 w-4 text-blue-500" />
+                  <span>基本信息</span>
+                </div>
+                <div className="mt-5 grid gap-4 md:grid-cols-2">
+                  <label className="space-y-2">
+                    <span className="text-xs text-gray-500">名称</span>
+                    <input
+                      type="text"
+                      value={editForm.name}
+                      onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                    />
+                  </label>
+                  <label className="space-y-2">
+                    <span className="text-xs text-gray-500">标签（逗号分隔）</span>
+                    <input
+                      type="text"
+                      value={editForm.tags}
+                      onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
+                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                    />
+                  </label>
+                  <label className="space-y-2 md:col-span-2">
+                    <span className="text-xs text-gray-500">描述</span>
+                    <textarea
+                      value={editForm.description}
+                      onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                      rows={3}
+                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200"
+                    />
+                  </label>
+                </div>
+              </section>
+              {/* 编辑：连接配置 */}
+              <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
+                <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                  <Settings className="h-4 w-4 text-blue-500" />
+                  <span>连接配置</span>
+                </div>
+                <div className="mt-5">
+                  {template ? (
+                    <ConfigForm
+                      fields={template.fields}
+                      values={editForm.config}
+                      onChange={(values) => setEditForm({ ...editForm, config: values })}
+                    />
+                  ) : (
+                    <label className="block space-y-2">
+                      <span className="text-xs text-gray-500">配置 JSON</span>
+                      <textarea
+                        value={editForm.configJson}
+                        onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
+                        rows={10}
+                        className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 font-mono text-xs text-gray-200"
+                      />
+                      <span className="text-xs text-gray-500">没找到此 driver 的 template，请直接编辑 JSON</span>
+                    </label>
+                  )}
+                </div>
+              </section>
+            </>
+          ) : (
+            <>
+              {/* 展示：连接配置（左，宽）+ 连接状态（右） */}
+              <div className="grid gap-5 lg:grid-cols-3">
+                <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5 lg:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
+                      <Settings className="h-4 w-4 text-blue-500" />
+                      <span>连接配置</span>
+                    </div>
+                    {dataSource.is_owner && configEntries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSecrets(!showSecrets)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-gray-400 transition-colors hover:text-gray-200"
+                      >
+                        {showSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        <span>{showSecrets ? "隐藏敏感信息" : "显示敏感信息"}</span>
+                      </button>
+                    )}
+                  </div>
+                  {configEntries.length > 0 ? (
+                    <dl className="mt-3 divide-y divide-gray-800/70">
+                      {configEntries.map(([key, value]) => (
+                        <div key={key} className="flex items-center justify-between gap-4 py-2.5">
+                          <dt className="shrink-0 text-sm text-gray-500">{key}</dt>
+                          <dd className="truncate text-right font-mono text-sm font-medium text-gray-200">
+                            {formatValue(key, value, showSecrets)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <p className="mt-4 text-sm text-gray-500">暂无配置</p>
+                  )}
+                </section>
 
-          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {configEntries.map(([key, value]) => (
-              <div
-                key={key}
-                className="rounded-xl border border-gray-800 bg-gray-950/60 px-4 py-3"
-              >
-                <p className="text-xs uppercase tracking-[0.18em] text-gray-500">{key}</p>
-                <p className="mt-2 break-all text-sm font-medium text-gray-200">
-                  {formatValue(key, value, showSecrets)}
-                </p>
+                <section className="h-fit rounded-2xl border border-gray-800 bg-gray-900 p-5">
+                  <div className="flex items-start gap-2.5">
+                    <CircleCheck
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${TEST_ICON[tone]}`}
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-gray-50">
+                        {TEST_LABEL[tone]}
+                      </div>
+                      <div className="truncate text-xs text-gray-500">
+                        {dataSource.last_test_msg || (ok ? "目标可达，认证通过" : "点击下方按钮测试连接")}
+                      </div>
+                    </div>
+                  </div>
+                  <dl className="mt-4 space-y-2.5 border-t border-gray-800/70 pt-4 text-sm">
+                    <div className="flex items-center justify-between">
+                      <dt className="text-gray-500">上次测试</dt>
+                      <dd className="text-gray-200">
+                        {dataSource.last_tested_at ? relTime(dataSource.last_tested_at) : "—"}
+                      </dd>
+                    </div>
+                  </dl>
+                  <div className="mt-4">{testBtn}</div>
+                </section>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+
+              {dataSource.tags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Tag className="h-4 w-4 text-gray-500" />
+                  {dataSource.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-gray-800 bg-gray-900 px-2.5 py-1 text-xs text-gray-400"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* AI 辅助内嵌停靠抽屉（右侧 420px） */}
+        {showAi && aiOpen && (
+          <ResourceAIDrawer resource={dataSource} onClose={() => setAiOpen(false)} />
+        )}
+      </div>
     </div>
   );
 }

@@ -80,7 +80,7 @@ export default function ForkDialog({ sourceOrg, sourceName, onClose, onForked }:
               <select
                 value={targetOrg}
                 onChange={(e) => setTargetOrg(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
                 {authorOrgs.map((o) => (
                   <option key={o.id} value={o.is_mine ? "" : o.id}>
@@ -113,7 +113,7 @@ export default function ForkDialog({ sourceOrg, sourceName, onClose, onForked }:
             <button
               onClick={handleSubmit}
               disabled={saving}
-              className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+              className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors disabled:opacity-50"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               {saving ? "Fork 中..." : "Fork"}

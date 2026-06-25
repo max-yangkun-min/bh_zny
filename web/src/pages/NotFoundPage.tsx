@@ -11,7 +11,7 @@ export default function NotFoundPage() {
       <p className="text-gray-400 mb-8 text-lg">页面未找到</p>
       <Link
         to="/"
-        className="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors"
+        className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
       >
         返回首页
       </Link>

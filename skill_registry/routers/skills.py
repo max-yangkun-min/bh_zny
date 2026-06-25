@@ -37,6 +37,7 @@ from ..gitea.crypto import decrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
 from ..search import bm25 as bm25_search
+from .. import skill_stats
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -609,6 +610,15 @@ async def list_skills(
             summary.shared_by = shared_by_id[repo.id]
         summaries.append(summary)
 
+    # 批量回填调用量（一条 group-by 查询），卡片「调用量」用。统计失败不能拖垮列表。
+    try:
+        counts = await skill_stats.call_counts(session, [s.id for s in summaries])
+        for s in summaries:
+            s.call_count = counts.get(s.id, 0)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("批量回填调用量失败", exc_info=True)
+
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -822,6 +832,7 @@ async def get_skill(
         description="为 true 时，未安装（未 star）则 content 返回占位提示而非真内容（与 search 的 installed_only 对齐）",
     ),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
@@ -842,7 +853,30 @@ async def get_skill(
     )
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
-    if installed_only and not detail.is_installed and starred_ids is not _STARS_ERROR:
+    serving_placeholder = (
+        installed_only and not detail.is_installed and starred_ids is not _STARS_ERROR
+    )
+    # 这是 getcontent——真正吐出正文时才记一次调用量（占位提示不算）。
+    # ponytail: 不区分 UI 浏览 vs agent 取用；要更准可让 ba 带个标头再 gate。
+    # 写库失败绝不影响取 skill：吞掉记日志（失败后 record_call 内部已 rollback，session 可复用）。
+    # 调用量统计整段失败都不能影响取 skill（Gitea 已成功返回）——record + 读取都吞掉。
+    try:
+        if not serving_placeholder:
+            await skill_stats.record_call(session, detail.id, detail.category or "")
+            # 登录用户取真内容 → 记一次「最近使用」（首页个人化用）
+            if access.user is not None:
+                await skill_stats.record_recent(
+                    session,
+                    access.user.id,
+                    detail.id,
+                    detail.display_name or detail.name,
+                    detail.org_display_name or org,
+                )
+        detail.call_count = (await skill_stats.call_counts(session, [detail.id])).get(detail.id, 0)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("调用量统计失败 %s", detail.id, exc_info=True)
+    if serving_placeholder:
         return detail.model_copy(update={"content": _not_installed_notice(detail.id)})
     return detail
 
@@ -1640,6 +1674,7 @@ async def download_skill(
         description="为 true 时，未安装（未 star）则返回只含提示 SKILL.md 的 zip 而非真内容",
     ),
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     """后端代理流式下载——不要把 Gitea token 放进 redirect URL 让浏览器/代理日志看到。
 
@@ -1677,6 +1712,23 @@ async def download_skill(
     # （Codex P1 反馈）。这里 download → 内存重打包 → 返回过滤后的 zip。
     filtered = await _download_filtered_archive(access, org, repo_name, effective_ref)
     filename = f"{skill_name}-{effective_ref}.zip"
+
+    # 取真内容也算一次调用量——agent（BA）取 skill 走的就是这个 download 端点（不走详情）。
+    # skill_id/category 与详情端点同源，合并进同一行计数；占位 zip 已在上面 return、不到这。
+    # 统计失败绝不影响下载（zip 已生成）：吞掉 + rollback。
+    try:
+        skill_id = f"{repo.owner_login}/{gitea_service.public_skill_name(repo.name)}"
+        await skill_stats.record_call(session, skill_id, gitea_service.repo_category(repo) or "")
+        # 登录用户（含 BA 用其 PAT 代取）→ 记一次「最近使用」
+        if access.user is not None:
+            display, _ = gitea_service.split_repo_description(
+                repo.description, fallback=skill_name
+            )
+            await skill_stats.record_recent(
+                session, access.user.id, skill_id, display, repo.owner_display_name
+            )
+    except Exception:  # noqa: BLE001
+        await session.rollback()
     return Response(
         content=filtered,
         media_type="application/zip",

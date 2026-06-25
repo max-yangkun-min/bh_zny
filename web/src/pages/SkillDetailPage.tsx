@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  Activity,
   ChevronRight,
+  Clock,
   Download,
+  DownloadCloud,
   FileText,
   FolderTree,
   GitCompare,
@@ -45,6 +48,24 @@ import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
 
 type Tab = "readme" | "files";
+
+function fmtCount(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(n);
+}
+
+function relTime(iso?: string | null): string {
+  if (!iso) return "";
+  const ms = Date.now() - new Date(iso).getTime();
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  const d = Math.floor(h / 24);
+  if (d < 30) return `${d} 天前`;
+  const mo = Math.floor(d / 30);
+  return mo < 12 ? `${mo} 个月前` : `${Math.floor(mo / 12)} 年前`;
+}
 
 export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
@@ -270,7 +291,7 @@ export default function SkillDetailPage() {
           <PackageOpen className="w-8 h-8 text-gray-500" />
         </div>
         <p className="text-gray-400 mb-4">Skill 未找到</p>
-        <Link to="/" className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-lg transition-colors">
+        <Link to="/" className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors">
           返回首页
         </Link>
       </div>
@@ -290,7 +311,7 @@ export default function SkillDetailPage() {
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-500">{skill.org_display_name || org}</span>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-50">{skill.name || name}</span>
+        <span className="text-gray-50">{skill.display_name || skill.name || name}</span>
       </nav>
 
       <div className="flex items-center justify-between mb-6">
@@ -299,11 +320,11 @@ export default function SkillDetailPage() {
             <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
               skill.org_is_mine
                 ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
-                : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
+                : "bg-blue-500/15 text-blue-200 border border-blue-400/30 light:bg-blue-100 light:text-blue-700 light:border-blue-200"
             }`}>
               {skill.org_display_name || org}
             </span>
-            <h1 className="text-2xl font-bold text-gray-50">{skill.name}</h1>
+            <h1 className="text-2xl font-bold text-gray-50">{skill.display_name || skill.name}</h1>
             {!isLocal && selectedVersion && releaseVersion === selectedVersion && (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-green-500/15 text-green-200 border border-green-400/30 light:bg-green-100 light:text-green-700 light:border-green-200">
                 <Tag className="w-3 h-3" />
@@ -340,14 +361,14 @@ export default function SkillDetailPage() {
                     if (e.key === "Escape") setEditingCategory(false);
                   }}
                   placeholder="分类（中文，回车保存）"
-                  className="w-40 px-2 py-0.5 text-xs bg-gray-800 border border-gray-700 rounded text-gray-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  className="w-40 px-2 py-0.5 text-xs bg-gray-800 border border-gray-700 rounded text-gray-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
                 <datalist id="skill-category-options">
                   {knownCategories.map((c) => (
                     <option key={c} value={c} />
                   ))}
                 </datalist>
-                <button onClick={handleSaveCategory} className="text-xs text-indigo-400 hover:text-indigo-300">保存</button>
+                <button onClick={handleSaveCategory} className="text-xs text-blue-400 hover:text-blue-300">保存</button>
                 <button onClick={() => setEditingCategory(false)} className="text-xs text-gray-500 hover:text-gray-300">取消</button>
               </span>
             ) : (
@@ -378,6 +399,25 @@ export default function SkillDetailPage() {
             ))}
           </div>
           <p className="text-gray-400 text-sm mt-1">{skill.description}</p>
+          {/* 调用量 / 安装数 / 更新时间——来自后端新字段 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-gray-500">
+            <span className="inline-flex items-center gap-1" title="累计调用量（getcontent 命中）">
+              <Activity className="w-3.5 h-3.5" />
+              {fmtCount(skill.call_count ?? 0)} 次调用
+            </span>
+            {!isLocal && (
+              <span className="inline-flex items-center gap-1" title="安装数（= star 数）">
+                <DownloadCloud className="w-3.5 h-3.5" />
+                {fmtCount(skill.install_count ?? 0)} 次安装
+              </span>
+            )}
+            {skill.updated_at && (
+              <span className="inline-flex items-center gap-1" title={skill.updated_at}>
+                <Clock className="w-3.5 h-3.5" />
+                更新于 {relTime(skill.updated_at)}
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {/* 有 tag 时才显示下拉：含"main（最新内容）"+ 各 tag，可来回切换；
@@ -386,7 +426,7 @@ export default function SkillDetailPage() {
             <select
               value={selectedVersion ?? ""}
               onChange={(e) => handleVersionChange(e.target.value)}
-              className="px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="px-3 py-2 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               {defaultRef && (
                 <option value={defaultRef}>{defaultRef}（最新内容）</option>
@@ -497,7 +537,7 @@ export default function SkillDetailPage() {
               }
               title="下载"
               aria-label="下载"
-              className="flex items-center justify-center w-9 h-9 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors"
+              className="flex items-center justify-center w-9 h-9 bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
             >
               <Download className="w-4 h-4" />
             </a>
@@ -539,7 +579,7 @@ export default function SkillDetailPage() {
             <button
               onClick={handleDiff}
               disabled={diffBusy || diffBase === diffHead}
-              className="flex items-center gap-1 px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded disabled:opacity-50"
+              className="flex items-center gap-1 px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded disabled:opacity-50"
             >
               {diffBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               比较
@@ -582,7 +622,7 @@ export default function SkillDetailPage() {
                 value={uploadVer}
                 onChange={(e) => setUploadVer(e.target.value)}
                 placeholder="如 v2"
-                className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-40 px-3 py-2 bg-gray-800 border border-gray-700 text-gray-100 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
             <div>
@@ -591,7 +631,7 @@ export default function SkillDetailPage() {
                 type="file"
                 accept=".zip,application/zip"
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-                className="block w-full text-sm text-gray-400 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:text-white file:text-sm"
+                className="block w-full text-sm text-gray-400 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white file:text-sm"
               />
             </div>
             <div className="flex justify-end gap-2">
@@ -599,7 +639,7 @@ export default function SkillDetailPage() {
               <button
                 onClick={handleUploadVersion}
                 disabled={uploadBusy || !uploadFile || !uploadVer.trim()}
-                className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg disabled:opacity-50"
+                className="flex items-center gap-2 px-4 py-2 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg disabled:opacity-50"
               >
                 {uploadBusy && <Loader2 className="w-4 h-4 animate-spin" />}
                 {uploadBusy ? "上传中..." : "上传"}
@@ -615,7 +655,7 @@ export default function SkillDetailPage() {
             onClick={() => setActiveTab("readme")}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
               activeTab === "readme"
-                ? "border-indigo-500 text-gray-50"
+                ? "border-blue-500 text-gray-50"
                 : "border-transparent text-gray-400 hover:text-gray-200"
             }`}
           >
@@ -626,7 +666,7 @@ export default function SkillDetailPage() {
             onClick={() => setActiveTab("files")}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
               activeTab === "files"
-                ? "border-indigo-500 text-gray-50"
+                ? "border-blue-500 text-gray-50"
                 : "border-transparent text-gray-400 hover:text-gray-200"
             }`}
           >
@@ -658,7 +698,7 @@ export default function SkillDetailPage() {
             <div className="flex-1 overflow-hidden">
               {fileLoading ? (
                 <div className="flex items-center justify-center h-full">
-                  <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                  <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
                 </div>
               ) : selectedFile ? (
                 <FileViewer path={selectedFile.path} content={selectedFile.content} language={selectedFile.language} />

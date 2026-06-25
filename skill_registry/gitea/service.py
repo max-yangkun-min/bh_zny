@@ -491,6 +491,8 @@ def repo_to_summary(
         uninstall_disabled=uninstall_disabled,
         has_tools=has_tools,
         category=repo_category(repo),
+        updated_at=repo.updated_at.isoformat() if repo.updated_at else None,
+        install_count=repo.stars_count,
     )
 
 
@@ -601,9 +603,14 @@ def view_to_detail(
 
     is_user_owned_org = not is_preset_org(owner_login)
 
+    # 中文展示名跟列表一致：repo.description 首行；缺失回退拼音 slug。详情页标题用它，
+    # 而不是 SKILL.md frontmatter 里的英文/拼音 name（那个会露出拼音 slug）。
+    display_name, _ = split_repo_description(view.repo.description, fallback=skill_name)
+
     return SkillDetail(
         id=skill_id,
         name=parsed.name,
+        display_name=display_name,
         description=parsed.description,
         content=parsed.content,
         org_display_name=_org_display(owner_login, gitea_username, view.repo.owner_display_name),
@@ -620,6 +627,8 @@ def view_to_detail(
         category=repo_category(view.repo),
         can_manage=can_manage,
         can_share=can_share,
+        updated_at=view.repo.updated_at.isoformat() if view.repo.updated_at else None,
+        install_count=view.repo.stars_count,
     )
 
 

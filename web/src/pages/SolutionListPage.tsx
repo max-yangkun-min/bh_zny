@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Boxes, Layers, Users, Package, Upload, Search } from "lucide-react";
+import PageHeader, { headerActionClass } from "../components/PageHeader";
+import { Layers, Users, Package, Upload, Search } from "lucide-react";
 import { fetchSolutionOrgs, fetchSolutions } from "../api/solutionClient";
 import type { SolutionOrg, SolutionSummary } from "../api/solutionTypes";
 import { useAuth } from "../AuthContext";
@@ -55,58 +56,69 @@ export default function SolutionListPage() {
   }, [solutions, activeOrg, query]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div className="rounded-lg bg-indigo-500/20 p-2.5">
-              <Boxes className="h-6 w-6 text-indigo-300" />
-            </div>
-            <h1 className="text-3xl font-bold text-gray-50">解决方案</h1>
-          </div>
-          <p className="mt-2 text-base text-gray-400">
-            按业务工作台打包的「解决方案」：含角色、内置 skill、初始化脚本
-          </p>
-        </div>
-        {canUpload && (
-          <Link
-            to="/solutions/upload"
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-400 transition-colors"
-          >
-            <Upload className="h-4 w-4" />
-            上传解决方案
-          </Link>
-        )}
-      </div>
+    <div>
+      <PageHeader
+        title="解决方案"
+        subtitle="按业务工作台打包的方案：含角色、内置 skill、初始化脚本。"
+        action={
+          canUpload && (
+            <Link to="/solutions/upload" className={headerActionClass}>
+              <Upload className="h-4 w-4" />
+              <span>上传解决方案</span>
+            </Link>
+          )
+        }
+      />
 
       <div className="mb-6 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[240px] max-w-xl">
+        {/* 过滤 tab 与 Skill 商店同款：透明行 + 浅蓝选中 +「全部 / 我的 ｜ 其他 org」结构 */}
+        {orgs.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1 text-sm">
+            <OrgPill
+              active={activeOrg === ORG_ALL}
+              onClick={() => setActiveOrg(ORG_ALL)}
+              label="全部"
+              variant="meta"
+            />
+            {orgs
+              .filter((o) => o.display_name === "我的")
+              .map((o) => (
+                <OrgPill
+                  key={o.id}
+                  active={activeOrg === o.id}
+                  onClick={() => setActiveOrg(o.id)}
+                  label={o.display_name}
+                  variant="mine"
+                />
+              ))}
+            {orgs.some((o) => o.display_name === "我的") &&
+              orgs.some((o) => o.display_name !== "我的") && (
+                <span aria-hidden className="ml-1 mr-1 h-4 w-px bg-gray-700/80 light:bg-gray-300" />
+              )}
+            {orgs
+              .filter((o) => o.display_name !== "我的")
+              .map((o) => (
+                <OrgPill
+                  key={o.id}
+                  active={activeOrg === o.id}
+                  onClick={() => setActiveOrg(o.id)}
+                  label={o.display_name}
+                  variant="org"
+                />
+              ))}
+          </div>
+        )}
+        {/* 单 org 时占满整行；多 org 时靠右、定宽，对齐 .pen */}
+        <div className={`relative min-w-[240px] ${orgs.length > 1 ? "ml-auto w-72" : "flex-1 max-w-xl"}`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索名称、描述或标识..."
-            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder:text-gray-600 focus:border-blue-500 focus:outline-none"
           />
         </div>
-        {orgs.length > 1 && (
-          <div className="ml-auto flex flex-wrap items-center gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1 text-sm">
-            <OrgPill
-              active={activeOrg === ORG_ALL}
-              onClick={() => setActiveOrg(ORG_ALL)}
-              label="全部"
-            />
-            {orgs.map((o) => (
-              <OrgPill
-                key={o.id}
-                active={activeOrg === o.id}
-                onClick={() => setActiveOrg(o.id)}
-                label={o.display_name}
-              />
-            ))}
-          </div>
-        )}
       </div>
 
       {loading && <p className="text-gray-500">加载中...</p>}
@@ -131,22 +143,33 @@ export default function SolutionListPage() {
   );
 }
 
+// 样式与 SkillListPage 的过滤 tab 一致：meta(全部)/org=蓝、我的=绿，选中浅底色，未选灰字。
 function OrgPill({
   active,
   onClick,
   label,
+  variant,
 }: {
   active: boolean;
   onClick: () => void;
   label: string;
+  variant: "meta" | "mine" | "org";
 }) {
+  const activeCls =
+    variant === "mine"
+      ? "bg-emerald-500/20 text-emerald-300 light:bg-emerald-100 light:text-emerald-700"
+      : "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700";
+  const inactiveCls =
+    variant === "org"
+      ? "text-gray-400 hover:text-gray-50 hover:bg-gray-800"
+      : "text-gray-300 hover:text-gray-50 hover:bg-gray-800";
+  const weight = variant === "org" ? "" : "font-medium";
   return (
     <button
       onClick={onClick}
-      className={`px-3 py-1.5 rounded-md transition-colors ${
-        active
-          ? "bg-indigo-500 text-white"
-          : "text-gray-400 hover:text-gray-100"
+      aria-pressed={active}
+      className={`shrink-0 rounded-lg px-3 py-1.5 text-sm transition-colors ${weight} ${
+        active ? activeCls : inactiveCls
       }`}
     >
       {label}
@@ -160,16 +183,16 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
   return (
     <Link
       to={`/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}`}
-      className="group relative flex h-full flex-col rounded-xl border border-gray-800 bg-gray-900 p-5 transition-colors hover:border-indigo-500/60"
+      className="group relative flex h-full flex-col rounded-xl border border-gray-800 bg-gray-900 p-5 transition-colors hover:border-blue-500/60"
     >
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="rounded-md bg-indigo-500/15 p-1.5">
-            <Layers className="h-4 w-4 text-indigo-300" />
+          <div className="rounded-md bg-blue-500/15 p-1.5">
+            <Layers className="h-4 w-4 text-blue-300" />
           </div>
           <h3 className="truncate text-base font-semibold text-gray-50">{solution.name}</h3>
         </div>
-        <span className="shrink-0 rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-300">
+        <span className="shrink-0 rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
           {solution.org_display_name || solution.org}
         </span>
       </div>

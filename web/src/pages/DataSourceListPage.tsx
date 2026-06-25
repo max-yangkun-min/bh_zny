@@ -7,8 +7,8 @@ import {
   FileText,
   Mail,
   MessageSquare,
-  Server,
 } from "lucide-react";
+import PageHeader, { headerActionClass } from "../components/PageHeader";
 import { fetchResources } from "../api/resourceClient";
 import type { ResourceItem } from "../api/resourceTypes";
 import { TestBadge } from "../components/TestBadge";
@@ -148,29 +148,16 @@ export default function DataSourceListPage() {
   return (
     <div className="space-y-8">
       {/* Header */}
-      <section className="pt-8">
-        <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/20 bg-indigo-500/10 px-3 py-1 text-sm text-indigo-300">
-              <Server className="h-4 w-4" />
-              <span>统一管理数据连接</span>
-            </div>
-            <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-gray-50 sm:text-5xl">
-              数据源管理
-            </h1>
-            <p className="mt-3 max-w-2xl text-base text-gray-400 sm:text-lg">
-              管理数据库、文件存储、邮箱和消息队列等数据源连接
-            </p>
-          </div>
-          <Link
-            to="/data-sources/register"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
-          >
+      <PageHeader
+        title="数据源"
+        subtitle="管理已配置的数据源，连接后可被 Skill 引用。"
+        action={
+          <Link to="/data-sources/register" className={headerActionClass}>
             <CirclePlus className="h-4 w-4" />
             <span>新建数据源</span>
           </Link>
-        </div>
-      </section>
+        }
+      />
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-2">
@@ -181,7 +168,7 @@ export default function DataSourceListPage() {
             onClick={() => setActiveTab(tab.key)}
             className={`rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
               activeTab === tab.key
-                ? "bg-indigo-600 text-white"
+                ? "bg-blue-600 text-white"
                 : "border border-gray-800 bg-gray-900 text-gray-400 hover:border-gray-700 hover:text-gray-200"
             }`}
           >

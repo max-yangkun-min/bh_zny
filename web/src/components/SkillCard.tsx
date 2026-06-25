@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { Activity, Package } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
 import type { SkillSummary } from "../api/types";
 import WaterOverlay from "./WaterOverlay";
 import WaveInstallButton from "./WaveInstallButton";
+
+function callsLabel(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万次调用` : `${n} 次调用`;
+}
 
 function HighlightText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;
@@ -101,7 +106,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
         <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 ${
           orgIsMine
             ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
-            : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
+            : "bg-blue-500/15 text-blue-200 border border-blue-400/30 light:bg-blue-100 light:text-blue-700 light:border-blue-200"
         }`}>
           {orgLabel}
         </span>
@@ -122,38 +127,57 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
     );
   }
 
+  const calls = skill.call_count ?? 0;
   return (
     <div
-      className={`card-gradient-border relative overflow-hidden block p-5 hover:scale-[1.02] transition-transform duration-200 ${installed ? "is-installed" : ""}`}
+      className={`relative overflow-hidden flex flex-col gap-3 rounded-2xl border p-[18px] shadow-sm transition-shadow hover:shadow-md ${
+        installed
+          ? "border-emerald-500/40 bg-emerald-500/[0.04] light:border-emerald-200 light:bg-emerald-50/40"
+          : "border-gray-800 bg-gray-900 light:bg-white"
+      }`}
     >
       <WaterOverlay active={animating} />
       <Link to={`/skills/${org}/${name}`} className="block relative z-10">
-        <div className="flex items-center gap-2 mb-2 min-w-0">
-          <h3 className="text-lg font-semibold text-gray-50 truncate flex-1 min-w-0">
-            <HighlightText text={displayName} query={query} />
-          </h3>
-          {sharedBy && (
-            <span
-              title={`由 ${sharedBy} 分享给我`}
-              className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0 bg-amber-500/15 text-amber-200 border border-amber-400/30 light:bg-amber-100 light:text-amber-700 light:border-amber-200"
-            >
-              分享
-            </span>
-          )}
-          <span className={`text-xs font-medium px-2 py-0.5 rounded-full shrink-0 ${
-            orgIsMine
-              ? "bg-emerald-500/15 text-emerald-200 border border-emerald-400/30 light:bg-emerald-100 light:text-emerald-700 light:border-emerald-200"
-              : "bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 light:bg-indigo-100 light:text-indigo-700 light:border-indigo-200"
-          }`}>
-            {orgLabel}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] bg-blue-500/10 light:bg-blue-50 text-blue-400 light:text-blue-600">
+            <Package className="h-5 w-5" />
           </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="truncate text-sm font-semibold text-gray-50">
+                <HighlightText text={displayName} query={query} />
+              </h3>
+              {sharedBy && (
+                <span
+                  title={`由 ${sharedBy} 分享给我`}
+                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-200 light:bg-amber-100 light:text-amber-700"
+                >
+                  分享
+                </span>
+              )}
+            </div>
+            <span
+              className={`truncate text-[11px] ${
+                orgIsMine
+                  ? "text-emerald-500 light:text-emerald-600"
+                  : "text-gray-500"
+              }`}
+            >
+              {orgLabel}
+            </span>
+          </div>
         </div>
-        <p className="text-sm text-gray-400 line-clamp-3 mb-8">
+        <p className="mt-3 line-clamp-2 text-xs leading-relaxed text-gray-400">
           <HighlightText text={subtitle} query={query} />
         </p>
       </Link>
-      {user && !isLocal ? (
-        <div className="absolute bottom-3 right-3 z-20">
+      <div className="h-px w-full bg-gray-800" />
+      <div className="relative z-10 flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-xs text-gray-500">
+          <Activity className="h-3.5 w-3.5" />
+          {callsLabel(calls)}
+        </span>
+        {user && !isLocal ? (
           <WaveInstallButton
             variant="compact"
             installed={installed}
@@ -163,12 +187,10 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             onInstall={handleInstall}
             onUninstall={() => uninstall(skill.id)}
           />
-        </div>
-      ) : !isLocal ? (
-        <div className="absolute bottom-3 right-3 z-10">
+        ) : !isLocal ? (
           <span className="text-xs text-gray-500">{installed ? "已安装" : "未安装"}</span>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }

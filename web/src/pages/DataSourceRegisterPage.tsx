@@ -231,7 +231,7 @@ export default function DataSourceRegisterPage() {
   const configFields = selectedDriverOption?.template?.fields ?? null;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-sm text-gray-500">
         <Link to="/data-sources" className="inline-flex items-center gap-1 transition-colors hover:text-gray-200">
@@ -242,7 +242,7 @@ export default function DataSourceRegisterPage() {
 
       {/* Title */}
       <div>
-        <h1 className="text-4xl font-extrabold tracking-tight text-gray-50">
+        <h1 className="text-2xl font-bold text-gray-50">
           新建数据源
         </h1>
         <p className="mt-3 text-base text-gray-400">
@@ -259,13 +259,13 @@ export default function DataSourceRegisterPage() {
           return (
             <div key={i} className="flex items-center gap-3">
               {i > 0 && (
-                <div className={`h-px w-8 ${isDone ? "bg-indigo-500" : "bg-gray-800"}`} />
+                <div className={`h-px w-8 ${isDone ? "bg-blue-500" : "bg-gray-800"}`} />
               )}
               <div className={`flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition-colors ${
                 isActive
-                  ? "bg-indigo-600 text-white"
+                  ? "bg-blue-600 text-white"
                   : isDone
-                    ? "bg-indigo-500/20 text-indigo-300"
+                    ? "bg-blue-500/20 text-blue-300"
                     : "bg-gray-900 text-gray-500 border border-gray-800"
               }`}>
                 {isDone ? <Check className="h-4 w-4" /> : <StepIcon className="h-4 w-4" />}
@@ -308,7 +308,7 @@ export default function DataSourceRegisterPage() {
             return (
               <div key={group.subtype} className="rounded-3xl border border-gray-800 bg-gray-900 p-6">
                 <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-                  <GroupIcon className="h-4 w-4 text-indigo-300" />
+                  <GroupIcon className="h-4 w-4 text-blue-300" />
                   <span>{group.label}</span>
                 </div>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -342,7 +342,7 @@ export default function DataSourceRegisterPage() {
               type="button"
               onClick={goNext}
               disabled={!canNext()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
@@ -355,7 +355,7 @@ export default function DataSourceRegisterPage() {
       {step === 1 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Tags className="h-4 w-4 text-indigo-300" />
+            <Tags className="h-4 w-4 text-blue-300" />
             <span>基本信息</span>
           </div>
 
@@ -369,7 +369,7 @@ export default function DataSourceRegisterPage() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如：生产环境 MySQL"
-                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
               />
             </div>
 
@@ -380,7 +380,7 @@ export default function DataSourceRegisterPage() {
                 onChange={(e) => setDescription(e.target.value)}
                 rows={4}
                 placeholder="说明该数据源的用途和范围"
-                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
               />
             </div>
 
@@ -391,7 +391,7 @@ export default function DataSourceRegisterPage() {
                 value={tagsInput}
                 onChange={(e) => setTagsInput(e.target.value)}
                 placeholder="production, mysql, orders"
-                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
               />
               <p className="mt-2 text-xs text-gray-500">使用逗号分隔多个标签</p>
             </div>
@@ -410,7 +410,7 @@ export default function DataSourceRegisterPage() {
               type="button"
               onClick={goNext}
               disabled={!canNext()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span>下一步</span>
               <ArrowRight className="h-4 w-4" />
@@ -423,7 +423,7 @@ export default function DataSourceRegisterPage() {
       {step === 2 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6 space-y-5">
           <div className="flex items-center gap-2 text-sm font-medium text-gray-200">
-            <Settings2 className="h-4 w-4 text-indigo-300" />
+            <Settings2 className="h-4 w-4 text-blue-300" />
             <span>连接配置 — {selectedGroup?.label} / {driverGroups.flatMap((g) => g.drivers).find((d) => d.value === driver)?.label ?? driver}</span>
           </div>
 
@@ -440,7 +440,7 @@ export default function DataSourceRegisterPage() {
                         type="checkbox"
                         checked={val}
                         onChange={(e) => setConfig({ ...config, [key]: e.target.checked })}
-                        className="h-4 w-4 accent-indigo-500"
+                        className="h-4 w-4 accent-blue-500"
                       />
                       <span className="text-sm text-gray-300">{key}</span>
                     </label>
@@ -459,7 +459,7 @@ export default function DataSourceRegisterPage() {
                           [key]: typeof val === "number" ? Number(e.target.value) || 0 : e.target.value,
                         })
                       }
-                      className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
                     />
                   </div>
                 );
@@ -480,7 +480,7 @@ export default function DataSourceRegisterPage() {
               type="button"
               onClick={handleSubmit}
               disabled={submitting || !canNext()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Check className="h-4 w-4" />
               <span>{submitting ? "注册中..." : "注册数据源"}</span>

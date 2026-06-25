@@ -72,6 +72,7 @@ class SolutionDetail(BaseModel):
     name: str
     description: str
     org: str
+    org_display_name: str | None = None
     version: str | None = None
     manifest_version: int = 3
     layout_type: str = "default"

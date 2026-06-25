@@ -39,11 +39,13 @@ export interface ResourceItem {
   is_owner?: boolean;
   last_tested_at?: string | null;
   last_test_ok?: boolean | null;
+  last_test_level?: string | null;
   last_test_msg?: string | null;
 }
 
 export interface TestResult {
-  ok: boolean;
+  ok: boolean | null;
+  level?: string | null;
   message: string;
   latency_ms: number;
   tested_at: string;

@@ -42,6 +42,7 @@ class ResourceResponse(BaseModel):
     is_owner: bool | None = None
     last_tested_at: str | None = None
     last_test_ok: bool | None = None
+    last_test_level: str | None = None
     last_test_msg: str | None = None
 
 
@@ -54,7 +55,10 @@ class TestResourceRequest(BaseModel):
 
 
 class TestResourceResult(BaseModel):
-    ok: bool
+    # ok=None 表示 skip（本地/文件路径资源，无需测试）——故可空。
+    ok: bool | None = None
+    # ok=绿 / warn=黄(4xx·5xx 可达但异常) / fail=红(连不上) / skip=本地资源无需测。
+    level: str | None = None
     message: str
     latency_ms: float
     # 服务端落库后的时间——前端用它更新徽章，避免客户端时钟漂移/未截断 message。

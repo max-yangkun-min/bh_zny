@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 class SkillDetail(BaseModel):
     id: str
-    name: str
+    name: str  # 对外 slug（拼音）——仅路由/标识用，不作主展示
+    display_name: str = ""  # 中文展示名（= repo.description 首行）；详情页标题用它
     description: str
     content: str
     org_display_name: str | None = None
@@ -28,6 +29,9 @@ class SkillDetail(BaseModel):
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     can_manage: bool = False  # 当前用户能否管理此 skill（改分类/发版等），按 Gitea 权限判
     can_share: bool = False  # 当前用户能否点对点分享此 skill（需 repo admin：个人 owner / org owner）
+    updated_at: str | None = None  # Gitea repo 最后更新时间（详情页「更新 X 天前」用）
+    install_count: int = 0  # = Gitea stars_count（star==安装），图里「安装数」读这个
+    call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填
 
 
 class SearchResult(BaseModel):
@@ -62,6 +66,9 @@ class SkillSummary(BaseModel):
     has_tools: bool = False
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     shared_by: str | None = None  # 非空 = 别人点对点分享给我的，值为分享者 bh 用户名
+    updated_at: str | None = None  # Gitea repo 最后更新时间（卡片「更新 X 天前」用）
+    install_count: int = 0  # = Gitea stars_count（star==安装），卡片「安装数」读这个
+    call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填
 
 
 class SkillListResponse(BaseModel):

@@ -93,7 +93,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
           type="button"
           onClick={discover}
           disabled={discovering}
-          className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2 text-sm font-medium text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
+          className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-2 text-sm font-medium text-blue-300 hover:bg-blue-500/20 disabled:opacity-50"
         >
           {discovering ? "发现中…" : tools ? "重新发现" : "发现工具"}
         </button>
@@ -110,16 +110,16 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
       )}
 
       {tools && tools.length > 0 && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-[280px_1fr]">
+        <div className="mt-4 grid gap-4 lg:h-[32rem] lg:grid-cols-[280px_1fr]">
           {/* 工具列表 */}
-          <ul className="max-h-96 space-y-1 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-2">
+          <ul className="max-h-96 space-y-1 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-2 lg:h-full lg:max-h-none">
             {tools.map((t) => (
               <li key={`${t.method ?? ""}:${t.path ?? t.name}`}>
                 <button
                   type="button"
                   onClick={() => select(t)}
                   className={`w-full rounded-lg px-3 py-2 text-left text-sm ${
-                    selected === t ? "bg-indigo-500/20 text-indigo-200" : "text-gray-300 hover:bg-gray-800"
+                    selected === t ? "bg-blue-500/20 text-blue-200" : "text-gray-300 hover:bg-gray-800"
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -137,11 +137,11 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
           </ul>
 
           {/* 试调用 */}
-          <div>
+          <div className="flex flex-col lg:h-full lg:min-h-0">
             {!selected ? (
               <p className="text-sm text-gray-500">从左侧选一个工具试调用</p>
             ) : (
-              <div className="space-y-3">
+              <div className="flex flex-1 flex-col gap-3 lg:min-h-0">
                 {subtype === "http" ? (
                   <>
                     <div className="flex gap-2">
@@ -182,7 +182,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                   <>
                     <p className="text-sm text-gray-300">{selected.name}</p>
                     {selected.input_schema != null && (
-                      <pre className="max-h-32 overflow-auto rounded-lg border border-gray-800 bg-gray-950 p-2 text-xs text-gray-500">
+                      <pre className="max-h-32 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-gray-800 bg-gray-950 p-2 text-xs text-gray-500">
                         {JSON.stringify(selected.input_schema, null, 2)}
                       </pre>
                     )}
@@ -200,13 +200,13 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                   type="button"
                   onClick={invoke}
                   disabled={invoking}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                 >
                   {invoking ? "调用中…" : "调用"}
                 </button>
 
                 {result != null && (
-                  <pre className="max-h-80 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200">
+                  <pre className="max-h-80 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200 lg:max-h-none lg:min-h-0 lg:flex-1">
                     {JSON.stringify(result, null, 2)}
                   </pre>
                 )}

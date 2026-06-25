@@ -51,8 +51,7 @@ def _require_visible(resource: Resource, user_id: str | None) -> None:
     比 update/delete 松（那俩改/删数据，必须真 owner）。本产品是自托管单组织盒子：
     owner=null 是共享/种子资源（不是「别人的私有数据」），组织成员理应能测它的连通性；
     而别人的私有资源对你不可见（404），所以可见性 gate 不会让你借到他人私有 secret。
-    端点已要求 require_write_access（须登录），匿名 SSRF 入口不存在；外连另有
-    resource_test.guard_host 挡 link-local。"""
+    端点已要求 require_write_access（须登录），匿名外连入口不存在。"""
     visible = resource.owner_user_id is None or (
         user_id is not None and resource.owner_user_id == user_id
     )
@@ -186,14 +185,16 @@ async def test_resource_endpoint(
     # （require_write_access），匿名 SSRF 入口不存在。
     _require_visible(resource, user_id)
 
-    result = await probe(_decrypted_config(resource))
+    result = await probe(_decrypted_config(resource), resource.driver)
     resource.last_tested_at = _utcnow_iso()
     resource.last_test_ok = result["ok"]
+    resource.last_test_level = result.get("level")
     resource.last_test_msg = result["message"][:500]
     await session.commit()
     # 回服务端落库后的值（截断 message + 服务端时间），前端据此更新徽章。
     return {
         "ok": result["ok"],
+        "level": resource.last_test_level,
         "message": resource.last_test_msg,
         "latency_ms": result["latency_ms"],
         "tested_at": resource.last_tested_at,
@@ -224,7 +225,7 @@ async def discover_resource_endpoint(
     resource = await _load_tool_resource(resource_id, user_id, session)
     try:
         return await resource_tools.discover(resource.subtype, _decrypted_config(resource))
-    except ValueError as exc:  # 配置/请求错误（如缺 url、link-local 拦截）
+    except ValueError as exc:  # 配置/请求错误（如缺 url）
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — 上游/网络失败回 502
         raise HTTPException(status_code=502, detail=f"discover 失败: {_explain(exc)}") from exc

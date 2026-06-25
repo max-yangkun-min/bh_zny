@@ -23,6 +23,7 @@ from .local.routers.solutions import router as local_solutions_router
 from .routers.me import router as me_router
 from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
+from .routers.skill_stats_router import router as skill_stats_router
 from .routers.skills import router as gitea_skills_router
 from .solutions.routers.solutions import router as gitea_solutions_router
 
@@ -33,7 +34,17 @@ logger = logging.getLogger(__name__)
 
 
 def _app_version() -> str | None:
-    """当前应用版本（仅审计用，盖进 schema_meta.app_version）。"""
+    """当前应用版本（侧边栏展示 + schema_meta 审计）。
+
+    优先读 env ``SKILL_REGISTRY_APP_VERSION``——发版时由镜像构建从 git release tag
+    塞入（见 Dockerfile + .github/workflows），保证「跑着的镜像版本 = 发版 tag」。
+    pyproject 的静态 version 没人 bump（团队只打 tag），所以包元数据只作本地兜底。
+    """
+    import os
+
+    env = (os.environ.get("SKILL_REGISTRY_APP_VERSION") or "").strip().lstrip("vV")
+    if env:
+        return env
     from importlib.metadata import PackageNotFoundError, version
 
     try:
@@ -106,6 +117,7 @@ app.include_router(build_auth_router())
 # 按 runtime mode 挂载 skills/solutions 路由：Gitea 配了走 Gitea 版（需鉴权 + 业务全集），
 # 否则走 local 版（无鉴权、无版本、文件系统直读）。运行时不切换——重启换模式。
 if settings.runtime_mode() == "gitea":
+    app.include_router(skill_stats_router, prefix="/api")
     app.include_router(gitea_skills_router, prefix="/api")
     app.include_router(gitea_solutions_router, prefix="/api")
     app.include_router(me_router, prefix="/api")
@@ -129,6 +141,19 @@ else:
 app.include_router(resources_router, prefix="/api")
 
 
+def _auth_mock() -> bool:
+    """是否 mock 鉴权（本地无真实 casdoor）。前端据此跳过登出时跳外部 SSO end-session
+    ——mock 下那个 URL（如 host:19000/logout）根本不存在、会把页面跳死。
+    bh 不走 SDK 的模块级 configure()，从自己的 BladeAuth 实例读 config。"""
+    try:
+        from .auth.setup import get_auth
+
+        auth = get_auth()
+        return bool(auth and auth.config.oauth.mock)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @app.get("/api/runtime")
 async def runtime_info():
     """前端启动时拿来判断 UI 该露哪些入口。"""
@@ -139,6 +164,10 @@ async def runtime_info():
         "legacy_migration_enabled": settings.runtime_mode() == "gitea",
         # 前端运行时配置：BA 技能编辑器地址（空=详情页隐藏「编辑」入口）。
         "ba_editor_url": settings.ba_editor_url,
+        # 应用版本（= skill-registry 包版本，pyproject）。侧边栏展示，空=不显示。
+        "app_version": _app_version(),
+        # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
+        "auth_mock": _auth_mock(),
     }
 
 
@@ -265,11 +294,23 @@ _web_dist = Path(__file__).parent.parent / "web" / "dist"
 class _SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         try:
-            return await super().get_response(path, scope)
+            resp = await super().get_response(path, scope)
         except StarletteHTTPException as ex:
-            if ex.status_code == 404:
-                return await super().get_response("index.html", scope)
-            raise
+            # 未命中的 /api/* 必须返回真 404，绝不回退到 index.html：SPA 静态响应带
+            # ETag/Last-Modified（可缓存），浏览器会把它当成那条 API URL 的响应缓存下来，
+            # 之后该 API 调用全被这份 HTML 毒化（fetchJSON 解析失败→数据为空）。
+            # 典型触发：前端代理打到缺该路由的旧后端，或部署/重启竞态。
+            if ex.status_code == 404 and not (path == "api" or path.startswith("api/")):
+                resp = await super().get_response("index.html", scope)
+            else:
+                raise
+        # index.html（SPA 壳）绝不缓存：带 ETag/Last-Modified 的 HTML 一旦被浏览器缓存，
+        # 既让用户拿不到新构建，也会在 /api 误命中时毒化接口调用（JS fetch 直接复用磁盘
+        # 缓存、连 ignoreCache 刷新都绕不过）。哈希命名的 JS/CSS（非 text/html）仍可长缓存。
+        if resp.headers.get("content-type", "").startswith("text/html"):
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+            resp.headers["Pragma"] = "no-cache"
+        return resp
 
 
 if _web_dist.is_dir():

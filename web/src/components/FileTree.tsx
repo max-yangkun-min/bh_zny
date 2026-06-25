@@ -28,7 +28,7 @@ function FileNode({ entry, depth, selectedPath, onSelect }: NodeProps) {
       onClick={() => !entry.is_binary && onSelect(entry.path)}
       className={`flex items-center gap-1 w-full px-2 py-1 rounded text-sm text-left ${
         isSelected
-          ? "bg-indigo-500/20 text-indigo-300"
+          ? "bg-blue-500/20 text-blue-300"
           : "text-gray-400 hover:bg-gray-800 hover:text-gray-300"
       } ${entry.is_binary ? "opacity-50 cursor-not-allowed" : ""}`}
       style={{ paddingLeft: `${depth * 12 + 8}px` }}
@@ -78,9 +78,9 @@ function FolderNode(props: NodeProps) {
           className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
         />
         {open ? (
-          <FolderOpen className="w-4 h-4 shrink-0 text-indigo-400" />
+          <FolderOpen className="w-4 h-4 shrink-0 text-blue-400" />
         ) : (
-          <Folder className="w-4 h-4 shrink-0 text-indigo-400" />
+          <Folder className="w-4 h-4 shrink-0 text-blue-400" />
         )}
         <span className="truncate">{entry.name}</span>
         {loading && (

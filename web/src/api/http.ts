@@ -51,6 +51,24 @@ export function buildBaSkillEditUrl(skillId: string, base: string): string | nul
   return url.toString();
 }
 
+// 「新建 Skill」从零编辑：打开 BA 技能编辑器但不带 skill_id（= 新建一个空 skill）。
+// base 缺失/非法返回 null，调用方据此隐藏「新建 Skill」入口（只留「上传 Skill」）。
+export function buildBaSkillNewUrl(base: string): string | null {
+  base = String(base ?? "").replace(/\/$/, "");
+  if (!base) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const basePath = parsed.pathname.replace(/\/$/, "");
+  const url = new URL(`${basePath}/studio/skill-editor`, parsed.origin);
+  url.search = parsed.search; // 保留租户/工作区上下文，不带 skill_id = 新建
+  return url.toString();
+}
+
 // blade-agent 嵌入式聊天入口（含 scheme/host）。配置了才在资源详情页显示「AI 辅助」
 // 入口——打开 {base}?mode=embed&intent=...，BA 自动建会话并预填开场白。
 export function getBaEmbedBaseUrl(): string {
@@ -74,6 +92,13 @@ export function buildBaResourceChatUrl(intent: string): string | null {
   url.searchParams.set("mode", "embed");
   url.searchParams.set("intent", intent);
   return url.toString();
+}
+
+// AI 辅助入口是否可用（= 配了 VITE_BA_EMBED_URL）。详情页据此决定显不显示入口。
+// 放这里而非 ResourceAIDrawer.tsx：那是组件文件，导出非组件会破坏 fast-refresh
+// （react-refresh/only-export-components）。
+export function aiAssistAvailable(): boolean {
+  return buildBaResourceChatUrl("probe") !== null;
 }
 
 export function clearLegacyAuthStorage(): void {

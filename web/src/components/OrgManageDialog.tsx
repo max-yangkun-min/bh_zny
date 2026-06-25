@@ -223,12 +223,12 @@ export default function OrgManageDialog({ onClose }: Props) {
                 }}
                 placeholder="组织名（中文/英文均可，自动转拼音作内部 slug）"
                 autoFocus
-                className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <button
                 onClick={handleCreate}
                 disabled={creating || !canCreate}
-                className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+                className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors disabled:opacity-50"
               >
                 {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {creating ? "创建中..." : "创建"}
@@ -248,7 +248,7 @@ export default function OrgManageDialog({ onClose }: Props) {
           ) : (
             <button
               onClick={() => setShowCreate(true)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm text-indigo-300 light:text-indigo-700 bg-indigo-500/10 light:bg-indigo-100 hover:bg-indigo-500/20 light:hover:bg-indigo-200 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm text-blue-300 light:text-blue-700 bg-blue-500/10 light:bg-blue-100 hover:bg-blue-500/20 light:hover:bg-blue-200 rounded-lg transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               新建组织
@@ -310,7 +310,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                         onClick={() => openMembers(org)}
                         title="管理维护者成员"
                         aria-label="管理成员"
-                        className="p-1.5 text-gray-300 hover:text-indigo-300 light:hover:text-indigo-600 hover:bg-gray-800 rounded-lg transition-colors"
+                        className="p-1.5 text-gray-300 hover:text-blue-300 light:hover:text-blue-600 hover:bg-gray-800 rounded-lg transition-colors"
                       >
                         <Users className="w-4 h-4" />
                       </button>
@@ -383,12 +383,12 @@ function OrgMembersPanel({
               if (e.key === "Enter" && newMember.trim() && !busy) onAdd();
             }}
             placeholder="同事的用户名（须已登录过本系统）"
-            className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="flex-1 px-3 py-1.5 bg-gray-800 border border-gray-700 text-gray-200 text-sm rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <button
             onClick={onAdd}
             disabled={busy || !newMember.trim()}
-            className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+            className="flex items-center gap-1 px-3 py-1.5 text-sm text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors disabled:opacity-50"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
             添加

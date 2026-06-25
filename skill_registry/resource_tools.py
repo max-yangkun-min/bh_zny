@@ -18,8 +18,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from .resource_test import guard_host
-
 _UA = "BladeHub/1.0"
 _TIMEOUT = 30.0
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
@@ -134,7 +132,6 @@ async def _http_discover(config: dict) -> list[dict]:
     if isinstance(cached, str) and cached.strip():
         return _spec_to_tools(_parse_spec(cached, ""))
     _, spec_url = _split_base_and_spec(_url(config))
-    await guard_host(urlsplit(spec_url).hostname or "")
     async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": _UA}) as c:
         r = await asyncio.wait_for(c.get(spec_url), timeout=_TIMEOUT)
         r.raise_for_status()
@@ -143,7 +140,6 @@ async def _http_discover(config: dict) -> list[dict]:
 
 async def _http_invoke(config: dict, call: dict) -> dict:
     base, _ = _split_base_and_spec(_url(config))
-    await guard_host(urlsplit(base).hostname or "")
     method = str(call.get("method", "GET")).upper()
     path = str(call.get("path", "/"))
     headers = {"User-Agent": _UA, **_extra_headers(call)}
@@ -189,7 +185,6 @@ async def _mcp_run(config: dict, fn):
     from mcp.client.streamable_http import streamablehttp_client
 
     url = _url(config)
-    await guard_host(urlsplit(url).hostname or "")
     headers = {"User-Agent": _UA}
     if isinstance(config.get("headers"), dict):
         headers.update({str(k): str(v) for k, v in config["headers"].items()})

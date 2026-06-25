@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import skill_stats
 from ..auth.deps import GiteaSession, require_gitea_session
+from ..database import get_session
 from ..gitea import service as gitea_service
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..models import SkillListResponse
@@ -55,6 +58,18 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
         offset=0,
         limit=len(summaries),
     )
+
+
+@router.get("/recent-skills")
+async def my_recent_skills(
+    limit: int = Query(8, ge=1, le=20),
+    gsession: GiteaSession = Depends(require_gitea_session),
+    db: AsyncSession = Depends(get_session),
+):
+    """当前用户「最近使用」的 skill——按取用(getcontent/download)时间倒序。
+    首页个人化用。display_name/org 已随记录反规范化存表，无需回 Gitea。"""
+    items = await skill_stats.recent_skills(db, gsession.user.id, limit)
+    return {"items": items}
 
 
 @router.post("/skills/{org}/{skill_name}/install", status_code=204)

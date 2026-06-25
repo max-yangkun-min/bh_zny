@@ -41,6 +41,7 @@ export interface SolutionDetail {
   name: string;
   description: string;
   org: string;
+  org_display_name?: string | null;
   version?: string | null;
   manifest_version: number;
   layout_type: string;

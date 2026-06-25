@@ -11,6 +11,10 @@ import type {
   UploadResponse,
   VersionDiffResponse,
   SkillShareListResponse,
+  StatsSummary,
+  TrendPoint,
+  CategoryCount,
+  TopSkill,
 } from "./types";
 import {
   buildApiUrl,
@@ -47,6 +51,60 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
 
 export function fetchSkills(): Promise<SkillListResponse> {
   return fetchJSON(`${BASE}/skills?limit=1000`, true);
+}
+
+// ---- 成果墙调用量统计 ----
+export function fetchStatsSummary(window = 30): Promise<StatsSummary> {
+  return fetchJSON(`${BASE}/stats/skills/summary?window=${window}`, true);
+}
+export function fetchStatsTrend(days = 30): Promise<{ points: TrendPoint[] }> {
+  return fetchJSON(`${BASE}/stats/skills/trend?days=${days}`, true);
+}
+export function fetchStatsByCategory(days = 30): Promise<{ items: CategoryCount[] }> {
+  return fetchJSON(`${BASE}/stats/skills/by_category?days=${days}`, true);
+}
+export function fetchStatsTop(days = 30, limit = 10): Promise<{ items: TopSkill[] }> {
+  return fetchJSON(`${BASE}/stats/skills/top?days=${days}&limit=${limit}`, true);
+}
+
+// 全局看板（admin）：跨所有 org 的平台级聚合
+export interface DeptStat {
+  org: string;
+  display_name: string;
+  count: number;
+}
+export interface LatestContribution {
+  id: string; // org/slug —— 拼详情链接
+  owner: string;
+  owner_display: string;
+  name: string;
+  kind: string; // "skill" | "solution"
+  at: string | null;
+}
+export interface GlobalOverview {
+  skills_total: number;
+  skills_new_this_month: number;
+  solutions_total: number;
+  solutions_new_this_month: number;
+  resources_total: number;
+  depts_total: number;
+  by_dept: DeptStat[];
+  latest: LatestContribution[];
+  skill_index: Record<string, { name: string; dept: string }>; // 热门榜 join 中文名
+}
+export function fetchGlobalOverview(): Promise<GlobalOverview> {
+  return fetchJSON(`${BASE}/stats/skills/overview`, true);
+}
+
+// 首页「最近使用」：当前用户最近取用过的 skill（按时间倒序）
+export interface RecentSkill {
+  skill_id: string;
+  display_name: string;
+  org_display: string;
+  last_at: string;
+}
+export function fetchRecentSkills(limit = 8): Promise<{ items: RecentSkill[] }> {
+  return fetchJSON(`${BASE}/me/recent-skills?limit=${limit}`, true);
 }
 
 // #12: Use backend search API
