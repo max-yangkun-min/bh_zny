@@ -106,6 +106,27 @@ async def get_current_user_id(request: Request) -> str:
     return (await get_current_user(request)).id
 
 
+async def require_admin(request: Request) -> None:
+    """平台管理员 gate（bo 身份声明 ``is_admin``）。
+
+    给「全局看板」这类跨 org 聚合端点用：前端按 ``is_admin`` 隐藏入口只是 UX，
+    不是强制——匿名直接打 URL 仍能拿到跨 org 的 repo/owner 元数据（Codex P1）。
+    服务端必须拦。auth 未启用=本地/dev，无跨 org 数据可泄（global_stats 走
+    ``_empty`` 分支），放行，与 ``require_write_access`` 一致。
+    """
+    from ..config import settings as _settings
+
+    if get_auth() is None or not _settings.auth_enabled():
+        return
+
+    user = await _resolve_current_user(request)
+    claims = getattr(request.state, "blade_auth_claims", None)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+    if not getattr(claims, "is_admin", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要平台管理员权限")
+
+
 async def require_write_access(request: Request) -> str | None:
     """写路径鉴权：未启用 auth 时放行（返回 None），否则必须登录。
 

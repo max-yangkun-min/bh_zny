@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import skill_stats
+from ..auth.deps import require_admin
 from ..database import get_session
 
 router = APIRouter(prefix="/stats/skills", tags=["skill-stats"])
@@ -63,9 +64,13 @@ async def stats_top(
 
 
 @router.get("/overview")
-async def stats_overview(session: AsyncSession = Depends(get_session)):
+async def stats_overview(
+    session: AsyncSession = Depends(get_session),
+    _: None = Depends(require_admin),
+):
     """全局看板的平台级聚合：跨所有 org 数 skill/solution + 资源总数 + 部门贡献榜 +
-    最新贡献。前端按 is_admin 决定是否展示「全局看板」入口。"""
+    最新贡献。**须平台管理员**——这里用 admin token 枚举全部 repo、回 owner/名称等
+    跨 org 元数据，前端隐藏入口不算强制，必须服务端 gate（Codex P1）。"""
     from .. import global_stats
 
     return await global_stats.overview(session)
