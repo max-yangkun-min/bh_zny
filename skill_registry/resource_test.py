@@ -11,31 +11,12 @@ driver 加，别为了它把 pymysql 等驱动拖进 BH。
 from __future__ import annotations
 
 import asyncio
-import ipaddress
-import socket
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
-
-async def guard_host(host: str) -> None:
-    """拒绝连接 link-local 地址（169.254.0.0/16、fe80::/10）——云 metadata SSRF 防护。
-
-    回环/私网是合法资源（本产品就是给用户连自己的内网/本机），故意不拦；只挡没有
-    任何正当资源会落地的 link-local 段。解析失败不拦，交给真实连接去报错。
-    """
-    if not host:
-        return
-    loop = asyncio.get_event_loop()
-    try:
-        infos = await loop.getaddrinfo(host, None)
-    except socket.gaierror:
-        return
-    for info in infos:
-        if ipaddress.ip_address(info[4][0]).is_link_local:
-            raise ValueError(f"拒绝 link-local 地址 {info[4][0]}（疑似云 metadata，SSRF 防护）")
 
 # host:port 可能藏在这些 key 里。顺序=优先级。url/baseurl/endpoint 是 http 的；
 # uri(mongo)/namenode_url(hdfs)/hosts(es)/namesrv_addr(rocketmq) 是各类带 scheme
@@ -109,7 +90,6 @@ async def probe(config: dict[str, Any]) -> dict[str, Any]:
 async def _probe_http(url: str) -> dict[str, Any]:
     start = time.monotonic()
     try:
-        await guard_host(urlsplit(url).hostname or "")
         # verify=True：坏证书=连不上（与 agent/真实客户端一致，不谎报正常）。
         # 不跟随重定向：避免放大成多跳请求、也少触发目标副作用。total wait_for
         # 兜底——httpx 的分阶段 timeout 不是总时长上限。
@@ -133,7 +113,6 @@ async def _probe_tcp(host: str, port: int) -> dict[str, Any]:
     start = time.monotonic()
     writer = None
     try:
-        await guard_host(host)
         _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=_TIMEOUT)
         return {"ok": True, "level": "ok", "message": f"{host}:{port} 可达", "latency_ms": _ms(start)}
     except Exception as e:  # noqa: BLE001
