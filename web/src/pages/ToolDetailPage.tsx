@@ -17,6 +17,7 @@ import {
 import { deleteResource, fetchResource, updateResource } from "../api/resourceClient";
 import type { ResourceDetail } from "../api/resourceTypes";
 import { TestConnectionButton } from "../components/TestConnectionButton";
+import { testTone, TEST_PILL } from "../api/testState";
 import { ResourceToolPanel } from "../components/ResourceToolPanel";
 import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
 
@@ -173,12 +174,7 @@ export default function ToolDetailPage() {
     .filter(Boolean)
     .join("  ·  ");
   const ok = provider.last_test_ok;
-  const status =
-    ok == null
-      ? { dot: "bg-gray-400", text: "未测试", cls: "border-gray-700 text-gray-400" }
-      : ok
-        ? { dot: "bg-green-500", text: "已连接", cls: "border-green-500/30 bg-green-500/5 text-green-600" }
-        : { dot: "bg-red-500", text: "连接失败", cls: "border-red-500/30 bg-red-500/5 text-red-500" };
+  const status = TEST_PILL[testTone(provider.last_test_level, ok)];
   const showAi = !editing && aiAssistAvailable();
 
   return (
@@ -228,7 +224,7 @@ export default function ToolDetailPage() {
                   <TestConnectionButton
                     target={{ id: provider.id }}
                     onTested={(r) =>
-                      setProvider((d) => (d ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
+                      setProvider((d) => (d ? { ...d, last_test_ok: r.ok, last_test_level: r.level, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
                     }
                   />
                   {showAi && (

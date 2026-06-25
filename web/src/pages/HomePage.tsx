@@ -17,6 +17,7 @@ import { fetchSolutions } from "../api/solutionClient";
 import { fetchResources } from "../api/resourceClient";
 import type { SkillSummary } from "../api/types";
 import type { ResourceItem } from "../api/resourceTypes";
+import { testTone } from "../api/testState";
 
 // 普通用户首页（个人化）——区别于「全局看板」(admin)。按设计图：问候 + 搜索 +
 // 快捷入口 + 最近使用 + 我发布的 Skill + 我的概览 + 资源健康。
@@ -229,7 +230,7 @@ export default function HomePage() {
                         {[r.driver || r.subtype, r.type].filter(Boolean).join(" · ")}
                       </div>
                     </div>
-                    <HealthPill ok={r.last_test_ok} />
+                    <HealthPill ok={r.last_test_ok} level={r.last_test_level} />
                   </li>
                 ))}
               </ul>
@@ -268,14 +269,21 @@ function OverviewTile({
   );
 }
 
-function HealthPill({ ok }: { ok?: boolean | null }) {
-  if (ok === true)
+function HealthPill({ ok, level }: { ok?: boolean | null; level?: string | null }) {
+  const tone = testTone(level, ok);
+  if (tone === "ok")
     return (
       <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-400 light:bg-emerald-100 light:text-emerald-700">
         ● 已连接
       </span>
     );
-  if (ok === false)
+  if (tone === "warn")
+    return (
+      <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-400 light:bg-amber-100 light:text-amber-700">
+        ● 可达但异常
+      </span>
+    );
+  if (tone === "fail")
     return (
       <span className="shrink-0 rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] text-red-400 light:bg-red-100 light:text-red-700">
         ● 连接失败

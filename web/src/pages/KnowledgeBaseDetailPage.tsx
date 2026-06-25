@@ -18,6 +18,7 @@ import { fetchResource, deleteResource, updateResource, fetchTemplate } from "..
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
 import { TestConnectionButton } from "../components/TestConnectionButton";
+import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
 import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
 
 function relTime(iso: string | null): string {
@@ -193,19 +194,15 @@ export default function KnowledgeBaseDetailPage() {
     .filter(Boolean)
     .join("  ·  ");
   const ok = item.last_test_ok;
-  const status =
-    ok == null
-      ? { dot: "bg-gray-400", text: "未测试", cls: "border-gray-700 text-gray-400" }
-      : ok
-        ? { dot: "bg-green-500", text: "已连接", cls: "border-green-500/30 bg-green-500/5 text-green-600" }
-        : { dot: "bg-red-500", text: "连接失败", cls: "border-red-500/30 bg-red-500/5 text-red-500" };
+  const tone = testTone(item.last_test_level, ok);
+  const status = TEST_PILL[tone];
   const showAi = !editing && aiAssistAvailable();
 
   const testBtn = (
     <TestConnectionButton
       target={{ id: item.id }}
       onTested={(r) =>
-        setItem((d) => (d ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
+        setItem((d) => (d ? { ...d, last_test_ok: r.ok, last_test_level: r.level, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
       }
     />
   );
@@ -400,11 +397,11 @@ export default function KnowledgeBaseDetailPage() {
                 <section className="h-fit rounded-2xl border border-gray-800 bg-gray-900 p-5">
                   <div className="flex items-start gap-2.5">
                     <CircleCheck
-                      className={`mt-0.5 h-5 w-5 shrink-0 ${ok ? "text-green-500" : ok === false ? "text-red-500" : "text-gray-500"}`}
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${TEST_ICON[tone]}`}
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-gray-50">
-                        {ok == null ? "未测试" : ok ? "连接正常" : "连接失败"}
+                        {TEST_LABEL[tone]}
                       </div>
                       <div className="truncate text-xs text-gray-500">
                         {item.last_test_msg || (ok ? "知识库可检索" : "点击下方按钮测试连接")}

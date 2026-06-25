@@ -65,4 +65,7 @@ class Resource(SQLModel, table=True):
     # 上次「测试连接」结果——给列表/详情徽章用，点一次测试刷新一次。
     last_tested_at: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     last_test_ok: Optional[bool] = Field(default=None, sa_column=sa.Column(sa.Boolean(), nullable=True))
+    # ok=绿(2xx/3xx/TCP) / warn=黄(HTTP 4xx·5xx，可达但异常) / fail=红(连不上)。
+    # last_test_ok 仍是「是否绿」的兼容布尔（warn 和 fail 都 False）。
+    last_test_level: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     last_test_msg: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))

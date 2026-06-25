@@ -257,5 +257,6 @@ def resource_to_response(
         "updated_at": resource.updated_at,
         "last_tested_at": resource.last_tested_at,
         "last_test_ok": resource.last_test_ok,
+        "last_test_level": resource.last_test_level,
         "last_test_msg": resource.last_test_msg,
     }

@@ -88,7 +88,7 @@ async def probe(config: dict[str, Any]) -> dict[str, Any]:
         try:
             return await _probe_tcp(str(host), int(port))
         except (TypeError, ValueError):
-            return {"ok": False, "message": f"非法 port: {port!r}", "latency_ms": 0.0}
+            return {"ok": False, "level": "fail", "message": f"非法 port: {port!r}", "latency_ms": 0.0}
 
     # 没有独立 host+port，就从连接串（mongo:// / host:port / 列表）里拆。
     if url is not None:
@@ -96,7 +96,14 @@ async def probe(config: dict[str, Any]) -> dict[str, Any]:
         if h and p:
             return await _probe_tcp(h, p)
 
-    return {"ok": False, "message": "无可识别的连接信息（url 或 host+port）", "latency_ms": 0.0}
+    # 连 host:port 都拆不出来：配置里压根没填可连接地址。明确提示用户补 URL，
+    # 而不是含糊的「连不上」——这是「没 parse 出 URL」的主入口。
+    return {
+        "ok": False,
+        "level": "fail",
+        "message": "未解析出可连接地址：请检查 url（需 http(s)://）或 host+port 配置",
+        "latency_ms": 0.0,
+    }
 
 
 async def _probe_http(url: str) -> dict[str, Any]:
@@ -108,9 +115,18 @@ async def _probe_http(url: str) -> dict[str, Any]:
         # 兜底——httpx 的分阶段 timeout 不是总时长上限。
         async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as c:
             r = await asyncio.wait_for(c.get(url), timeout=_TIMEOUT)
-        return {"ok": True, "message": f"HTTP {r.status_code}", "latency_ms": _ms(start)}
-    except Exception as e:  # noqa: BLE001 — 探活失败统一回 ok=False
-        return {"ok": False, "message": str(e) or type(e).__name__, "latency_ms": _ms(start)}
+        if r.status_code < 400:
+            return {"ok": True, "level": "ok", "message": f"HTTP {r.status_code}", "latency_ms": _ms(start)}
+        # 4xx/5xx：服务有回应但回了异常码——「可达但异常」。多半是 URL 没填对（打到
+        # 网关/反代）或服务本身故障，所以不报绿、也不算彻底连不上，给 warn 提示查 URL。
+        return {
+            "ok": False,
+            "level": "warn",
+            "message": f"HTTP {r.status_code} · 可达但服务异常，请检查 URL 是否正确",
+            "latency_ms": _ms(start),
+        }
+    except Exception as e:  # noqa: BLE001 — 连接层失败统一回 fail
+        return {"ok": False, "level": "fail", "message": str(e) or type(e).__name__, "latency_ms": _ms(start)}
 
 
 async def _probe_tcp(host: str, port: int) -> dict[str, Any]:
@@ -119,9 +135,9 @@ async def _probe_tcp(host: str, port: int) -> dict[str, Any]:
     try:
         await guard_host(host)
         _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=_TIMEOUT)
-        return {"ok": True, "message": f"{host}:{port} 可达", "latency_ms": _ms(start)}
+        return {"ok": True, "level": "ok", "message": f"{host}:{port} 可达", "latency_ms": _ms(start)}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "message": str(e) or type(e).__name__, "latency_ms": _ms(start)}
+        return {"ok": False, "level": "fail", "message": str(e) or type(e).__name__, "latency_ms": _ms(start)}
     finally:
         if writer is not None:
             writer.close()
@@ -147,10 +163,26 @@ if __name__ == "__main__":
             await server.wait_closed()
 
         dead = await probe({"host": "127.0.0.1", "port": port})
-        assert not dead["ok"], dead
+        assert not dead["ok"] and dead["level"] == "fail", dead
+
+        # HTTP 4xx/5xx：可达但异常→warn、不绿（这是 502 报绿的修复点）
+        async def _bad_gateway(reader, writer):
+            await reader.readline()
+            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        hsrv = await asyncio.start_server(_bad_gateway, "127.0.0.1", 0)
+        hport = hsrv.sockets[0].getsockname()[1]
+        try:
+            warn = await probe({"url": f"http://127.0.0.1:{hport}/"})
+            assert warn["level"] == "warn" and not warn["ok"], warn
+        finally:
+            hsrv.close()
+            await hsrv.wait_closed()
 
         none = await probe({"name": "x"})
-        assert not none["ok"] and "无可识别" in none["message"], none
+        assert not none["ok"] and none["level"] == "fail" and "未解析出" in none["message"], none
 
         bad_port = await probe({"host": "x", "port": "abc"})
         assert not bad_port["ok"] and "port" in bad_port["message"], bad_port

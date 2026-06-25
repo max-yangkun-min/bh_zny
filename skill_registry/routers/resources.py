@@ -189,11 +189,13 @@ async def test_resource_endpoint(
     result = await probe(_decrypted_config(resource))
     resource.last_tested_at = _utcnow_iso()
     resource.last_test_ok = result["ok"]
+    resource.last_test_level = result.get("level")
     resource.last_test_msg = result["message"][:500]
     await session.commit()
     # 回服务端落库后的值（截断 message + 服务端时间），前端据此更新徽章。
     return {
         "ok": result["ok"],
+        "level": resource.last_test_level,
         "message": resource.last_test_msg,
         "latency_ms": result["latency_ms"],
         "tested_at": resource.last_tested_at,

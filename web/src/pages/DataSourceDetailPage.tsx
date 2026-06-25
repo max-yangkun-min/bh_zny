@@ -21,6 +21,7 @@ import { deleteResource, fetchResource, fetchTemplate, updateResource } from "..
 import type { ResourceDetail, TemplateInfo } from "../api/resourceTypes";
 import ConfigForm from "../components/ConfigForm";
 import { TestConnectionButton } from "../components/TestConnectionButton";
+import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
 import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
 
 function relTime(iso: string | null): string {
@@ -283,12 +284,8 @@ export default function DataSourceDetailPage() {
 
   // 标题旁的连接状态药丸（● 已连接 / 未测试 / 连接失败）
   const ok = dataSource.last_test_ok;
-  const status =
-    ok == null
-      ? { dot: "bg-gray-400", text: "未测试", cls: "border-gray-700 text-gray-400" }
-      : ok
-        ? { dot: "bg-green-500", text: "已连接", cls: "border-green-500/30 bg-green-500/5 text-green-600" }
-        : { dot: "bg-red-500", text: "连接失败", cls: "border-red-500/30 bg-red-500/5 text-red-500" };
+  const tone = testTone(dataSource.last_test_level, ok);
+  const status = TEST_PILL[tone];
   // 标题下的元信息行：MySQL · 数据库 · host:port / database
   const cfg = (dataSource.config ?? {}) as Record<string, unknown>;
   const hostPort = [cfg.host, cfg.port].filter(Boolean).join(":");
@@ -302,7 +299,7 @@ export default function DataSourceDetailPage() {
       target={{ id: dataSource.id }}
       onTested={(r) =>
         setDataSource((d) =>
-          d ? { ...d, last_test_ok: r.ok, last_tested_at: r.tested_at, last_test_msg: r.message } : d,
+          d ? { ...d, last_test_ok: r.ok, last_test_level: r.level, last_tested_at: r.tested_at, last_test_msg: r.message } : d,
         )
       }
     />
@@ -518,11 +515,11 @@ export default function DataSourceDetailPage() {
                 <section className="h-fit rounded-2xl border border-gray-800 bg-gray-900 p-5">
                   <div className="flex items-start gap-2.5">
                     <CircleCheck
-                      className={`mt-0.5 h-5 w-5 shrink-0 ${ok ? "text-green-500" : ok === false ? "text-red-500" : "text-gray-500"}`}
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${TEST_ICON[tone]}`}
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-gray-50">
-                        {ok == null ? "未测试" : ok ? "连接正常" : "连接失败"}
+                        {TEST_LABEL[tone]}
                       </div>
                       <div className="truncate text-xs text-gray-500">
                         {dataSource.last_test_msg || (ok ? "目标可达，认证通过" : "点击下方按钮测试连接")}

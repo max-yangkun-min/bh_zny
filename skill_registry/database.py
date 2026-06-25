@@ -97,6 +97,7 @@ async def init_db() -> None:
         for col, decl in (
             ("last_tested_at", "TEXT"),
             ("last_test_ok", "BOOLEAN"),
+            ("last_test_level", "TEXT"),
             ("last_test_msg", "TEXT"),
         ):
             if col in have:
