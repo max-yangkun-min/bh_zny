@@ -10,6 +10,7 @@ interface RuntimeInfo {
   legacy_migration_enabled?: boolean;
   ba_editor_url?: string;
   app_version?: string | null;
+  auth_mock?: boolean;
 }
 
 interface RuntimeContextValue extends RuntimeInfo {
@@ -20,6 +21,8 @@ interface RuntimeContextValue extends RuntimeInfo {
   baEditorUrl: string;
   // 应用版本（后端 pyproject 版本），空=侧边栏不显示。
   appVersion: string;
+  // mock 鉴权：登出时不跳外部 SSO（mock 没有真 casdoor，跳了会 404 跳死）。
+  authMock: boolean;
 }
 
 // 默认按 gitea 假定——后端探测前先 render 一下没问题（loaded=false 阻塞看用的话也行）。
@@ -31,6 +34,7 @@ const DEFAULT: RuntimeContextValue = {
   legacyMigrationEnabled: false,
   baEditorUrl: "",
   appVersion: "",
+  authMock: false,
 };
 
 const RuntimeContext = createContext<RuntimeContextValue>(DEFAULT);
@@ -54,6 +58,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           legacyMigrationEnabled: Boolean(data.legacy_migration_enabled),
           baEditorUrl: (data.ba_editor_url ?? "").trim(),
           appVersion: (data.app_version ?? "").trim(),
+          authMock: Boolean(data.auth_mock),
         });
       })
       .catch(() => setInfo({ ...DEFAULT, loaded: true }));

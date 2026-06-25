@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { fetchMe, fetchProviders, logout as requestLogout } from "./api/authClient";
+import { useRuntime } from "./RuntimeContext";
 import { clearClientCache } from "./api/client";
 import { clearSolutionCache } from "./api/solutionClient";
 import {
@@ -53,6 +54,7 @@ export function useAuth() {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const { authMock } = useRuntime();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
   const [initialized, setInitialized] = useState(false);
@@ -110,15 +112,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const logoutUrl = await requestLogout();
-    if (logoutUrl) {
-      // 跳 OAuth 清 SSO cookie，清完后回首页
+    // mock 鉴权下不跳外部 SSO：那个 end-session URL（host:19000/logout）本地不存在，
+    // 跳过去会把页面跳死。POST /logout 已清掉本地 cookie，直接 reset → 路由守卫回登录页。
+    if (logoutUrl && !authMock) {
+      // 真 SSO：跳 OAuth 清 SSO cookie，清完后回首页
       const redirect = encodeURIComponent(window.location.origin);
       const sep = logoutUrl.includes("?") ? "&" : "?";
       window.location.href = `${logoutUrl}${sep}redirect=${redirect}`;
       return; // 跳转中，不触发 resetAuthState 导致竞态
     }
     resetAuthState();
-  }, [resetAuthState]);
+  }, [resetAuthState, authMock]);
 
   useEffect(() => {
     const unregister = registerUnauthorizedHandler(() => {

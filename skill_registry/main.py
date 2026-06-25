@@ -134,6 +134,19 @@ else:
 app.include_router(resources_router, prefix="/api")
 
 
+def _auth_mock() -> bool:
+    """是否 mock 鉴权（本地无真实 casdoor）。前端据此跳过登出时跳外部 SSO end-session
+    ——mock 下那个 URL（如 host:19000/logout）根本不存在、会把页面跳死。
+    bh 不走 SDK 的模块级 configure()，从自己的 BladeAuth 实例读 config。"""
+    try:
+        from .auth.setup import get_auth
+
+        auth = get_auth()
+        return bool(auth and auth.config.oauth.mock)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @app.get("/api/runtime")
 async def runtime_info():
     """前端启动时拿来判断 UI 该露哪些入口。"""
@@ -146,6 +159,8 @@ async def runtime_info():
         "ba_editor_url": settings.ba_editor_url,
         # 应用版本（= skill-registry 包版本，pyproject）。侧边栏展示，空=不显示。
         "app_version": _app_version(),
+        # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
+        "auth_mock": _auth_mock(),
     }
 
 
