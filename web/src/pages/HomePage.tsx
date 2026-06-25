@@ -114,8 +114,8 @@ export default function HomePage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* 左列 */}
-        <div className="space-y-6 lg:col-span-2">
+        {/* 左列（flex-col 让底部卡片可拉伸，与右列底边对齐） */}
+        <div className="flex flex-col gap-6 lg:col-span-2">
           {/* 最近使用 */}
           <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
             <div className="mb-4 flex items-center justify-between">
@@ -149,8 +149,8 @@ export default function HomePage() {
             )}
           </section>
 
-          {/* 我发布的 Skill */}
-          <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
+          {/* 我发布的 Skill —— flex-1 撑到左列底，使下边界与右列「资源健康」平齐 */}
+          <section className="flex flex-1 flex-col rounded-2xl border border-gray-800 bg-gray-900 p-5">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2 font-semibold text-gray-50">
                 <Package className="h-4 w-4 text-blue-400" /> 我发布的 Skill
@@ -189,7 +189,7 @@ export default function HomePage() {
         </div>
 
         {/* 右列 */}
-        <div className="space-y-6">
+        <div className="flex flex-col gap-6">
           {/* 我的概览 */}
           <section>
             <h2 className="mb-4 font-semibold text-gray-50">我的概览</h2>
@@ -206,8 +206,8 @@ export default function HomePage() {
             </div>
           </section>
 
-          {/* 资源健康 */}
-          <section className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
+          {/* 资源健康 —— flex-1 撑到右列底，与左列「我发布的 Skill」平齐 */}
+          <section className="flex flex-1 flex-col rounded-2xl border border-gray-800 bg-gray-900 p-5">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="font-semibold text-gray-50">资源健康</h2>
               {resAbnormal > 0 && (
