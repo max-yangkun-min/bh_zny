@@ -281,8 +281,8 @@ function OverviewTile({
           </span>
         )}
       </div>
-      <div className="mt-3 text-2xl font-bold text-gray-50">{value}</div>
-      <div className="text-xs text-gray-500">{label}</div>
+      <div className="mt-3 truncate text-2xl font-bold text-gray-50">{cnNum(value)}</div>
+      <div className="truncate text-xs text-gray-500">{label}</div>
     </div>
   );
 }

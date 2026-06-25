@@ -62,12 +62,12 @@ function StatCard({
   delta?: string | null;
 }) {
   return (
-    <div className={`${CARD} flex-1 min-w-[160px]`}>
+    <div className={CARD}>
       <div className="flex items-center gap-2 mb-3">
-        <span className="text-blue-500">{icon}</span>
-        <span className={`text-sm ${SUB}`}>{label}</span>
+        <span className="shrink-0 text-blue-500">{icon}</span>
+        <span className={`truncate text-sm ${SUB}`}>{label}</span>
       </div>
-      <div className={`text-2xl font-bold ${TITLE}`}>{value}</div>
+      <div className={`truncate text-2xl font-bold ${TITLE}`}>{value}</div>
       {delta != null && delta !== "" && (
         <div className="text-xs mt-1 text-emerald-500 light:text-emerald-600">{delta}</div>
       )}
@@ -145,15 +145,15 @@ function Bars({ rows }: { rows: { label: string; value: number }[] }) {
     <ul className="space-y-3">
       {rows.map((r, i) => (
         <li key={r.label} className="flex items-center gap-3 text-sm">
-          <span className={`w-4 text-right font-semibold ${SUB}`}>{i + 1}</span>
-          <span className={`w-28 truncate ${TITLE}`}>{r.label}</span>
+          <span className={`w-5 shrink-0 text-right font-semibold ${SUB}`}>{i + 1}</span>
+          <span className={`w-28 shrink-0 truncate ${TITLE}`}>{r.label}</span>
           <div className="flex-1 h-2 rounded-full bg-gray-800 overflow-hidden">
             <div
               className="h-full rounded-full bg-blue-500"
               style={{ width: `${(r.value / max) * 100}%` }}
             />
           </div>
-          <span className={`w-12 text-right ${SUB}`}>{cnNum(r.value)}</span>
+          <span className={`w-12 shrink-0 text-right ${SUB}`}>{cnNum(r.value)}</span>
         </li>
       ))}
     </ul>
@@ -236,8 +236,9 @@ export default function DashboardPage() {
         <p className={`text-sm mt-1 ${SUB}`}>能力中心当前聚合的成果概览 —— 一眼看清平台价值与贡献。</p>
       </div>
 
-      {/* 顶部统计卡（全局：跨所有 org 聚合） */}
-      <div className="flex flex-wrap gap-4">
+      {/* 顶部统计卡（全局：跨所有 org 聚合）。grid 而非 flex-wrap——5 卡换行时
+          flex-1 会把落单的最后一张拉满整行造成错位，grid 保持列宽一致。 */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
         <StatCard
           icon={<Boxes className="w-4 h-4" />}
           label="已聚合 Skills"
