@@ -104,7 +104,7 @@ async def test_blade_auth_auto_routing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth() -> None:
+async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth(monkeypatch) -> None:
     """普通模式：Bearer v3 PAT 通过 SDK 请求 blade-oauth userinfo 后进入 SR deps。"""
     requests: list[httpx.Request] = []
 
@@ -134,13 +134,12 @@ async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth() -> None:
     )
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-    from skill_registry.auth import setup as setup_module
+    # 直接替换 deps.get_auth，避免本地 .env/configs yaml 让 get_auth() 重建出 mock auth
+    # 而丢弃这里注入的真实模式实例（与 auth_helpers.install_mock_auth 同一手法）。
+    import skill_registry.auth.deps as deps_module
 
-    setup_module._auth = BladeAuth(
-        config,
-        provisioner=MockProvisioner(),
-        http_client=http_client,
-    )
+    auth = BladeAuth(config, provisioner=MockProvisioner(), http_client=http_client)
+    monkeypatch.setattr(deps_module, "get_auth", lambda: auth)
 
     app = FastAPI()
 
@@ -161,12 +160,11 @@ async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth() -> None:
         assert response.json() == {"user_id": "real-user", "username": "realuser"}
         assert len(requests) == 1
     finally:
-        setup_module._auth = None
         await http_client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_fastapi_bearer_v3_pat() -> None:
+async def test_fastapi_bearer_v3_pat(monkeypatch) -> None:
     """c) FastAPI end-to-end: Bearer v3 PAT through deps."""
     # Configure auth with mock mode
     config = AuthConfig(
@@ -184,9 +182,11 @@ async def test_fastapi_bearer_v3_pat() -> None:
             ],
         },
     )
-    from skill_registry.auth import setup as setup_module
+    # 直接替换 deps.get_auth，避免本地 .env/configs yaml 让 get_auth() 重建实例。
+    import skill_registry.auth.deps as deps_module
 
-    setup_module._auth = BladeAuth(config, provisioner=MockProvisioner())
+    auth = BladeAuth(config, provisioner=MockProvisioner())
+    monkeypatch.setattr(deps_module, "get_auth", lambda: auth)
 
     # Create minimal test app
     app = FastAPI()
@@ -223,6 +223,3 @@ async def test_fastapi_bearer_v3_pat() -> None:
     data = response.json()
     assert data["user_id"] == "fastapi-user"
     assert data["username"] == "fastapiuser"
-
-    # Cleanup
-    setup_module._auth = None
