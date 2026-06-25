@@ -67,6 +67,34 @@ export function fetchStatsTop(days = 30, limit = 10): Promise<{ items: TopSkill[
   return fetchJSON(`${BASE}/stats/skills/top?days=${days}&limit=${limit}`, true);
 }
 
+// 全局看板（admin）：跨所有 org 的平台级聚合
+export interface DeptStat {
+  org: string;
+  display_name: string;
+  count: number;
+}
+export interface LatestContribution {
+  id: string; // org/slug —— 拼详情链接
+  owner: string;
+  owner_display: string;
+  name: string;
+  kind: string; // "skill" | "solution"
+  at: string | null;
+}
+export interface GlobalOverview {
+  skills_total: number;
+  skills_new_this_month: number;
+  solutions_total: number;
+  solutions_new_this_month: number;
+  resources_total: number;
+  depts_total: number;
+  by_dept: DeptStat[];
+  latest: LatestContribution[];
+}
+export function fetchGlobalOverview(): Promise<GlobalOverview> {
+  return fetchJSON(`${BASE}/stats/skills/overview`, true);
+}
+
 // #12: Use backend search API
 export function searchSkills(query: string, limit = 20, type?: string): Promise<SearchResponse> {
   const params = new URLSearchParams({

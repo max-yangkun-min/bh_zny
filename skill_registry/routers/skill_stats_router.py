@@ -60,3 +60,12 @@ async def stats_top(
 ):
     """近 days 天热门 skill 排行（skill_id + count）。名称/★ 前端用已有列表 join。"""
     return {"items": await skill_stats.top_skills(session, days, limit)}
+
+
+@router.get("/overview")
+async def stats_overview(session: AsyncSession = Depends(get_session)):
+    """全局看板的平台级聚合：跨所有 org 数 skill/solution + 资源总数 + 部门贡献榜 +
+    最新贡献。前端按 is_admin 决定是否展示「全局看板」入口。"""
+    from .. import global_stats
+
+    return await global_stats.overview(session)

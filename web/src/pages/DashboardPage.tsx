@@ -8,11 +8,20 @@ import {
   fetchStatsTrend,
   fetchStatsByCategory,
   fetchStatsTop,
-  fetchOrgs,
+  fetchGlobalOverview,
+  type GlobalOverview,
 } from "../api/client";
-import { fetchSolutions } from "../api/solutionClient";
-import { fetchResources } from "../api/resourceClient";
+import { useAuth } from "../AuthContext";
 import type { SkillSummary, StatsSummary, TrendPoint, CategoryCount, TopSkill } from "../api/types";
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 6) return "凌晨好";
+  if (h < 12) return "上午好";
+  if (h < 14) return "中午好";
+  if (h < 18) return "下午好";
+  return "晚上好";
+}
 
 const PALETTE = ["#2563eb", "#06b6d4", "#22c55e", "#f59e0b", "#a855f7", "#ef4444", "#64748b"];
 
@@ -93,11 +102,14 @@ function Donut({ items }: { items: CategoryCount[] }) {
   if (total === 0) {
     return <div className={`h-40 flex items-center justify-center text-sm ${SUB}`}>暂无数据</div>;
   }
-  let acc = 0;
-  const stops = items.map((it, i) => {
-    const start = (acc / total) * 360;
-    acc += it.count;
-    const end = (acc / total) * 360;
+  // 前缀和（不在 map 里改闭包 let——react-compiler lint）：cum[i] = 前 i 项累计
+  const cum = items.reduce<number[]>((arr, it) => {
+    arr.push((arr.length ? arr[arr.length - 1] : 0) + it.count);
+    return arr;
+  }, []);
+  const stops = cum.map((upto, i) => {
+    const start = ((i === 0 ? 0 : cum[i - 1]) / total) * 360;
+    const end = (upto / total) * 360;
     return `${PALETTE[i % PALETTE.length]} ${start.toFixed(1)}deg ${end.toFixed(1)}deg`;
   });
   return (
@@ -149,8 +161,9 @@ function Bars({ rows }: { rows: { label: string; value: number }[] }) {
 }
 
 export default function DashboardPage() {
+  const { user } = useAuth();
+  const [overview, setOverview] = useState<GlobalOverview | null>(null);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [counts, setCounts] = useState({ skills: 0, solutions: 0, resources: 0, orgs: 0 });
   const [summary, setSummary] = useState<StatsSummary | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [byCat, setByCat] = useState<CategoryCount[]>([]);
@@ -160,25 +173,18 @@ export default function DashboardPage() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [sk, sol, res, orgs, sum, tr, bc, tp] = await Promise.allSettled([
+      // overview = 平台级全局聚合（跨所有 org）；skills 仅用于给热门榜 join 中文名（best-effort）。
+      const [ov, sk, sum, tr, bc, tp] = await Promise.allSettled([
+        fetchGlobalOverview(),
         fetchSkills(),
-        fetchSolutions(),
-        fetchResources(),
-        fetchOrgs(),
         fetchStatsSummary(),
         fetchStatsTrend(),
         fetchStatsByCategory(),
         fetchStatsTop(),
       ]);
       if (!alive) return;
-      const skillList = sk.status === "fulfilled" ? sk.value.skills : [];
-      setSkills(skillList);
-      setCounts({
-        skills: sk.status === "fulfilled" ? sk.value.total : 0,
-        solutions: sol.status === "fulfilled" ? sol.value.total : 0,
-        resources: res.status === "fulfilled" ? res.value.total : 0,
-        orgs: orgs.status === "fulfilled" ? orgs.value.orgs.length : 0,
-      });
+      if (ov.status === "fulfilled") setOverview(ov.value);
+      if (sk.status === "fulfilled") setSkills(sk.value.skills);
       if (sum.status === "fulfilled") setSummary(sum.value);
       if (tr.status === "fulfilled") setTrend(tr.value.points);
       if (bc.status === "fulfilled") setByCat(bc.value.items);
@@ -190,55 +196,21 @@ export default function DashboardPage() {
     };
   }, []);
 
-  // 本月新增 skills（用 created_at 现算）
-  const newThisMonth = useMemo(() => {
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-    return skills.filter((s) => s.created_at && new Date(s.created_at).getTime() >= start).length;
-  }, [skills]);
-
-  // 部门贡献榜（按 org_display_name 分组）
-  const deptRows = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const s of skills) {
-      const k = s.org_display_name || "个人";
-      m.set(k, (m.get(k) ?? 0) + 1);
-    }
-    return [...m.entries()]
-      .map(([label, value]) => ({ label, value }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 5);
-  }, [skills]);
-
-  // 服务部门数 = 有贡献的不同部门
-  const servedDepts = useMemo(
-    () => new Set(skills.map((s) => s.org_display_name || "个人")).size,
-    [skills],
+  // 部门贡献榜（全局，按发布数）
+  const deptRows = useMemo(
+    () => (overview?.by_dept ?? []).map((d) => ({ label: d.display_name, value: d.count })),
+    [overview],
   );
 
-  // 热门 Skill 排行：top（按调用量）join 名称；为空时回退按安装数
+  // 热门 Skill 排行：top（全局按调用量）join 名称——可见列表里有就用中文名，否则回退 slug
   const skillById = useMemo(() => new Map(skills.map((s) => [s.id, s])), [skills]);
-  const hotRows = useMemo(() => {
-    if (top.length > 0) {
-      return top.map((t) => ({
+  const hotRows = useMemo(
+    () =>
+      top.map((t) => ({
         label: skillById.get(t.skill_id)?.display_name || t.skill_id.split("/")[1] || t.skill_id,
         value: t.count,
-      }));
-    }
-    return [...skills]
-      .sort((a, b) => (b.install_count ?? 0) - (a.install_count ?? 0))
-      .slice(0, 6)
-      .map((s) => ({ label: s.display_name || s.name, value: s.install_count ?? 0 }));
-  }, [top, skills, skillById]);
-
-  // 最新贡献：按 created_at 倒序
-  const latest = useMemo(
-    () =>
-      [...skills]
-        .filter((s) => s.created_at)
-        .sort((a, b) => new Date(b.created_at!).getTime() - new Date(a.created_at!).getTime())
-        .slice(0, 6),
-    [skills],
+      })),
+    [top, skillById],
   );
 
   if (loading) {
@@ -246,22 +218,36 @@ export default function DashboardPage() {
   }
 
   const delta =
-    summary?.delta_pct != null ? `${summary.delta_pct >= 0 ? "+" : ""}${summary.delta_pct}% 环比` : null;
+    summary?.delta_pct != null ? `${summary.delta_pct >= 0 ? "+" : ""}${summary.delta_pct}% 较上月` : null;
+  const name = user?.display_name?.trim() || user?.username?.trim() || "";
+  const latest = overview?.latest ?? [];
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className={`text-2xl font-bold ${TITLE}`}>成果墙</h1>
+        <h1 className={`text-2xl font-bold ${TITLE}`}>
+          {greeting()}，{name || "Admin"}
+        </h1>
         <p className={`text-sm mt-1 ${SUB}`}>能力中心当前聚合的成果概览 —— 一眼看清平台价值与贡献。</p>
       </div>
 
-      {/* 顶部统计卡 */}
+      {/* 顶部统计卡（全局：跨所有 org 聚合） */}
       <div className="flex flex-wrap gap-4">
-        <StatCard icon={<Boxes className="w-4 h-4" />} label="已聚合 Skills" value={cnNum(counts.skills)} delta={newThisMonth > 0 ? `本月 +${newThisMonth}` : null} />
-        <StatCard icon={<Layers className="w-4 h-4" />} label="解决方案" value={cnNum(counts.solutions)} />
-        <StatCard icon={<Database className="w-4 h-4" />} label="接入资源" value={cnNum(counts.resources)} />
+        <StatCard
+          icon={<Boxes className="w-4 h-4" />}
+          label="已聚合 Skills"
+          value={cnNum(overview?.skills_total ?? 0)}
+          delta={overview && overview.skills_new_this_month > 0 ? `本月 +${overview.skills_new_this_month}` : null}
+        />
+        <StatCard
+          icon={<Layers className="w-4 h-4" />}
+          label="解决方案"
+          value={cnNum(overview?.solutions_total ?? 0)}
+          delta={overview && overview.solutions_new_this_month > 0 ? `本月 +${overview.solutions_new_this_month}` : null}
+        />
+        <StatCard icon={<Database className="w-4 h-4" />} label="接入资源" value={cnNum(overview?.resources_total ?? 0)} />
         <StatCard icon={<PhoneCall className="w-4 h-4" />} label="累计调用" value={cnNum(summary?.total_calls ?? 0)} delta={delta} />
-        <StatCard icon={<Building2 className="w-4 h-4" />} label="服务部门" value={cnNum(servedDepts)} />
+        <StatCard icon={<Building2 className="w-4 h-4" />} label="服务部门" value={cnNum(overview?.depts_total ?? 0)} />
       </div>
 
       {/* 趋势 + 构成 */}
@@ -297,23 +283,23 @@ export default function DashboardPage() {
         <div className={`${CARD} lg:col-span-2`}>
           <h2 className={`font-semibold mb-4 ${TITLE}`}>最新贡献</h2>
           <ul className="divide-y divide-gray-800">
-            {latest.map((s) => {
-              const [org, name] = s.id.split("/");
-              return (
-                <li key={s.id} className="flex items-center gap-3 py-2.5 text-sm">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-500/15 text-blue-500 text-xs font-semibold shrink-0">
-                    {(s.org_display_name || "个").slice(0, 1)}
-                  </span>
-                  <span className={`flex-1 min-w-0 truncate ${TITLE}`}>
-                    <span className={SUB}>{s.org_display_name || "个人"} 发布了 </span>
-                    <Link to={`/skills/${org}/${name}`} className="hover:text-blue-500">
-                      「{s.display_name || s.name}」
-                    </Link>
-                  </span>
-                  <span className={`shrink-0 ${SUB}`}>{relTime(s.created_at)}</span>
-                </li>
-              );
-            })}
+            {latest.map((c) => (
+              <li key={`${c.kind}-${c.id}`} className="flex items-center gap-3 py-2.5 text-sm">
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-500/15 text-blue-500 text-xs font-semibold shrink-0">
+                  {(c.owner_display || "·").slice(0, 1)}
+                </span>
+                <span className={`flex-1 min-w-0 truncate ${TITLE}`}>
+                  <span className={SUB}>{c.owner_display} 发布了 </span>
+                  <Link
+                    to={`${c.kind === "solution" ? "/solutions" : "/skills"}/${c.id}`}
+                    className="hover:text-blue-500"
+                  >
+                    「{c.name}」
+                  </Link>
+                </span>
+                <span className={`shrink-0 ${SUB}`}>{relTime(c.at)}</span>
+              </li>
+            ))}
             {!latest.length && <li className={`py-2.5 text-sm ${SUB}`}>暂无贡献</li>}
           </ul>
         </div>
