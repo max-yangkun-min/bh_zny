@@ -182,7 +182,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                   <>
                     <p className="text-sm text-gray-300">{selected.name}</p>
                     {selected.input_schema != null && (
-                      <pre className="max-h-32 overflow-auto rounded-lg border border-gray-800 bg-gray-950 p-2 text-xs text-gray-500">
+                      <pre className="max-h-32 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-gray-800 bg-gray-950 p-2 text-xs text-gray-500">
                         {JSON.stringify(selected.input_schema, null, 2)}
                       </pre>
                     )}
@@ -206,7 +206,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                 </button>
 
                 {result != null && (
-                  <pre className="max-h-80 overflow-auto rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200">
+                  <pre className="max-h-80 w-full min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-gray-950 p-3 text-xs text-gray-200">
                     {JSON.stringify(result, null, 2)}
                   </pre>
                 )}
