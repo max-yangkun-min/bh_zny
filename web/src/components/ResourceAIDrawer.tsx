@@ -55,8 +55,3 @@ export function ResourceAIDrawer({
     </aside>
   );
 }
-
-// AI 辅助按钮是否可用（= 配了 VITE_BA_EMBED_URL）。详情页据此决定显不显示入口。
-export function aiAssistAvailable(): boolean {
-  return buildBaResourceChatUrl("probe") !== null;
-}

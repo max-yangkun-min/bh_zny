@@ -19,7 +19,8 @@ import type { ResourceDetail } from "../api/resourceTypes";
 import { TestConnectionButton } from "../components/TestConnectionButton";
 import { testTone, TEST_PILL } from "../api/testState";
 import { ResourceToolPanel } from "../components/ResourceToolPanel";
-import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
+import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
+import { aiAssistAvailable } from "../api/http";
 
 const providerStyle: Record<string, { label: string; icon: typeof Cpu }> = {
   mcp: { label: "MCP", icon: Cpu },

@@ -18,7 +18,8 @@ import { deleteResource, fetchResource, updateResource } from "../api/resourceCl
 import type { ResourceDetail } from "../api/resourceTypes";
 import { TestConnectionButton } from "../components/TestConnectionButton";
 import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
-import { ResourceAIDrawer, aiAssistAvailable } from "../components/ResourceAIDrawer";
+import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
+import { aiAssistAvailable } from "../api/http";
 
 function relTime(iso: string | null): string {
   if (!iso) return "";

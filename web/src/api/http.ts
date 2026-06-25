@@ -94,6 +94,13 @@ export function buildBaResourceChatUrl(intent: string): string | null {
   return url.toString();
 }
 
+// AI 辅助入口是否可用（= 配了 VITE_BA_EMBED_URL）。详情页据此决定显不显示入口。
+// 放这里而非 ResourceAIDrawer.tsx：那是组件文件，导出非组件会破坏 fast-refresh
+// （react-refresh/only-export-components）。
+export function aiAssistAvailable(): boolean {
+  return buildBaResourceChatUrl("probe") !== null;
+}
+
 export function clearLegacyAuthStorage(): void {
   if (typeof window === "undefined") {
     return;
