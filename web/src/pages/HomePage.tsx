@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import {
-  Search,
   Store,
   Upload,
   Database,
@@ -9,11 +8,10 @@ import {
   Package,
   Layers,
   ServerCog,
-  PhoneCall,
   Star,
-  ArrowUpRight,
 } from "lucide-react";
 import { useAuth } from "../AuthContext";
+import GlobalSearch from "../components/GlobalSearch";
 import { fetchSkills } from "../api/client";
 import { fetchSolutions } from "../api/solutionClient";
 import { fetchResources } from "../api/resourceClient";
@@ -42,8 +40,6 @@ const cnNum = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : Str
 
 export default function HomePage() {
   const { user } = useAuth();
-  const navigate = useNavigate();
-  const [query, setQuery] = useState("");
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [solutionTotal, setSolutionTotal] = useState(0);
   const [resources, setResources] = useState<ResourceItem[]>([]);
@@ -83,11 +79,6 @@ export default function HomePage() {
 
   const name = user?.display_name?.trim() || user?.username?.trim() || "";
 
-  function submitSearch(e: React.FormEvent) {
-    e.preventDefault();
-    navigate(`/skills${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`);
-  }
-
   return (
     <div className="space-y-6">
       {/* 问候 */}
@@ -98,19 +89,8 @@ export default function HomePage() {
         <p className="mt-1 text-sm text-gray-400">想做点什么？搜个能力，或从下面快速开始。</p>
       </div>
 
-      {/* 搜索 */}
-      <form onSubmit={submitSearch} className="relative">
-        <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-500" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索 技能 / 解决方案 / 资源..."
-          className="w-full rounded-xl border border-gray-800 bg-gray-900 py-3.5 pl-12 pr-16 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
-        />
-        <kbd className="absolute right-4 top-1/2 -translate-y-1/2 rounded border border-gray-700 px-1.5 py-0.5 text-[11px] text-gray-500">
-          ⌘K
-        </kbd>
-      </form>
+      {/* 聚合搜索（技能 + 解决方案 + 资源，分组下拉） */}
+      <GlobalSearch />
 
       {/* 快捷入口 */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -257,13 +237,6 @@ export default function HomePage() {
               </ul>
             )}
           </section>
-
-          <Link
-            to="/skills"
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-gray-800 bg-gray-900 py-3 text-sm text-gray-300 transition-colors hover:border-blue-500/60"
-          >
-            <PhoneCall className="h-4 w-4 text-blue-400" /> 去看全部能力 <ArrowUpRight className="h-3.5 w-3.5" />
-          </Link>
         </div>
       </div>
     </div>
