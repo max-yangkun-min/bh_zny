@@ -24,7 +24,13 @@ from ..gitea.client import GiteaClient
 from ..gitea.errors import GiteaError
 from ..gitea.models import GiteaContent
 from ..gitea.service import decode_file_text
-from .models import SolutionBuiltinSkill, SolutionInfo, SolutionRoleInfo
+from .models import (
+    SolutionBuiltinSkill,
+    SolutionDeployMeta,
+    SolutionHealthCheck,
+    SolutionInfo,
+    SolutionRoleInfo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,33 @@ SKILL_FILENAME = "SKILL.md"
 ROLES_DIR = "roles"
 SKILLS_DIR = "skills"
 BUILTIN_DIR = "builtin"
+DEPLOY_DIR = "deploy"
+DEPLOY_META_FILE = "meta.yaml"
+LOGO_DIR = "logo"
+# 根目录 logo 候选(按优先级);也支持 logo/ 目录放多尺寸(挑代表)。
+_LOGO_ROOT_CANDIDATES = ["logo.svg", "logo.png", "logo.webp", "logo.jpg", "logo.jpeg"]
+_LOGO_IMG_EXT = (".svg", ".png", ".webp", ".jpg", ".jpeg")
+
+
+def pick_logo(paths: set[str], raw: dict[str, Any]) -> str | None:
+    """从 repo 文件路径集合里挑一个 logo:solution.yaml `logo` 字段 > 根 logo.* >
+    logo/ 目录(优先 svg)。返回仓库内相对路径,无则 None。"""
+    explicit = raw.get("logo")
+    if isinstance(explicit, str) and explicit.strip():
+        p = explicit.strip().lstrip("/")
+        if p in paths:
+            return p
+    for cand in _LOGO_ROOT_CANDIDATES:
+        if cand in paths:
+            return cand
+    in_dir = sorted(
+        p for p in paths
+        if p.startswith(f"{LOGO_DIR}/") and p.lower().endswith(_LOGO_IMG_EXT)
+    )
+    if in_dir:
+        svgs = [p for p in in_dir if p.lower().endswith(".svg")]
+        return (svgs or in_dir)[0]
+    return None
 
 # role/skill id 来自用户控制的 yaml，拼路径前必须挡掉 path traversal / 怪字符
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
@@ -177,6 +210,40 @@ async def _collect_builtin_skills(
     return [f"{BUILTIN_DIR}/{s}" for s in builtin_ids], out
 
 
+async def parse_deploy_meta(reader: SolutionReader) -> SolutionDeployMeta | None:
+    """读 deploy/meta.yaml —— 决定方案是否需要真正部署、探活方式、服务地址。
+
+    文件不存在 → None(纯逻辑/技能方案,无需起容器)。字段非法时尽量降级,不抛。
+    """
+    text = await reader.get_text(f"{DEPLOY_DIR}/{DEPLOY_META_FILE}")
+    if text is None:
+        return None
+    raw = _safe_yaml_load(text)
+    if not raw:
+        return None
+    hc_raw = raw.get("health_check")
+    health: SolutionHealthCheck | None = None
+    if isinstance(hc_raw, dict) and hc_raw.get("target"):
+        try:
+            health = SolutionHealthCheck(
+                type=str(hc_raw.get("type") or "http"),
+                target=str(hc_raw["target"]),
+                expected_status=int(hc_raw.get("expected_status") or 200),
+                interval_seconds=int(hc_raw.get("interval_seconds") or 10),
+                timeout_seconds=int(hc_raw.get("timeout_seconds") or 5),
+                retries=int(hc_raw.get("retries") or 3),
+                start_period_seconds=int(hc_raw.get("start_period_seconds") or 30),
+            )
+        except (TypeError, ValueError):
+            logger.warning("非法 health_check in %s/%s", reader.owner, reader.repo)
+    return SolutionDeployMeta(
+        install_required=bool(raw.get("install_required", False)),
+        compose_file=str(raw.get("compose_file") or "docker-compose.yaml"),
+        service_url=(str(raw["service_url"]) if raw.get("service_url") else None),
+        health_check=health,
+    )
+
+
 async def parse_solution(
     reader: SolutionReader, *, org: str, solution_id: str,
 ) -> SolutionInfo | None:
@@ -212,6 +279,16 @@ async def parse_solution(
             parsed_roles.append(role)
 
     builtin_ids, builtins = await _collect_builtin_skills(reader)
+    deploy_meta = await parse_deploy_meta(reader)
+
+    logo_path = None
+    try:
+        tree = await reader.client.get_tree(
+            reader.owner, reader.repo, reader.ref, token=reader.token
+        )
+        logo_path = pick_logo({e.get("path") for e in tree if e.get("path")}, raw)
+    except GiteaError:
+        pass
 
     full_id = f"{org}/{solution_id}"
     name = str(raw.get("name") or full_id)
@@ -236,6 +313,8 @@ async def parse_solution(
         data=data_field,
         builtin_skill_ids=builtin_ids,
         builtin_skills=builtins,
+        deploy=deploy_meta,
+        logo_path=logo_path,
     )
 
 
@@ -250,16 +329,20 @@ async def parse_summary_only(
     if not raw:
         return None
 
-    # 仅数 builtin 数目：扫一次 tree 找 .../SKILL.md
+    # 仅数 builtin 数目 + 顺便挑 logo:扫一次 tree。
     builtin_count = 0
+    logo_path = None
     try:
         tree = await reader.client.get_tree(
             reader.owner, reader.repo, reader.ref, token=reader.token
         )
         prefix = f"{SKILLS_DIR}/{BUILTIN_DIR}/"
         seen: set[str] = set()
+        all_paths: set[str] = set()
         for entry in tree:
             path = entry.get("path") or ""
+            if path:
+                all_paths.add(path)
             if path.startswith(prefix):
                 rel = path[len(prefix):]
                 if "/" in rel and rel.endswith(f"/{SKILL_FILENAME}"):
@@ -267,11 +350,15 @@ async def parse_summary_only(
                     if _SAFE_ID_RE.match(sid):
                         seen.add(sid)
         builtin_count = len(seen)
+        logo_path = pick_logo(all_paths, raw)
     except GiteaError:
         pass
 
     role_ids = raw.get("roles") or []
     role_count = len([r for r in role_ids if isinstance(r, (str, int))])
+
+    # 列表卡片要按 install_required 决定徽标/按钮,多读一次 deploy/meta.yaml(一次 GET)。
+    deploy_meta = await parse_deploy_meta(reader)
 
     full_id = f"{org}/{solution_id}"
     return SolutionInfo(
@@ -283,4 +370,6 @@ async def parse_summary_only(
         layout_type=str(raw.get("layout_type") or "default"),
         roles=[SolutionRoleInfo(id="", name="") for _ in range(role_count)],  # 占位，只用计数
         builtin_skill_ids=[""] * builtin_count,
+        deploy=deploy_meta,
+        logo_path=logo_path,
     )

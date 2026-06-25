@@ -1,0 +1,146 @@
+"""解决方案部署 → blade-os 集成客户端。
+
+「上线/部署」一个 install_required 的解决方案 = 调 blade-os 的统一服务上线接口
+``POST /api/v1/services/managed``(spec 260623-unified-service-lifecycle),kind=deployment。
+blade-os 拿到 solution_id + registry_base 后,自己回拉本服务的归档
+(``GET {registry_base}/api/solutions/{org}/{name}/download``)、解 compose、起容器、探活。
+
+本模块只负责"把请求发过去 + 把状态读回来",不持有部署状态——blade-os 以
+(kind=deployment, name="org/name") 单实例托管,本服务按 name 查回即可,无需自建表。
+"""
+
+from __future__ import annotations
+
+import logging
+
+import httpx
+
+from ..config import settings
+
+logger = logging.getLogger(__name__)
+
+_KIND = "deployment"
+
+
+class BladeOsError(RuntimeError):
+    """调 blade-os 失败(不可达 / 非预期响应)。路由层映射成 502/503。"""
+
+
+class BladeOsNotConfigured(BladeOsError):
+    """未配置 blade_os_base_url——部署能力整体关闭。"""
+
+
+def deployment_name(org: str, name: str) -> str:
+    return f"{org}/{name}"
+
+
+def _client() -> httpx.AsyncClient:
+    if not settings.blade_os_enabled():
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(SKILL_REGISTRY_BLADE_OS_BASE_URL)")
+    headers = {}
+    if settings.blade_os_service_token.strip():
+        headers["Authorization"] = f"Bearer {settings.blade_os_service_token.strip()}"
+    return httpx.AsyncClient(
+        base_url=settings.blade_os_base_url.rstrip("/"),
+        headers=headers,
+        timeout=settings.blade_os_http_timeout,
+        trust_env=False,
+    )
+
+
+async def deploy(org: str, name: str, *, registry_base: str, title: str) -> dict:
+    """上线:POST /api/v1/services/managed。blade-os 幂等——已 running 直接回现有行。"""
+    body = {
+        "kind": _KIND,
+        "origin": "solution",  # 来源:解决方案(区别于软件工厂应用 app)
+        "name": deployment_name(org, name),
+        "title": title,
+        "spec": {
+            "solution_id": deployment_name(org, name),
+            "registry_base": registry_base.rstrip("/"),
+        },
+    }
+    async with _client() as client:
+        try:
+            resp = await client.post("/api/v1/services/managed", json=body)
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 201, 202):
+        raise BladeOsError(f"blade-os 部署响应 {resp.status_code}: {resp.text[:200]}")
+    return resp.json()
+
+
+async def list_deployments() -> list[dict]:
+    """拉回所有 kind=deployment 的托管行(列表页一次性 enrich 用)。"""
+    async with _client() as client:
+        try:
+            resp = await client.get("/api/v1/services/managed", params={"kind": _KIND})
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code != 200:
+        raise BladeOsError(f"blade-os 列表响应 {resp.status_code}: {resp.text[:200]}")
+    rows = resp.json()
+    return rows if isinstance(rows, list) else []
+
+
+async def find_deployment(org: str, name: str) -> dict | None:
+    """按 (kind=deployment, name) 查回当前托管行;不存在返 None。"""
+    target = deployment_name(org, name)
+    for row in await list_deployments():
+        if row.get("name") == target:
+            return row
+    return None
+
+
+def app_id_for(org: str, name: str) -> str:
+    """解决方案 → blade-os 上的桌面 app id(满足 ^[a-z][a-z0-9-]{1,63}$)。"""
+    import re
+
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{org}-{name}".lower()).strip("-") or "solution"
+    return f"sol-{slug}"[:64]
+
+
+async def install_app_for_user(
+    *, username: str, app_id: str, title: str, external_url: str, open_in: str = "window"
+) -> None:
+    """在某用户的 blade-os 上装一个指向 service_url 的外链 app(service token + username)。"""
+    body = {
+        "type": "external",
+        "id": app_id,
+        "title": title,
+        "icon": {"text": (title or "S")[:1]},
+        "externalUrl": external_url,
+        "openIn": open_in,
+        "username": username,
+    }
+    async with _client() as client:
+        try:
+            resp = await client.post("/api/v1/apps/install", json=body)
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 201):
+        raise BladeOsError(f"安装到 blade-os 失败 {resp.status_code}: {resp.text[:200]}")
+
+
+async def uninstall_app_for_user(*, username: str, app_id: str) -> None:
+    """从某用户的 blade-os 卸载该外链 app。404 视为已不存在。"""
+    async with _client() as client:
+        try:
+            resp = await client.delete(
+                f"/api/v1/apps/{app_id}", params={"username": username}
+            )
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 204, 404):
+        raise BladeOsError(f"从 blade-os 卸载失败 {resp.status_code}: {resp.text[:200]}")
+
+
+async def teardown(blade_os_id: str) -> None:
+    """下线/拆除:DELETE /api/v1/services/managed/{id}。"""
+    async with _client() as client:
+        try:
+            resp = await client.delete(f"/api/v1/services/managed/{blade_os_id}")
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 202, 204, 404):
+        raise BladeOsError(f"blade-os 下线响应 {resp.status_code}: {resp.text[:200]}")

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -21,6 +22,12 @@ import {
   ArrowDown,
   CheckCircle2,
   Circle,
+  Rocket,
+  ExternalLink,
+  Power,
+  Star,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import {
   deleteSolution,
@@ -28,11 +35,19 @@ import {
   fetchSolutionDetail,
   fetchSolutionFile,
   fetchSolutionFiles,
+  deploySolution,
+  fetchSolutionDeployment,
+  teardownSolutionDeployment,
+  installSolution,
+  uninstallSolution,
+  solutionLogoUrl,
 } from "../api/solutionClient";
 import type {
   SolutionBuiltinSkill,
   SolutionDetail,
   SolutionRoleInfo,
+  SolutionDeploymentStatus,
+  DeployStatus,
 } from "../api/solutionTypes";
 import type { FileEntry } from "../api/types";
 import { useAuth } from "../AuthContext";
@@ -59,6 +74,12 @@ export default function SolutionDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [deployment, setDeployment] = useState<SolutionDeploymentStatus | null>(null);
+  const [installed, setInstalled] = useState(false);
+  const [deployBusy, setDeployBusy] = useState(false);
+  const [installBusy, setInstallBusy] = useState(false);
+  const [readme, setReadme] = useState<string | null>(null);
+  const [tab, setTab] = useState<"overview" | "roles" | "skills" | "files">("overview");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,11 +90,16 @@ export default function SolutionDetailPage() {
         fetchSolutionFiles(org, name).catch(() => ({ files: [] })),
       ]);
       setDetail(d);
+      setDeployment(d.deployment ?? null);
+      setInstalled(d.installed);
       setFiles(f.files);
       const def = f.files.find((x) => x.path === "solution.yaml") ?? f.files[0];
       if (def && !def.is_binary) {
         setSelectedFile(def.path);
       }
+      // README 单独拉来渲染(顶部展示区);没有则留空。
+      const hasReadme = f.files.some((x) => x.path === "README.md");
+      setReadme(hasReadme ? (await fetchSolutionFile(org, name, "README.md").then((r) => r.content).catch(() => null)) : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -123,6 +149,80 @@ export default function SolutionDetailPage() {
     URL.revokeObjectURL(url);
   }
 
+  const installRequired = !!detail?.deploy?.install_required;
+  const status: DeployStatus = deployment?.status ?? "draft";
+  const isTransitional = TRANSITIONAL.has(status);
+
+  // 部署进行中时轮询管理态,直到落到稳定态。
+  useEffect(() => {
+    if (!installRequired || !TRANSITIONAL.has(status)) return;
+    let alive = true;
+    const h = setInterval(async () => {
+      try {
+        const next = await fetchSolutionDeployment(org, name);
+        if (alive) setDeployment(next);
+      } catch {
+        /* 轮询失败忽略,下次再试 */
+      }
+    }, 3000);
+    return () => {
+      alive = false;
+      clearInterval(h);
+    };
+  }, [installRequired, status, org, name]);
+
+  async function handleDeploy() {
+    setDeployBusy(true);
+    setActionError(null);
+    try {
+      setDeployment(await deploySolution(org, name));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeployBusy(false);
+    }
+  }
+
+  async function handleTeardown() {
+    if (!window.confirm(`确认下线 ${org}/${name}？将停止并删除已部署的服务。`)) return;
+    setDeployBusy(true);
+    setActionError(null);
+    try {
+      await teardownSolutionDeployment(org, name);
+      setDeployment({ status: "draft" });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeployBusy(false);
+    }
+  }
+
+  async function handleToggleInstall() {
+    // 卸载只是从「我的」移除这个 APP,不影响服务上线状态(与「下线」区分)。
+    if (installed && !window.confirm("从你的工作台卸载该应用？(不影响服务上线状态,可再次安装)")) {
+      return;
+    }
+    setInstallBusy(true);
+    setActionError(null);
+    try {
+      if (installed) {
+        await uninstallSolution(org, name);
+        setInstalled(false);
+      } else {
+        await installSolution(org, name);
+        setInstalled(true);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallBusy(false);
+    }
+  }
+
+  function openService() {
+    if (deployment?.service_url) window.open(deployment.service_url, "_blank", "noopener");
+  }
+
   const fileTree = useMemo<TreeNode | null>(() => (files ? buildTree(files) : null), [files]);
   const dataEntries = useMemo(() => Object.entries(detail?.data ?? {}), [detail?.data]);
 
@@ -158,9 +258,17 @@ export default function SolutionDetailPage() {
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <div className="mb-2 flex flex-wrap items-center gap-3">
-            <div className="rounded-lg bg-blue-500/20 p-2">
-              <Boxes className="h-5 w-5 text-blue-300" />
-            </div>
+            {detail.logo_path ? (
+              <img
+                src={solutionLogoUrl(org, name)}
+                alt=""
+                className="h-9 w-9 rounded-lg object-contain bg-white/5"
+              />
+            ) : (
+              <div className="rounded-lg bg-blue-500/20 p-2">
+                <Boxes className="h-5 w-5 text-blue-300" />
+              </div>
+            )}
             <h1 className="text-2xl font-bold text-gray-50">{detail.name}</h1>
             <span className="rounded-full bg-blue-500/20 px-2.5 py-0.5 text-xs font-medium text-blue-300">
               {detail.org_display_name || detail.org}
@@ -175,12 +283,62 @@ export default function SolutionDetailPage() {
           <p className="mt-1 font-mono text-xs text-gray-500">{detail.id}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {/* 主操作:运行中→打开服务;未上线/异常→上线;部署中→禁用 */}
+          {installRequired && status === "running" && (
+            <button
+              onClick={openService}
+              disabled={!deployment?.service_url}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <ExternalLink className="h-4 w-4" /> 打开服务
+            </button>
+          )}
+          {installRequired && canWrite && (status === "draft" || status === "stopped" || status === "error") && (
+            <button
+              onClick={handleDeploy}
+              disabled={deployBusy}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              <Rocket className="h-4 w-4" /> {status === "error" ? "重试上线" : "上线"}
+            </button>
+          )}
+          {installRequired && isTransitional && (
+            <button
+              disabled
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600/80 px-3 py-1.5 text-sm font-medium text-white"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" /> 部署中…
+            </button>
+          )}
+          <button
+            onClick={handleToggleInstall}
+            disabled={installBusy}
+            title={installed ? "已安装到「我的」,点击卸载(不影响服务上线状态)" : "安装到我的工作台 / blade-os"}
+            className={`group inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${
+              installed
+                ? "border-amber-600 bg-amber-500/10 text-amber-300 hover:border-red-600 hover:bg-red-500/15 hover:text-red-300"
+                : "border-gray-700 bg-gray-900 text-gray-100 hover:border-blue-500"
+            }`}
+          >
+            <Star className={`h-4 w-4 ${installed ? "fill-amber-300 group-hover:fill-transparent" : ""}`} />
+            {/* 默认显示「已安装」,hover 时变「卸载」,明确这是给自己卸载、非下线 */}
+            {installed ? <><span className="group-hover:hidden">已安装</span><span className="hidden group-hover:inline">卸载</span></> : "安装"}
+          </button>
           <button
             onClick={handleDownload}
             className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-100 hover:border-blue-500"
           >
             <Download className="h-4 w-4" /> 下载 zip
           </button>
+          {installRequired && canWrite && status === "running" && (
+            <button
+              onClick={handleTeardown}
+              disabled={deployBusy}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-300 hover:border-amber-500 disabled:opacity-50"
+            >
+              <Power className="h-4 w-4" /> 下线
+            </button>
+          )}
           {canWrite && (
             <button
               onClick={handleDelete}
@@ -193,6 +351,10 @@ export default function SolutionDetailPage() {
         </div>
       </div>
 
+      {installRequired && (
+        <DeploymentBar status={status} deployment={deployment} />
+      )}
+
       <SolutionStatsStrip detail={detail} dataNamespaceCount={dataEntries.length} />
 
       {detail.initial_message && <WelcomeQuote message={detail.initial_message} />}
@@ -203,33 +365,64 @@ export default function SolutionDetailPage() {
         </div>
       )}
 
-      <div className="space-y-6">
-          <section>
-            <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-              <Users className="h-5 w-5 text-blue-300" /> 角色 · {detail.roles.length}
-            </h2>
-            {detail.roles.length === 0 ? (
-              <p className="text-sm text-gray-500">未声明任何角色</p>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {detail.roles.map((r) => (
-                  <RoleCard key={r.id} role={r} org={org} solutionName={name} />
-                ))}
-              </div>
-            )}
-          </section>
+      {/* Tab 切换 */}
+      <div className="mb-5 flex gap-1 border-b border-gray-800">
+        {([
+          ["overview", "概览", null],
+          ["roles", "角色", detail.roles.length],
+          ["skills", "内置 Skill", detail.builtin_skills.length],
+          ["files", "文件", null],
+        ] as [typeof tab, string, number | null][]).map(([id, label, count]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`-mb-px border-b-2 px-4 py-2.5 text-sm transition-colors ${
+              tab === id
+                ? "border-blue-500 font-semibold text-blue-300"
+                : "border-transparent text-gray-400 hover:text-gray-100"
+            }`}
+          >
+            {label}{count != null && <span className="ml-1 text-xs text-gray-500">{count}</span>}
+          </button>
+        ))}
+      </div>
 
-          {detail.builtin_skills.length > 0 && (
-            <section>
-              <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-                <Package className="h-5 w-5 text-blue-300" /> 内置 skill · {detail.builtin_skills.length}
-              </h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {detail.builtin_skills.map((s) => (
-                  <BuiltinSkillCard key={s.id} skill={s} />
-                ))}
+      {/* —— 概览:角色/skill 概要 + README —— */}
+      {tab === "overview" && (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <OverviewSummary
+              icon={<Users className="h-4 w-4 text-blue-300" />}
+              title="角色"
+              count={detail.roles.length}
+              items={detail.roles.map((r) => ({ key: r.id, main: r.name, sub: r.description ?? r.id }))}
+              onMore={detail.roles.length ? () => setTab("roles") : undefined}
+              emptyText="未声明任何角色"
+            />
+            <OverviewSummary
+              icon={<Package className="h-4 w-4 text-blue-300" />}
+              title="内置 Skill"
+              count={detail.builtin_skills.length}
+              items={detail.builtin_skills.map((s) => ({ key: s.id, main: s.summary || s.name, sub: s.description }))}
+              onMore={detail.builtin_skills.length ? () => setTab("skills") : undefined}
+              emptyText="无内置 skill"
+            />
+          </div>
+
+          {readme ? (
+            <section className="overflow-hidden rounded-xl border border-gray-800 bg-gradient-to-b from-gray-900/70 to-gray-900/30 shadow-sm">
+              <div className="flex items-center gap-2 border-b border-gray-800 bg-gray-900/60 px-5 py-3">
+                <FileText className="h-4 w-4 text-blue-300" />
+                <span className="text-sm font-semibold text-gray-100">说明文档</span>
+                <span className="ml-1 font-mono text-xs text-gray-500">README.md</span>
+              </div>
+              <div className="readme-prose px-6 py-5">
+                <MarkdownRenderer content={readme} />
               </div>
             </section>
+          ) : (
+            <p className="text-sm text-gray-500">该方案未提供 README.md</p>
           )}
 
           {dataEntries.length > 0 && (
@@ -239,39 +432,169 @@ export default function SolutionDetailPage() {
               </h2>
               <div className="space-y-3">
                 {dataEntries.map(([ns, payload]) => (
-                  <DataNamespaceCard
-                    key={ns}
-                    namespace={ns}
-                    payload={payload}
-                    roles={detail.roles}
-                  />
+                  <DataNamespaceCard key={ns} namespace={ns} payload={payload} roles={detail.roles} />
                 ))}
               </div>
             </section>
           )}
+        </div>
+      )}
 
-          <section>
-            <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-gray-100">
-              <FileText className="h-5 w-5 text-blue-300" /> 文件浏览
-            </h2>
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-[280px_1fr]">
-              <div className="max-h-[480px] overflow-y-auto rounded-lg border border-gray-800 bg-gray-900 p-1">
-                {!fileTree || fileTree.children.length === 0 ? (
-                  <p className="p-4 text-sm text-gray-500">无文件</p>
-                ) : (
-                  <FileTreeView
-                    node={fileTree}
-                    selected={selectedFile}
-                    onSelect={setSelectedFile}
-                  />
-                )}
-              </div>
-              <pre className="max-h-[480px] overflow-auto rounded-lg border border-gray-800 bg-gray-950 p-4 text-xs text-gray-200">
-                {selectedFile ? fileContent : "选择左侧文件以查看内容"}
-              </pre>
-            </div>
-          </section>
+      {/* —— 角色 —— */}
+      {tab === "roles" && (
+        detail.roles.length === 0 ? (
+          <p className="text-sm text-gray-500">未声明任何角色</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {detail.roles.map((r) => (
+              <RoleCard key={r.id} role={r} org={org} solutionName={name} />
+            ))}
+          </div>
+        )
+      )}
+
+      {/* —— 内置 Skill —— */}
+      {tab === "skills" && (
+        detail.builtin_skills.length === 0 ? (
+          <p className="text-sm text-gray-500">无内置 skill</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {detail.builtin_skills.map((s) => (
+              <BuiltinSkillCard key={s.id} skill={s} />
+            ))}
+          </div>
+        )
+      )}
+
+      {/* —— 文件浏览 —— */}
+      {tab === "files" && (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-[280px_1fr]">
+          <div className="max-h-[560px] overflow-y-auto rounded-lg border border-gray-800 bg-gray-900 p-1">
+            {!fileTree || fileTree.children.length === 0 ? (
+              <p className="p-4 text-sm text-gray-500">无文件</p>
+            ) : (
+              <FileTreeView node={fileTree} selected={selectedFile} onSelect={setSelectedFile} />
+            )}
+          </div>
+          <pre className="max-h-[560px] overflow-auto rounded-lg border border-gray-800 bg-gray-950 p-4 text-xs text-gray-200">
+            {selectedFile ? fileContent : "选择左侧文件以查看内容"}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OverviewSummary({
+  icon,
+  title,
+  count,
+  items,
+  onMore,
+  emptyText,
+}: {
+  icon: ReactNode;
+  title: string;
+  count: number;
+  items: { key: string; main: string; sub?: string | null }[];
+  onMore?: () => void;
+  emptyText: string;
+}) {
+  return (
+    <div className="rounded-xl border border-gray-800 bg-gray-900/50 p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-100">
+          {icon} {title} <span className="text-gray-500">· {count}</span>
+        </h3>
+        {onMore && (
+          <button type="button" onClick={onMore} className="text-xs text-blue-300 hover:text-blue-200">
+            查看全部 →
+          </button>
+        )}
       </div>
+      {items.length === 0 ? (
+        <p className="text-sm text-gray-500">{emptyText}</p>
+      ) : (
+        <ul className="space-y-2">
+          {items.slice(0, 4).map((it) => (
+            <li key={it.key} className="min-w-0">
+              <div className="truncate text-sm text-gray-200" title={it.main}>{it.main}</div>
+              {it.sub && <div className="truncate text-xs text-gray-500" title={it.sub}>{it.sub}</div>}
+            </li>
+          ))}
+          {items.length > 4 && <li className="text-xs text-gray-500">还有 {items.length - 4} 项…</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// ---- Deployment status (上线后状态条) ------------------------------------
+
+const TRANSITIONAL = new Set<DeployStatus>([
+  "pending",
+  "pulling",
+  "creating",
+  "probing",
+  "stopping",
+  "tearing_down",
+]);
+
+function deployStatusView(status: DeployStatus): { label: string; dot: string; text: string } {
+  switch (status) {
+    case "running":
+      return { label: "运行中", dot: "bg-emerald-400", text: "text-emerald-300" };
+    case "error":
+      return { label: "异常", dot: "bg-red-400", text: "text-red-300" };
+    case "stopped":
+      return { label: "已停用", dot: "bg-gray-400", text: "text-gray-300" };
+    case "draft":
+      return { label: "未上线", dot: "bg-gray-500", text: "text-gray-400" };
+    default:
+      return { label: "启动中", dot: "bg-amber-400 animate-pulse", text: "text-amber-300" };
+  }
+}
+
+function DeploymentBar({
+  status,
+  deployment,
+}: {
+  status: DeployStatus;
+  deployment: SolutionDeploymentStatus | null;
+}) {
+  const view = deployStatusView(status);
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-gray-800 bg-gray-900/60 px-4 py-2.5 text-sm">
+      <span className={`inline-flex items-center gap-1.5 font-medium ${view.text}`}>
+        <span className={`h-2 w-2 rounded-full ${view.dot}`} /> {view.label}
+      </span>
+      {deployment?.service_url && (
+        <>
+          <Sep />
+          <span className="inline-flex items-center gap-1 text-gray-300">
+            <span className="text-gray-500">服务地址</span>
+            <a
+              href={deployment.service_url}
+              target="_blank"
+              rel="noreferrer"
+              className="font-mono text-blue-300 hover:text-blue-200"
+            >
+              {deployment.service_url}
+            </a>
+          </span>
+        </>
+      )}
+      {status === "error" && deployment?.last_error && (
+        <>
+          <Sep />
+          <span className="inline-flex items-center gap-1 text-red-300" title={deployment.last_error}>
+            <AlertCircle className="h-3.5 w-3.5" />
+            {deployment.last_error.length > 80
+              ? `${deployment.last_error.slice(0, 80)}…`
+              : deployment.last_error}
+          </span>
+        </>
+      )}
     </div>
   );
 }

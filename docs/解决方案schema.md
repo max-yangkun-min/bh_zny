@@ -8,6 +8,8 @@
 <solution>/
 ├── README.md                           # ⓪ 解决方案说明文档（最外层，必需）
 ├── solution.yaml                       # ① 顶层清单（必需）
+├── logo.svg                            # ⑧ 可选 logo（根目录单文件，见 §十二）
+│   或 logo/                            #    或 logo/ 目录放多尺寸（512.png / 64.png / logo.svg…）
 ├── roles/                              # 角色
 │   └── <role-id>/
 │       ├── role.yaml                   # ② 角色元数据（必需）
@@ -18,9 +20,15 @@
 ├── deploy/                             # ⑥ 部署文件
 │   ├── meta.yaml                       #    部署元数据（是否安装/探活方式）
 │   └── docker-compose.yaml             #    编排定义
-└── source_codes/                       # ⑦ 源码
-    └── ...                             #    解决方案配套源代码
+├── source_codes/                       # ⑦ 源码
+│   └── ...                             #    解决方案配套源代码
+└── .gitea/workflows/                   # ⑨ 可选 CI/CD 流水线（见 §十三）
+    └── ci.yaml
 ```
+
+> **一个解决方案 = 一个独立 Git 仓库。** 平台把每个 solution 存成一个带 `solution--`
+> 前缀的 Gitea repo（上传即同步到 `main`）。因此它天然支持分支、提交历史、CI/CD
+> ——把 `.gitea/workflows/` 放进包里即可让 push 触发流水线（详见 §十三）。
 
 约定常量见 `skill_registry/solutions/parser.py`：
 
@@ -437,3 +445,78 @@ my-solution/
 - **路径安全**：所有 ID 校验 `^[A-Za-z0-9][\w.-]*$`，防止路径遍历。
 - **大小限制**：单个 `SKILL.md` ≤ 1 MB；builtin 正文合计 ≤ 4 MB；解决方案上传 ≤ 100 MB；文件数 ≤ 1000。
 - **模式无感切换**：本地模式与 Gitea 模式的 API shape 一致，前端可无感切换。
+
+## 十二、logo（图标）
+
+解决方案可带自己的 logo，用于列表卡片与详情页头部展示。三种给法，**按优先级**识别：
+
+1. **`solution.yaml` 显式字段**（最高优先级）：
+   ```yaml
+   logo: logo.svg          # 仓库内相对路径，可指向根文件或 logo/ 下任一文件
+   ```
+2. **根目录单文件**（无字段时自动识别，按序）：`logo.svg` → `logo.png` → `logo.webp` → `logo.jpg` → `logo.jpeg`。
+3. **`logo/` 目录放多尺寸**：约定放不同尺寸/格式，自动挑代表（优先 `logo/*.svg`，否则按名排序第一个图片）：
+   ```
+   logo/
+   ├── logo.svg     # 矢量，首选
+   ├── 512.png      # 大图
+   ├── 64.png       # 中图
+   └── 16.png       # favicon 尺寸
+   ```
+
+**接口**：`GET /api/solutions/{org}/{name}/logo` 直接出图（带正确 `Content-Type` + 缓存头）；
+列表 / 详情响应里的 `logo_path` 字段非空即表示有 logo，前端用上面的接口取图，没有则回退到默认色块图标。
+
+- 支持格式：`svg / png / webp / jpg / jpeg`。
+- 路径同样过 `^[A-Za-z0-9][\w.-]*$` 安全校验；上传时随 zip 一起带上即可。
+
+## 十三、CI/CD（解决方案即代码仓库）
+
+每个解决方案就是一个独立 Git 仓库（Gitea 上的 `solution--<name>`），因此可以像普通项目
+一样挂流水线：把 **Gitea Actions** 工作流放进 `.gitea/workflows/`，push 到 `main` 即触发。
+平台对这些文件**不解析、不拦截**，原样随包存入仓库。
+
+典型职责：
+
+- **CI**：校验 `solution.yaml` / `deploy/*.yaml` 合法、lint、跑 `source_codes/` 的测试。
+- **CD**：构建 `source_codes/` 的镜像并推到镜像仓库，供 `deploy/docker-compose.yaml` 引用；
+  （进阶）push 后回调平台触发重新上线。
+
+示例 `.gitea/workflows/ci.yaml`：
+
+```yaml
+name: solution-ci
+on:
+  push:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验清单与编排
+        run: |
+          python -c "import yaml,sys; yaml.safe_load(open('solution.yaml')); print('solution.yaml ok')"
+          test -f deploy/docker-compose.yaml && \
+            python -c "import yaml; yaml.safe_load(open('deploy/docker-compose.yaml')); print('compose ok')" || true
+
+  build-and-push:
+    needs: validate
+    runs-on: ubuntu-latest
+    if: hashFiles('source_codes/**/Dockerfile') != ''
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建并推送镜像
+        run: |
+          IMAGE="${REGISTRY:-registry.local}/${GITHUB_REPOSITORY}:${GITHUB_SHA::8}"
+          docker build -t "$IMAGE" source_codes
+          docker push "$IMAGE"
+        env:
+          REGISTRY: ${{ secrets.REGISTRY }}
+```
+
+> 约定层到此为止：**流水线由各解决方案自带**，是否真正运行取决于 Gitea Actions runner
+> 是否就位（runner / 镜像仓库属于平台基础设施，单独搭建，不在本 schema 范围）。
+> `deploy/` 与 `source_codes/` 的分工正是为 CI/CD 设计：`source_codes/` 提供被构建的代码，
+> `deploy/` 描述如何运行构建产物。

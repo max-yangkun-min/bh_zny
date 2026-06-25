@@ -32,18 +32,27 @@ from ...models import FileContentResponse, FileEntry, FileListResponse
 from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
 from .. import (
     SOLUTION_REPO_PREFIX,
+    blade_os,
     from_gitea_solution_repo,
     is_solution_repo,
     to_gitea_solution_repo,
 )
+from ..installs import starred_solution_full_ids
 from ..models import (
+    SolutionDeploymentStatus,
     SolutionDetail,
     SolutionListResponse,
     SolutionRoleInfo,
     SolutionSummary,
     SolutionUploadResponse,
 )
-from ..parser import SolutionReader, parse_solution, parse_summary_only
+from ..parser import (
+    SolutionReader,
+    parse_deploy_meta,
+    parse_solution,
+    parse_summary_only,
+    pick_logo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +97,20 @@ def _info_to_summary(info, *, org: str, org_display_name: str | None = None) -> 
         layout_type=info.layout_type,
         role_count=len(info.roles),
         builtin_skill_count=len(info.builtin_skill_ids),
+        install_required=bool(info.deploy and info.deploy.install_required),
+        logo_path=info.logo_path,
+    )
+
+
+def _deployment_status_from_row(row: dict | None) -> SolutionDeploymentStatus:
+    """blade-os ManagedServiceOut → SolutionDeploymentStatus;None=尚未部署(draft)。"""
+    if row is None:
+        return SolutionDeploymentStatus(status="draft")
+    return SolutionDeploymentStatus(
+        status=str(row.get("status") or "draft"),
+        service_url=row.get("service_url"),
+        last_error=row.get("last_error"),
+        blade_os_id=row.get("id"),
     )
 
 
@@ -108,6 +131,8 @@ def _info_to_detail(info, *, org: str, org_display_name: str | None = None) -> S
         data=info.data,
         builtin_skill_ids=info.builtin_skill_ids,
         builtin_skills=info.builtin_skills,
+        deploy=info.deploy,
+        logo_path=info.logo_path,
     )
 
 
@@ -247,7 +272,39 @@ async def list_solutions(
             owner, access.gitea_username, repo.owner_display_name
         )
         summaries.append(_info_to_summary(info, org=owner, org_display_name=org_display))
+
+    await _enrich_summaries(summaries, access)
     return SolutionListResponse(solutions=summaries, total=total, offset=offset, limit=limit)
+
+
+async def _enrich_summaries(
+    summaries: list[SolutionSummary], access: SkillsAccess
+) -> None:
+    """给列表卡片补 installed(已 star) + deploy_status/service_url(blade-os 实时)。
+
+    两者都是 best-effort:star 列表或 blade-os 不可达时不让整张列表挂,只是少标几个状态。
+    """
+    if access.is_authenticated:
+        try:
+            starred = await starred_solution_full_ids(access.client, token=access.token)
+            for s in summaries:
+                if s.id in starred:
+                    s.installed = True
+        except GiteaError:
+            logger.exception("拉 starred solutions 失败 user=%s", access.user.id if access.user else "?")
+    if settings.blade_os_enabled() and any(s.install_required for s in summaries):
+        try:
+            rows = await blade_os.list_deployments()
+            by_name = {r.get("name"): r for r in rows}
+            for s in summaries:
+                if not s.install_required:
+                    continue
+                row = by_name.get(s.id)
+                st = _deployment_status_from_row(row)
+                s.deploy_status = st.status
+                s.service_url = st.service_url
+        except blade_os.BladeOsError:
+            logger.warning("enrich 列表部署状态失败(blade-os 不可达)")
 
 
 @router.get("/{org}/{solution_name}", response_model=SolutionDetail)
@@ -274,7 +331,24 @@ async def get_solution(
     org_display = gitea_service._org_display(
         org, access.gitea_username, repo.owner_display_name
     )
-    return _info_to_detail(info, org=org, org_display_name=org_display)
+    detail = _info_to_detail(info, org=org, org_display_name=org_display)
+
+    # installed:当前用户是否已收藏(star)。
+    if access.is_authenticated:
+        try:
+            starred = await starred_solution_full_ids(access.client, token=access.token)
+            detail.installed = f"{org}/{solution_name}" in starred
+        except GiteaError:
+            logger.exception("详情页拉 starred 失败 %s/%s", org, solution_name)
+    # deployment:install_required 的方案查 blade-os 实时状态(best-effort)。
+    if detail.deploy and detail.deploy.install_required and settings.blade_os_enabled():
+        try:
+            row = await blade_os.find_deployment(org, solution_name)
+            detail.deployment = _deployment_status_from_row(row)
+        except blade_os.BladeOsError:
+            logger.warning("详情页查部署状态失败(blade-os 不可达)%s/%s", org, solution_name)
+            detail.deployment = SolutionDeploymentStatus(status="draft")
+    return detail
 
 
 @router.post("/{org}/{solution_name}", response_model=SolutionUploadResponse, status_code=201)
@@ -528,6 +602,163 @@ async def download_solution(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+_LOGO_CONTENT_TYPES = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+@router.get("/{org}/{solution_name}/logo")
+async def get_solution_logo(
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    """出方案 logo 图(根 logo.* 或 logo/ 目录,见 schema §logo)。无 logo → 404。"""
+    import yaml as _yaml
+
+    _validate_path_component(org, "org")
+    _validate_path_component(solution_name, "solution_name")
+    _enforce_anonymous_org_allowlist(org, access)
+
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    reader = SolutionReader(
+        access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
+    )
+    # solution.yaml 的显式 logo 字段 + tree 扫描挑代表
+    raw: dict = {}
+    yaml_text = await reader.get_text(SOLUTION_FILENAME)
+    if yaml_text:
+        try:
+            loaded = _yaml.safe_load(yaml_text)
+            raw = loaded if isinstance(loaded, dict) else {}
+        except _yaml.YAMLError:
+            raw = {}
+    try:
+        tree = await access.client.get_tree(
+            org, repo_name, repo.default_branch or "main", token=access.token,
+        )
+    except GiteaError:
+        raise HTTPException(status_code=502, detail="读取仓库失败")
+    logo_path = pick_logo({e.get("path") for e in tree if e.get("path")}, raw)
+    if not logo_path:
+        raise HTTPException(status_code=404, detail="该方案未提供 logo")
+
+    f = await reader.get_file(logo_path)
+    if f is None or f.content is None:
+        raise HTTPException(status_code=404, detail="logo 文件不存在")
+    try:
+        data = base64.b64decode(f.content)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=500, detail="logo 解码失败") from exc
+    ext = "." + logo_path.lower().rsplit(".", 1)[-1]
+    return Response(
+        content=data,
+        media_type=_LOGO_CONTENT_TYPES.get(ext, "application/octet-stream"),
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 部署（上线/下线）—— 调 blade-os 统一服务上线接口
+# ---------------------------------------------------------------------------
+
+
+def _registry_base(request: Request) -> str:
+    """blade-os 回拉本服务归档的基址:优先配置,回退当前请求 base url。"""
+    base = settings.self_public_base_url.strip()
+    return base.rstrip("/") if base else str(request.base_url).rstrip("/")
+
+
+@router.post(
+    "/{org}/{solution_name}/deploy",
+    response_model=SolutionDeploymentStatus,
+    status_code=202,
+)
+async def deploy_solution(
+    org: str, solution_name: str, request: Request,
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """上线:校验 deploy/meta.install_required=true → 调 blade-os 部署。
+
+    blade-os 据 solution_id + registry_base 回拉本服务归档、起 compose、探活。
+    立即 202 返回当前管理态,前端轮询 GET .../deployment 看流转。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(solution_name, "solution_name")
+    if not settings.blade_os_enabled():
+        raise HTTPException(status_code=503, detail="部署能力未配置(blade-os)")
+
+    repo_name = to_gitea_solution_repo(solution_name)
+    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    reader = SolutionReader(
+        access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
+    )
+    meta = await parse_deploy_meta(reader)
+    if meta is None or not meta.install_required:
+        raise HTTPException(status_code=400, detail="该方案无需部署(install_required=false)")
+
+    title = (repo.description or "").strip() or solution_name
+    try:
+        row = await blade_os.deploy(
+            org, solution_name, registry_base=_registry_base(request), title=title,
+        )
+    except blade_os.BladeOsNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except blade_os.BladeOsError as exc:
+        logger.exception("调 blade-os 部署失败 %s/%s", org, solution_name)
+        raise HTTPException(status_code=502, detail=f"部署调用失败: {exc}") from exc
+    return _deployment_status_from_row(row)
+
+
+@router.get(
+    "/{org}/{solution_name}/deployment",
+    response_model=SolutionDeploymentStatus,
+)
+async def get_solution_deployment(
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    """查实时部署状态(轮询用)。未配置 blade-os 或未部署过 → draft。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(solution_name, "solution_name")
+    _enforce_anonymous_org_allowlist(org, access)
+    if not settings.blade_os_enabled():
+        return SolutionDeploymentStatus(status="draft")
+    try:
+        row = await blade_os.find_deployment(org, solution_name)
+    except blade_os.BladeOsError as exc:
+        raise HTTPException(status_code=502, detail=f"查询部署状态失败: {exc}") from exc
+    return _deployment_status_from_row(row)
+
+
+@router.delete("/{org}/{solution_name}/deployment", status_code=202)
+async def teardown_solution_deployment(
+    org: str, solution_name: str,
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """下线/拆除:在 blade-os 上拆掉该方案的托管服务。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(solution_name, "solution_name")
+    if not settings.blade_os_enabled():
+        raise HTTPException(status_code=503, detail="部署能力未配置(blade-os)")
+    try:
+        row = await blade_os.find_deployment(org, solution_name)
+        if row and row.get("id"):
+            await blade_os.teardown(row["id"])
+    except blade_os.BladeOsError as exc:
+        logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
+        raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
+    return Response(status_code=202)
 
 
 # ---------------------------------------------------------------------------

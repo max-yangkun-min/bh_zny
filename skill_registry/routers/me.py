@@ -17,6 +17,11 @@ from ..database import get_session
 from ..gitea import service as gitea_service
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..models import SkillListResponse
+from ..config import settings
+from ..solutions import blade_os, from_gitea_solution_repo, to_gitea_solution_repo
+from ..solutions.installs import readable_starred_solution_repos
+from ..solutions.models import SolutionListResponse, SolutionSummary
+from ..solutions.parser import SolutionReader, parse_summary_only
 
 logger = logging.getLogger(__name__)
 
@@ -139,3 +144,103 @@ async def uninstall_skill(
         )
         raise HTTPException(status_code=500, detail="后端调用失败")
     logger.info("Skill uninstalled (unstarred): user=%s skill=%s/%s", session.user.id, org, skill_name)
+
+
+# ---------------------------------------------------------------------------
+# 解决方案安装(= star,与 skill 对称)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/solutions", response_model=SolutionListResponse)
+async def list_my_solutions(session: GiteaSession = Depends(require_gitea_session)):
+    """当前用户已收藏(star)的解决方案——install_required=false 的进工作区候选,
+    =true 的点开直链已部署服务。只列当前仍可读的。"""
+    starred = await readable_starred_solution_repos(session.client, token=session.token)
+    summaries: list[SolutionSummary] = []
+    for repo in starred:
+        sol_name = from_gitea_solution_repo(repo.name)
+        if not sol_name:
+            continue
+        owner = repo.owner_login
+        reader = SolutionReader(
+            session.client, owner, repo.name,
+            ref=repo.default_branch or "main", token=session.token,
+        )
+        try:
+            info = await parse_summary_only(reader, org=owner, solution_id=sol_name)
+        except GiteaError:
+            logger.exception("读 starred solution.yaml 失败 %s/%s", owner, repo.name)
+            continue
+        if info is None:
+            continue
+        summaries.append(SolutionSummary(
+            id=info.id, name=info.name, description=info.description, org=owner,
+            version=info.version, layout_type=info.layout_type,
+            role_count=len(info.roles), builtin_skill_count=len(info.builtin_skill_ids),
+            install_required=bool(info.deploy and info.deploy.install_required),
+            installed=True,
+        ))
+    return SolutionListResponse(
+        solutions=summaries, total=len(summaries), offset=0, limit=len(summaries),
+    )
+
+
+@router.post("/solutions/{org}/{solution_name}/install", status_code=204)
+async def install_solution(
+    org: str, solution_name: str,
+    session: GiteaSession = Depends(require_gitea_session),
+):
+    """安装 = 收藏(star) + 若该方案已上线(running),把它作为外链 app 装到当前用户的 blade-os。
+
+    install_required=true 且已部署:点开 app 直链 service_url(打通「点击应用进入」)。
+    未部署 / install_required=false:仅收藏(进工作区候选)。
+    """
+    repo_name = to_gitea_solution_repo(solution_name)
+    try:
+        await session.client.star_repo(org, repo_name, token=session.token)
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    except GiteaError:
+        logger.exception("star solution 失败 user=%s %s/%s", session.user.id, org, solution_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+
+    # 已上线的方案 → 装到该用户自己的 blade-os 桌面(外链 app → service_url)。
+    if settings.blade_os_enabled():
+        try:
+            row = await blade_os.find_deployment(org, solution_name)
+            if row and row.get("status") == "running" and row.get("service_url"):
+                await blade_os.install_app_for_user(
+                    username=session.username,
+                    app_id=blade_os.app_id_for(org, solution_name),
+                    title=row.get("title") or solution_name,
+                    external_url=row["service_url"],
+                )
+                logger.info("装到 blade-os user=%s %s/%s", session.username, org, solution_name)
+        except blade_os.BladeOsError as exc:
+            raise HTTPException(status_code=502, detail=f"安装到 blade-os 失败: {exc}") from exc
+    logger.info("Solution installed: user=%s %s/%s", session.user.id, org, solution_name)
+
+
+@router.delete("/solutions/{org}/{solution_name}/install", status_code=204)
+async def uninstall_solution(
+    org: str, solution_name: str,
+    session: GiteaSession = Depends(require_gitea_session),
+):
+    """卸载 = 取消收藏 + 从该用户的 blade-os 移除外链 app(best-effort)。"""
+    repo_name = to_gitea_solution_repo(solution_name)
+    try:
+        await session.client.unstar_repo(org, repo_name, token=session.token)
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    except GiteaError:
+        logger.exception("unstar solution 失败 user=%s %s/%s", session.user.id, org, solution_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+
+    if settings.blade_os_enabled():
+        try:
+            await blade_os.uninstall_app_for_user(
+                username=session.username, app_id=blade_os.app_id_for(org, solution_name),
+            )
+        except blade_os.BladeOsError:
+            logger.warning("从 blade-os 卸载 app 失败(忽略)user=%s %s/%s", session.username, org, solution_name)
+    logger.info("Solution uninstalled: user=%s %s/%s", session.user.id, org, solution_name)
