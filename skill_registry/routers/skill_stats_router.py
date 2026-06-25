@@ -58,8 +58,12 @@ async def stats_top(
     days: int = Query(30, ge=1, le=365),
     limit: int = Query(10, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
+    _: None = Depends(require_admin),
 ):
-    """近 days 天热门 skill 排行（skill_id + count）。名称/★ 前端用已有列表 join。"""
+    """近 days 天热门 skill 排行（skill_id + count）。名称/★ 前端用已有列表 join。
+
+    **须平台管理员**——返回的 skill_id 是 ``owner/slug``，会暴露私有 repo/owner 名（个人
+    namespace 的私有 skill 被调用也会进榜），不能匿名读（Codex P1）。仅 admin 看板用。"""
     return {"items": await skill_stats.top_skills(session, days, limit)}
 
 
