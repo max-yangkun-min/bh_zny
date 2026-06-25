@@ -185,7 +185,7 @@ async def test_resource_endpoint(
     # （require_write_access），匿名 SSRF 入口不存在。
     _require_visible(resource, user_id)
 
-    result = await probe(_decrypted_config(resource))
+    result = await probe(_decrypted_config(resource), resource.driver)
     resource.last_tested_at = _utcnow_iso()
     resource.last_test_ok = result["ok"]
     resource.last_test_level = result.get("level")

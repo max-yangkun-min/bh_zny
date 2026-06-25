@@ -57,25 +57,59 @@ def _ms(start: float) -> float:
     return round((time.monotonic() - start) * 1000, 1)
 
 
-async def probe(config: dict[str, Any]) -> dict[str, Any]:
-    """Return ``{ok, message, latency_ms}``. Never raises."""
+# 文件/本地路径类资源：没有网络端点，"测试连接"无意义——回 skip 中性态而非红叉。
+_NO_NET_DRIVERS = {"local"}
+
+# 驱动 / scheme 缺省端口：连接串只给了主机没给端口时按这个补，再 TCP 探，
+# 省得用户漏填端口就报「未解析出地址」。
+_DEFAULT_PORTS = {
+    "mysql": 3306, "postgresql": 5432, "redis": 6379, "mongodb": 27017,
+    "clickhouse": 9000, "doris": 9030, "hive": 10000, "elasticsearch": 9200,
+    "ftp": 21, "imap": 993, "pop3": 995, "kafka": 9092, "rabbitmq": 5672,
+    "rocketmq": 9876, "hdfs": 8020,
+    # 连接串带 scheme 但没端口时的兜底
+    "http": 80, "https": 443, "redis": 6379, "mongodb+srv": 27017,
+}
+
+
+def _default_port(driver: str | None, scheme: str | None) -> int | None:
+    for k in (driver, scheme):
+        if k and k in _DEFAULT_PORTS:
+            return _DEFAULT_PORTS[k]
+    return None
+
+
+async def probe(config: dict[str, Any], driver: str | None = None) -> dict[str, Any]:
+    """Return ``{ok, level, message, latency_ms}``. Never raises。
+
+    driver 用于：① 本地/文件路径类直接 skip；② 连接串缺端口时按驱动补默认端口。
+    """
+    if driver in _NO_NET_DRIVERS:
+        return {"ok": None, "level": "skip", "message": "本地/文件路径资源，无需测试连通性", "latency_ms": 0.0}
+
     url = _first(config, _URL_KEYS)
     if isinstance(url, str) and url.startswith(("http://", "https://")):
         return await _probe_http(url)
 
+    # 显式 host(+port)；缺端口按驱动补默认端口。
     host = _first(config, _HOST_KEYS)
     port = config.get("port")
+    if host and port in (None, ""):
+        port = _default_port(driver, None)
     if host and port not in (None, ""):
         try:
             return await _probe_tcp(str(host), int(port))
         except (TypeError, ValueError):
             return {"ok": False, "level": "fail", "message": f"非法 port: {port!r}", "latency_ms": 0.0}
 
-    # 没有独立 host+port，就从连接串（mongo:// / host:port / 列表）里拆。
+    # 从连接串（mongo:// / host:port / 列表）拆 host[:port]；缺端口按 driver/scheme 补。
     if url is not None:
         h, p = _host_port_from(url)
+        if h and p is None:
+            scheme = urlsplit(str(url).split(",")[0].strip()).scheme or None
+            p = _default_port(driver, scheme)
         if h and p:
-            return await _probe_tcp(h, p)
+            return await _probe_tcp(h, int(p))
 
     # 连 host:port 都拆不出来：配置里压根没填可连接地址。明确提示用户补 URL，
     # 而不是含糊的「连不上」——这是「没 parse 出 URL」的主入口。
@@ -165,6 +199,15 @@ if __name__ == "__main__":
 
         bad_port = await probe({"host": "x", "port": "abc"})
         assert not bad_port["ok"] and "port" in bad_port["message"], bad_port
+
+        # 本地/文件路径资源：skip 中性态，不报红
+        skip = await probe({"base_path": "/mnt/x"}, driver="local")
+        assert skip["level"] == "skip" and skip["ok"] is None, skip
+
+        # 缺省端口：驱动 + scheme 都能补
+        assert _default_port("mongodb", None) == 27017, _default_port("mongodb", None)
+        assert _default_port(None, "https") == 443, _default_port(None, "https")
+        assert _default_port("nope", "nope") is None
 
         print("ok")
 

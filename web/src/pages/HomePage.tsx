@@ -307,6 +307,12 @@ function HealthPill({ ok, level }: { ok?: boolean | null; level?: string | null 
         ● 连接失败
       </span>
     );
+  if (tone === "skip")
+    return (
+      <span className="shrink-0 rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] text-blue-400 light:bg-blue-100 light:text-blue-700">
+        ● 无需测试
+      </span>
+    );
   return (
     <span className="shrink-0 rounded-full bg-gray-800 px-2 py-0.5 text-[11px] text-gray-400">● 未测试</span>
   );

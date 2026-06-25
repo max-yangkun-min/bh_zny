@@ -55,8 +55,9 @@ class TestResourceRequest(BaseModel):
 
 
 class TestResourceResult(BaseModel):
-    ok: bool
-    # ok=绿 / warn=黄(HTTP 4xx·5xx 可达但异常) / fail=红(连不上)。前端据此三态着色。
+    # ok=None 表示 skip（本地/文件路径资源，无需测试）——故可空。
+    ok: bool | None = None
+    # ok=绿 / warn=黄(4xx·5xx 可达但异常) / fail=红(连不上) / skip=本地资源无需测。
     level: str | None = None
     message: str
     latency_ms: float

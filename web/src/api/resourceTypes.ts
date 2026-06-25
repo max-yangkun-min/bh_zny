@@ -44,7 +44,7 @@ export interface ResourceItem {
 }
 
 export interface TestResult {
-  ok: boolean;
+  ok: boolean | null;
   level?: string | null;
   message: string;
   latency_ms: number;
