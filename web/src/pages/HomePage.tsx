@@ -4,7 +4,7 @@ import {
   Store,
   Upload,
   Database,
-  Bot,
+  Wrench,
   Package,
   Layers,
   ServerCog,
@@ -35,8 +35,8 @@ function greeting(): string {
 const QUICK = [
   { to: "/skills", icon: Store, title: "逛 Skill 商店", desc: "浏览与安装技能" },
   { to: "/solutions/upload", icon: Upload, title: "上传方案", desc: "打包业务工作台" },
+  { to: "/tools/register", icon: Wrench, title: "配置工具", desc: "注册 HTTP / MCP" },
   { to: "/data-sources/register", icon: Database, title: "接入数据源", desc: "连接库与服务" },
-  { to: "/agents/register", icon: Bot, title: "配置智能体", desc: "注册 HTTP / MCP" },
 ];
 
 const cnNum = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(n));
