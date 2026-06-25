@@ -863,6 +863,15 @@ async def get_skill(
     try:
         if not serving_placeholder:
             await skill_stats.record_call(session, detail.id, detail.category or "")
+            # 登录用户取真内容 → 记一次「最近使用」（首页个人化用）
+            if access.user is not None:
+                await skill_stats.record_recent(
+                    session,
+                    access.user.id,
+                    detail.id,
+                    detail.display_name or detail.name,
+                    detail.org_display_name or org,
+                )
         detail.call_count = (await skill_stats.call_counts(session, [detail.id])).get(detail.id, 0)
     except Exception:  # noqa: BLE001
         await session.rollback()
@@ -1710,6 +1719,14 @@ async def download_skill(
     try:
         skill_id = f"{repo.owner_login}/{gitea_service.public_skill_name(repo.name)}"
         await skill_stats.record_call(session, skill_id, gitea_service.repo_category(repo) or "")
+        # 登录用户（含 BA 用其 PAT 代取）→ 记一次「最近使用」
+        if access.user is not None:
+            display, _ = gitea_service.split_repo_description(
+                repo.description, fallback=skill_name
+            )
+            await skill_stats.record_recent(
+                session, access.user.id, skill_id, display, repo.owner_display_name
+            )
     except Exception:  # noqa: BLE001
         await session.rollback()
     return Response(

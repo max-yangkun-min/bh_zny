@@ -69,6 +69,8 @@ async def overview(session) -> dict[str, Any]:
     skills_total = solutions_total = skills_new = solutions_new = 0
     by_dept: dict[str, int] = {}
     pubs: list[dict[str, Any]] = []
+    # skill_id -> {name, dept}：给热门榜 join 中文名（top 端点只回 skill_id+调用量）
+    skill_index: dict[str, dict[str, str]] = {}
 
     for r in repos:
         skill_slug = gitea_service.from_gitea_repo(r.name)
@@ -90,11 +92,15 @@ async def overview(session) -> dict[str, Any]:
             solutions_new += 1 if is_new else 0
             name = gitea_service.split_repo_description(r.description, fallback=sol_slug)[0]
             slug = sol_slug
+        full_id = f"{owner}/{slug}"
+        owner_display = display_by_slug.get(owner, owner)
+        if is_skill:
+            skill_index[full_id] = {"name": name, "dept": owner_display}
         pubs.append(
             {
-                "id": f"{owner}/{slug}",  # 前端拼详情链接：/skills/{id} 或 /solutions/{id}
+                "id": full_id,  # 前端拼详情链接：/skills/{id} 或 /solutions/{id}
                 "owner": owner,
-                "owner_display": display_by_slug.get(owner, owner),
+                "owner_display": owner_display,
                 "name": name,
                 "kind": "skill" if is_skill else "solution",
                 "at": r.created_at.isoformat() if r.created_at else None,
@@ -116,4 +122,5 @@ async def overview(session) -> dict[str, Any]:
         "depts_total": len(by_dept),  # 有产出的命名空间数（粗口径"服务部门"）
         "by_dept": by_dept_list,
         "latest": latest,
+        "skill_index": skill_index,  # 热门榜 join 中文名用
     }

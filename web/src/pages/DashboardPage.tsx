@@ -202,15 +202,20 @@ export default function DashboardPage() {
     [overview],
   );
 
-  // 热门 Skill 排行：top（全局按调用量）join 名称——可见列表里有就用中文名，否则回退 slug
+  // 热门 Skill 排行：top（全局按调用量）join 名称——优先用 overview 的全局 skill_index
+  // 中文名，再回退可见列表，最后才露拼音 slug
   const skillById = useMemo(() => new Map(skills.map((s) => [s.id, s])), [skills]);
   const hotRows = useMemo(
     () =>
       top.map((t) => ({
-        label: skillById.get(t.skill_id)?.display_name || t.skill_id.split("/")[1] || t.skill_id,
+        label:
+          overview?.skill_index?.[t.skill_id]?.name ||
+          skillById.get(t.skill_id)?.display_name ||
+          t.skill_id.split("/")[1] ||
+          t.skill_id,
         value: t.count,
       })),
-    [top, skillById],
+    [top, skillById, overview],
   );
 
   if (loading) {

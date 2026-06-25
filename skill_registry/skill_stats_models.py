@@ -32,3 +32,21 @@ class SkillCallDaily(SQLModel, table=True):
         default=0,
         sa_column=sa.Column(sa.Integer(), nullable=False, server_default=sa.text("0")),
     )
+
+
+class SkillUserRecent(SQLModel, table=True):
+    """「最近使用」：每个用户每个 skill 一行，记最后一次取用时间（getcontent/download
+    命中时 upsert）。display_name/org 反规范化存一份，列表查询无需再回 Gitea。"""
+
+    __tablename__ = "skill_user_recent"
+    __table_args__ = (sa.Index("idx_skill_user_recent_user_at", "user_id", "last_at"),)
+
+    user_id: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))
+    skill_id: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))
+    display_name: str = Field(
+        default="", sa_column=sa.Column(sa.Text(), nullable=False, server_default="")
+    )
+    org_display: str = Field(
+        default="", sa_column=sa.Column(sa.Text(), nullable=False, server_default="")
+    )
+    last_at: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # ISO8601 UTC

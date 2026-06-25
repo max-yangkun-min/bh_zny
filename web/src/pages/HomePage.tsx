@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import GlobalSearch from "../components/GlobalSearch";
-import { fetchSkills } from "../api/client";
+import { fetchSkills, fetchRecentSkills, type RecentSkill } from "../api/client";
 import { fetchSolutions } from "../api/solutionClient";
 import { fetchResources } from "../api/resourceClient";
 import type { SkillSummary } from "../api/types";
@@ -43,20 +43,23 @@ export default function HomePage() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [solutionTotal, setSolutionTotal] = useState(0);
   const [resources, setResources] = useState<ResourceItem[]>([]);
+  const [recent, setRecent] = useState<RecentSkill[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [sk, sol, res] = await Promise.allSettled([
+      const [sk, sol, res, rc] = await Promise.allSettled([
         fetchSkills(),
         fetchSolutions(),
         fetchResources(),
+        fetchRecentSkills(4),
       ]);
       if (!alive) return;
       if (sk.status === "fulfilled") setSkills(sk.value.skills);
       if (sol.status === "fulfilled") setSolutionTotal(sol.value.total);
       if (res.status === "fulfilled") setResources(res.value.items);
+      if (rc.status === "fulfilled") setRecent(rc.value.items);
       setLoading(false);
     })();
     return () => {
@@ -66,11 +69,6 @@ export default function HomePage() {
 
   const installed = useMemo(() => skills.filter((s) => s.is_installed), [skills]);
   const mine = useMemo(() => skills.filter((s) => s.is_owner), [skills]);
-  // 「最近使用」目前用已安装 skill 按调用量排序近似——真·按用户最近调用的埋点待补（后端）。
-  const recent = useMemo(
-    () => [...installed].sort((a, b) => (b.call_count ?? 0) - (a.call_count ?? 0)).slice(0, 4),
-    [installed],
-  );
   const published = useMemo(
     () => [...mine].sort((a, b) => (b.call_count ?? 0) - (a.call_count ?? 0)).slice(0, 5),
     [mine],
@@ -127,16 +125,16 @@ export default function HomePage() {
             ) : (
               <ul className="divide-y divide-gray-800">
                 {recent.map((s) => (
-                  <li key={s.id} className="flex items-center gap-3 py-2.5">
+                  <li key={s.skill_id} className="flex items-center gap-3 py-2.5">
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-400">
                       <Package className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-gray-100">{s.display_name || s.name}</div>
-                      <div className="truncate text-xs text-gray-500">{s.org_display_name || "—"}</div>
+                      <div className="truncate text-sm font-medium text-gray-100">{s.display_name || s.skill_id}</div>
+                      <div className="truncate text-xs text-gray-500">{s.org_display || "—"}</div>
                     </div>
                     <Link
-                      to={`/skills/${s.id}`}
+                      to={`/skills/${s.skill_id}`}
                       className="shrink-0 rounded-lg border border-gray-700 px-3 py-1 text-xs text-gray-300 transition-colors hover:bg-gray-800"
                     >
                       打开

@@ -90,9 +90,21 @@ export interface GlobalOverview {
   depts_total: number;
   by_dept: DeptStat[];
   latest: LatestContribution[];
+  skill_index: Record<string, { name: string; dept: string }>; // 热门榜 join 中文名
 }
 export function fetchGlobalOverview(): Promise<GlobalOverview> {
   return fetchJSON(`${BASE}/stats/skills/overview`, true);
+}
+
+// 首页「最近使用」：当前用户最近取用过的 skill（按时间倒序）
+export interface RecentSkill {
+  skill_id: string;
+  display_name: string;
+  org_display: string;
+  last_at: string;
+}
+export function fetchRecentSkills(limit = 8): Promise<{ items: RecentSkill[] }> {
+  return fetchJSON(`${BASE}/me/recent-skills?limit=${limit}`, true);
 }
 
 // #12: Use backend search API

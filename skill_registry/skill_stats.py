@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .skill_stats_models import SkillCallDaily
+from .skill_stats_models import SkillCallDaily, SkillUserRecent
 
 logger = logging.getLogger(__name__)
 
@@ -139,4 +139,54 @@ async def top_skills(session: AsyncSession, days: int, limit: int) -> list[dict]
     return [
         {"skill_id": sid, "count": int(c or 0)}
         for sid, c in (await session.execute(q)).all()
+    ]
+
+
+_RECENT_TBL = SkillUserRecent.__table__
+
+
+async def record_recent(
+    session: AsyncSession,
+    user_id: str,
+    skill_id: str,
+    display_name: str = "",
+    org_display: str = "",
+) -> None:
+    """记一次「最近使用」（getcontent/download 命中时调）：(user, skill) upsert last_at=now。
+    失败只记日志、绝不拖垮主请求（调用方已 try 包裹）。"""
+    stmt = sqlite_insert(SkillUserRecent).values(
+        user_id=user_id,
+        skill_id=skill_id,
+        display_name=display_name or "",
+        org_display=org_display or "",
+        last_at=_now().isoformat(),
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["user_id", "skill_id"],
+        set_={
+            "last_at": stmt.excluded.last_at,
+            "display_name": stmt.excluded.display_name,
+            "org_display": stmt.excluded.org_display,
+        },
+    )
+    await session.execute(stmt)
+    await session.commit()
+
+
+async def recent_skills(session: AsyncSession, user_id: str, limit: int) -> list[dict]:
+    """某用户最近用过的 skill，按 last_at 倒序。display_name/org 已反规范化存表，直接返回。"""
+    q = (
+        select(
+            SkillUserRecent.skill_id,
+            SkillUserRecent.display_name,
+            SkillUserRecent.org_display,
+            SkillUserRecent.last_at,
+        )
+        .where(SkillUserRecent.user_id == user_id)
+        .order_by(SkillUserRecent.last_at.desc())
+        .limit(limit)
+    )
+    return [
+        {"skill_id": sid, "display_name": dn, "org_display": org, "last_at": at}
+        for sid, dn, org, at in (await session.execute(q)).all()
     ]
