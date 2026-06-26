@@ -29,6 +29,7 @@ from ...config import settings
 from ...gitea import service as gitea_service
 from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
+from ...auth.deps import require_admin
 from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
 from .. import (
     SOLUTION_REPO_PREFIX,
@@ -700,6 +701,7 @@ def _registry_base(request: Request) -> str:
 async def deploy_solution(
     org: str, solution_name: str, request: Request,
     access: SkillsAccess = Depends(require_skills_write),
+    _admin: None = Depends(require_admin),  # 上线仅平台管理员
 ):
     """上线:校验 deploy/meta.install_required=true → 调 blade-os 部署。
 
@@ -760,6 +762,7 @@ async def get_solution_deployment(
 async def teardown_solution_deployment(
     org: str, solution_name: str,
     access: SkillsAccess = Depends(require_skills_write),
+    _admin: None = Depends(require_admin),  # 下线仅平台管理员
 ):
     """下线/拆除:在 blade-os 上拆掉该方案的托管服务。"""
     _validate_path_component(org, "org")

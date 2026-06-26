@@ -66,6 +66,8 @@ export default function SolutionDetailPage() {
   // no-OAuth downgrade mode, or any logged-in user when OAuth is enabled.
   const { user, authEnabled } = useAuth();
   const canWrite = !authEnabled || !!user;
+  // 上线/下线属于平台运维动作,仅管理员可见可操作(无 OAuth 的本地模式放行)。
+  const isAdmin = !authEnabled || !!user?.is_admin;
 
   const [detail, setDetail] = useState<SolutionDetail | null>(null);
   const [files, setFiles] = useState<FileEntry[] | null>(null);
@@ -331,7 +333,7 @@ export default function SolutionDetailPage() {
               <ExternalLink className="h-4 w-4" /> 打开服务
             </button>
           )}
-          {installRequired && canWrite && (status === "draft" || status === "stopped" || status === "error") && (
+          {installRequired && isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
             <button
               onClick={handleDeploy}
               disabled={deployBusy}
@@ -368,7 +370,7 @@ export default function SolutionDetailPage() {
           >
             <Download className="h-4 w-4" /> 下载 zip
           </button>
-          {installRequired && canWrite && status === "running" && (
+          {installRequired && isAdmin && status === "running" && (
             <button
               onClick={handleTeardown}
               disabled={deployBusy}
