@@ -44,6 +44,11 @@ export function fetchSolutionOrgs(): Promise<SolutionOrgListResponse> {
   return fetchJSON(`${BASE}/solutions/orgs`, true);
 }
 
+/** 集成信息:blade-os 浏览器可达地址(「上传镜像」跳转用)。未配则 blade_os_url=null。 */
+export function fetchSolutionIntegrations(): Promise<{ blade_os_url: string | null }> {
+  return fetchJSON(`${BASE}/solutions/integrations`, true);
+}
+
 export function fetchSolutionDetail(org: string, name: string): Promise<SolutionDetail> {
   return fetchJSON(
     `${BASE}/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,

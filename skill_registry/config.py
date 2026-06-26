@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     blade_os_base_url: str = ""  # 例: http://blade-os.internal:8000
     blade_os_service_token: str = ""  # blade-os 的 service token(Bearer)
     blade_os_http_timeout: float = 15.0
+    # 浏览器可达的 blade-os 地址(给前端「上传镜像」跳转用)。留空则按请求 host
+    # 的 hostname + blade_os_base_url 的端口推断(box 风格,跨机器访问免硬编码)。
+    blade_os_public_base_url: str = ""
     # blade-os 回拉解决方案归档的地址(它能访问到的本服务公网/内网基址);
     # 留空则部署时回退用请求的 base url。
     self_public_base_url: str = ""

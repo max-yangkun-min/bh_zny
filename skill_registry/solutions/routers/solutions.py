@@ -243,6 +243,24 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
     return {"orgs": orgs, "org_options": options}
 
 
+@router.get("/integrations")
+async def solution_integrations(request: Request):
+    """前端集成信息:blade-os 的浏览器可达地址(「上传镜像」按钮跳转用)。
+
+    配了 blade_os_public_base_url 用它;否则按当前请求 host 的 hostname +
+    blade_os_base_url 的端口推断(skill_registry 与 blade-os 同机不同端口的常见布局)。
+    """
+    url = settings.blade_os_public_base_url.strip()
+    if not url and settings.blade_os_base_url.strip():
+        from urllib.parse import urlparse
+
+        port = urlparse(settings.blade_os_base_url).port
+        host = request.url.hostname or "localhost"
+        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        url = f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+    return {"blade_os_url": url or None}
+
+
 @router.get("", response_model=SolutionListResponse)
 async def list_solutions(
     org: str | None = Query(None),
