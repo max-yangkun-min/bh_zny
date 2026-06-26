@@ -86,7 +86,9 @@ def _validate_repo_file_path(file_path: str) -> str:
     return file_path
 
 
-def _info_to_summary(info, *, org: str, org_display_name: str | None = None) -> SolutionSummary:
+def _info_to_summary(
+    info, *, org: str, org_display_name: str | None = None, install_count: int = 0
+) -> SolutionSummary:
     return SolutionSummary(
         id=info.id,
         name=info.name,
@@ -98,6 +100,7 @@ def _info_to_summary(info, *, org: str, org_display_name: str | None = None) -> 
         role_count=len(info.roles),
         builtin_skill_count=len(info.builtin_skill_ids),
         install_required=bool(info.deploy and info.deploy.install_required),
+        install_count=install_count,
         logo_path=info.logo_path,
     )
 
@@ -114,13 +117,16 @@ def _deployment_status_from_row(row: dict | None) -> SolutionDeploymentStatus:
     )
 
 
-def _info_to_detail(info, *, org: str, org_display_name: str | None = None) -> SolutionDetail:
+def _info_to_detail(
+    info, *, org: str, org_display_name: str | None = None, install_count: int = 0
+) -> SolutionDetail:
     return SolutionDetail(
         id=info.id,
         name=info.name,
         description=info.description,
         org=org,
         org_display_name=org_display_name,
+        install_count=install_count,
         version=info.version,
         manifest_version=info.manifest_version,
         layout_type=info.layout_type,
@@ -271,7 +277,14 @@ async def list_solutions(
         org_display = gitea_service._org_display(
             owner, access.gitea_username, repo.owner_display_name
         )
-        summaries.append(_info_to_summary(info, org=owner, org_display_name=org_display))
+        summaries.append(
+            _info_to_summary(
+                info,
+                org=owner,
+                org_display_name=org_display,
+                install_count=repo.stars_count,
+            )
+        )
 
     await _enrich_summaries(summaries, access)
     return SolutionListResponse(solutions=summaries, total=total, offset=offset, limit=limit)
@@ -331,7 +344,9 @@ async def get_solution(
     org_display = gitea_service._org_display(
         org, access.gitea_username, repo.owner_display_name
     )
-    detail = _info_to_detail(info, org=org, org_display_name=org_display)
+    detail = _info_to_detail(
+        info, org=org, org_display_name=org_display, install_count=repo.stars_count
+    )
 
     # installed:当前用户是否已收藏(star)。
     if access.is_authenticated:

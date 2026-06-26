@@ -280,6 +280,18 @@ export default function SolutionDetailPage() {
             )}
           </div>
           <p className="text-base text-gray-300">{detail.description || "—"}</p>
+          {/* 观测指标:角色 / 内置 skill / 安装量(= star 数) */}
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
+            <span className="inline-flex items-center gap-1">
+              <Users className="h-3.5 w-3.5" /> {detail.roles.length} 个角色
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Package className="h-3.5 w-3.5" /> {detail.builtin_skills.length} 个内置 skill
+            </span>
+            <span className="inline-flex items-center gap-1" title="安装量（= star 数）">
+              <Star className="h-3.5 w-3.5" /> {detail.install_count ?? 0} 安装
+            </span>
+          </div>
           <p className="mt-1 font-mono text-xs text-gray-500">{detail.id}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

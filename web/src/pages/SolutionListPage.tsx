@@ -217,6 +217,9 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
         <span className="inline-flex items-center gap-1">
           <Package className="h-3.5 w-3.5" /> {solution.builtin_skill_count} 个内置 skill
         </span>
+        <span className="inline-flex items-center gap-1" title="安装量（= star 数）">
+          <Star className="h-3.5 w-3.5" /> {solution.install_count ?? 0} 安装
+        </span>
         {solution.installed && (
           <span className="inline-flex items-center gap-1 text-amber-300">
             <Star className="h-3.5 w-3.5 fill-amber-300" /> 已安装

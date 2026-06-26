@@ -60,6 +60,7 @@ export interface SolutionSummary {
   builtin_skill_count: number;
   install_required: boolean;
   installed: boolean;
+  install_count?: number; // = Gitea stars（star==安装），「安装量」
   deploy_status?: DeployStatus | null;
   service_url?: string | null;
   logo_path?: string | null;
@@ -96,6 +97,7 @@ export interface SolutionDetail {
   builtin_skills: SolutionBuiltinSkill[];
   deploy?: SolutionDeployMeta | null;
   installed: boolean;
+  install_count?: number; // = Gitea stars（star==安装），「安装量」
   deployment?: SolutionDeploymentStatus | null;
   logo_path?: string | null;
 }

@@ -83,6 +83,7 @@ class SolutionSummary(BaseModel):
     builtin_skill_count: int = 0
     install_required: bool = False  # deploy/meta.yaml install_required
     installed: bool = False  # 当前用户是否已收藏（star）
+    install_count: int = 0  # = Gitea stars_count（star==安装），卡片「安装量」读这个
     # 部署管理态:draft(未上线)|starting|running|error;由 blade-os 实时给出。
     deploy_status: str | None = None
     service_url: str | None = None
@@ -114,6 +115,7 @@ class SolutionDetail(BaseModel):
     builtin_skills: list[SolutionBuiltinSkill] = []
     deploy: SolutionDeployMeta | None = None
     installed: bool = False
+    install_count: int = 0  # = Gitea stars_count（star==安装），「安装量」
     deployment: "SolutionDeploymentStatus | None" = None  # 实时部署状态(由 blade-os 给)
     logo_path: str | None = None
 
