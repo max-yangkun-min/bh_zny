@@ -35,6 +35,8 @@ def deployment_name(org: str, name: str) -> str:
 
 
 def _client() -> httpx.AsyncClient:
+    """service-token 客户端——仅用于「读共享托管状态 / 上线下线」这类系统级编排
+    (deploy/list/find/teardown),不用于按用户安装(那是用户隔离的,见 _user_client)。"""
     if not settings.blade_os_enabled():
         raise BladeOsNotConfigured("blade-os 部署能力未配置(SKILL_REGISTRY_BLADE_OS_BASE_URL)")
     headers = {}
@@ -43,6 +45,24 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=settings.blade_os_base_url.rstrip("/"),
         headers=headers,
+        timeout=settings.blade_os_http_timeout,
+        trust_env=False,
+    )
+
+
+def _user_client(user_token: str) -> httpx.AsyncClient:
+    """用「用户自己的 blade-oauth PAT」调 blade-os——per-user 安装/卸载走这个。
+
+    blade-os 据 Bearer 令牌中心化解析出用户身份并做用户隔离(install 落到该用户自己
+    的桌面),所以**不传 username、不用 service token**(统一身份 + 用户隔离)。
+    """
+    if not settings.blade_os_enabled():
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(SKILL_REGISTRY_BLADE_OS_BASE_URL)")
+    if not (user_token or "").strip():
+        raise BladeOsError("缺少用户身份令牌(blade-oauth PAT),无法按用户安装应用")
+    return httpx.AsyncClient(
+        base_url=settings.blade_os_base_url.rstrip("/"),
+        headers={"Authorization": f"Bearer {user_token.strip()}"},
         timeout=settings.blade_os_http_timeout,
         trust_env=False,
     )
@@ -92,18 +112,28 @@ async def find_deployment(org: str, name: str) -> dict | None:
     return None
 
 
-def app_id_for(org: str, name: str) -> str:
-    """解决方案 → blade-os 上的桌面 app id(满足 ^[a-z][a-z0-9-]{1,63}$)。"""
+def app_id_for(org: str, name: str, *, user_key: str | int) -> str:
+    """解决方案 → 某用户在 blade-os 上的桌面 app id(满足 ^[a-z][a-z0-9-]{1,63}$)。
+
+    blade-os 的 ``app_id`` 是**全局唯一**键,故按用户加 ``-u<key>`` 后缀做隔离:
+    不同用户装同一方案得到不同 app_id,互不冲突;同一用户 install/uninstall
+    用同一 ``user_key`` 算出同一 id,成对匹配。
+    """
     import re
 
     slug = re.sub(r"[^a-z0-9]+", "-", f"{org}-{name}".lower()).strip("-") or "solution"
-    return f"sol-{slug}"[:64]
+    suffix = re.sub(r"[^a-z0-9]+", "", str(user_key).lower()) or "0"
+    head = f"sol-{slug}"[: 64 - len(suffix) - 2]  # 预留 "-u<suffix>",总长不超 64
+    return f"{head}-u{suffix}"
 
 
 async def install_app_for_user(
-    *, username: str, app_id: str, title: str, external_url: str, open_in: str = "window"
+    *, user_token: str, app_id: str, title: str, external_url: str, open_in: str = "window"
 ) -> None:
-    """在某用户的 blade-os 上装一个指向 service_url 的外链 app(service token + username)。"""
+    """以用户自己的 blade-oauth PAT 把指向 service_url 的外链 app 装到该用户的 blade-os。
+
+    身份与隔离都由 blade-os 据 Bearer 令牌决定(用户隔离),这里不传 username。
+    """
     body = {
         "type": "external",
         "id": app_id,
@@ -111,9 +141,8 @@ async def install_app_for_user(
         "icon": {"text": (title or "S")[:1]},
         "externalUrl": external_url,
         "openIn": open_in,
-        "username": username,
     }
-    async with _client() as client:
+    async with _user_client(user_token) as client:
         try:
             resp = await client.post("/api/v1/apps/install", json=body)
         except httpx.HTTPError as exc:
@@ -122,13 +151,11 @@ async def install_app_for_user(
         raise BladeOsError(f"安装到 blade-os 失败 {resp.status_code}: {resp.text[:200]}")
 
 
-async def uninstall_app_for_user(*, username: str, app_id: str) -> None:
-    """从某用户的 blade-os 卸载该外链 app。404 视为已不存在。"""
-    async with _client() as client:
+async def uninstall_app_for_user(*, user_token: str, app_id: str) -> None:
+    """以用户自己的 PAT 从其 blade-os 卸载该外链 app。404 视为已不存在。"""
+    async with _user_client(user_token) as client:
         try:
-            resp = await client.delete(
-                f"/api/v1/apps/{app_id}", params={"username": username}
-            )
+            resp = await client.delete(f"/api/v1/apps/{app_id}")
         except httpx.HTTPError as exc:
             raise BladeOsError(f"blade-os 不可达: {exc}") from exc
     if resp.status_code not in (200, 204, 404):

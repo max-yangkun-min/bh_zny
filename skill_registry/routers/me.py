@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import skill_stats
@@ -187,13 +187,17 @@ async def list_my_solutions(session: GiteaSession = Depends(require_gitea_sessio
 
 @router.post("/solutions/{org}/{solution_name}/install", status_code=204)
 async def install_solution(
-    org: str, solution_name: str,
+    org: str, solution_name: str, request: Request,
     session: GiteaSession = Depends(require_gitea_session),
 ):
     """安装 = 收藏(star) + 若该方案已上线(running),把它作为外链 app 装到当前用户的 blade-os。
 
     install_required=true 且已部署:点开 app 直链 service_url(打通「点击应用进入」)。
     未部署 / install_required=false:仅收藏(进工作区候选)。
+
+    装到 blade-os 这一步走**当前用户自己的 blade-oauth PAT**(统一身份 + 用户隔离):
+    blade-os 据 Bearer 令牌解析出用户,装到该用户桌面;读「是否已上线 + service_url」
+    才是系统级共享状态,用 service token 读。
     """
     repo_name = to_gitea_solution_repo(solution_name)
     try:
@@ -206,12 +210,13 @@ async def install_solution(
 
     # 已上线的方案 → 装到该用户自己的 blade-os 桌面(外链 app → service_url)。
     if settings.blade_os_enabled():
+        user_token = getattr(request.state, "blade_auth_token", None)
         try:
             row = await blade_os.find_deployment(org, solution_name)
             if row and row.get("status") == "running" and row.get("service_url"):
                 await blade_os.install_app_for_user(
-                    username=session.username,
-                    app_id=blade_os.app_id_for(org, solution_name),
+                    user_token=user_token or "",
+                    app_id=blade_os.app_id_for(org, solution_name, user_key=session.user.id),
                     title=row.get("title") or solution_name,
                     external_url=row["service_url"],
                 )
@@ -223,10 +228,10 @@ async def install_solution(
 
 @router.delete("/solutions/{org}/{solution_name}/install", status_code=204)
 async def uninstall_solution(
-    org: str, solution_name: str,
+    org: str, solution_name: str, request: Request,
     session: GiteaSession = Depends(require_gitea_session),
 ):
-    """卸载 = 取消收藏 + 从该用户的 blade-os 移除外链 app(best-effort)。"""
+    """卸载 = 取消收藏 + 从该用户的 blade-os 移除外链 app(best-effort,走用户自己的 PAT)。"""
     repo_name = to_gitea_solution_repo(solution_name)
     try:
         await session.client.unstar_repo(org, repo_name, token=session.token)
@@ -237,9 +242,11 @@ async def uninstall_solution(
         raise HTTPException(status_code=500, detail="后端调用失败")
 
     if settings.blade_os_enabled():
+        user_token = getattr(request.state, "blade_auth_token", None)
         try:
             await blade_os.uninstall_app_for_user(
-                username=session.username, app_id=blade_os.app_id_for(org, solution_name),
+                user_token=user_token or "",
+                app_id=blade_os.app_id_for(org, solution_name, user_key=session.user.id),
             )
         except blade_os.BladeOsError:
             logger.warning("从 blade-os 卸载 app 失败(忽略)user=%s %s/%s", session.username, org, solution_name)
