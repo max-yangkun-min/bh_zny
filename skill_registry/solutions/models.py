@@ -116,6 +116,7 @@ class SolutionDetail(BaseModel):
     deploy: SolutionDeployMeta | None = None
     installed: bool = False
     install_count: int = 0  # = Gitea stars_count（star==安装），「安装量」
+    is_owner: bool = False  # 当前用户对该方案仓库有 admin 权限(owner)——删除/下载才放行
     deployment: "SolutionDeploymentStatus | None" = None  # 实时部署状态(由 blade-os 给)
     logo_path: str | None = None
 

@@ -348,6 +348,11 @@ async def get_solution(
     detail = _info_to_detail(
         info, org=org, org_display_name=org_display, install_count=repo.stars_count
     )
+    # owner = 对该仓库有 admin 权限的真实登录用户(匿名走 admin token 不算)——
+    # 删除 / 下载只对 owner 放行。
+    detail.is_owner = bool(
+        access.gitea_username and repo.permissions and repo.permissions.admin
+    )
 
     # installed:当前用户是否已收藏(star)。
     if access.is_authenticated:
@@ -575,6 +580,9 @@ async def download_solution(
     repo = await access.client.get_repo(org, repo_name, token=access.token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
+    # 下载仅 owner(对仓库有 admin 权限的真实登录用户)——非 owner 一律 403。
+    if not (access.gitea_username and repo.permissions and repo.permissions.admin):
+        raise HTTPException(status_code=403, detail="仅方案 owner 可下载")
     ref = repo.default_branch or "main"
 
     archive_url = access.client.archive_url(org, repo_name, ref)

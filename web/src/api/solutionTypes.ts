@@ -98,6 +98,7 @@ export interface SolutionDetail {
   deploy?: SolutionDeployMeta | null;
   installed: boolean;
   install_count?: number; // = Gitea stars（star==安装），「安装量」
+  is_owner?: boolean; // 当前用户对该方案仓库有 admin 权限(owner)——删除/下载才展示
   deployment?: SolutionDeploymentStatus | null;
   logo_path?: string | null;
 }

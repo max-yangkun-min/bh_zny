@@ -62,10 +62,7 @@ const LAYOUT_LABEL: Record<string, string> = {
 export default function SolutionDetailPage() {
   const { org = "", name = "" } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
-  // canWrite: any caller who can pass `require_write_access` — anyone in
-  // no-OAuth downgrade mode, or any logged-in user when OAuth is enabled.
   const { user, authEnabled } = useAuth();
-  const canWrite = !authEnabled || !!user;
   // 上线/下线属于平台运维动作,仅管理员可见可操作(无 OAuth 的本地模式放行)。
   const isAdmin = !authEnabled || !!user?.is_admin;
 
@@ -247,7 +244,15 @@ export default function SolutionDetailPage() {
   }
 
   function openService() {
-    if (deployment?.service_url) window.open(deployment.service_url, "_blank", "noopener");
+    if (!deployment?.service_url) return;
+    // 同步先打开(避免被弹窗拦截);首次打开"自带安装"——后台 star + 装到 blade-os,
+    // 这样桌面会出现该 app、下次可直接进。
+    window.open(deployment.service_url, "_blank", "noopener");
+    if (!installed) {
+      installSolution(org, name)
+        .then(() => setInstalled(true))
+        .catch((err) => setActionError(err instanceof Error ? err.message : String(err)));
+    }
   }
 
   const fileTree = useMemo<TreeNode | null>(() => (files ? buildTree(files) : null), [files]);
@@ -330,7 +335,7 @@ export default function SolutionDetailPage() {
               disabled={!deployment?.service_url}
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
             >
-              <ExternalLink className="h-4 w-4" /> 打开服务
+              <ExternalLink className="h-4 w-4" /> 打开方案
             </button>
           )}
           {installRequired && isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
@@ -364,12 +369,14 @@ export default function SolutionDetailPage() {
             {/* 默认显示「已安装」,hover 时变「卸载」,明确这是给自己卸载、非下线 */}
             {installed ? <><span className="group-hover:hidden">已安装</span><span className="hidden group-hover:inline">卸载</span></> : "安装"}
           </button>
-          <button
-            onClick={handleDownload}
-            className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-100 hover:border-blue-500"
-          >
-            <Download className="h-4 w-4" /> 下载 zip
-          </button>
+          {detail.is_owner && (
+            <button
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-100 hover:border-blue-500"
+            >
+              <Download className="h-4 w-4" /> 下载 zip
+            </button>
+          )}
           {installRequired && isAdmin && status === "running" && (
             <button
               onClick={handleTeardown}
@@ -379,7 +386,7 @@ export default function SolutionDetailPage() {
               <Power className="h-4 w-4" /> 下线
             </button>
           )}
-          {canWrite && (
+          {detail.is_owner && (
             <button
               onClick={handleDelete}
               disabled={busy}
