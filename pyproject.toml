@@ -17,7 +17,7 @@ dependencies = [
     "pydantic-settings>=2.0",
     "python-multipart>=0.0.6",
     "httpx>=0.27",
-    "blade-auth-client[fastapi,socketio]>=0.4.13,<0.5",
+    "blade-auth-client[fastapi,socketio]>=0.4.14,<0.5",
     "PyJWT>=2.10.1",
     "cryptography>=42.0",
     "greenlet>=3.0",
@@ -34,6 +34,9 @@ dependencies = [
 dev = [
     "ruff>=0.9.0",
 ]
+
+[tool.uv.sources]
+blade-auth-client = { git = "https://github.com/blade-hq/blade-oauth.git", tag = "v0.4.2", subdirectory = "sdk/python" }
 
 [project.scripts]
 skill-registry = "skill_registry.main:cli"

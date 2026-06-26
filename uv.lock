@@ -68,8 +68,8 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.13"
-source = { registry = "https://pypi.org/simple" }
+version = "0.4.14"
+source = { git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&tag=v0.4.2#57e81fbc897e611f7478746f217c5e7831861c4a" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
@@ -77,10 +77,6 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyyaml" },
     { name = "sqlalchemy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/71/f4/86b9061335e3d84da20a4d912012b71c41cddfc3a75b19468590823b0341/blade_auth_client-0.4.13.tar.gz", hash = "sha256:18b72561bddfb36f6b90edb71374999fa23d134a57a44389111d2c16bd2a0293", size = 139167, upload-time = "2026-06-25T10:04:11.379Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/87/6a/b0f68667b8cda2b763798756022b11c6a5a53b9ab60ee635a091aba6f2d8/blade_auth_client-0.4.13-py3-none-any.whl", hash = "sha256:2dc9d993029472fa3338947a97d9e2f4d10abddcb66f0b41a648761a13adc7cb", size = 52959, upload-time = "2026-06-25T10:04:10.059Z" },
 ]
 
 [package.optional-dependencies]
@@ -1020,7 +1016,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = ">=0.4.13,<0.5" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], git = "https://github.com/blade-hq/blade-oauth.git?subdirectory=sdk%2Fpython&tag=v0.4.2" },
     { name = "cryptography", specifier = ">=42.0" },
     { name = "fastapi", specifier = ">=0.104" },
     { name = "greenlet", specifier = ">=3.0" },

@@ -2,7 +2,7 @@
 
 ## 简介
 
-本需求适配 blade-oauth 的不透明 UUID PAT 与中心化校验方案。下游服务继续通过 `blade-auth-client` 使用 `auth.verify(token)` 获取用户身份，但不再配置或使用 `pat.signing_secret`，也不再离线验签 PAT。关联：blade-hq/blade-oauth#54。
+本需求适配 blade-oauth 的不透明 PAT 与中心化校验方案。普通模式下 PAT 由 blade-oauth 签发和校验；Mock User 模式下 SDK 为同一用户签发稳定的 `sk-blade-v3-<用户ID>` 测试令牌。下游服务继续通过 `blade-auth-client` 使用 `auth.verify(token)` 获取用户身份，但不再配置或使用 `pat.signing_secret`，也不再离线验签 PAT。关联：blade-hq/blade-oauth#54。
 
 ## 需求
 
@@ -22,7 +22,7 @@
 
 #### 验收标准
 
-1. 当服务需要为当前用户生成临时 PAT 时，那么系统应该通过 `blade-auth-client`/blade-oauth 签发或在 mock 模式下使用 `mock_pat()`。
+1. 当服务需要为当前用户生成临时 PAT 时，那么系统应该通过 `blade-auth-client`/blade-oauth 签发，或在 Mock User 模式下使用 SDK 返回的用户固定测试 PAT。
 2. 当当前请求已经携带可透传的 blade-oauth PAT/JWT 时，那么系统应优先保持用户身份一致。
 3. 当无法签发用户级 PAT 时，那么系统应该快速失败并给出明确错误，而不是使用服务级令牌冒充用户。
 

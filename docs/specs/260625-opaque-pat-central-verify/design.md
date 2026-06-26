@@ -15,10 +15,10 @@ flowchart LR
 
 ## 改造策略
 
-1. 升级 `blade-auth-client` 到包含不透明 PAT 支持的版本或本地路径依赖。
+1. 升级 `blade-auth-client` 到 `0.4.14+`，使用 blade-oauth v0.4.2 的不透明 PAT 与 Mock User 固定 PAT 行为。
 2. 删除示例配置中的 `pat.signing_secret`。
 3. 保留现有 `auth.verify(token)` 调用点；必要时只调整错误处理和 mock 测试。
-4. 对需要主动签发 PAT 的路径，调用 SDK 的签发方法；mock 模式使用 `mock_pat()`。
+4. 对需要主动签发 PAT 的路径，调用 SDK 的签发方法；Mock User 模式下同一用户返回稳定的 `sk-blade-v3-<用户ID>`，测试不再假设 32 位随机后缀。
 
 ## 配置
 
@@ -41,6 +41,7 @@ pat:
 - 单元测试：mock `auth.verify()` 返回 `typ=pat` claims，验证鉴权链路不变。
 - 配置测试：缺少 `pat.signing_secret` 仍可加载。
 - 集成替身：用本地 HTTP mock 模拟 `/api/v1/pat/userinfo` 成功和失败。
+- Mock User 测试：同一用户重复签发得到相同固定 PAT，不同用户得到不同固定 PAT。
 
 ## 风险与边界
 
