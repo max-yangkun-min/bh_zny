@@ -1,14 +1,14 @@
 # 实施计划
 
 - [x] 1. 更新依赖与配置
-  - 升级 `blade-auth-client` 到 `0.4.14+`
+  - 升级 `blade-auth-client` 到支持不透明 PAT 的 `>=0.4.13,<0.5`
   - 删除示例配置中的 `pat.signing_secret`
   - 确认 `oauth.internal_endpoint` 指向 blade-oauth
   - _需求：1, 3_
 
 - [x] 2. 适配主动签发或透传 PAT 的调用点
   - 保持用户身份一致
-  - Mock User 模式使用 SDK 返回的用户固定 PAT
+  - Mock User 模式使用 SDK 返回的 PAT；v0.4.2/0.4.14+ 环境下为用户固定 PAT
   - 失败时快速返回错误
   - _需求：2, 4_
 
@@ -16,5 +16,5 @@
   - 覆盖 PAT 鉴权链路
   - 覆盖无 `pat.signing_secret` 配置
   - 覆盖中心化校验失败路径
-  - 覆盖 Mock User 固定 PAT 行为
+  - 覆盖 Mock User PAT 行为，并兼容 v0.4.2 固定 PAT
   - _需求：1, 3, 4_

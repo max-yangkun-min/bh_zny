@@ -1,7 +1,7 @@
 """v3 PAT authentication tests.
 
 Covers three scenarios:
-a) SDK mock path: issue stable user-scoped token → verify with PersonalAccessTokenManager
+a) SDK mock path: issue token → verify with PersonalAccessTokenManager
 b) BladeAuth.verify() auto-routing by token prefix
 c) FastAPI end-to-end: Bearer v3 PAT through deps
 """
@@ -21,7 +21,7 @@ from tests.auth_helpers import MockProvisioner
 
 @pytest.mark.asyncio
 async def test_pat_manager_round_trip() -> None:
-    """a) SDK mock path: issue stable user-scoped token → verify through registry."""
+    """a) SDK mock path: issue token → verify through registry."""
     config = AuthConfig(
         oauth={
             "client_id": "test",
@@ -45,21 +45,25 @@ async def test_pat_manager_round_trip() -> None:
         name="test-token",
     )
     assert token.startswith(PAT_PREFIX), f"Token should start with {PAT_PREFIX}"
-    assert token == f"{PAT_PREFIX}user123"
     assert "." not in token
 
     same_user_token = manager.issue(
         claims=CasdoorClaims(sub="user123", email="test@example.com"),
         name="same-user-token",
     )
-    assert same_user_token == token
-
     other_user_token = manager.issue(
         claims=CasdoorClaims(sub="other-user", email="other@example.com"),
         name="other-user-token",
     )
-    assert other_user_token == f"{PAT_PREFIX}other-user"
     assert other_user_token != token
+    if token == f"{PAT_PREFIX}user123":
+        # blade-auth-client 0.4.14+ / blade-oauth v0.4.2: mock PAT 按用户固定。
+        assert same_user_token == token
+        assert other_user_token == f"{PAT_PREFIX}other-user"
+    else:
+        # blade-auth-client 0.4.13: mock PAT 是不透明随机值；仍需保证可验。
+        assert same_user_token.startswith(PAT_PREFIX)
+        assert len(token) == len(PAT_PREFIX) + 32
 
     # Verify through mock memory registry
     payload = await manager.verify(token)
