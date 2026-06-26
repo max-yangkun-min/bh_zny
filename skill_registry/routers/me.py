@@ -21,7 +21,7 @@ from ..config import settings
 from ..solutions import blade_os, from_gitea_solution_repo, to_gitea_solution_repo
 from ..solutions.installs import readable_starred_solution_repos
 from ..solutions.models import SolutionListResponse, SolutionSummary
-from ..solutions.parser import SolutionReader, parse_summary_only
+from ..solutions.parser import SolutionReader, load_solution_logo, parse_summary_only
 
 logger = logging.getLogger(__name__)
 
@@ -214,11 +214,23 @@ async def install_solution(
         try:
             row = await blade_os.find_deployment(org, solution_name)
             if row and row.get("status") == "running" and row.get("service_url"):
+                # 用方案自己的 logo 作为桌面 app 图标(取不到则回退首字母)。
+                logo = None
+                try:
+                    repo = await session.client.get_repo(org, repo_name, token=session.token)
+                    if repo is not None:
+                        logo = await load_solution_logo(
+                            session.client, org, repo_name,
+                            ref=repo.default_branch or "main", token=session.token,
+                        )
+                except GiteaError:
+                    logger.warning("取方案 logo 失败 %s/%s,用文字图标兜底", org, solution_name)
                 await blade_os.install_app_for_user(
                     user_token=user_token or "",
                     app_id=blade_os.app_id_for(org, solution_name, user_key=session.user.id),
                     title=row.get("title") or solution_name,
                     external_url=row["service_url"],
+                    logo=logo,
                 )
                 logger.info("装到 blade-os user=%s %s/%s", session.username, org, solution_name)
         except blade_os.BladeOsError as exc:

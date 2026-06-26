@@ -68,6 +68,45 @@ def pick_logo(paths: set[str], raw: dict[str, Any]) -> str | None:
         return (svgs or in_dir)[0]
     return None
 
+_LOGO_MIME = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+async def load_solution_logo(
+    client: GiteaClient, owner: str, repo: str, *, ref: str, token: str
+) -> tuple[bytes, str] | None:
+    """取方案 logo 的原始字节 + mime(根 logo.* 或 logo/ 目录,见 schema)。无则 None。
+
+    供 /logo 接口与「安装到 blade-os」时把 logo 复用为桌面 app 图标。
+    """
+    import base64
+
+    reader = SolutionReader(client, owner, repo, ref=ref, token=token)
+    raw = _safe_yaml_load(await reader.get_text(SOLUTION_FILENAME))
+    try:
+        tree = await client.get_tree(owner, repo, ref, token=token)
+    except GiteaError:
+        return None
+    paths = {e.get("path") for e in tree if e.get("path")}
+    logo_path = pick_logo(paths, raw)
+    if not logo_path:
+        return None
+    f = await reader.get_file(logo_path)
+    if f is None or f.content is None:
+        return None
+    try:
+        data = base64.b64decode(f.content)
+    except (ValueError, TypeError):
+        return None
+    ext = "." + logo_path.lower().rsplit(".", 1)[-1]
+    return data, _LOGO_MIME.get(ext, "application/octet-stream")
+
+
 # role/skill id 来自用户控制的 yaml，拼路径前必须挡掉 path traversal / 怪字符
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)

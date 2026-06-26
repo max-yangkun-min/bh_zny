@@ -20,6 +20,7 @@ from ..config import settings
 logger = logging.getLogger(__name__)
 
 _KIND = "deployment"
+_ICON_DATA_MAX_BYTES = 512 * 1024  # 与 blade-os apps/install 的 icon.data 上限一致
 
 
 class BladeOsError(RuntimeError):
@@ -128,17 +129,27 @@ def app_id_for(org: str, name: str, *, user_key: str | int) -> str:
 
 
 async def install_app_for_user(
-    *, user_token: str, app_id: str, title: str, external_url: str, open_in: str = "window"
+    *, user_token: str, app_id: str, title: str, external_url: str,
+    open_in: str = "window", logo: tuple[bytes, str] | None = None,
 ) -> None:
     """以用户自己的 blade-oauth PAT 把指向 service_url 的外链 app 装到该用户的 blade-os。
 
     身份与隔离都由 blade-os 据 Bearer 令牌决定(用户隔离),这里不传 username。
+    ``logo`` 给定 (bytes, mime) 且不超 512KB 时,作为 app 图标(icon.data);
+    否则回退到首字母文字图标。
     """
+    import base64
+
+    if logo and logo[0] and len(logo[0]) <= _ICON_DATA_MAX_BYTES:
+        data, mime = logo
+        icon = {"data": base64.b64encode(data).decode("ascii"), "mime": mime}
+    else:
+        icon = {"text": (title or "S")[:1]}
     body = {
         "type": "external",
         "id": app_id,
         "title": title,
-        "icon": {"text": (title or "S")[:1]},
+        "icon": icon,
         "externalUrl": external_url,
         "openIn": open_in,
     }
