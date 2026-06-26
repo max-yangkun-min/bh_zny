@@ -52,6 +52,7 @@ import type {
 import type { FileEntry } from "../api/types";
 import { useAuth } from "../AuthContext";
 import MarkdownRenderer from "../components/MarkdownRenderer";
+import { useConfirm } from "../components/useConfirm";
 
 const LAYOUT_LABEL: Record<string, string> = {
   default: "标准布局",
@@ -80,6 +81,7 @@ export default function SolutionDetailPage() {
   const [installBusy, setInstallBusy] = useState(false);
   const [readme, setReadme] = useState<string | null>(null);
   const [tab, setTab] = useState<"overview" | "roles" | "skills" | "files">("overview");
+  const { confirm, dialog: confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -127,7 +129,15 @@ export default function SolutionDetailPage() {
 
   async function handleDelete() {
     if (!detail) return;
-    if (!window.confirm(`确认删除 ${detail.id}？此操作不可恢复。`)) return;
+    if (
+      !(await confirm({
+        title: "删除方案",
+        message: `确认删除 ${detail.id}？此操作不可恢复。`,
+        confirmText: "删除",
+        danger: true,
+      }))
+    )
+      return;
     setBusy(true);
     setActionError(null);
     try {
@@ -184,7 +194,15 @@ export default function SolutionDetailPage() {
   }
 
   async function handleTeardown() {
-    if (!window.confirm(`确认下线 ${org}/${name}？将停止并删除已部署的服务。`)) return;
+    if (
+      !(await confirm({
+        title: "下线服务",
+        message: `确认下线 ${org}/${name}？将停止并删除已部署的服务。`,
+        confirmText: "下线",
+        danger: true,
+      }))
+    )
+      return;
     setDeployBusy(true);
     setActionError(null);
     try {
@@ -199,7 +217,14 @@ export default function SolutionDetailPage() {
 
   async function handleToggleInstall() {
     // 卸载只是从「我的」移除这个 APP,不影响服务上线状态(与「下线」区分)。
-    if (installed && !window.confirm("从你的工作台卸载该应用？(不影响服务上线状态,可再次安装)")) {
+    if (
+      installed &&
+      !(await confirm({
+        title: "卸载应用",
+        message: "从你的工作台卸载该应用？(不影响服务上线状态,可再次安装)",
+        confirmText: "卸载",
+      }))
+    ) {
       return;
     }
     setInstallBusy(true);
@@ -248,6 +273,7 @@ export default function SolutionDetailPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
+      {confirmDialog}
       <Link
         to="/solutions"
         className="mb-6 inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-100"
