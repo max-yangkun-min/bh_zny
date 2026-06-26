@@ -24,9 +24,5 @@ cookie:
   secure: false
   same_site: lax
 
-pat:
-  signing_secret: local-dev-shared-sk-blade-v2-signing-secret
-  issuer: skill-registry
-
 jwks_cache_ttl_seconds: 300
 callback_base_url: null

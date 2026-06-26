@@ -22,6 +22,7 @@ class Settings(BaseSettings):
         "env_prefix": "SKILL_REGISTRY_",
         "env_file": ".env",
         "env_file_encoding": "utf-8",
+        "extra": "ignore",
     }
 
     # ---- 服务端口 ----
