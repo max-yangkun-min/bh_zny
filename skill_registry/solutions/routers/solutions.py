@@ -585,7 +585,7 @@ async def get_solution_file(
 
 @router.get("/{org}/{solution_name}/download")
 async def download_solution(
-    org: str, solution_name: str,
+    org: str, solution_name: str, request: Request,
     access: SkillsAccess = Depends(get_skills_access),
 ):
     """下载 solution 归档（zip）。和 skill 同款——先把 Gitea 归档拉回来重打包，
@@ -598,8 +598,12 @@ async def download_solution(
     repo = await access.client.get_repo(org, repo_name, token=access.token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
-    # 下载仅 owner(对仓库有 admin 权限的真实登录用户)——非 owner 一律 403。
-    if not (access.gitea_username and repo.permissions and repo.permissions.admin):
+    # 鉴权:① blade-os 部署回拉归档(服务级)——凭共享 service token 走独立头
+    # X-Service-Token(不能用 Authorization,否则会被 OAuth 校验当成非法 JWT 拒掉);
+    # ② 否则仅 owner(对仓库有 admin 权限的真实登录用户)。其余 403。
+    svc_tok = settings.blade_os_service_token.strip()
+    is_service = bool(svc_tok) and request.headers.get("x-service-token", "") == svc_tok
+    if not is_service and not (access.gitea_username and repo.permissions and repo.permissions.admin):
         raise HTTPException(status_code=403, detail="仅方案 owner 可下载")
     ref = repo.default_branch or "main"
 
