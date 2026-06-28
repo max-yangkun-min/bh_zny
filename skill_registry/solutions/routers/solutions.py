@@ -324,14 +324,16 @@ async def _enrich_summaries(
                     s.installed = True
         except GiteaError:
             logger.exception("拉 starred solutions 失败 user=%s", access.user.id if access.user else "?")
-    if settings.blade_os_enabled() and any(s.install_required for s in summaries):
+    # 部署状态:服务型(compose)与界面+skill(external 假上线)都可能有托管记录,
+    # 故对全部方案按 name 匹配(find_deployment by name 两类都适用)。
+    # 部署状态:服务型(compose)与界面+skill(external 假上线)都按 name 匹配。
+    if settings.blade_os_enabled():
         try:
-            rows = await blade_os.list_deployments()
-            by_name = {r.get("name"): r for r in rows}
+            by_name = {r.get("name"): r for r in await blade_os.list_services()}
             for s in summaries:
-                if not s.install_required:
-                    continue
                 row = by_name.get(s.id)
+                if row is None:
+                    continue
                 st = _deployment_status_from_row(row)
                 s.deploy_status = st.status
                 s.service_url = st.service_url
@@ -379,8 +381,9 @@ async def get_solution(
             detail.installed = f"{org}/{solution_name}" in starred
         except GiteaError:
             logger.exception("详情页拉 starred 失败 %s/%s", org, solution_name)
-    # deployment:install_required 的方案查 blade-os 实时状态(best-effort)。
-    if detail.deploy and detail.deploy.install_required and settings.blade_os_enabled():
+    # deployment:查 blade-os 实时状态(best-effort)。服务型(compose)与界面+skill
+    # (external 假上线)都可能有托管记录,故不再按 install_required 过滤。
+    if settings.blade_os_enabled():
         try:
             row = await blade_os.find_deployment(org, solution_name)
             detail.deployment = _deployment_status_from_row(row)
@@ -723,6 +726,24 @@ def _registry_base(request: Request) -> str:
     return base.rstrip("/") if base else str(request.base_url).rstrip("/")
 
 
+def _blade_agent_base(request: Request) -> str:
+    """浏览器可达的 blade-agent 基址(界面+skill 假上线外链用)。
+    优先 blade_agent_public_base_url;否则按请求 host 的 hostname + blade_agent_base_url
+    端口推断(box 风格)。都没有则空。"""
+    base = settings.blade_agent_public_base_url.strip()
+    if base:
+        return base.rstrip("/")
+    internal = settings.blade_agent_base_url.strip()
+    if internal:
+        from urllib.parse import urlparse
+
+        port = urlparse(internal).port
+        host = request.url.hostname or "localhost"
+        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
+    return ""
+
+
 @router.post(
     "/{org}/{solution_name}/deploy",
     response_model=SolutionDeploymentStatus,
@@ -751,19 +772,32 @@ async def deploy_solution(
         access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
     )
     meta = await parse_deploy_meta(reader)
-    if meta is None or not meta.install_required:
-        raise HTTPException(status_code=400, detail="该方案无需部署(install_required=false)")
-
     title = (repo.description or "").strip() or solution_name
+    service_type = meta is not None and meta.install_required
     try:
-        row = await blade_os.deploy(
-            org, solution_name, registry_base=_registry_base(request), title=title,
-        )
+        if service_type:
+            # 服务型:compose 上线,blade-os 回拉归档起容器。
+            row = await blade_os.deploy(
+                org, solution_name, registry_base=_registry_base(request), title=title,
+            )
+        else:
+            # 界面+skill(agent 型):假上线——登记指向 blade-agent 对话页的外链,立即 running。
+            agent_base = _blade_agent_base(request)
+            if not agent_base:
+                raise HTTPException(
+                    status_code=503,
+                    detail="未配置 blade-agent 地址(blade_agent_public_base_url)",
+                )
+            # /open-solution/<id>:blade-agent 深链,建会话后进对话页(见 OpenSolutionRoute)。
+            agent_url = f"{agent_base}/open-solution/{solution_name}"
+            row = await blade_os.deploy_external(
+                org, solution_name, external_url=agent_url, title=title,
+            )
     except blade_os.BladeOsNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except blade_os.BladeOsError as exc:
-        logger.exception("调 blade-os 部署失败 %s/%s", org, solution_name)
-        raise HTTPException(status_code=502, detail=f"部署调用失败: {exc}") from exc
+        logger.exception("调 blade-os 上线失败 %s/%s", org, solution_name)
+        raise HTTPException(status_code=502, detail=f"上线调用失败: {exc}") from exc
     return _deployment_status_from_row(row)
 
 

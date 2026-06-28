@@ -91,6 +91,29 @@ async def deploy(org: str, name: str, *, registry_base: str, title: str) -> dict
     return resp.json()
 
 
+async def deploy_external(org: str, name: str, *, external_url: str, title: str) -> dict:
+    """「界面+skill」方案的假上线:登记一条 kind=external 托管(立即 running,无容器)。
+
+    external_url 指向 blade-agent 里该 solution 的对话页;blade-os external driver
+    不起容器、不探活,登记即上线。下线/安装与服务型完全一致。
+    """
+    body = {
+        "kind": "external",
+        "origin": "solution",
+        "name": deployment_name(org, name),
+        "title": title,
+        "spec": {"external_url": external_url, "open_in": "window"},
+    }
+    async with _client() as client:
+        try:
+            resp = await client.post("/api/v1/services/managed", json=body)
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 201, 202):
+        raise BladeOsError(f"blade-os 假上线响应 {resp.status_code}: {resp.text[:200]}")
+    return resp.json()
+
+
 async def list_deployments() -> list[dict]:
     """拉回所有 kind=deployment 的托管行(列表页一次性 enrich 用)。"""
     async with _client() as client:
@@ -104,10 +127,23 @@ async def list_deployments() -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
+async def list_services() -> list[dict]:
+    """拉回所有托管行(不限 kind:deployment + external 假上线都含)。"""
+    async with _client() as client:
+        try:
+            resp = await client.get("/api/v1/services/managed")
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code != 200:
+        raise BladeOsError(f"blade-os 列表响应 {resp.status_code}: {resp.text[:200]}")
+    rows = resp.json()
+    return rows if isinstance(rows, list) else []
+
+
 async def find_deployment(org: str, name: str) -> dict | None:
-    """按 (kind=deployment, name) 查回当前托管行;不存在返 None。"""
+    """按 name 查回当前托管行(deployment 或 external 假上线);不存在返 None。"""
     target = deployment_name(org, name)
-    for row in await list_deployments():
+    for row in await list_services():
         if row.get("name") == target:
             return row
     return None

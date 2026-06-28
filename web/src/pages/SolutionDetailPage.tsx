@@ -158,13 +158,14 @@ export default function SolutionDetailPage() {
     URL.revokeObjectURL(url);
   }
 
-  const installRequired = !!detail?.deploy?.install_required;
+  // 所有方案都可上线:服务型走 compose 部署,界面+skill 走「假上线」(external →
+  // blade-agent 对话页)。上线/下线/打开 不再按 install_required 区分。
   const status: DeployStatus = deployment?.status ?? "draft";
   const isTransitional = TRANSITIONAL.has(status);
 
-  // 部署进行中时轮询管理态,直到落到稳定态。
+  // 部署进行中时轮询管理态,直到落到稳定态(假上线直接 running,不会进这分支)。
   useEffect(() => {
-    if (!installRequired || !TRANSITIONAL.has(status)) return;
+    if (!TRANSITIONAL.has(status)) return;
     let alive = true;
     const h = setInterval(async () => {
       try {
@@ -178,7 +179,7 @@ export default function SolutionDetailPage() {
       alive = false;
       clearInterval(h);
     };
-  }, [installRequired, status, org, name]);
+  }, [status, org, name]);
 
   async function handleDeploy() {
     setDeployBusy(true);
@@ -329,7 +330,7 @@ export default function SolutionDetailPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* 主操作:运行中→打开服务;未上线/异常→上线;部署中→禁用 */}
-          {installRequired && status === "running" && (
+          {status === "running" && (
             <button
               onClick={openService}
               disabled={!deployment?.service_url}
@@ -338,7 +339,7 @@ export default function SolutionDetailPage() {
               <ExternalLink className="h-4 w-4" /> 打开方案
             </button>
           )}
-          {installRequired && isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
+          {isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
             <button
               onClick={handleDeploy}
               disabled={deployBusy}
@@ -347,7 +348,7 @@ export default function SolutionDetailPage() {
               <Rocket className="h-4 w-4" /> {status === "error" ? "重试上线" : "上线"}
             </button>
           )}
-          {installRequired && isTransitional && (
+          {isTransitional && (
             <button
               disabled
               className="inline-flex items-center gap-1 rounded-lg bg-amber-600/80 px-3 py-1.5 text-sm font-medium text-white"
@@ -377,7 +378,7 @@ export default function SolutionDetailPage() {
               <Download className="h-4 w-4" /> 下载 zip
             </button>
           )}
-          {installRequired && isAdmin && status === "running" && (
+          {isAdmin && status === "running" && (
             <button
               onClick={handleTeardown}
               disabled={deployBusy}
@@ -398,7 +399,7 @@ export default function SolutionDetailPage() {
         </div>
       </div>
 
-      {installRequired && (
+      {(
         <DeploymentBar status={status} deployment={deployment} />
       )}
 

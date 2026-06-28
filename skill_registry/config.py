@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     # 浏览器可达的 blade-os 地址(给前端「上传镜像」跳转用)。留空则按请求 host
     # 的 hostname + blade_os_base_url 的端口推断(box 风格,跨机器访问免硬编码)。
     blade_os_public_base_url: str = ""
+    # 「界面+skill」方案假上线时,外链指向 blade-agent 的 /sol/<id> 对话页。
+    blade_agent_base_url: str = ""         # 内网基址(取端口推断浏览器地址用)
+    blade_agent_public_base_url: str = ""  # 浏览器可达 blade-agent 地址
     # blade-os 回拉解决方案归档的地址(它能访问到的本服务公网/内网基址);
     # 留空则部署时回退用请求的 base url。
     self_public_base_url: str = ""
