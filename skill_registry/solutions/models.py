@@ -68,6 +68,7 @@ class SolutionInfo(BaseModel):
     builtin_skill_ids: list[str] = []
     builtin_skills: list[SolutionBuiltinSkill] = []
     deploy: SolutionDeployMeta | None = None  # deploy/meta.yaml 解析结果（无则 None）
+    type: str = "embedded"  # solution.yaml 的 type:embedded(内嵌,用平台页面)|custom(自定义,自带前端)
     logo_path: str | None = None  # 仓库内 logo 文件相对路径(根 logo.* 或 logo/ 目录;无则 None)
 
 
@@ -87,6 +88,7 @@ class SolutionSummary(BaseModel):
     # 部署管理态:draft(未上线)|starting|running|error;由 blade-os 实时给出。
     deploy_status: str | None = None
     service_url: str | None = None
+    type: str = "embedded"  # solution.yaml 的 type:embedded(内嵌)|custom(自定义)
     logo_path: str | None = None  # 有 logo 时前端用 /logo 接口取图
 
 
@@ -118,6 +120,7 @@ class SolutionDetail(BaseModel):
     install_count: int = 0  # = Gitea stars_count（star==安装），「安装量」
     is_owner: bool = False  # 当前用户对该方案仓库有 admin 权限(owner)——删除/下载才放行
     deployment: "SolutionDeploymentStatus | None" = None  # 实时部署状态(由 blade-os 给)
+    type: str = "embedded"  # solution.yaml 的 type:embedded(内嵌)|custom(自定义)
     logo_path: str | None = None
 
 

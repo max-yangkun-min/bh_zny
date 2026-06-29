@@ -42,7 +42,21 @@ SKILLS_DIR = "skills"
 BUILTIN_DIR = "builtin"
 DEPLOY_DIR = "deploy"
 DEPLOY_META_FILE = "meta.yaml"
+SOLUTION_TYPES = ("embedded", "custom")  # 内嵌(用平台页面,假上线) / 自定义(自带前端,需真部署)
 LOGO_DIR = "logo"
+
+
+def normalize_solution_type(raw: dict[str, Any], *, install_required: bool = False) -> str:
+    """方案「整体类型」→ embedded|custom。决定打开链接怎么渲染、能否/如何部署上线。
+
+    - 显式 solution.yaml `type` 合法 → 用它(权威);
+    - 否则按 deploy/meta `install_required` 推断:需安装(起容器)= custom,否则 embedded
+      (向后兼容老包:服务型自然归 custom,纯界面+skill 归 embedded)。
+    """
+    t = raw.get("type") if isinstance(raw, dict) else None
+    if t in SOLUTION_TYPES:
+        return t
+    return "custom" if install_required else "embedded"
 # 根目录 logo 候选(按优先级);也支持 logo/ 目录放多尺寸(挑代表)。
 _LOGO_ROOT_CANDIDATES = ["logo.svg", "logo.png", "logo.webp", "logo.jpg", "logo.jpeg"]
 _LOGO_IMG_EXT = (".svg", ".png", ".webp", ".jpg", ".jpeg")
@@ -319,6 +333,7 @@ async def parse_solution(
 
     builtin_ids, builtins = await _collect_builtin_skills(reader)
     deploy_meta = await parse_deploy_meta(reader)
+    sol_type = normalize_solution_type(raw, install_required=bool(deploy_meta and deploy_meta.install_required))
 
     logo_path = None
     try:
@@ -353,6 +368,7 @@ async def parse_solution(
         builtin_skill_ids=builtin_ids,
         builtin_skills=builtins,
         deploy=deploy_meta,
+        type=sol_type,
         logo_path=logo_path,
     )
 
@@ -398,6 +414,7 @@ async def parse_summary_only(
 
     # 列表卡片要按 install_required 决定徽标/按钮,多读一次 deploy/meta.yaml(一次 GET)。
     deploy_meta = await parse_deploy_meta(reader)
+    sol_type = normalize_solution_type(raw, install_required=bool(deploy_meta and deploy_meta.install_required))
 
     full_id = f"{org}/{solution_id}"
     return SolutionInfo(
@@ -410,5 +427,6 @@ async def parse_summary_only(
         roles=[SolutionRoleInfo(id="", name="") for _ in range(role_count)],  # 占位，只用计数
         builtin_skill_ids=[""] * builtin_count,
         deploy=deploy_meta,
+        type=sol_type,
         logo_path=logo_path,
     )

@@ -22,8 +22,8 @@ import re
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import StreamingResponse
+import yaml
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 
 from ...config import settings
 from ...gitea import service as gitea_service
@@ -43,12 +43,12 @@ from ..models import (
     SolutionDeploymentStatus,
     SolutionDetail,
     SolutionListResponse,
-    SolutionRoleInfo,
     SolutionSummary,
     SolutionUploadResponse,
 )
 from ..parser import (
     SolutionReader,
+    normalize_solution_type,
     parse_deploy_meta,
     parse_solution,
     parse_summary_only,
@@ -102,6 +102,7 @@ def _info_to_summary(
         builtin_skill_count=len(info.builtin_skill_ids),
         install_required=bool(info.deploy and info.deploy.install_required),
         install_count=install_count,
+        type=info.type,
         logo_path=info.logo_path,
     )
 
@@ -139,6 +140,7 @@ def _info_to_detail(
         builtin_skill_ids=info.builtin_skill_ids,
         builtin_skills=info.builtin_skills,
         deploy=info.deploy,
+        type=info.type,
         logo_path=info.logo_path,
     )
 
@@ -772,16 +774,30 @@ async def deploy_solution(
         access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
     )
     meta = await parse_deploy_meta(reader)
+    raw = yaml.safe_load(await reader.get_text(SOLUTION_FILENAME) or "") or {}
+    sol_type = normalize_solution_type(
+        raw if isinstance(raw, dict) else {},
+        install_required=bool(meta and meta.install_required),
+    )
     title = (repo.description or "").strip() or solution_name
-    service_type = meta is not None and meta.install_required
+
+    # 「整体类型」决定能否/如何上线 + 链接怎么渲染:
+    #   custom(自定义,自带前端/服务)→ 必须有 deploy/(compose)才能真部署上线;
+    #   embedded(内嵌,复用平台页面)  → 假上线,链接指向 blade-agent 对话页。
+    if sol_type == "custom" and not (meta and meta.install_required):
+        raise HTTPException(
+            status_code=400,
+            detail="custom(自定义)方案需在 deploy/meta.yaml 配置 install_required: true"
+            "(自带前端/服务)才能上线",
+        )
     try:
-        if service_type:
-            # 服务型:compose 上线,blade-os 回拉归档起容器。
+        if sol_type == "custom":
+            # 服务型:compose 上线,blade-os 回拉归档起容器,链接 = service_url。
             row = await blade_os.deploy(
                 org, solution_name, registry_base=_registry_base(request), title=title,
             )
         else:
-            # 界面+skill(agent 型):假上线——登记指向 blade-agent 对话页的外链,立即 running。
+            # 内嵌(界面+skill):假上线——登记指向 blade-agent 对话页的外链,立即 running。
             agent_base = _blade_agent_base(request)
             if not agent_base:
                 raise HTTPException(
