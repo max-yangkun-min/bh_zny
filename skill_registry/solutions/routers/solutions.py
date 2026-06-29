@@ -46,6 +46,7 @@ from ..models import (
     SolutionSummary,
     SolutionUploadResponse,
 )
+from ..validate import validate_solution_files
 from ..parser import (
     SolutionReader,
     normalize_solution_type,
@@ -426,13 +427,17 @@ async def upload_solution(
     if len(zip_bytes) > _MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="上传文件过大")
 
-    # 解 zip → 校验内容（含 solution.yaml）
+    # 解 zip → 完整校验:一次性收集所有问题,中文自然语言整批返回(不是改一个报一个)。
     try:
         files = _unpack_solution_zip(zip_bytes)
     except _UnpackError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    if SOLUTION_FILENAME not in files:
-        raise HTTPException(status_code=400, detail="zip 里缺 solution.yaml")
+    problems = validate_solution_files(files)
+    if problems:
+        raise HTTPException(
+            status_code=400,
+            detail="解决方案校验未通过,请修正以下问题:\n" + "\n".join(f"· {p}" for p in problems),
+        )
 
     in_org = org != access.gitea_username
     if in_org:
