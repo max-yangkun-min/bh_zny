@@ -158,11 +158,15 @@ def app_id_for(org: str, name: str, *, user_key: str | int) -> str:
     不同用户装同一方案得到不同 app_id,互不冲突;同一用户 install/uninstall
     用同一 ``user_key`` 算出同一 id,成对匹配。
     """
+    import hashlib
     import re
 
     slug = re.sub(r"[^a-z0-9]+", "-", f"{org}-{name}".lower()).strip("-") or "solution"
     suffix = re.sub(r"[^a-z0-9]+", "", str(user_key).lower()) or "0"
-    head = f"sol-{slug}"[: 64 - len(suffix) - 2]  # 预留 "-u<suffix>",总长不超 64
+    # 加 org/name 原文的稳定短哈希消歧:否则 `acme/foo.bar` 与 `acme/foo-bar` 归一化后
+    # slug 相同 → 同一 app_id,互相覆盖/误卸载。同一方案 install/uninstall 哈希一致,仍成对。
+    h = hashlib.sha1(f"{org}/{name}".encode()).hexdigest()[:6]
+    head = f"sol-{slug}-{h}"[: 64 - len(suffix) - 2]  # 预留 "-u<suffix>",总长不超 64
     return f"{head}-u{suffix}"
 
 

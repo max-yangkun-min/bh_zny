@@ -326,21 +326,30 @@ async def _enrich_summaries(
                     s.installed = True
         except GiteaError:
             logger.exception("拉 starred solutions 失败 user=%s", access.user.id if access.user else "?")
-    # 部署状态:服务型(compose)与界面+skill(external 假上线)都可能有托管记录,
-    # 故对全部方案按 name 匹配(find_deployment by name 两类都适用)。
-    # 部署状态:服务型(compose)与界面+skill(external 假上线)都按 name 匹配。
-    if settings.blade_os_enabled():
-        try:
-            by_name = {r.get("name"): r for r in await blade_os.list_services()}
-            for s in summaries:
-                row = by_name.get(s.id)
-                if row is None:
-                    continue
-                st = _deployment_status_from_row(row)
-                s.deploy_status = st.status
-                s.service_url = st.service_url
-        except blade_os.BladeOsError:
-            logger.warning("enrich 列表部署状态失败(blade-os 不可达)")
+    await enrich_deploy_status(summaries)
+
+
+async def enrich_deploy_status(summaries: list[SolutionSummary]) -> None:
+    """给摘要补 deploy_status/service_url(blade-os 实时)。best-effort。
+
+    服务型(compose)与界面+skill(external 假上线)都可能有托管行,按 name 匹配;
+    必须只认 ``origin==solution`` 行,避免同名的非方案服务被当成本方案的部署态。
+    """
+    if not settings.blade_os_enabled():
+        return
+    try:
+        rows = await blade_os.list_services()
+    except blade_os.BladeOsError:
+        logger.warning("enrich 部署状态失败(blade-os 不可达)")
+        return
+    by_name = {r.get("name"): r for r in rows if r.get("origin") == "solution"}
+    for s in summaries:
+        row = by_name.get(s.id)
+        if row is None:
+            continue
+        st = _deployment_status_from_row(row)
+        s.deploy_status = st.status
+        s.service_url = st.service_url
 
 
 @router.get("/{org}/{solution_name}", response_model=SolutionDetail)
@@ -865,6 +874,13 @@ async def get_solution_deployment(
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
     _enforce_anonymous_org_allowlist(org, access)
+    # 校验调用方确实能读该仓——否则按名猜测就能拿到他人/私有方案的部署态与 service_url
+    # (detail/files/download 同样先 get_repo)。
+    repo = await access.client.get_repo(
+        org, to_gitea_solution_repo(solution_name), token=access.token
+    )
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     if not settings.blade_os_enabled():
         return SolutionDeploymentStatus(status="draft")
     try:

@@ -22,6 +22,7 @@ from ..solutions import blade_os, from_gitea_solution_repo, to_gitea_solution_re
 from ..solutions.installs import readable_starred_solution_repos
 from ..solutions.models import SolutionListResponse, SolutionSummary
 from ..solutions.parser import SolutionReader, load_solution_logo, parse_summary_only
+from ..solutions.routers.solutions import enrich_deploy_status
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,8 @@ async def list_my_solutions(session: GiteaSession = Depends(require_gitea_sessio
             install_required=bool(info.deploy and info.deploy.install_required),
             installed=True,
         ))
+    # 补部署态/service_url —— 否则已安装且已上线的方案在「我的」里点不开(缺直链入口)。
+    await enrich_deploy_status(summaries)
     return SolutionListResponse(
         solutions=summaries, total=len(summaries), offset=0, limit=len(summaries),
     )
