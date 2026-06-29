@@ -68,7 +68,8 @@ def pick_logo(paths: set[str], raw: dict[str, Any]) -> str | None:
     explicit = raw.get("logo")
     if isinstance(explicit, str) and explicit.strip():
         p = explicit.strip().lstrip("/")
-        if p in paths:
+        # 仅接受图片后缀,避免 `logo: .env` 之类把敏感文件当 logo 暴露(/logo 端点会回内容)
+        if p in paths and p.lower().endswith(_LOGO_IMG_EXT):
             return p
     for cand in _LOGO_ROOT_CANDIDATES:
         if cand in paths:

@@ -597,17 +597,23 @@ async def download_solution(
     剔除 .env / 凭据等敏感文件后再返回（不直接代理上游）。"""
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
-    _enforce_anonymous_org_allowlist(org, access)
+
+    # 鉴权:① blade-os 部署回拉归档(服务级)——凭共享 service token 走独立头
+    # X-Service-Token(不能用 Authorization,否则会被 OAuth 校验当成非法 JWT 拒掉);
+    # ② 否则仅 owner(对仓库有 admin 权限的真实登录用户)。
+    # 服务级识别必须**先于**匿名 org allowlist:否则非 preset org / 用户态方案会被
+    # allowlist 直接 404,blade-os 回拉不到归档、部署失败。
+    svc_tok = settings.blade_os_service_token.strip()
+    is_service = bool(svc_tok) and request.headers.get("x-service-token", "") == svc_tok
+    if not is_service:
+        _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = to_gitea_solution_repo(solution_name)
+    # 服务级请求时 access 为匿名 → access.token 已是 gitea admin token,可读任意(含私有/
+    # 非 preset)仓,blade-os 才能拉到用户上传的方案归档。
     repo = await access.client.get_repo(org, repo_name, token=access.token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
-    # 鉴权:① blade-os 部署回拉归档(服务级)——凭共享 service token 走独立头
-    # X-Service-Token(不能用 Authorization,否则会被 OAuth 校验当成非法 JWT 拒掉);
-    # ② 否则仅 owner(对仓库有 admin 权限的真实登录用户)。其余 403。
-    svc_tok = settings.blade_os_service_token.strip()
-    is_service = bool(svc_tok) and request.headers.get("x-service-token", "") == svc_tok
     if not is_service and not (access.gitea_username and repo.permissions and repo.permissions.admin):
         raise HTTPException(status_code=403, detail="仅方案 owner 可下载")
     ref = repo.default_branch or "main"
@@ -773,11 +779,17 @@ async def deploy_solution(
     reader = SolutionReader(
         access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
     )
+    # 上线前要求有效 manifest:无 solution.yaml / 非 mapping 的仓不是合法方案,直接拒,
+    # 不能落到 normalize_solution_type 的 embedded 默认分支而被当界面+skill 假上线。
+    raw = yaml.safe_load(await reader.get_text(SOLUTION_FILENAME) or "")
+    if not isinstance(raw, dict) or not raw:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{org}/{solution_name} 缺少有效 solution.yaml,无法上线",
+        )
     meta = await parse_deploy_meta(reader)
-    raw = yaml.safe_load(await reader.get_text(SOLUTION_FILENAME) or "") or {}
     sol_type = normalize_solution_type(
-        raw if isinstance(raw, dict) else {},
-        install_required=bool(meta and meta.install_required),
+        raw, install_required=bool(meta and meta.install_required)
     )
     title = (repo.description or "").strip() or solution_name
 
