@@ -211,20 +211,26 @@ async def install_solution(
     # 已上线的方案 → 装到该用户自己的 blade-os 桌面(外链 app → service_url)。
     if settings.blade_os_enabled():
         user_token = getattr(request.state, "blade_auth_token", None)
+        # 查部署态做 best-effort:star(收藏)已成功,blade-os 临时不可用 / 方案未部署
+        # 都不该让「安装」整体失败(否则纯逻辑/未上线方案一遇 blade-os 抖动就报错)。
+        row = None
         try:
             row = await blade_os.find_deployment(org, solution_name)
-            if row and row.get("status") == "running" and row.get("service_url"):
-                # 用方案自己的 logo 作为桌面 app 图标(取不到则回退首字母)。
-                logo = None
-                try:
-                    repo = await session.client.get_repo(org, repo_name, token=session.token)
-                    if repo is not None:
-                        logo = await load_solution_logo(
-                            session.client, org, repo_name,
-                            ref=repo.default_branch or "main", token=session.token,
-                        )
-                except GiteaError:
-                    logger.warning("取方案 logo 失败 %s/%s,用文字图标兜底", org, solution_name)
+        except blade_os.BladeOsError as exc:
+            logger.warning("查部署态失败,跳过桌面安装 %s/%s: %s", org, solution_name, exc)
+        if row and row.get("status") == "running" and row.get("service_url"):
+            # 用方案自己的 logo 作为桌面 app 图标(取不到则回退首字母)。
+            logo = None
+            try:
+                repo = await session.client.get_repo(org, repo_name, token=session.token)
+                if repo is not None:
+                    logo = await load_solution_logo(
+                        session.client, org, repo_name,
+                        ref=repo.default_branch or "main", token=session.token,
+                    )
+            except GiteaError:
+                logger.warning("取方案 logo 失败 %s/%s,用文字图标兜底", org, solution_name)
+            try:
                 await blade_os.install_app_for_user(
                     user_token=user_token or "",
                     app_id=blade_os.app_id_for(org, solution_name, user_key=session.user.id),
@@ -232,9 +238,10 @@ async def install_solution(
                     external_url=row["service_url"],
                     logo=logo,
                 )
-                logger.info("装到 blade-os user=%s %s/%s", session.username, org, solution_name)
-        except blade_os.BladeOsError as exc:
-            raise HTTPException(status_code=502, detail=f"安装到 blade-os 失败: {exc}") from exc
+            except blade_os.BladeOsError as exc:
+                # 已确认有 running 部署、却装不进桌面 → 是真错误,显式 502。
+                raise HTTPException(status_code=502, detail=f"安装到 blade-os 失败: {exc}") from exc
+            logger.info("装到 blade-os user=%s %s/%s", session.username, org, solution_name)
     logger.info("Solution installed: user=%s %s/%s", session.user.id, org, solution_name)
 
 

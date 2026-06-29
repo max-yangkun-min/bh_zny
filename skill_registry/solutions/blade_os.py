@@ -144,7 +144,9 @@ async def find_deployment(org: str, name: str) -> dict | None:
     """按 name 查回当前托管行(deployment 或 external 假上线);不存在返 None。"""
     target = deployment_name(org, name)
     for row in await list_services():
-        if row.get("name") == target:
+        # 必须同时匹配 origin=solution:同名但来源不同的托管行(如软件工厂应用)不是本方案的,
+        # 误返回会显示错误 service_url、甚至让 teardown 拆掉无关服务。
+        if row.get("name") == target and row.get("origin") == "solution":
             return row
     return None
 
