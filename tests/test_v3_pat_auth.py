@@ -13,6 +13,7 @@ import pytest
 from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims
 from blade_auth_client.errors import InvalidTokenError
 from blade_auth_client.pat import PAT_PREFIX, PersonalAccessTokenManager
+import blade_auth_client.pat as pat_module
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -30,9 +31,14 @@ async def test_pat_manager_round_trip() -> None:
             "mock": True,
             "mock_users": [
                 {
-                    "sub": "test-user",
+                    "sub": "user123",
                     "email": "test@example.com",
                     "preferred_username": "test",
+                },
+                {
+                    "sub": "other-user",
+                    "email": "other@example.com",
+                    "preferred_username": "other",
                 }
             ],
         },
@@ -56,16 +62,12 @@ async def test_pat_manager_round_trip() -> None:
         name="other-user-token",
     )
     assert other_user_token != token
-    if token == f"{PAT_PREFIX}user123":
-        # blade-auth-client 0.4.14+ / blade-oauth v0.4.2: mock PAT 按用户固定。
-        assert same_user_token == token
-        assert other_user_token == f"{PAT_PREFIX}other-user"
-    else:
-        # blade-auth-client 0.4.13: mock PAT 是不透明随机值；仍需保证可验。
-        assert same_user_token.startswith(PAT_PREFIX)
-        assert len(token) == len(PAT_PREFIX) + 32
+    assert token == f"{PAT_PREFIX}user123"
+    assert same_user_token == token
+    assert other_user_token == f"{PAT_PREFIX}other-user"
 
-    # Verify through mock memory registry
+    # 模拟 BA/SR 双进程：校验端没有签发端内存 registry，仍应按 mock user suffix 识别。
+    pat_module._MOCK_PAT_REGISTRY.pop(token, None)
     payload = await manager.verify(token)
     assert payload["sub"] == "user123"
     assert payload["email"] == "test@example.com"
