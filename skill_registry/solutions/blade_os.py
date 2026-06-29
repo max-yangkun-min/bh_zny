@@ -185,11 +185,13 @@ def host_placeholder_url(url: str) -> str:
 
 async def install_app_for_user(
     *, user_token: str, app_id: str, title: str, external_url: str,
-    open_in: str = "window", logo: tuple[bytes, str] | None = None,
+    open_in: str = "newTab", logo: tuple[bytes, str] | None = None,
 ) -> None:
     """以用户自己的 blade-oauth PAT 把指向 service_url 的外链 app 装到该用户的 blade-os。
 
     身份与隔离都由 blade-os 据 Bearer 令牌决定(用户隔离),这里不传 username。
+    ``open_in`` 默认 ``newTab``——solution 应用(界面+skill 对话页 / 自定义前端 / 服务)
+    都在新浏览器窗口/标签里整页打开,不嵌进 blade-os 桌面的 iframe 窗口(整页体验更稳)。
     ``logo`` 给定 (bytes, mime) 且不超 512KB 时,作为 app 图标(icon.data);
     否则回退到首字母文字图标。
     """
