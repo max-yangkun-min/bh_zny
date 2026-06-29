@@ -720,15 +720,28 @@ async def get_solution_logo(
     f = await reader.get_file(logo_path)
     if f is None or f.content is None:
         raise HTTPException(status_code=404, detail="logo 文件不存在")
+    # 限大小:上传允许到 100MB,这里在 decode 前先按 base64 长度挡掉超大 logo(约 2MB 原图)。
+    if len(f.content) > 2_800_000:
+        raise HTTPException(status_code=413, detail="logo 文件过大")
     try:
         data = base64.b64decode(f.content)
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=500, detail="logo 解码失败") from exc
     ext = "." + logo_path.lower().rsplit(".", 1)[-1]
+    headers = {
+        # 非 preset org / 私有仓 logo 走用户鉴权,标 private 不让中间层/CDN 公共缓存。
+        "Cache-Control": (
+            "public, max-age=300" if gitea_service.is_preset_org(org) else "private, max-age=60"
+        ),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if ext == ".svg":
+        # SVG 用户可控、可内嵌脚本;在 skill-registry 源上加严 CSP + sandbox 防 XSS。
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
     return Response(
         content=data,
         media_type=_LOGO_CONTENT_TYPES.get(ext, "application/octet-stream"),
-        headers={"Cache-Control": "public, max-age=300"},
+        headers=headers,
     )
 
 
