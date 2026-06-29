@@ -181,11 +181,11 @@ export default function SolutionDetailPage() {
   // 所有方案都可上线:服务型走 compose 部署,界面+skill 走「假上线」(external →
   // blade-agent 对话页)。上线/下线/打开 不再按 install_required 区分。
   const status: DeployStatus = deployment?.status ?? "draft";
-  const isTransitional = TRANSITIONAL.has(status);
+  const isTransitional = !TERMINAL.has(status);
 
-  // 部署进行中时轮询管理态,直到落到稳定态(假上线直接 running,不会进这分支)。
+  // 部署进行中时轮询管理态,直到落到终态(假上线直接 running,不会进这分支)。
   useEffect(() => {
-    if (!TRANSITIONAL.has(status)) return;
+    if (TERMINAL.has(status)) return;
     let alive = true;
     const h = setInterval(async () => {
       try {
@@ -227,7 +227,9 @@ export default function SolutionDetailPage() {
     setActionError(null);
     try {
       await teardownSolutionDeployment(org, name);
-      setDeployment({ status: "draft" });
+      // teardown 是 202 异步:置过渡态(tearing_down)而非直接 draft,让轮询继续收敛到
+      // blade-os 的真实状态(异步/失败拆除时不会卡在假 draft)。
+      setDeployment({ status: "tearing_down" });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -599,14 +601,9 @@ function OverviewSummary({
 
 // ---- Deployment status (上线后状态条) ------------------------------------
 
-const TRANSITIONAL = new Set<DeployStatus>([
-  "pending",
-  "pulling",
-  "creating",
-  "probing",
-  "stopping",
-  "tearing_down",
-]);
+// 用「终态」白名单反向判断:任何非终态都视为进行中(与 deployStatusView 的「启动中」
+// 兜底一致),这样后端新增/未列出的过渡态也会继续轮询,不会卡住。
+const TERMINAL = new Set<DeployStatus>(["running", "error", "stopped", "draft"]);
 
 function deployStatusView(status: DeployStatus): { label: string; dot: string; text: string } {
   switch (status) {

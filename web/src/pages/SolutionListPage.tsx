@@ -201,7 +201,9 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
           <h3 className="truncate text-base font-semibold text-gray-50">{solution.name}</h3>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
-          {solution.install_required && <SolutionStatusBadge status={solution.deploy_status ?? "draft"} />}
+          {(solution.install_required || solution.deploy_status) && (
+            <SolutionStatusBadge status={solution.deploy_status ?? "draft"} />
+          )}
           <span className="rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
             {solution.org_display_name || solution.org}
           </span>

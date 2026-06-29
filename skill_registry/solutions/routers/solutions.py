@@ -239,6 +239,9 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
         {
             "id": o,
             "display_name": "我的" if o == access.gitea_username else display_by_slug.get(o, o),
+            # preset org 上传会被拒(403),个人 namespace / 加入的 org 才可写 —— 前端据此
+            # 默认选第一个可写项,避免默认落到只读 preset 让首次上传失败。
+            "writable": o not in preset,
         }
         for o in orgs
     ]

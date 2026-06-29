@@ -21,7 +21,10 @@ export default function SolutionUploadPage() {
       .then((resp) => {
         const opts = resp.org_options ?? resp.orgs.map((o) => ({ id: o, display_name: o }));
         setOrgs(opts);
-        if (opts.length > 0) setOrg(opts[0].id);
+        // 默认选第一个可写项(个人 namespace / 加入的 org),避免默认落到只读 preset org
+        // 导致首次上传 403;无 writable 标记时回退到最后一项(个人 namespace 排在末尾)。
+        const writable = opts.find((o) => o.writable) ?? opts[opts.length - 1];
+        if (writable) setOrg(writable.id);
       })
       .catch(() => setOrgs([]));
     fetchSolutionIntegrations()

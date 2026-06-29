@@ -106,6 +106,7 @@ export interface SolutionDetail {
 export interface SolutionOrg {
   id: string;
   display_name: string;
+  writable?: boolean; // preset org 上传被拒;个人/加入的 org 才可写
 }
 
 export interface SolutionOrgListResponse {
