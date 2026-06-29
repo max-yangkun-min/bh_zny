@@ -788,8 +788,10 @@ async def deploy_solution(
                     status_code=503,
                     detail="未配置 blade-agent 地址(blade_agent_public_base_url)",
                 )
-            # /open-solution/<id>:blade-agent 深链,建会话后进对话页(见 OpenSolutionRoute)。
-            agent_url = f"{agent_base}/open-solution/{solution_name}"
+            # /open-solution?id=<org>/<name>:blade-agent 深链。带上 org/name 让 blade-agent
+            # 本地没有该 solution 时,凭 X-Service-Token 从本服务下载并热加载注册后再进对话页
+            # (见 OpenSolutionRoute + ensure-from-registry)。builtin/已注册的则直接进。
+            agent_url = f"{agent_base}/open-solution?id={org}/{solution_name}"
             row = await blade_os.deploy_external(
                 org, solution_name, external_url=agent_url, title=title,
             )
