@@ -511,6 +511,15 @@ async def delete_solution(
         logger.exception("删 solution repo 失败 %s/%s", org, repo_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
 
+    # 删仓后顺带拆掉 blade-os 上该方案的托管部署,避免留下孤儿服务(best-effort,不阻断删除)。
+    if settings.blade_os_enabled():
+        try:
+            row = await blade_os.find_deployment(org, solution_name)
+            if row and row.get("id"):
+                await blade_os.teardown(row["id"])
+        except blade_os.BladeOsError:
+            logger.warning("删 solution 后拆 blade-os 部署失败 %s/%s", org, solution_name)
+
 
 @router.get("/{org}/{solution_name}/files", response_model=FileListResponse)
 async def list_solution_files(
