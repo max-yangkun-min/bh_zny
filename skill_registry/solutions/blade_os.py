@@ -79,7 +79,6 @@ async def deploy(org: str, name: str, *, registry_base: str, title: str) -> dict
         "spec": {
             "solution_id": deployment_name(org, name),
             "registry_base": registry_base.rstrip("/"),
-            "solution_type": "custom",  # 自定义:自带前端/服务,compose 真部署
         },
     }
     async with _client() as client:
@@ -103,11 +102,7 @@ async def deploy_external(org: str, name: str, *, external_url: str, title: str)
         "origin": "solution",
         "name": deployment_name(org, name),
         "title": title,
-        "spec": {
-            "external_url": external_url,
-            "open_in": "window",
-            "solution_type": "embedded",  # 内嵌:复用平台页面,假上线(无容器)
-        },
+        "spec": {"external_url": external_url, "open_in": "window"},
     }
     async with _client() as client:
         try:
