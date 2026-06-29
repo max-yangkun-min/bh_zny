@@ -164,6 +164,25 @@ def app_id_for(org: str, name: str, *, user_key: str | int) -> str:
     return f"{head}-u{suffix}"
 
 
+def host_placeholder_url(url: str) -> str:
+    """把外链里的 localhost/127.0.0.1/0.0.0.0 换成 ``{HOST}`` 占位。
+
+    blade-os 桌面 launchApp 的 resolveExternalUrl 会把 ``{HOST}`` 按当前浏览器
+    hostname 还原 → 跨机访问也能点开(方案 deploy/meta 常把 service_url 写死 localhost)。
+    端口/路径不变;非 localhost 原样返回。
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if parts.hostname in ("localhost", "127.0.0.1", "0.0.0.0"):
+        netloc = "{HOST}" + (f":{parts.port}" if parts.port else "")
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    return url
+
+
 async def install_app_for_user(
     *, user_token: str, app_id: str, title: str, external_url: str,
     open_in: str = "window", logo: tuple[bytes, str] | None = None,
@@ -186,7 +205,7 @@ async def install_app_for_user(
         "id": app_id,
         "title": title,
         "icon": icon,
-        "externalUrl": external_url,
+        "externalUrl": host_placeholder_url(external_url),  # localhost → {HOST}(跨机可达)
         "openIn": open_in,
     }
     async with _user_client(user_token) as client:
