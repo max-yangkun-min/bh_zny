@@ -54,6 +54,26 @@ import { useAuth } from "../AuthContext";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import { useConfirm } from "../components/useConfirm";
 
+/**
+ * 把服务地址里的 localhost/127.0.0.1/0.0.0.0 替换成当前浏览器访问用的 hostname
+ * (box 风格 IP 推断)——方案的 deploy/meta service_url 常写死 localhost,但跨机访问
+ * 时浏览器在的那台 host 才是对的入口。端口/路径保持不变。
+ */
+function resolveServiceUrl(url: string | null | undefined): string {
+  if (!url) return "";
+  if (typeof window === "undefined") return url;
+  try {
+    const u = new URL(url);
+    if (["localhost", "127.0.0.1", "0.0.0.0"].includes(u.hostname)) {
+      u.hostname = window.location.hostname;
+      return u.toString();
+    }
+  } catch {
+    /* 非合法 URL 原样返回 */
+  }
+  return url;
+}
+
 const LAYOUT_LABEL: Record<string, string> = {
   default: "标准布局",
   "skill-editor": "Skill 编辑器",
@@ -248,7 +268,7 @@ export default function SolutionDetailPage() {
     if (!deployment?.service_url) return;
     // 同步先打开(避免被弹窗拦截);首次打开"自带安装"——后台 star + 装到 blade-os,
     // 这样桌面会出现该 app、下次可直接进。
-    window.open(deployment.service_url, "_blank", "noopener");
+    window.open(resolveServiceUrl(deployment.service_url), "_blank", "noopener");
     if (!installed) {
       installSolution(org, name)
         .then(() => setInstalled(true))
@@ -622,12 +642,12 @@ function DeploymentBar({
           <span className="inline-flex items-center gap-1 text-gray-300">
             <span className="text-gray-500">服务地址</span>
             <a
-              href={deployment.service_url}
+              href={resolveServiceUrl(deployment.service_url)}
               target="_blank"
               rel="noreferrer"
               className="font-mono text-blue-300 hover:text-blue-200"
             >
-              {deployment.service_url}
+              {resolveServiceUrl(deployment.service_url)}
             </a>
           </span>
         </>
