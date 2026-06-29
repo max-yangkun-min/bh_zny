@@ -179,6 +179,7 @@ async def list_my_solutions(session: GiteaSession = Depends(require_gitea_sessio
             version=info.version, layout_type=info.layout_type,
             role_count=len(info.roles), builtin_skill_count=len(info.builtin_skill_ids),
             install_required=bool(info.deploy and info.deploy.install_required),
+            type=info.type,
             installed=True,
         ))
     # 补部署态/service_url —— 否则已安装且已上线的方案在「我的」里点不开(缺直链入口)。
