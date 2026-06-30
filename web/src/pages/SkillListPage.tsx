@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import { fetchCategories, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
@@ -84,6 +84,24 @@ function getTypeBadge(resultType: SearchResultType): { label: string; className:
     return { label: "Tool", className: "bg-gray-500/15 text-gray-300 border-gray-500/30" };
   }
   return providerTypeStyles[resultType];
+}
+
+function searchResultToSkillSummary(result: SearchResult): SkillSummary {
+  return {
+    id: result.id,
+    name: result.name,
+    display_name: result.display_name,
+    description: result.description,
+    org_display_name: result.org_display_name,
+    org_is_mine: result.org_is_mine,
+    is_installed: result.is_installed,
+    is_preset: result.is_preset,
+    preinstalled: result.preinstalled,
+    uninstall_disabled: result.uninstall_disabled,
+    category: result.category,
+    install_count: result.install_count,
+    call_count: result.call_count,
+  };
 }
 
 function SearchResultCard({
@@ -392,6 +410,7 @@ export default function SkillListPage() {
       if (effectiveCategoryFilter === UNCATEGORIZED) return !s.category;
       return s.category === effectiveCategoryFilter;
     });
+  const skillById = useMemo(() => new Map(skills.map((s) => [s.id, s])), [skills]);
 
   return (
     <div>
@@ -673,9 +692,13 @@ export default function SkillListPage() {
 
       {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {visibleSearchResults!.map((result) => (
-            <SearchResultCard key={result.id} result={result} query={query} />
-          ))}
+          {visibleSearchResults!.map((result) => {
+            if (getResultType(result) === "skill") {
+              const skill = skillById.get(result.id) ?? searchResultToSkillSummary(result);
+              return <SkillCard key={result.id} skill={skill} query={query} />;
+            }
+            return <SearchResultCard key={result.id} result={result} query={query} />;
+          })}
         </div>
       )}
 

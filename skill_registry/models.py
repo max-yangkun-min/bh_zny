@@ -42,6 +42,15 @@ class SearchResult(BaseModel):
     score: float
     type: str = "skill"
     health_status: str | None = None
+    org_display_name: str | None = None
+    org_is_mine: bool = False
+    is_installed: bool | None = None
+    is_preset: bool = False
+    preinstalled: bool = False
+    uninstall_disabled: bool = False
+    category: str | None = None
+    install_count: int = 0
+    call_count: int = 0
 
 
 class SearchResponse(BaseModel):

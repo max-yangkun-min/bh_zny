@@ -95,8 +95,21 @@ async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10
         ):
             results.append(
                 SearchResult(
-                    id=s.id, name=s.display_name or s.name,
-                    description=s.description or "", score=1.0, type="skill",
+                    id=s.id,
+                    name=s.name,
+                    display_name=s.display_name or s.name,
+                    description=s.description or "",
+                    score=1.0,
+                    type="skill",
+                    org_display_name=s.org_display_name,
+                    org_is_mine=s.org_is_mine,
+                    is_installed=s.is_installed,
+                    is_preset=s.is_preset,
+                    preinstalled=s.preinstalled,
+                    uninstall_disabled=s.uninstall_disabled,
+                    category=s.category,
+                    install_count=s.install_count,
+                    call_count=s.call_count,
                 )
             )
             if len(results) >= limit:
@@ -193,5 +206,4 @@ async def download_skill(org: str, skill_name: str, ref: str | None = Query(None
         # UnicodeEncodeError。filename* 走 UTF-8 百分号编码；CLI 不读文件名、浏览器认 filename*。
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(skill_name + '.zip')}"},
     )
-
 

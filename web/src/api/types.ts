@@ -83,6 +83,15 @@ export interface SearchResult {
   score: number;
   type?: string;
   health_status?: string | null;
+  org_display_name?: string | null;
+  org_is_mine?: boolean;
+  is_installed?: boolean | null;
+  is_preset?: boolean;
+  preinstalled?: boolean;
+  uninstall_disabled?: boolean;
+  category?: string | null;
+  install_count?: number;
+  call_count?: number;
 }
 
 export interface SearchResponse {
@@ -174,4 +183,3 @@ export interface VersionDiffResponse {
   head: string;
   files: DiffEntry[];
 }
-

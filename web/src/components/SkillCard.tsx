@@ -12,6 +12,22 @@ function callsLabel(n: number): string {
   return n >= 10000 ? `${(n / 10000).toFixed(1)} 万次调用` : `${n} 次调用`;
 }
 
+const UNINSTALLED_SKILL_HINT = "智能助手无法看到未安装的 Skill，请先手动安装。";
+
+function UninstalledSkillHint({ listView = false }: { listView?: boolean }) {
+  const className = listView
+    ? "right-3 top-1/2 max-w-[min(22rem,calc(100%-1.5rem))] -translate-y-1/2"
+    : "left-4 right-4 bottom-[4.25rem]";
+
+  return (
+    <div
+      className={`pointer-events-none absolute z-20 hidden rounded-md border border-amber-400/40 bg-gray-950/95 px-3 py-2 text-xs leading-relaxed text-amber-100 shadow-lg shadow-black/30 backdrop-blur light:border-amber-300 light:bg-white/95 light:text-amber-800 group-hover:block group-focus-within:block ${className}`}
+    >
+      {UNINSTALLED_SKILL_HINT}
+    </div>
+  );
+}
+
 function HighlightText({ text, query }: { text: string; query: string }) {
   if (!query) return <>{text}</>;
   const parts = text.split(new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"));
@@ -58,6 +74,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   // 次行）。后端已拆分：display_name=首行，description=简介。
   const displayName = skill.display_name?.trim() || skill.name;
   const subtitle = skill.description?.trim() || "";
+  const showAssistantInstallHint = !installed && !animating && !isLocal;
 
   async function handleInstall() {
     if (animating) return;
@@ -76,8 +93,10 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
     return (
       <div
         className={`relative overflow-hidden flex items-center gap-4 px-4 py-3 hover:bg-gray-800/50 transition-[background-color] duration-150 group ${installed ? "bg-emerald-500/5 border-l-2 border-emerald-500/40 light:border-emerald-600" : ""}`}
+        title={showAssistantInstallHint ? UNINSTALLED_SKILL_HINT : undefined}
       >
         <WaterOverlay active={animating} />
+        {showAssistantInstallHint && <UninstalledSkillHint listView />}
         <Link to={`/skills/${org}/${name}`} className="flex items-center gap-4 flex-1 min-w-0 relative z-10">
           {rank != null && (
             <span className="text-lg font-bold text-gray-600 w-8 text-right shrink-0">{rank}</span>
@@ -130,13 +149,15 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const calls = skill.call_count ?? 0;
   return (
     <div
-      className={`relative overflow-hidden flex flex-col gap-3 rounded-2xl border p-[18px] shadow-sm transition-shadow hover:shadow-md ${
+      className={`group relative overflow-hidden flex flex-col gap-3 rounded-2xl border p-[18px] shadow-sm transition-shadow hover:shadow-md ${
         installed
           ? "border-emerald-500/40 bg-emerald-500/[0.04] light:border-emerald-200 light:bg-emerald-50/40"
           : "border-gray-800 bg-gray-900 light:bg-white"
       }`}
+      title={showAssistantInstallHint ? UNINSTALLED_SKILL_HINT : undefined}
     >
       <WaterOverlay active={animating} />
+      {showAssistantInstallHint && <UninstalledSkillHint />}
       <Link to={`/skills/${org}/${name}`} className="block relative z-10">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] bg-blue-500/10 light:bg-blue-50 text-blue-400 light:text-blue-600">

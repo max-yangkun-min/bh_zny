@@ -777,6 +777,7 @@ async def search_skills(
     # repo → (skill_id, display_name, blurb)，按 skill_id 去重；同时备索引文本。
     by_id: dict[str, tuple[str, str]] = {}  # skill_id -> (display_name, blurb)
     name_by_id: dict[str, str] = {}  # skill_id -> 拼音 slug
+    repo_by_id = {}
     docs: list[tuple[str, str]] = []  # (skill_id, 索引文本 = 中文名 + 简介)
     for repo in repos:
         skill_name = gitea_service.from_gitea_repo(repo.name)
@@ -792,6 +793,7 @@ async def search_skills(
         )
         by_id[skill_id] = (display, blurb)
         name_by_id[skill_id] = skill_name
+        repo_by_id[skill_id] = repo
         # 索引文本含拼音 slug——让 q=拼音（如 "ppt"）也能召回，且对齐"id/name 供精确搜"。
         docs.append((skill_id, f"{display} {blurb} {skill_name}".strip()))
 
@@ -806,19 +808,50 @@ async def search_skills(
 
     total = len(scored)
     ordered = sorted(scored.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-    results = [
-        SearchResult(
+
+    starred_ids = await _maybe_starred_ids(access)
+    counts: dict[str, int] = {}
+    try:
+        counts = await skill_stats.call_counts(session, [skill_id for skill_id, _score in ordered])
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("搜索结果回填调用量失败", exc_info=True)
+
+    results: list[SearchResult] = []
+    for skill_id, score in ordered:
+        repo = repo_by_id[skill_id]
+        try:
+            topics = await access.client.get_repo_topics(
+                repo.owner_login, repo.name, token=access.token
+            )
+        except GiteaError:
+            topics = []
+        summary = gitea_service.repo_to_summary(
+            repo,
+            topics=topics,
+            gitea_username=access.gitea_username,
+            starred_repo_ids=starred_ids,
+        )
+        summary.call_count = counts.get(skill_id, 0)
+        results.append(SearchResult(
             id=skill_id,
-            name=name_by_id[skill_id],
-            display_name=by_id[skill_id][0],
+            name=summary.name,
+            display_name=summary.display_name,
             # 简介为空（repo.description 只有中文名一行，无第二行）时回退到中文名，
             # 避免给 LLM/前端返回空 description。
-            description=by_id[skill_id][1] or by_id[skill_id][0],
+            description=summary.description or summary.display_name,
             score=score,
             type="skill",
-        )
-        for skill_id, score in ordered
-    ]
+            org_display_name=summary.org_display_name,
+            org_is_mine=summary.org_is_mine,
+            is_installed=summary.is_installed,
+            is_preset=summary.is_preset,
+            preinstalled=summary.preinstalled,
+            uninstall_disabled=summary.uninstall_disabled,
+            category=summary.category,
+            install_count=summary.install_count,
+            call_count=summary.call_count,
+        ))
     # total = 命中总数（截断前），供"共 N 个"/分页消费者；results 仍按 limit 截断。
     return SearchResponse(results=results, total=total)
 
