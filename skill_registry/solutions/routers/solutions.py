@@ -112,8 +112,15 @@ def _deployment_status_from_row(row: dict | None) -> SolutionDeploymentStatus:
     """blade-os ManagedServiceOut → SolutionDeploymentStatus;None=尚未部署(draft)。"""
     if row is None:
         return SolutionDeploymentStatus(status="draft")
+    raw = str(row.get("status") or "draft")
+    # blade-os 的 `removed`(已拆除)在 BH 语义上等同「未部署」,归一成**干净** draft:
+    # 否则前端 TERMINAL 集合不含 removed → 永久卡「部署中…」且轮询不停。
+    # 必须连 service_url/last_error/blade_os_id 一起清空——blade-os 拆除后不清
+    # service_url,若透传,前端按 draft 显示「未上线」却仍渲染指向已拆除服务的死链接。
+    if raw == "removed":
+        return SolutionDeploymentStatus(status="draft")
     return SolutionDeploymentStatus(
-        status=str(row.get("status") or "draft"),
+        status=raw,
         service_url=row.get("service_url"),
         last_error=row.get("last_error"),
         blade_os_id=row.get("id"),

@@ -101,3 +101,21 @@ def test_deployment_status_from_row_maps_fields():
     assert st.status == "running"
     assert st.service_url == "http://localhost:8080"
     assert st.blade_os_id == "abc-123"
+
+
+def test_deployment_status_from_row_removed_maps_to_clean_draft():
+    """blade-os 的 removed(已拆除)归一成干净 draft:status=draft 且不带 stale URL/error/id。
+
+    否则前端 TERMINAL 不含 removed → 卡「部署中」;且透传的 service_url 会变成
+    指向已拆除服务的死链接。
+    """
+    st = _deployment_status_from_row({
+        "id": "abc-123",
+        "status": "removed",
+        "service_url": "http://localhost:8080",
+        "last_error": "boom",
+    })
+    assert st.status == "draft"
+    assert st.service_url is None
+    assert st.last_error is None
+    assert st.blade_os_id is None
