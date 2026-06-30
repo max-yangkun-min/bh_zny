@@ -1,0 +1,59 @@
+"""上传 solution 完整校验器测试(validate_solution_files)。"""
+from skill_registry.solutions.validate import validate_solution_files
+
+
+def _b(s: str) -> bytes:
+    return s.encode()
+
+
+GOOD = {
+    "solution.yaml": _b(
+        "id: demo\nname: 演示\nmanifest_version: 3\ntype: embedded\n"
+        "layout_type: solution-app\nroles:\n  - default\n"
+    ),
+    "roles/default/role.yaml": _b("id: default\nname: 助手\nlocal_skills:\n  - hello\n"),
+    "roles/default/AGENTS.md.j2": _b("你好 {{ workspace_dir }}"),
+    "skills/builtin/hello/SKILL.md": _b("---\nname: 打招呼\ndescription: 示例\n---\n正文"),
+}
+
+
+def test_good_solution_passes():
+    assert validate_solution_files(GOOD) == []
+
+
+def test_missing_solution_yaml():
+    errs = validate_solution_files({"README.md": _b("x")})
+    assert errs and "solution.yaml" in errs[0]
+
+
+def test_collects_all_problems_at_once():
+    bad = {
+        "solution.yaml": _b(
+            "name: noid\nmanifest_version: 9\nlayout_type: weird\ntype: custom\n"
+            "logo: .env\nroles:\n  - default\n  - missing\n"
+        ),
+        "roles/default/role.yaml": _b("id: default\nlocal_skills:\n  - nope\n"),
+        "roles/default/AGENTS.md.j2": _b("{{ .bad"),
+        "skills/builtin/hello/SKILL.md": _b("no frontmatter"),
+        ".env": _b("x"),
+    }
+    errs = validate_solution_files(bad)
+    joined = "\n".join(errs)
+    # 一次性把多类问题都返回
+    assert "id" in joined
+    assert "manifest_version" in joined
+    assert "layout_type" in joined
+    assert "logo" in joined
+    assert "missing" in joined  # 缺 role.yaml
+    assert "nope" in joined  # local_skill 找不到
+    assert "frontmatter" in joined
+    assert "custom" in joined  # custom 缺 deploy
+    assert len(errs) >= 7
+
+
+def test_custom_needs_deploy():
+    sol = {
+        "solution.yaml": _b("id: c\nname: c\nmanifest_version: 3\ntype: custom\nroles: []\n"),
+    }
+    errs = validate_solution_files(sol)
+    assert any("custom" in e and "deploy" in e for e in errs)

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Upload, ArrowLeft } from "lucide-react";
-import { fetchSolutionOrgs, uploadSolution } from "../api/solutionClient";
+import { Upload, ArrowLeft, HardDriveUpload } from "lucide-react";
+import { fetchSolutionOrgs, fetchSolutionIntegrations, uploadSolution } from "../api/solutionClient";
 import type { SolutionOrg } from "../api/solutionTypes";
 
 export default function SolutionUploadPage() {
@@ -14,16 +14,29 @@ export default function SolutionUploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bladeOsUrl, setBladeOsUrl] = useState<string | null>(null);
 
   useEffect(() => {
     fetchSolutionOrgs()
       .then((resp) => {
         const opts = resp.org_options ?? resp.orgs.map((o) => ({ id: o, display_name: o }));
         setOrgs(opts);
-        if (opts.length > 0) setOrg(opts[0].id);
+        // 默认选第一个可写项(个人 namespace / 加入的 org),避免默认落到只读 preset org
+        // 导致首次上传 403;无 writable 标记时回退到最后一项(个人 namespace 排在末尾)。
+        const writable = opts.find((o) => o.writable) ?? opts[opts.length - 1];
+        if (writable) setOrg(writable.id);
       })
       .catch(() => setOrgs([]));
+    fetchSolutionIntegrations()
+      .then((r) => setBladeOsUrl(r.blade_os_url))
+      .catch(() => setBladeOsUrl(null));
   }, []);
+
+  function openImageManager() {
+    if (!bladeOsUrl) return;
+    // 跳到 blade-os 的「镜像管理」app（docker load 依赖镜像 tar）。
+    window.open(`${bladeOsUrl.replace(/\/$/, "")}/#open-app?id=image-manager`, "_blank", "noopener");
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -102,6 +115,21 @@ export default function SolutionUploadPage() {
             </p>
           )}
         </Field>
+
+        {bladeOsUrl && (
+          <Field label="依赖镜像">
+            <button
+              type="button"
+              onClick={openImageManager}
+              className="inline-flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-200 hover:border-blue-500"
+            >
+              <HardDriveUpload className="h-4 w-4" /> 上传镜像（docker load）
+            </button>
+            <p className="mt-1.5 text-xs text-gray-500">
+              方案依赖的私有镜像需先在 blade-os 导入。点此跳转「镜像管理」上传镜像 tar 包。
+            </p>
+          </Field>
+        )}
 
         <label className="flex items-center gap-2 text-sm text-gray-300">
           <input

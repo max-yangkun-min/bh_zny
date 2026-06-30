@@ -372,6 +372,7 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
         return
 
     from ..gitea.service import preset_org_names
+    from ..solutions import is_solution_repo
 
     try:
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
@@ -382,6 +383,10 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
                 if not repos:
                     break
                 for repo in repos:
+                    # preset 预装只针对 skill;solution(solution-- 仓库)必须用户自己
+                    # 显式安装(star),不随首登自动装,否则新用户一上来就一堆"已安装"方案。
+                    if is_solution_repo(repo.name):
+                        continue
                     await client.star_repo(org, repo.name, token=token)
                 if len(repos) < 50:
                     break

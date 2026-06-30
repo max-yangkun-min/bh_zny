@@ -3,6 +3,7 @@ import type {
   SolutionDetail,
   SolutionUploadResponse,
   SolutionOrgListResponse,
+  SolutionDeploymentStatus,
 } from "./solutionTypes";
 import type { FileListResponse, FileContentResponse } from "./types";
 import {
@@ -41,6 +42,11 @@ export function fetchSolutions(): Promise<SolutionListResponse> {
 
 export function fetchSolutionOrgs(): Promise<SolutionOrgListResponse> {
   return fetchJSON(`${BASE}/solutions/orgs`, true);
+}
+
+/** 集成信息:blade-os 浏览器可达地址(「上传镜像」跳转用)。未配则 blade_os_url=null。 */
+export function fetchSolutionIntegrations(): Promise<{ blade_os_url: string | null }> {
+  return fetchJSON(`${BASE}/solutions/integrations`, true);
 }
 
 export function fetchSolutionDetail(org: string, name: string): Promise<SolutionDetail> {
@@ -100,6 +106,55 @@ export async function deleteSolution(org: string, name: string): Promise<void> {
     throw new Error(err.detail || `Delete failed: ${res.status}`);
   }
   cache.clear();
+}
+
+// ---------------------------------------------------------------------------
+// 部署(上线/下线)—— 后端转调 blade-os
+// ---------------------------------------------------------------------------
+
+const solPath = (org: string, name: string) =>
+  `${BASE}/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}`;
+
+async function mutate<T>(url: string, method: string): Promise<T> {
+  const res = await fetch(buildApiUrl(url), { method, credentials: "include" });
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `${method} ${url} 失败: ${res.status}`);
+  }
+  cache.clear();
+  if (res.status === 204) return undefined as T;
+  return res.json().catch(() => undefined as T);
+}
+
+/** 上线:触发 blade-os 部署。返回当前管理态。 */
+export function deploySolution(org: string, name: string): Promise<SolutionDeploymentStatus> {
+  return mutate(`${solPath(org, name)}/deploy`, "POST");
+}
+
+/** 查实时部署状态(轮询用)。 */
+export function fetchSolutionDeployment(org: string, name: string): Promise<SolutionDeploymentStatus> {
+  return fetchJSON(`${solPath(org, name)}/deployment`);
+}
+
+/** 下线/拆除。 */
+export function teardownSolutionDeployment(org: string, name: string): Promise<void> {
+  return mutate(`${solPath(org, name)}/deployment`, "DELETE");
+}
+
+/** logo 图片 URL(后端 /logo 接口);前端 <img src> 直接用。 */
+export function solutionLogoUrl(org: string, name: string): string {
+  return buildApiUrl(`${solPath(org, name)}/logo`);
+}
+
+/** 安装(收藏)。 */
+export function installSolution(org: string, name: string): Promise<void> {
+  return mutate(`${BASE}/me/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}/install`, "POST");
+}
+
+/** 卸载(取消收藏)。 */
+export function uninstallSolution(org: string, name: string): Promise<void> {
+  return mutate(`${BASE}/me/solutions/${encodeURIComponent(org)}/${encodeURIComponent(name)}/install`, "DELETE");
 }
 
 export async function downloadSolutionZip(org: string, name: string): Promise<Blob> {

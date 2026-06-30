@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import PageHeader, { headerActionClass } from "../components/PageHeader";
-import { Layers, Users, Package, Upload, Search } from "lucide-react";
-import { fetchSolutionOrgs, fetchSolutions } from "../api/solutionClient";
-import type { SolutionOrg, SolutionSummary } from "../api/solutionTypes";
+import { Layers, Users, Package, Upload, Search, Star } from "lucide-react";
+import { fetchSolutionOrgs, fetchSolutions, solutionLogoUrl } from "../api/solutionClient";
+import type { DeployStatus, SolutionOrg, SolutionSummary } from "../api/solutionTypes";
 import { useAuth } from "../AuthContext";
 
 const ORG_ALL = "__all__";
@@ -187,14 +187,27 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
     >
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="rounded-md bg-blue-500/15 p-1.5">
-            <Layers className="h-4 w-4 text-blue-300" />
-          </div>
+          {solution.logo_path ? (
+            <img
+              src={solutionLogoUrl(org, name)}
+              alt=""
+              className="h-7 w-7 shrink-0 rounded-md object-contain bg-white/5"
+            />
+          ) : (
+            <div className="rounded-md bg-blue-500/15 p-1.5">
+              <Layers className="h-4 w-4 text-blue-300" />
+            </div>
+          )}
           <h3 className="truncate text-base font-semibold text-gray-50">{solution.name}</h3>
         </div>
-        <span className="shrink-0 rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
-          {solution.org_display_name || solution.org}
-        </span>
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          {(solution.install_required || solution.deploy_status) && (
+            <SolutionStatusBadge status={solution.deploy_status ?? "draft"} />
+          )}
+          <span className="rounded-full bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-300">
+            {solution.org_display_name || solution.org}
+          </span>
+        </div>
       </div>
 
       <p className="mb-4 line-clamp-3 flex-1 text-sm text-gray-400">{solution.description || "—"}</p>
@@ -206,6 +219,14 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
         <span className="inline-flex items-center gap-1">
           <Package className="h-3.5 w-3.5" /> {solution.builtin_skill_count} 个内置 skill
         </span>
+        <span className="inline-flex items-center gap-1" title="安装量（= star 数）">
+          <Star className="h-3.5 w-3.5" /> {solution.install_count ?? 0} 安装
+        </span>
+        {solution.installed && (
+          <span className="inline-flex items-center gap-1 text-amber-300">
+            <Star className="h-3.5 w-3.5 fill-amber-300" /> 已安装
+          </span>
+        )}
         {solution.version && (
           <span className="ml-auto rounded bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] text-gray-400">
             v{solution.version}
@@ -213,5 +234,27 @@ function SolutionCard({ solution }: { solution: SolutionSummary }) {
         )}
       </div>
     </Link>
+  );
+}
+
+function SolutionStatusBadge({ status }: { status: DeployStatus }) {
+  const view = (() => {
+    switch (status) {
+      case "running":
+        return { label: "运行中", dot: "bg-emerald-400", cls: "bg-emerald-500/15 text-emerald-300" };
+      case "error":
+        return { label: "异常", dot: "bg-red-400", cls: "bg-red-500/15 text-red-300" };
+      case "stopped":
+        return { label: "已停用", dot: "bg-gray-400", cls: "bg-gray-700/40 text-gray-300" };
+      case "draft":
+        return { label: "未上线", dot: "bg-gray-500", cls: "bg-gray-700/40 text-gray-400" };
+      default:
+        return { label: "启动中", dot: "bg-amber-400 animate-pulse", cls: "bg-amber-500/15 text-amber-300" };
+    }
+  })();
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${view.cls}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${view.dot}`} /> {view.label}
+    </span>
   );
 }

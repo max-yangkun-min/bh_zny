@@ -83,6 +83,25 @@ class Settings(BaseSettings):
     def delegate_pat_to_bo(self) -> bool:
         return bool(self.bo_internal_url.strip() and self.bo_internal_secret.strip())
 
+    # ---- Blade OS 部署集成（解决方案"上线/部署"调 os 能力） ----
+    # 配了 base_url 才开放 solution 的部署端点;部署时调 blade-os
+    # POST /api/v1/services/managed{kind:deployment},由 blade-os 回拉归档起 compose。
+    blade_os_base_url: str = ""  # 例: http://blade-os.internal:8000
+    blade_os_service_token: str = ""  # blade-os 的 service token(Bearer)
+    blade_os_http_timeout: float = 15.0
+    # 浏览器可达的 blade-os 地址(给前端「上传镜像」跳转用)。留空则按请求 host
+    # 的 hostname + blade_os_base_url 的端口推断(box 风格,跨机器访问免硬编码)。
+    blade_os_public_base_url: str = ""
+    # 「界面+skill」方案假上线时,外链指向 blade-agent 的 /sol/<id> 对话页。
+    blade_agent_base_url: str = ""         # 内网基址(取端口推断浏览器地址用)
+    blade_agent_public_base_url: str = ""  # 浏览器可达 blade-agent 地址
+    # blade-os 回拉解决方案归档的地址(它能访问到的本服务公网/内网基址);
+    # 留空则部署时回退用请求的 base url。
+    self_public_base_url: str = ""
+
+    def blade_os_enabled(self) -> bool:
+        return bool(self.blade_os_base_url.strip())
+
     # 内部 service-to-service 接口（/api/internal/*）的共享密钥。
     # 别的 app（如 blade-agent）调 bh 取用户 Gitea PAT 时，除了转发用户 JWT，
     # 还要带 X-Internal-Secret header。留空 = 内部接口整体关闭（404），
