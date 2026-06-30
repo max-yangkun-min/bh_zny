@@ -223,8 +223,8 @@ export default function SkillListPage() {
   const moreRef = useRef<HTMLDivElement | null>(null);
   const advRef = useRef<HTMLDivElement | null>(null);
   const { user } = useAuth();
-  const { isLocal, baEditorUrl } = useRuntime();
-  const newSkillUrl = buildBaSkillNewUrl(baEditorUrl);
+  const { isLocal, bladeAgentUrl } = useRuntime();
+  const newSkillUrl = buildBaSkillNewUrl(bladeAgentUrl);
   const { isInstalled } = useInstallState();
   const { isHidden } = useHiddenOrgs(user?.id ?? null);
 

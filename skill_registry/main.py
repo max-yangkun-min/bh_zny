@@ -162,8 +162,8 @@ async def runtime_info():
         "auth_enabled": settings.auth_enabled(),
         # gitea 模式下迁移入口常驻（拖拽上传备份包即可，无需配 LEGACY_DATA_PATH）。
         "legacy_migration_enabled": settings.runtime_mode() == "gitea",
-        # 前端运行时配置：BA 技能编辑器地址（空=详情页隐藏「编辑」入口）。
-        "ba_editor_url": settings.ba_editor_url,
+        # 前端运行时配置：blade-agent 站点地址（空=隐藏编辑/对话/AI 辅助入口）。
+        "blade_agent_url": settings.blade_agent_url,
         # 应用版本（= skill-registry 包版本，pyproject）。侧边栏展示，空=不显示。
         "app_version": _app_version(),
         # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。

@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from skill_registry import database  # noqa: E402
 from skill_registry.resource_models import Resource  # noqa: E402
 from sqlmodel import select  # noqa: E402
-import os  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
 
@@ -53,7 +52,7 @@ async def seed() -> None:
                 "app_name": "简历筛选助手",
             }),
             secrets_json=json.dumps({
-                "app_api_key": os.environ.get("DIFY_APP_API_KEY", "app-REPLACE-ME"),
+                "app_api_key": "app-REPLACE-ME",
             }),
             extra_json="{}",
             created_at=now,

@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     ]
 
     # ---- 文件读取上限（影响单文件下载/展示） ----
-    max_file_read_bytes: int = 2 * 1024 * 1024  # 2 MB
+    max_file_read_bytes: int = 3 * 1024 * 1024  # 3 MB
 
     # ---- Auth ----
     auth_db_path: str = "./data/auth.db"
@@ -67,11 +67,23 @@ class Settings(BaseSettings):
     presets_yaml_path: str = "./configs/presets.yaml"
 
     # ---- 前端运行时配置（经 /api/runtime 下发，前端不再 build 时烤）----
-    # blade-agent 技能编辑器站点地址（含 scheme/host，可带子路径）。配了才在 skill
-    # 详情页显示「编辑」入口——跳 {base}/studio/skill-editor?skill_id=org/name。
-    # 留空则隐藏入口。每套部署各自配（env SKILL_REGISTRY_BA_EDITOR_URL），这样同一
-    # 镜像能对不同 box，不必 build 时写死。
-    ba_editor_url: str = ""
+    # blade-agent 站点地址（裸 origin，含 scheme/host，可带反代子路径如 /agent，但**别带
+    # /chat、/studio 等具体路由**——那些由代码派生），浏览器可达。
+    # 配了才显示相关入口，由代码派生三条 path：
+    #   技能编辑     {base}/studio/skill-editor?skill_id=org/name
+    #   方案对话     {base}/open-solution?id=org/name      （界面+skill 假上线外链）
+    #   资源 AI 辅助  {base}/chat?mode=embed&intent=...      （详情页内嵌聊天 iframe）
+    # 留空则上述入口全部隐藏。每套部署各自配 env SKILL_REGISTRY_BLADE_AGENT_URL，
+    # 同一镜像即可对不同 box，不必 build 时写死。旧 env 名（BA_EDITOR_URL /
+    # BLADE_AGENT_PUBLIC_BASE_URL）仍兼容，便于平滑升级。
+    blade_agent_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SKILL_REGISTRY_BLADE_AGENT_URL",
+            "SKILL_REGISTRY_BA_EDITOR_URL",
+            "SKILL_REGISTRY_BLADE_AGENT_PUBLIC_BASE_URL",
+        ),
+    )
 
     # ---- 委托给 Blade OAuth(bo) 经纪人取 Gitea PAT ----
     # 两者都配了 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
@@ -92,21 +104,12 @@ class Settings(BaseSettings):
     # 浏览器可达的 blade-os 地址(给前端「上传镜像」跳转用)。留空则按请求 host
     # 的 hostname + blade_os_base_url 的端口推断(box 风格,跨机器访问免硬编码)。
     blade_os_public_base_url: str = ""
-    # 「界面+skill」方案假上线时,外链指向 blade-agent 的 /sol/<id> 对话页。
-    blade_agent_base_url: str = ""         # 内网基址(取端口推断浏览器地址用)
-    blade_agent_public_base_url: str = ""  # 浏览器可达 blade-agent 地址
     # blade-os 回拉解决方案归档的地址(它能访问到的本服务公网/内网基址);
     # 留空则部署时回退用请求的 base url。
     self_public_base_url: str = ""
 
     def blade_os_enabled(self) -> bool:
         return bool(self.blade_os_base_url.strip())
-
-    # 内部 service-to-service 接口（/api/internal/*）的共享密钥。
-    # 别的 app（如 blade-agent）调 bh 取用户 Gitea PAT 时，除了转发用户 JWT，
-    # 还要带 X-Internal-Secret header。留空 = 内部接口整体关闭（404），
-    # 避免浏览器前端凭 cookie 直接薅到明文 PAT。
-    internal_api_secret: str = ""
 
     # ---- 本地模式 ----
     # `gitea_base_url` 未配时 fallback 到本地文件夹后端——一个 root 下挂
@@ -143,6 +146,43 @@ class Settings(BaseSettings):
         if self.runtime_mode() == "local":
             return False
         return Path(self.oauth_config_yaml_path).is_file()
+
+    @model_validator(mode="after")
+    def _warn_legacy_blade_agent_base_url(self):
+        # 旧 SKILL_REGISTRY_BLADE_AGENT_BASE_URL(内网基址)已删、且**没**并入 blade_agent_url
+        # 的 alias——它是内网地址,不能直接当浏览器可达地址下发(会 fail-silent)。只配过它
+        # 的老部署升级后 BA 入口会隐藏、embedded 方案上线 503;启动时显式 warning,把静默失败
+        # 变成可诊断。详见 issue #187。
+        if self.blade_agent_url.strip():
+            return self
+        import os
+
+        key = "SKILL_REGISTRY_BLADE_AGENT_BASE_URL"
+        present = bool(os.environ.get(key))
+        if not present:
+            # extra='ignore' 把 .env 里的旧 key 静默丢弃、且不写进 os.environ——单查
+            # os.environ 会漏掉把旧变量留在 .env(而非 export)的部署,所以补查 env_file。
+            env_file = self.model_config.get("env_file") or ".env"
+            try:
+                for raw in Path(env_file).read_text(encoding="utf-8").splitlines():
+                    line = raw.strip()
+                    if (
+                        line
+                        and not line.startswith("#")
+                        and line.split("=", 1)[0].strip().upper() == key
+                    ):
+                        present = True
+                        break
+            except OSError:
+                pass
+        if present:
+            logger.warning(
+                "检测到已废弃的 SKILL_REGISTRY_BLADE_AGENT_BASE_URL,但未配 "
+                "SKILL_REGISTRY_BLADE_AGENT_URL——BA 编辑/对话/AI 辅助入口将隐藏,"
+                "embedded 方案上线会 503;请改配 SKILL_REGISTRY_BLADE_AGENT_URL "
+                "为浏览器可达的 blade-agent 地址(见 .env.example)。"
+            )
+        return self
 
 
 settings = Settings()

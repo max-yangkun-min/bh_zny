@@ -24,6 +24,7 @@ import { TestConnectionButton } from "../components/TestConnectionButton";
 import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
 import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
 import { aiAssistAvailable } from "../api/http";
+import { useRuntime } from "../RuntimeContext";
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
@@ -110,6 +111,7 @@ export default function DataSourceDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
   const [editing, setEditing] = useState(false);
+  const { bladeAgentUrl } = useRuntime();
   const [aiOpen, setAiOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -293,7 +295,7 @@ export default function DataSourceDetailPage() {
   const metaLine = [drLabel, stLabel, hostPort && `${hostPort}${cfg.database ? ` / ${cfg.database}` : ""}`]
     .filter(Boolean)
     .join("  ·  ");
-  const showAi = !editing && aiAssistAvailable();
+  const showAi = !editing && aiAssistAvailable(bladeAgentUrl);
 
   const testBtn = (
     <TestConnectionButton

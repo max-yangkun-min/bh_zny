@@ -94,46 +94,34 @@ data/
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `SKILL_REGISTRY_SKILL_PATHS` | `["./data/skills"]` | skill 目录路径列表（JSON 数组） |
-| `SKILL_REGISTRY_USER_SKILL_PATH` | `./data/users` | 用户私有 skill 根目录 |
 | `SKILL_REGISTRY_HOST` | `0.0.0.0` | 监听地址 |
 | `SKILL_REGISTRY_PORT` | `8010` | 监听端口 |
-| `SKILL_REGISTRY_EMBEDDING_PROVIDER` | `none` | Embedding 模式：`none` / `local` / `openai` |
-| `SKILL_REGISTRY_EMBEDDING_MODEL` | `BAAI/bge-small-zh-v1.5` | 本地 Embedding 模型路径 |
-| `SKILL_REGISTRY_OPENAI_API_KEY` | 空 | OpenAI 兼容 Embedding API Key |
-| `SKILL_REGISTRY_OPENAI_BASE_URL` | 空 | OpenAI 兼容 API Base URL |
-| `SKILL_REGISTRY_OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | OpenAI 兼容 Embedding 模型名 |
-| `SKILL_REGISTRY_BM25_WEIGHT` | `0.4` | BM25 搜索权重 |
-| `SKILL_REGISTRY_EMBEDDING_WEIGHT` | `0.6` | Embedding 搜索权重 |
-| `SKILL_REGISTRY_SIMILARITY_THRESHOLD` | `0.9` | 发布时相似度检查阈值（0 禁用） |
-| `SKILL_REGISTRY_SIMILARITY_CHECK_STRICT` | `false` | 相似度检查失败时是否阻止发布 |
-| `SKILL_REGISTRY_INCREMENTAL_EMBEDDING` | `true` | 是否增量更新 Embedding 索引 |
-| `SKILL_REGISTRY_USE_POLLING` | `false` | 文件监听使用轮询模式 |
-| `SKILL_REGISTRY_DEBOUNCE_MS` | `500` | 文件变化去抖时间（毫秒） |
-| `SKILL_REGISTRY_CORS_ORIGINS` | `["http://localhost:5173", ...]` | CORS 允许的源（JSON 数组或逗号分隔） |
-| `SKILL_REGISTRY_AUTH_DB_PATH` | `./data/auth.db` | 用户与授权关系 SQLite 数据库 |
-| `OAUTH_CONFIG_YAML_PATH` | `./configs/oauth_config.yaml` | blade-auth-client OAuth YAML 配置路径 |
-| `SKILL_REGISTRY_MAX_UPLOAD_BYTES` | `52428800` | 单次上传 zip 最大字节数 |
-| `SKILL_REGISTRY_MAX_ZIP_FILES` | `500` | 上传 zip 最大文件数 |
-| `SKILL_REGISTRY_MAX_ZIP_UNCOMPRESSED_BYTES` | `209715200` | 上传 zip 解压后最大总字节数 |
-| `SKILL_REGISTRY_MAX_FILE_READ_BYTES` | `2097152` | API 读取普通文件最大字节数 |
-| `SKILL_REGISTRY_MAX_SKILL_MD_BYTES` | `1048576` | 解析 `SKILL.md` 最大字节数 |
-| `SKILL_REGISTRY_DB_PATH` | `./data/tool_registry.db` | 资源/工具注册中心 SQLite 数据库 |
-| `SKILL_REGISTRY_HEALTH_CHECK_INTERVAL` | `300` | 资源健康检查间隔（秒） |
-| `SKILL_REGISTRY_HEALTH_CHECK_TIMEOUT` | `10` | 单次健康检查超时（秒） |
-| `SKILL_REGISTRY_HEALTH_CHECK_LOG_RETAIN` | `100` | 每个资源保留的健康检查日志条数 |
+| `SKILL_REGISTRY_CORS_ORIGINS` | `["http://localhost:5173", ...]` | 前端 CORS 允许源（JSON 数组或逗号分隔） |
+| `SKILL_REGISTRY_MAX_FILE_READ_BYTES` | `3145728` | 网页预览单文件正文的上限（3MB；不限制下载） |
+| `SKILL_REGISTRY_AUTH_DB_PATH` | `./data/auth.db` | 用户 / oauth 账号 / 加密 PAT 库 |
+| `SKILL_REGISTRY_RESOURCES_DB_PATH` | `./data/resources.db` | 用户私有 resource 元数据 + 凭据库 |
+| `OAUTH_CONFIG_YAML_PATH` | `./configs/oauth_config.yaml` | blade-auth-client OAuth YAML（**无前缀**）；文件不存在则 auth 禁用 |
+| `SKILL_REGISTRY_GITEA_BASE_URL` | 空 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
+| `SKILL_REGISTRY_GITEA_ADMIN_TOKEN` | 空 | Gitea site-admin token：bootstrap 预置、匿名浏览兜底、自建模式建号签 PAT |
+| `SKILL_REGISTRY_GITEA_HTTP_TIMEOUT` | `10` | Gitea 请求超时（秒） |
+| `SKILL_REGISTRY_PAT_ENCRYPTION_KEY` | 空 | 加密落库用户 Gitea PAT 的 Fernet 密钥；gitea 模式必配 |
+| `SKILL_REGISTRY_PRESETS_YAML_PATH` | `./configs/presets.yaml` | 预置 org/skill 清单；文件不存在则跳过 bootstrap |
+| `SKILL_REGISTRY_BLADE_AGENT_URL` | 空 | blade-agent 站点地址（浏览器可达裸 origin）；派生技能编辑 / 方案对话 / 资源 AI 辅助三个入口，空=全隐藏。兼容旧名 `BA_EDITOR_URL`、`BLADE_AGENT_PUBLIC_BASE_URL` |
+| `SKILL_REGISTRY_BO_INTERNAL_URL` | 空 | 委托 blade-oauth 取用户 Gitea PAT 的内网地址（与 SECRET 同配才启用委托模式） |
+| `SKILL_REGISTRY_BO_INTERNAL_SECRET` | 空 | 调 bo 内部接口的共享密钥（X-Internal-Secret） |
+| `SKILL_REGISTRY_BLADE_OS_BASE_URL` | 空 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
+| `SKILL_REGISTRY_BLADE_OS_SERVICE_TOKEN` | 空 | blade-os service token（Bearer） |
+| `SKILL_REGISTRY_BLADE_OS_HTTP_TIMEOUT` | `15` | blade-os 请求超时（秒） |
+| `SKILL_REGISTRY_BLADE_OS_PUBLIC_BASE_URL` | 空 | 〔可选〕浏览器跳 blade-os「镜像管理」地址；留空则按请求推断 |
+| `SKILL_REGISTRY_SELF_PUBLIC_BASE_URL` | 空 | 〔可选〕blade-os 回拉本服务归档的基址；留空则用请求 base url |
+| `SKILL_REGISTRY_LOCAL_DATA_PATH` | `./data/local` | 本地文件夹模式根目录（skills/ + solutions/） |
+| `SKILL_REGISTRY_APP_VERSION` | 空 | 镜像版本号（CI 由 git tag 注入），侧边栏展示 |
 
-前端开发配置不要放在仓库根目录 `.env`，避免被后端 Settings 当作未知字段读取。需要时可通过 shell 或 `web/.env` 设置：
+前端生产产物一律打同源 `/api`（FastAPI 同源托管 + 反代），不再有 build 时的 API 前缀变量。dev 联调用 shell 或 `web/.env` 设置代理目标（这些 `VITE_` 变量不进生产 bundle）：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `VITE_API_TARGET` | `http://localhost:${SKILL_REGISTRY_PORT:-8010}` | Vite dev server `/api` 代理目标 |
-| `VITE_API_BASE_URL` | 空 | 前端构建产物运行时请求的 API 前缀；为空表示同源 |
-
-Embedding 支持三种模式：
-- `none` - 纯 BM25（默认，无需额外依赖）
-- `local` - 本地模型（需安装 `uv sync --extra local-embedding` 或 `pip install -e ".[local-embedding]"`）
-- `openai` - OpenAI 兼容 API（需安装 `uv sync --extra openai` 或 `pip install -e ".[openai]"`）
+| `VITE_API_TARGET` | `http://localhost:${SKILL_REGISTRY_PORT:-8010}` | Vite dev server `/api` 代理目标（仅 dev） |
 
 ## 搜索机制
 

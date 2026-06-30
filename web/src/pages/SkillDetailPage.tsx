@@ -71,7 +71,7 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isLocal, baEditorUrl } = useRuntime();
+  const { isLocal, bladeAgentUrl } = useRuntime();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
   const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
@@ -458,7 +458,7 @@ export default function SkillDetailPage() {
               本地模式无版本/release/diff/fork——只留下载与删除。 */}
           <div className="flex items-center gap-1 pl-1 border-l border-gray-800 ml-1">
             {(() => {
-              const editUrl = buildBaSkillEditUrl(skillId, baEditorUrl);
+              const editUrl = buildBaSkillEditUrl(skillId, bladeAgentUrl);
               return !isLocal && skill.can_manage === true && editUrl ? (
                 <a
                   href={editUrl}

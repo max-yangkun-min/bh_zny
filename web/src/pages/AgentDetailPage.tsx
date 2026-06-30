@@ -20,6 +20,7 @@ import { TestConnectionButton } from "../components/TestConnectionButton";
 import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
 import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
 import { aiAssistAvailable } from "../api/http";
+import { useRuntime } from "../RuntimeContext";
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
@@ -56,6 +57,7 @@ export default function AgentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const { bladeAgentUrl } = useRuntime();
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
@@ -178,7 +180,7 @@ export default function AgentDetailPage() {
   const ok = item.last_test_ok;
   const tone = testTone(item.last_test_level, ok);
   const status = TEST_PILL[tone];
-  const showAi = !editing && aiAssistAvailable();
+  const showAi = !editing && aiAssistAvailable(bladeAgentUrl);
 
   const testBtn = (
     <TestConnectionButton

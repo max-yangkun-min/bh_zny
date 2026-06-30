@@ -234,11 +234,10 @@ Casdoor 首登
 | `PAT_ENCRYPTION_KEY` | Fernet 密钥（44 字符 base64），加密用户 PAT |
 | `PRESETS_YAML_PATH` | 预置清单路径，默认 `./configs/presets.yaml` |
 | `GITEA_HTTP_TIMEOUT` | Gitea 调用超时，默认 10s |
-| `INTERNAL_API_SECRET` | `/api/internal/*` 的 service 间共享密钥；留空则内部接口整体关闭（404） |
 
 ### 废弃
 
-`SKILL_PATHS` / `USER_SKILL_PATH` / `DB_PATH`（tool_registry）/ 所有 embedding/search/watcher/health_check 相关字段。
+`SKILL_PATHS` / `USER_SKILL_PATH` / `DB_PATH`（tool_registry）/ 所有 embedding/search/watcher/health_check 相关字段。`INTERNAL_API_SECRET`（连同 `GET /api/internal/gitea-credentials` 一并删除，经纪人已迁到 bo，见上文删除线条目）。
 
 ### 新增配置文件
 

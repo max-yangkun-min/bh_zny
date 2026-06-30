@@ -21,6 +21,7 @@ import { testTone, TEST_PILL } from "../api/testState";
 import { ResourceToolPanel } from "../components/ResourceToolPanel";
 import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
 import { aiAssistAvailable } from "../api/http";
+import { useRuntime } from "../RuntimeContext";
 
 const providerStyle: Record<string, { label: string; icon: typeof Cpu }> = {
   mcp: { label: "MCP", icon: Cpu },
@@ -50,6 +51,7 @@ export default function ToolDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const { bladeAgentUrl } = useRuntime();
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
@@ -176,7 +178,7 @@ export default function ToolDetailPage() {
     .join("  ·  ");
   const ok = provider.last_test_ok;
   const status = TEST_PILL[testTone(provider.last_test_level, ok)];
-  const showAi = !editing && aiAssistAvailable();
+  const showAi = !editing && aiAssistAvailable(bladeAgentUrl);
 
   return (
     <div className="space-y-5">

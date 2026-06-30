@@ -17,21 +17,18 @@ export class ApiError extends Error {
   }
 }
 
-export function getApiBaseUrl(): string {
-  return String(import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
-}
-
+// 前端一律打同源 /api（FastAPI 同源托管 dist + 反代）。保留这层薄封装只为不动几十处
+// 调用方；不再有构建期的 VITE_API_BASE_URL 烤死在 bundle 里。
 export function buildApiUrl(path: string): string {
-  const base = getApiBaseUrl();
-  return base ? `${base}${path}` : path;
+  return path;
 }
 
 // 用 BA 编辑器地址 + skillId 拼出深链。用 URL 构造而非字符串拼接，以正确处理
 // base 带子路径/查询串的情况，并拒绝非 http(s) 协议。base 缺失或非法时返回 null，
 // 调用方据此隐藏入口。
 //
-// base 由后端 /api/runtime 在运行时下发（见 RuntimeContext.baEditorUrl），不再走
-// build 时的 VITE_BA_EDITOR_URL——那样会把 URL 烤死在镜像里、各 box 无法各配。
+// base 由后端 /api/runtime 在运行时下发（见 RuntimeContext.bladeAgentUrl），不再走
+// build 时的 env——那样会把 URL 烤死在镜像里、各 box 无法各配。
 export function buildBaSkillEditUrl(skillId: string, base: string): string | null {
   base = String(base ?? "").replace(/\/$/, "");
   if (!base || !skillId) return null;
@@ -69,36 +66,33 @@ export function buildBaSkillNewUrl(base: string): string | null {
   return url.toString();
 }
 
-// blade-agent 嵌入式聊天入口（含 scheme/host）。配置了才在资源详情页显示「AI 辅助」
-// 入口——打开 {base}?mode=embed&intent=...，BA 自动建会话并预填开场白。
-export function getBaEmbedBaseUrl(): string {
-  return String(import.meta.env.VITE_BA_EMBED_URL ?? "").trim();
-}
-
-// 用 BA 嵌入地址 + 开场白拼深链。配置缺失/非 http(s) 返回 null，调用方据此隐藏入口。
-export function buildBaResourceChatUrl(intent: string): string | null {
-  const base = getBaEmbedBaseUrl();
+// 用 BA 站点地址 + 开场白拼资源 AI 辅助的嵌入聊天深链：{base}/chat?mode=embed&intent=...
+// base = RuntimeContext.bladeAgentUrl（后端 /api/runtime 运行时下发，与编辑器同一个 BA
+// 地址）。用 URL 构造补 /chat 并保留 base 自带的子路径/查询串（反代子路径不会 404），
+// 拒绝非 http(s)。base 缺失/非法返回 null，调用方据此隐藏「AI 辅助」入口。
+export function buildBaResourceChatUrl(intent: string, base: string): string | null {
+  base = String(base ?? "").replace(/\/$/, "");
   if (!base) return null;
-  let url: URL;
+  let parsed: URL;
   try {
-    url = new URL(base);
+    parsed = new URL(base);
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  // 直接在 base URL 上叠 query——**原样保留 path（含尾斜杠）**，否则
-  // VITE_BA_EMBED_URL=https://host/agent/ 会变成 /agent?...，反代子路径会 404
-  // （adversarial-review）。base 自带的 query（如 ?tenant=）也一并保留。
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const basePath = parsed.pathname.replace(/\/$/, "");
+  const url = new URL(`${basePath}/chat`, parsed.origin);
+  url.search = parsed.search; // 保留 base 自带的查询参数（如 ?tenant=）
   url.searchParams.set("mode", "embed");
   url.searchParams.set("intent", intent);
   return url.toString();
 }
 
-// AI 辅助入口是否可用（= 配了 VITE_BA_EMBED_URL）。详情页据此决定显不显示入口。
+// AI 辅助入口是否可用（= 配了合法的 bladeAgentUrl）。详情页据此决定显不显示入口。
 // 放这里而非 ResourceAIDrawer.tsx：那是组件文件，导出非组件会破坏 fast-refresh
 // （react-refresh/only-export-components）。
-export function aiAssistAvailable(): boolean {
-  return buildBaResourceChatUrl("probe") !== null;
+export function aiAssistAvailable(base: string): boolean {
+  return buildBaResourceChatUrl("probe", base) !== null;
 }
 
 export function clearLegacyAuthStorage(): void {

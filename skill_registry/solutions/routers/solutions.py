@@ -780,22 +780,23 @@ def _registry_base(request: Request) -> str:
     return base.rstrip("/") if base else str(request.base_url).rstrip("/")
 
 
-def _blade_agent_base(request: Request) -> str:
-    """浏览器可达的 blade-agent 基址(界面+skill 假上线外链用)。
-    优先 blade_agent_public_base_url;否则按请求 host 的 hostname + blade_agent_base_url
-    端口推断(box 风格)。都没有则空。"""
-    base = settings.blade_agent_public_base_url.strip()
-    if base:
-        return base.rstrip("/")
-    internal = settings.blade_agent_base_url.strip()
-    if internal:
-        from urllib.parse import urlparse
+def _blade_agent_base() -> str:
+    """浏览器可达的 blade-agent 基址(界面+skill 假上线外链用)。空=未配。"""
+    return settings.blade_agent_url.strip().rstrip("/")
 
-        port = urlparse(internal).port
-        host = request.url.hostname or "localhost"
-        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
-        return f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
-    return ""
+
+def _open_solution_url(base: str, org: str, solution_name: str) -> str:
+    """把 /open-solution?id=org/name 叠到 BA base 上,保留 base 自带的反代子路径/查询串
+    (与前端 buildBaSkillEditUrl 同语义),避免裸字符串拼接污染——base 形如
+    https://ba/agent?tenant=acme 时,直接 f-string 会拼成 .../agent?tenant=acme/open-solution
+    这种坏链。"""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(base)
+    path = f"{parts.path.rstrip('/')}/open-solution"
+    query = dict(parse_qsl(parts.query))
+    query["id"] = f"{org}/{solution_name}"
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query, safe="/"), ""))
 
 
 @router.post(
@@ -856,16 +857,16 @@ async def deploy_solution(
             )
         else:
             # 内嵌(界面+skill):假上线——登记指向 blade-agent 对话页的外链,立即 running。
-            agent_base = _blade_agent_base(request)
+            agent_base = _blade_agent_base()
             if not agent_base:
                 raise HTTPException(
                     status_code=503,
-                    detail="未配置 blade-agent 地址(blade_agent_public_base_url)",
+                    detail="未配置 blade-agent 地址(SKILL_REGISTRY_BLADE_AGENT_URL)",
                 )
             # /open-solution?id=<org>/<name>:blade-agent 深链。带上 org/name 让 blade-agent
             # 本地没有该 solution 时,凭 X-Service-Token 从本服务下载并热加载注册后再进对话页
             # (见 OpenSolutionRoute + ensure-from-registry)。builtin/已注册的则直接进。
-            agent_url = f"{agent_base}/open-solution?id={org}/{solution_name}"
+            agent_url = _open_solution_url(agent_base, org, solution_name)
             row = await blade_os.deploy_external(
                 org, solution_name, external_url=agent_url, title=title,
             )
