@@ -8,4 +8,4 @@ if [[ ! -f .env ]]; then
     echo "已创建 .env，请按需修改后再次运行"
 fi
 
-exec uv run python -m skill_registry "$@"
+exec uv run python -m blade_hub "$@"

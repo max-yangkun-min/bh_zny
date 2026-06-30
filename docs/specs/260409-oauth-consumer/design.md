@@ -2,7 +2,7 @@
 
 ## 架构概览
 
-本次改造为 `skill_registry` 增加一套独立的认证模块，职责限定为：
+本次改造为 `blade_hub` 增加一套独立的认证模块，职责限定为：
 
 1. 作为 OAuth Consumer 接入 `feishu` 与 `blade-agent`
 2. 在本地保存用户与第三方身份映射
@@ -61,22 +61,22 @@ graph TB
 
 | 文件 | 说明 |
 |------|------|
-| `skill_registry/auth/__init__.py` | 认证模块导出 |
-| `skill_registry/auth/db.py` | 本地用户库与 OAuth 关联逻辑 |
-| `skill_registry/auth/jwt.py` | JWT 创建与校验 |
-| `skill_registry/auth/providers.py` | Authlib provider 注册 |
-| `skill_registry/auth/deps.py` | 鉴权依赖 |
-| `skill_registry/auth/routes.py` | `/api/auth/*` 路由 |
+| `blade_hub/auth/__init__.py` | 认证模块导出 |
+| `blade_hub/auth/db.py` | 本地用户库与 OAuth 关联逻辑 |
+| `blade_hub/auth/jwt.py` | JWT 创建与校验 |
+| `blade_hub/auth/providers.py` | Authlib provider 注册 |
+| `blade_hub/auth/deps.py` | 鉴权依赖 |
+| `blade_hub/auth/routes.py` | `/api/auth/*` 路由 |
 | `tests/test_auth_oauth.py` | OAuth 与鉴权测试 |
 
 ### 后端修改
 
 | 文件 | 修改内容 |
 |------|----------|
-| `skill_registry/config.py` | 新增 auth / oauth 配置 |
-| `skill_registry/main.py` | 注册 auth router、SessionMiddleware、初始化用户库和 providers |
-| `skill_registry/routers/skills.py` | 写接口依赖改为 JWT/API Key 兼容鉴权 |
-| `skill_registry/routers/resources.py` | 写接口依赖改为 JWT/API Key 兼容鉴权 |
+| `blade_hub/config.py` | 新增 auth / oauth 配置 |
+| `blade_hub/main.py` | 注册 auth router、SessionMiddleware、初始化用户库和 providers |
+| `blade_hub/routers/skills.py` | 写接口依赖改为 JWT/API Key 兼容鉴权 |
+| `blade_hub/routers/resources.py` | 写接口依赖改为 JWT/API Key 兼容鉴权 |
 | `.env.example` | 新增 OAuth 配置示例 |
 | `pyproject.toml` | 新增 `authlib`、`bcrypt`、`PyJWT` 依赖 |
 
@@ -109,7 +109,7 @@ graph TB
 新增以下配置项：
 
 ```python
-jwt_secret: str = "skill-registry-dev-secret"
+jwt_secret: str = "blade-hub-dev-secret"
 auth_db_path: str = "./data/auth.db"
 feishu_app_id: str = ""
 feishu_app_secret: str = ""
@@ -162,7 +162,7 @@ CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_i
 
 ### 3. Provider 注册
 
-在 `skill_registry/auth/providers.py` 中维护全局 `OAuth()` 实例和已启用 provider 列表。
+在 `blade_hub/auth/providers.py` 中维护全局 `OAuth()` 实例和已启用 provider 列表。
 
 注册规则：
 

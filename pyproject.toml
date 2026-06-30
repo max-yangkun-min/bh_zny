@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "skill-registry"
-version = "0.1.0"
-description = "Skill registry service backed by Gitea"
+name = "blade-hub"
+version = "1.0.0"
+description = "Blade Hub — skill & solution registry service backed by Gitea"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.104",
@@ -37,7 +37,7 @@ dev = [
 ]
 
 [project.scripts]
-skill-registry = "skill_registry.main:cli"
+blade-hub = "blade_hub.main:cli"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

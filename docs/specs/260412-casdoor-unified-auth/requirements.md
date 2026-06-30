@@ -2,7 +2,7 @@
 
 ## 背景
 
-当前 skill-registry 同时支持 4 种认证方式（Feishu OAuth、blade-agent OAuth、Service Token、API Key），blade-agent 既是 OAuth Consumer（接飞书）又是 OAuth Provider（给 skill-registry 用）。这导致：
+当前 blade-hub 同时支持 4 种认证方式（Feishu OAuth、blade-agent OAuth、Service Token、API Key），blade-agent 既是 OAuth Consumer（接飞书）又是 OAuth Provider（给 blade-hub 用）。这导致：
 
 - 认证逻辑复杂，两个项目各自维护独立的用户表，身份难以统一
 - 新增系统需要在多处配置密钥和关联关系
@@ -10,7 +10,7 @@
 
 ## 目标
 
-引入 Casdoor 作为统一的 OIDC Identity Provider，所有系统（blade-agent、skill-registry、未来系统）都变成纯 OIDC Client。
+引入 Casdoor 作为统一的 OIDC Identity Provider，所有系统（blade-agent、blade-hub、未来系统）都变成纯 OIDC Client。
 
 ## 需求
 
@@ -22,38 +22,38 @@
 
 ### R-02：跨系统身份统一
 
-- 用户在 blade-agent 和 skill-registry 中使用同一个 Casdoor user ID
-- 在 blade-agent 中发布技能到 skill-registry 时，身份无缝传递
+- 用户在 blade-agent 和 blade-hub 中使用同一个 Casdoor user ID
+- 在 blade-agent 中发布技能到 blade-hub 时，身份无缝传递
 - 不再需要 union_id 或 shared secret 来关联身份
 
-### R-03：简化 skill-registry 认证
+### R-03：简化 blade-hub 认证
 
-- skill-registry 只接受 Casdoor OIDC 一种认证方式
+- blade-hub 只接受 Casdoor OIDC 一种认证方式
 - 去掉：Feishu 直连、blade-agent OAuth Provider、Service Token、API Key
 - 保留降级模式：无 OIDC 配置时所有写操作开放（本地开发用）
 
 ### R-04：简化 blade-agent 认证
 
-- 去掉 OAuth Provider 角色（不再给 skill-registry 当 IdP）
+- 去掉 OAuth Provider 角色（不再给 blade-hub 当 IdP）
 - 去掉 Feishu OAuth Consumer（飞书登录由 Casdoor 处理）
 - 保留密码登录（开发模式）+ 新增 Casdoor OIDC 登录
 
 ### R-05：SSO 体验
 
-- 用户在 blade-agent 登录后访问 skill-registry 无需再次登录（Casdoor 同组织 SSO）
+- 用户在 blade-agent 登录后访问 blade-hub 无需再次登录（Casdoor 同组织 SSO）
 
 ### R-06：S2S 技能发布
 
-- blade-agent 发布技能时，直接透传 Casdoor access token 给 skill-registry
-- skill-registry 通过 Casdoor OIDC discovery 暴露的 `jwks_uri` 本地验证 token，无需网络回调
+- blade-agent 发布技能时，直接透传 Casdoor access token 给 blade-hub
+- blade-hub 通过 Casdoor OIDC discovery 暴露的 `jwks_uri` 本地验证 token，无需网络回调
 - 两端必须严格校验 `iss`、`exp`、`nbf`、`sub`
-- 不再需要 `SKILL_REGISTRY_SERVICE_SECRET`
-- blade-agent 处于密码登录（本地 JWT）模式时，不保证跨系统身份透传；仅在 skill-registry 关闭 OIDC 校验的本地开发场景下兼容
+- 不再需要 `BLADE_HUB_SERVICE_SECRET`
+- blade-agent 处于密码登录（本地 JWT）模式时，不保证跨系统身份透传；仅在 blade-hub 关闭 OIDC 校验的本地开发场景下兼容
 
 ### R-07：Casdoor 基础设施
 
 - Docker Compose 部署，使用 SQLite（轻量）
-- 注册两个 Application（blade-agent、skill-registry）在同一 Organization 下
+- 注册两个 Application（blade-agent、blade-hub）在同一 Organization 下
 - `init_data.json` 必须基于 Casdoor 官方 `init_data.json.template` 或导出结果生成，不能手写极简 JSON 结构
 - Casdoor Application 的 `redirectUris` 必须指向两个后端的 OAuth callback 路径，而不是前端 `/auth/callback/...`
 
@@ -67,11 +67,11 @@
 | D-04 | OIDC discovery + JWKS 本地验证，严格校验 issuer/时间窗/主体 | 性能好，且不会为了兼容性牺牲正确性 |
 | D-05 | S2S 直接透传同信任域 Casdoor 用户 token | 去掉 shared secret，避免无效的 audience 配置漂移 |
 | D-06 | 保留密码登录作为开发模式 | 开发环境不依赖 Casdoor |
-| D-07 | skill-registry 保留无认证降级模式 | 本地开发兼容 |
+| D-07 | blade-hub 保留无认证降级模式 | 本地开发兼容 |
 | D-08 | `init_data.json` 以官方 template / 导出文件为准 | 避免因字段缺失导致初始化后对象不可用 |
 
 ## 非目标
 
 - 不迁移已有用户数据（用户重新用 Casdoor 登录即可自动创建）
 - 不实现 RBAC 权限控制（当前两个系统都没有细粒度权限）
-- 不改变 skill-registry 的技能数据模型
+- 不改变 blade-hub 的技能数据模型

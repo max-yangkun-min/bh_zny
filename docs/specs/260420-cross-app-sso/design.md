@@ -9,7 +9,7 @@
          └────┬───────────────┬────────────┬──┘
               │               │            │
               ▼               ▼            ▼
-     skill_registry      blade-agent     casdoor
+     blade_hub      blade-agent     casdoor
       (:8010)             (:8020)        (:8000)
       - /api/me            - /api/me
         Bearer→cookie       Bearer→cookie
@@ -27,21 +27,21 @@
 
 | 文件 | 改动 |
 |---|---|
-| `config/config.yaml.example` | 顶层加 `shared.jwt_secret: REPLACE_ME_...` 字段，删除 `blade_agent.jwt_secret`、`skill_registry.jwt_secret`；加注释说明两个 app 必须共享 |
+| `config/config.yaml.example` | 顶层加 `shared.jwt_secret: REPLACE_ME_...` 字段，删除 `blade_agent.jwt_secret`、`blade_hub.jwt_secret`；加注释说明两个 app 必须共享 |
 | `config/config.yaml` | 用户的本地副本同步修改（由 bootstrap.sh 引导） |
 | `config/env-templates/blade-agent.env.j2` | `JWT_SECRET={{ shared.jwt_secret }}` |
-| `config/env-templates/skill-registry.env.j2` | `SKILL_REGISTRY_JWT_SECRET={{ shared.jwt_secret }}` |
+| `config/env-templates/blade-hub.env.j2` | `BLADE_HUB_JWT_SECRET={{ shared.jwt_secret }}` |
 | `scripts/render.py` | 支持 `shared` 顶层节；校验 `shared.jwt_secret` 非空且 ≥32 字符 |
-| `scripts/smoke_test.py` | 新增两个断言：登录 skill_registry 拿到的 cookie 能被 blade-agent 识别；反向亦然 |
+| `scripts/smoke_test.py` | 新增两个断言：登录 blade_hub 拿到的 cookie 能被 blade-agent 识别；反向亦然 |
 
-### 仓库 2: `~/code-space/skill_registry`（新开 worktree `sso-cookie`）
+### 仓库 2: `~/code-space/blade_hub`（新开 worktree `sso-cookie`）
 
 后端：
 | 文件 | 改动 |
 |---|---|
-| `skill_registry/auth/routes.py` | OAuth callback (≈ L198) 成功后，`RedirectResponse` 上 `set_cookie("blade_token", jwt, httponly=True, samesite="lax", path="/")`；密码登录路由同样处理；登出路由 `delete_cookie("blade_token")` |
-| `skill_registry/auth/deps.py` | `get_current_user` 依赖：先读 Bearer → 读取 `request.cookies.get("blade_token")` fallback；工具函数 `_extract_token(request)` 统一抽出 |
-| `skill_registry/config.py` | 无需改动（env 依然是 `SKILL_REGISTRY_JWT_SECRET`） |
+| `blade_hub/auth/routes.py` | OAuth callback (≈ L198) 成功后，`RedirectResponse` 上 `set_cookie("blade_token", jwt, httponly=True, samesite="lax", path="/")`；密码登录路由同样处理；登出路由 `delete_cookie("blade_token")` |
+| `blade_hub/auth/deps.py` | `get_current_user` 依赖：先读 Bearer → 读取 `request.cookies.get("blade_token")` fallback；工具函数 `_extract_token(request)` 统一抽出 |
+| `blade_hub/config.py` | 无需改动（env 依然是 `BLADE_HUB_JWT_SECRET`） |
 
 前端：
 | 文件 | 改动 |
@@ -57,7 +57,7 @@
 |---|---|
 | `server/src/blade_agent/server/oauth/consumer/routes.py` | callback（≈ L284-293）在 `RedirectResponse` 上 `set_cookie("blade_token", jwt, httponly=True, samesite="lax", path="/")` |
 | `server/src/blade_agent/server/routes/auth.py` | 密码登录成功后（≈ L46-62）同样 set_cookie；logout 路由 delete_cookie |
-| `server/src/blade_agent/server/deps.py` | `get_current_user`（≈ L59-81）：Bearer → cookie fallback；与 skill_registry 对称 |
+| `server/src/blade_agent/server/deps.py` | `get_current_user`（≈ L59-81）：Bearer → cookie fallback；与 blade_hub 对称 |
 
 前端：
 | 文件 | 改动 |
@@ -77,7 +77,7 @@
 
 ## S2S 链路不受影响
 
-- blade-agent 后端调 skill_registry 的 `_build_registry_auth_headers` 继续透传 Bearer（从 `request.headers.get("authorization")` 或前端提交过来的 header 取）
+- blade-agent 后端调 blade_hub 的 `_build_registry_auth_headers` 继续透传 Bearer（从 `request.headers.get("authorization")` 或前端提交过来的 header 取）
 - cookie 方案增加的只是"浏览器到后端"这一环；后端到后端继续用 Bearer，不依赖 cookie
 
 ## Casdoor 配置

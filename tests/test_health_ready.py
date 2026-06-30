@@ -14,10 +14,10 @@ import os
 import pytest
 from fastapi import Response
 
-import skill_registry.gitea.runtime as gitea_runtime
-from skill_registry.config import settings
-from skill_registry.gitea.models import GiteaUser
-from skill_registry.main import health, ready
+import blade_hub.gitea.runtime as gitea_runtime
+from blade_hub.config import settings
+from blade_hub.gitea.models import GiteaUser
+from blade_hub.main import health, ready
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +91,7 @@ async def test_ready_gitea_reachable_and_token_valid_returns_200(monkeypatch):
 
     monkeypatch.setattr(type(client), "ping", _ping_ok)
     monkeypatch.setattr(type(client), "get_authenticated_user", _auth_admin)
-    monkeypatch.setattr("skill_registry.main._pat_encryption_ready", lambda: True)
+    monkeypatch.setattr("blade_hub.main._pat_encryption_ready", lambda: True)
     resp = Response()
     body = await ready(resp)
     assert resp.status_code == 200
@@ -137,8 +137,8 @@ async def test_ready_delegated_bo_mode_ok_when_bo_reachable(monkeypatch):
         return True
 
     monkeypatch.setattr(type(client), "ping", _ping_ok)
-    monkeypatch.setattr("skill_registry.main._bo_link_healthy", _bo_ok)
-    monkeypatch.setattr("skill_registry.main._pat_encryption_ready", lambda: True)
+    monkeypatch.setattr("blade_hub.main._bo_link_healthy", _bo_ok)
+    monkeypatch.setattr("blade_hub.main._pat_encryption_ready", lambda: True)
     resp = Response()
     body = await ready(resp)
     assert resp.status_code == 200
@@ -165,7 +165,7 @@ async def test_ready_delegated_bo_mode_bo_unreachable_returns_503(monkeypatch):
         return False
 
     monkeypatch.setattr(type(client), "ping", _ping_ok)
-    monkeypatch.setattr("skill_registry.main._bo_link_healthy", _bo_down)
+    monkeypatch.setattr("blade_hub.main._bo_link_healthy", _bo_down)
     resp = Response()
     body = await ready(resp)
     assert resp.status_code == 503
@@ -207,7 +207,7 @@ async def test_ready_gitea_pat_encryption_not_ready_returns_503(monkeypatch):
     monkeypatch.setattr(type(client), "get_authenticated_user", _auth_admin)
     # gitea 模式下 auth_enabled() = oauth 配置文件存在；指向已存在的 mock 配置确保 auth 开启
     monkeypatch.setattr(settings, "oauth_config_yaml_path", "configs/oauth_config.mock.yaml")
-    monkeypatch.setattr("skill_registry.main._pat_encryption_ready", lambda: False)
+    monkeypatch.setattr("blade_hub.main._pat_encryption_ready", lambda: False)
     resp = Response()
     body = await ready(resp)
     assert resp.status_code == 503
@@ -220,7 +220,7 @@ async def test_ready_route_registered_and_returns_503(monkeypatch):
     ready 上、状态码真会变 503，防"路由错挂到 helper、永远默认 200"这类回归。"""
     import httpx
 
-    from skill_registry.main import app
+    from blade_hub.main import app
 
     _set_mode("http://127.0.0.1:59999")  # gitea 不可达 → 应 503
     client = gitea_runtime.get_gitea_client()

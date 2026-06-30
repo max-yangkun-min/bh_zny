@@ -17,8 +17,8 @@ _fixture_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fixture_mod)  # type: ignore[union-attr]
 build_v1_fixture = _fixture_mod.build_v1_fixture
 
-from skill_registry.migration import executor, ledger
-from skill_registry.migration.scanner import scan_legacy
+from blade_hub.migration import executor, ledger
+from blade_hub.migration.scanner import scan_legacy
 
 
 class FakeGiteaClient:
@@ -81,7 +81,7 @@ async def test_migrate_skill_creates_repo_and_stars(monkeypatch, conn, user_skil
     async def fake_sync(access, *, org, repo_name, zip_bytes, branch, message):
         synced.append(repo_name)
 
-    monkeypatch.setattr("skill_registry.routers.skills._sync_skill_to_branch", fake_sync)
+    monkeypatch.setattr("blade_hub.routers.skills._sync_skill_to_branch", fake_sync)
     res = await executor.migrate_skill(_access(client), user_skill, conn)
     assert res.status == ledger.STATUS_DONE
     assert client.created and synced and client.starred
@@ -94,7 +94,7 @@ async def test_migrate_skill_creates_repo_and_stars(monkeypatch, conn, user_skil
 
 @pytest.mark.asyncio
 async def test_migrate_skill_skips_on_conflict(monkeypatch, conn, user_skill):
-    from skill_registry.gitea import service as gitea_service
+    from blade_hub.gitea import service as gitea_service
 
     slug = gitea_service.pinyin_slug(user_skill.display_name)
     repo_name = gitea_service.to_gitea_repo(slug)
@@ -103,7 +103,7 @@ async def test_migrate_skill_skips_on_conflict(monkeypatch, conn, user_skill):
     async def fake_sync(*a, **k):
         raise AssertionError("冲突时不该 sync")
 
-    monkeypatch.setattr("skill_registry.routers.skills._sync_skill_to_branch", fake_sync)
+    monkeypatch.setattr("blade_hub.routers.skills._sync_skill_to_branch", fake_sync)
     res = await executor.migrate_skill(_access(client), user_skill, conn)
     assert res.status == ledger.STATUS_SKIPPED
     assert not client.created
@@ -116,7 +116,7 @@ async def test_migrate_skill_idempotent(monkeypatch, conn, user_skill):
     async def fake_sync(*a, **k):
         pass
 
-    monkeypatch.setattr("skill_registry.routers.skills._sync_skill_to_branch", fake_sync)
+    monkeypatch.setattr("blade_hub.routers.skills._sync_skill_to_branch", fake_sync)
     first = await executor.migrate_skill(_access(client), user_skill, conn)
     assert first.status == ledger.STATUS_DONE
     # 第二次：ledger 已 done → 跳过，不再建 repo

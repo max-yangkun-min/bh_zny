@@ -3,7 +3,7 @@
 > 本文把一次完整的登录 + Gitea 操作拆开，带真实代码行号。涉及两个代码库：
 > - **SDK**：`blade-auth-client`（仓库 `blade-hq/blade-oauth` 的 `sdk/python/`），
 >   bh 与 ba 共用
-> - **bh**：本仓库 `skill_registry/`
+> - **bh**：本仓库 `blade_hub/`
 >
 > 行号基于当前版本（SDK ≥0.4.6），升级 SDK 后可能漂移；以函数名为准。
 >
@@ -32,10 +32,10 @@
 
 ### 前提配置
 
-- bh 在 Casdoor 注册为应用 `skill-registry`，client_id `2e65...`，
+- bh 在 Casdoor 注册为应用 `blade-hub`，client_id `2e65...`，
   回调正则 `^http://[^/]+:8010/api/auth/oauth/casdoor/callback$`
 - bh 启动时 `auth/setup.py` 构造
-  `BladeAuth(config, provisioner=SkillRegistryProvisioner())`
+  `BladeAuth(config, provisioner=BladeHubProvisioner())`
 
 ---
 
@@ -79,7 +79,7 @@ SDK router.py:206   @router.get(CALLBACK_PATH) callback()
                     # redirect_uri 必须和阶段 1 传的完全一致
     (verify)        TokenVerifier.verify(token)  # 验签，见阶段 4
     router.py:218   call_provision_user(provisioner, claims)
-                    # ↑ 进 bh 的 SkillRegistryProvisioner —— 见阶段 3
+                    # ↑ 进 bh 的 BladeHubProvisioner —— 见阶段 3
     router.py:_apply_token_cookies → write_session_cookie
                     # Set-Cookie: blade_token=<JWT>; HttpOnly
   ← 302 回首页
@@ -95,13 +95,13 @@ SDK router.py:206   @router.get(CALLBACK_PATH) callback()
 `call_provision_user` 调到 bh 实现的 provisioner：
 
 ```
-skill_registry/auth/setup.py:32   provision_user(claims)
+blade_hub/auth/setup.py:32   provision_user(claims)
     setup.py:35   ensure_casdoor_user(claims.sub, username, picture)
                   # users + oauth_accounts 落库（按 casdoor sub 幂等）
                   # 首次 → 新建 user_id（如 b531ee9c2ca1）
     setup.py:48   ensure_gitea_user(user, claims, udb=get_user_db())
                     ↓
-skill_registry/auth/gitea_provisioning.py:218   ensure_gitea_user
+blade_hub/auth/gitea_provisioning.py:218   ensure_gitea_user
     :226   fast path：get_gitea_credentials(user.id) 已有 PAT → return
            # 老用户每次请求都走这，一次 indexed SELECT，秒回
     :229   async with _provision_lock:          # 进程内串行化首登
@@ -114,7 +114,7 @@ skill_registry/auth/gitea_provisioning.py:218   ensure_gitea_user
                                                  # oauth_accounts.gitea_username
                                                  # 的 UNIQUE INDEX（跨进程互斥）
         :164   admin_create_user(admin_token)    # 用 admin token 建 Gitea 用户 "dev"
-                                                 # email 用合成 {user.id}@local.skill-registry
+                                                 # email 用合成 {user.id}@local.blade-hub
         admin_set_user_password                  # 重置成 known random_pwd
         :191   create_access_token_for_user      # BasicAuth(dev, random_pwd) 签 PAT
                                                  # ← Gitea /users/{name}/tokens 端点
@@ -134,10 +134,10 @@ skill_registry/auth/gitea_provisioning.py:218   ensure_gitea_user
 ```
 浏览器 GET /api/skills  带 Cookie: blade_token=<JWT>
         ↓
-skill_registry/routers/skills.py:100   get_skills_access(request)
+blade_hub/routers/skills.py:100   get_skills_access(request)
     skills.py:107   _resolve_current_user(request)
                       ↓
-    skill_registry/auth/deps.py:57   _resolve_current_user
+    blade_hub/auth/deps.py:57   _resolve_current_user
         deps.py:70   auth.verify(token)            # SDK TokenVerifier.verify
                      # 1. 取 JWKS（verifier/jwks_cache.py，缓存 300s；
                      #    kid 找不到触发一次强制刷新）
@@ -162,7 +162,7 @@ cookie 同名 `blade_token` + localhost 同域（cookie 不区分端口），ba 
 ## 阶段 5：bh 用 PAT 调 Gitea
 
 ```
-skill_registry/routers/skills.py:109   get_gitea_credentials(user.id)
+blade_hub/routers/skills.py:109   get_gitea_credentials(user.id)
                                         # 取 (gitea_username, 加密 PAT)
     skills.py:113   decrypt_pat(encrypted)      # Fernet 解密 → 明文 PAT（仅内存）
     skills.py:117   return SkillsAccess(client, pat, user, gitea_username)

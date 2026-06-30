@@ -261,7 +261,7 @@ async def solution_integrations(request: Request):
     """前端集成信息:blade-os 的浏览器可达地址(「上传镜像」按钮跳转用)。
 
     配了 blade_os_public_base_url 用它;否则按当前请求 host 的 hostname +
-    blade_os_base_url 的端口推断(skill_registry 与 blade-os 同机不同端口的常见布局)。
+    blade_os_base_url 的端口推断(blade_hub 与 blade-os 同机不同端口的常见布局)。
     """
     url = settings.blade_os_public_base_url.strip()
     if not url and settings.blade_os_base_url.strip():
@@ -760,7 +760,7 @@ async def get_solution_logo(
         "X-Content-Type-Options": "nosniff",
     }
     if ext == ".svg":
-        # SVG 用户可控、可内嵌脚本;在 skill-registry 源上加严 CSP + sandbox 防 XSS。
+        # SVG 用户可控、可内嵌脚本;在 blade-hub 源上加严 CSP + sandbox 防 XSS。
         headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
     return Response(
         content=data,
@@ -861,7 +861,7 @@ async def deploy_solution(
             if not agent_base:
                 raise HTTPException(
                     status_code=503,
-                    detail="未配置 blade-agent 地址(SKILL_REGISTRY_BLADE_AGENT_URL)",
+                    detail="未配置 blade-agent 地址(BLADE_HUB_BLADE_AGENT_URL)",
                 )
             # /open-solution?id=<org>/<name>:blade-agent 深链。带上 org/name 让 blade-agent
             # 本地没有该 solution 时,凭 X-Service-Token 从本服务下载并热加载注册后再进对话页

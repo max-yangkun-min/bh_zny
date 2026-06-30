@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from skill_registry.bootstrap import _ensure_repo_with_seed, _iter_repo_files
-from skill_registry.gitea.errors import GiteaError
+from blade_hub.bootstrap import _ensure_repo_with_seed, _iter_repo_files
+from blade_hub.gitea.errors import GiteaError
 
 
 def _fake_client() -> AsyncMock:

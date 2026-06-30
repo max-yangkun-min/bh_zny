@@ -16,7 +16,7 @@
 │  JWKS: 由 discovery 返回 jwks_uri           │
 │                                            │
 │  App: blade-agent                          │
-│  App: skill-registry                       │
+│  App: blade-hub                       │
 └───────────────┬────────────────────────────┘
                 │
         Casdoor access token
@@ -24,7 +24,7 @@
      ┌──────────┴──────────┐
      ▼                     ▼
 ┌────────────┐      ┌──────────────┐
-│blade-agent │      │skill-registry│
+│blade-agent │      │blade-hub│
 │OIDC Client │      │OIDC Client    │
 │API Accepts │      │API Accepts    │
 │same token  │      │same token     │
@@ -34,8 +34,8 @@
 关键点：
 
 - Casdoor Application 的 `redirectUris` 指向两个后端的 callback 路径，而不是前端 `/auth/callback/...`
-- blade-agent 与 skill-registry 处于同一 Casdoor 租户 / client_id / 用户池，Casdoor token 在同信任域内直接透传
-- skill-registry 仍可继续给自己的前端签发本地 session JWT；blade-agent 的 OIDC 登录则直接把 Casdoor access token 交给前端使用
+- blade-agent 与 blade-hub 处于同一 Casdoor 租户 / client_id / 用户池，Casdoor token 在同信任域内直接透传
+- blade-hub 仍可继续给自己的前端签发本地 session JWT；blade-agent 的 OIDC 登录则直接把 Casdoor access token 交给前端使用
 
 ## Token 验证原则
 
@@ -55,23 +55,23 @@
   → callback 返回 Casdoor access token 给前端
   → 前端后续调用 blade-agent API 都携带该 token
   → 调用 POST /api/sessions/{id}/skill-publish
-  → blade-agent 直接转发原 Authorization header 给 skill-registry
-  → skill-registry 用 discovery + JWKS 校验 token
-  → skill-registry 以 sub 作为统一用户标识落本地用户表
+  → blade-agent 直接转发原 Authorization header 给 blade-hub
+  → blade-hub 用 discovery + JWKS 校验 token
+  → blade-hub 以 sub 作为统一用户标识落本地用户表
 ```
 
 边界：
 
-- 如果 blade-agent 当前是密码登录模式（Bearer 为本地 JWT），则不能把该 token 透传到 skill-registry
+- 如果 blade-agent 当前是密码登录模式（Bearer 为本地 JWT），则不能把该 token 透传到 blade-hub
 - 该场景下只有两种兼容方式：
-  - skill-registry 未开启 OIDC（本地开发开放写入）
+  - blade-hub 未开启 OIDC（本地开发开放写入）
   - 或者用户改为 Casdoor 登录后再发布
 
 ## 一、Casdoor 部署配置
 
 ### Docker Compose
 
-在 skill-registry 项目根目录新增 `docker-compose.casdoor.yml`：
+在 blade-hub 项目根目录新增 `docker-compose.casdoor.yml`：
 
 ```yaml
 services:
@@ -174,11 +174,11 @@ initDataNewOnly = true
     },
     {
       "owner": "admin",
-      "name": "skill-registry",
+      "name": "blade-hub",
       "displayName": "Skill Registry",
       "organization": "blade-hq",
-      "clientId": "<CASDOOR_SKILL_REGISTRY_CLIENT_ID>",
-      "clientSecret": "<CASDOOR_SKILL_REGISTRY_CLIENT_SECRET>",
+      "clientId": "<CASDOOR_BLADE_HUB_CLIENT_ID>",
+      "clientSecret": "<CASDOOR_BLADE_HUB_CLIENT_SECRET>",
       "cert": "admin/cert-jwt",
       "enablePassword": false,
       "enableSignUp": false,
@@ -194,7 +194,7 @@ initDataNewOnly = true
       ],
       "grantTypes": ["authorization_code", "refresh_token"],
       "redirectUris": [
-        "http://localhost:<skill-registry-backend-port>/api/auth/oauth/casdoor/callback"
+        "http://localhost:<blade-hub-backend-port>/api/auth/oauth/casdoor/callback"
       ],
       "tokenFormat": "JWT-Standard"
     }
@@ -208,9 +208,9 @@ initDataNewOnly = true
 - `applications[].providers` 是对象数组，不是纯字符串数组
 - `clientId` / `clientSecret` / `cert` / `grantTypes` / `tokenFormat` 都应在种子数据里明确
 
-## 二、skill-registry 改造
+## 二、blade-hub 改造
 
-### 配置变更 (`skill_registry/config.py`)
+### 配置变更 (`blade_hub/config.py`)
 
 删除配置项：
 
@@ -235,13 +235,13 @@ oidc_jwks_cache_ttl_seconds: int = 300
 
 保留：
 
-- `jwt_secret`（skill-registry 自己给前端签发本地 session JWT）
+- `jwt_secret`（blade-hub 自己给前端签发本地 session JWT）
 - `auth_db_path`
 - `oauth_tls_verify`
 - `oauth_callback_base_url`
 - `oauth_allowed_redirect_origins`
 
-### 认证 Provider (`skill_registry/auth/providers.py`)
+### 认证 Provider (`blade_hub/auth/providers.py`)
 
 只保留一个 Casdoor Provider，使用 OIDC discovery：
 
@@ -259,7 +259,7 @@ oauth.register(
 
 - 若只允许“飞书直达”，在 authorize 时传 `provider_hint=provider-lark`
 
-### OAuth 路由 (`skill_registry/auth/routes.py`)
+### OAuth 路由 (`blade_hub/auth/routes.py`)
 
 保留现有 `/api/auth/oauth/*` 路由形状，删除 Feishu / blade-agent 专用 `UserInfoMapper`，改为直接读取 OIDC 标准 claims：
 
@@ -280,7 +280,7 @@ OAuthUserInfo(
 - `authorize`：Casdoor 授权跳转
 - `callback`：换 token / 取 userinfo / 同步本地用户 / 签发本地 session JWT / 重定向回前端
 
-### 认证依赖 (`skill_registry/auth/deps.py`)
+### 认证依赖 (`blade_hub/auth/deps.py`)
 
 删除：
 
@@ -294,7 +294,7 @@ async def require_write_access(request: Request) -> str | None:
     token = _extract_bearer_value(request)
     if token is not None:
         try:
-            return get_current_user_id(request)  # skill-registry 本地 session JWT
+            return get_current_user_id(request)  # blade-hub 本地 session JWT
         except HTTPException:
             pass
 
@@ -318,7 +318,7 @@ async def require_write_access(request: Request) -> str | None:
   - `issuer=discovery["issuer"]`
   - `options={"require": ["exp", "nbf", "iss", "sub"]}`
 
-### 数据库 (`skill_registry/auth/db.py`)
+### 数据库 (`blade_hub/auth/db.py`)
 
 保留现有表结构，避免一次性 destructive migration；但认证语义改成只认 `provider="casdoor"` + `provider_user_id=sub`。
 
@@ -360,15 +360,15 @@ def ensure_casdoor_user(
 
 ```env
 # --- 认证 (OIDC via Casdoor) ---
-SKILL_REGISTRY_OIDC_ISSUER_URL=http://localhost:8000
-SKILL_REGISTRY_OIDC_CLIENT_ID=
-SKILL_REGISTRY_OIDC_CLIENT_SECRET=
-SKILL_REGISTRY_OIDC_JWKS_CACHE_TTL_SECONDS=300
-SKILL_REGISTRY_JWT_SECRET=
-SKILL_REGISTRY_AUTH_DB_PATH=./data/auth.db
-SKILL_REGISTRY_OAUTH_ALLOWED_REDIRECT_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-SKILL_REGISTRY_OAUTH_CALLBACK_BASE_URL=
-SKILL_REGISTRY_OAUTH_TLS_VERIFY=true
+BLADE_HUB_OIDC_ISSUER_URL=http://localhost:8000
+BLADE_HUB_OIDC_CLIENT_ID=
+BLADE_HUB_OIDC_CLIENT_SECRET=
+BLADE_HUB_OIDC_JWKS_CACHE_TTL_SECONDS=300
+BLADE_HUB_JWT_SECRET=
+BLADE_HUB_AUTH_DB_PATH=./data/auth.db
+BLADE_HUB_OAUTH_ALLOWED_REDIRECT_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+BLADE_HUB_OAUTH_CALLBACK_BASE_URL=
+BLADE_HUB_OAUTH_TLS_VERIFY=true
 ```
 
 ## 三、blade-agent 改造
@@ -398,7 +398,7 @@ SKILL_REGISTRY_OAUTH_TLS_VERIFY=true
 
 - `FEISHU_APP_ID`, `FEISHU_APP_SECRET`
 - `OAUTH_CLIENTS`
-- `SKILL_REGISTRY_SERVICE_SECRET`
+- `BLADE_HUB_SERVICE_SECRET`
 
 新增：
 
@@ -413,7 +413,7 @@ CASDOOR_JWKS_CACHE_TTL_SECONDS=300
 
 - `JWT_SECRET`（密码登录模式仍使用本地 JWT）
 - `DISABLE_PASSWORD_AUTH`
-- `SKILL_REGISTRY_URL`
+- `BLADE_HUB_URL`
 - `OAUTH_CALLBACK_BASE_URL`
 - `OAUTH_ALLOWED_REDIRECT_ORIGINS`
 
@@ -437,7 +437,7 @@ Casdoor JWT 验证要求：
 
 新增：
 
-- `ensure_casdoor_user()`，语义与 skill-registry 对称
+- `ensure_casdoor_user()`，语义与 blade-hub 对称
 - `find_or_create_oauth_user()` 去掉 `union_id` 依赖，统一使用 `provider="casdoor"` + `provider_user_id=sub`
 
 ### OAuth Consumer (`server/src/blade_agent/server/oauth/consumer/*.py`)
@@ -495,8 +495,8 @@ else:
 
 规则：
 
-- Bearer 为 Casdoor token：原样透传给 skill-registry
-- Bearer 为本地 JWT：如果 skill-registry 开启 OIDC，返回 409/400，提示需要统一登录后再发布
+- Bearer 为 Casdoor token：原样透传给 blade-hub
+- Bearer 为本地 JWT：如果 blade-hub 开启 OIDC，返回 409/400，提示需要统一登录后再发布
 - 不再生成 `blade-agent-service` JWT
 
 ### Socket.IO (`server/src/blade_agent/server/socketio_handlers.py`)
@@ -526,15 +526,15 @@ else:
 
 ## 四、Token 生命周期
 
-### skill-registry Web 登录
+### blade-hub Web 登录
 
 ```text
 1. 前端 → /api/auth/oauth/casdoor/authorize
-2. Casdoor 回调到 skill-registry 后端 callback
+2. Casdoor 回调到 blade-hub 后端 callback
 3. 后端用 code 换 token，读取 userinfo / id_token claims
 4. 同步本地用户
-5. skill-registry 给自己的前端签本地 session JWT（HS256）
-6. 前端后续访问 skill-registry 时用本地 session JWT
+5. blade-hub 给自己的前端签本地 session JWT（HS256）
+6. 前端后续访问 blade-hub 时用本地 session JWT
 ```
 
 ### blade-agent 密码登录
@@ -555,29 +555,29 @@ else:
 5. 前端后续访问 blade-agent API 时直接携带该 Casdoor token
 ```
 
-### blade-agent → skill-registry 发布
+### blade-agent → blade-hub 发布
 
 ```text
 1. 前端持有的 Bearer token 为 Casdoor access token
 2. POST /api/sessions/{id}/skill-publish 时，该 token 先进入 blade-agent
-3. blade-agent 本地验证 token，并复用同一 Authorization 头调用 skill-registry
-4. skill-registry 验证相同 token，并将 sub 映射为本地用户
+3. blade-agent 本地验证 token，并复用同一 Authorization 头调用 blade-hub
+4. blade-hub 验证相同 token，并将 sub 映射为本地用户
 ```
 
 ## 五、文件变更清单
 
-### skill-registry（本项目）
+### blade-hub（本项目）
 
 | 文件 | 操作 | 说明 |
 |------|------|------|
-| `skill_registry/config.py` | 修改 | 删除 legacy auth 配置，新增 OIDC/JWKS 缓存配置 |
-| `skill_registry/auth/providers.py` | 重写 | 只注册 Casdoor OIDC |
-| `skill_registry/auth/routes.py` | 修改 | 删除 provider-specific mapper，改用 OIDC 标准 claims |
-| `skill_registry/auth/deps.py` | 修改 | 删除 service token / API key，新增 discovery + JWKS 校验 |
-| `skill_registry/auth/db.py` | 修改 | 增加 `ensure_casdoor_user()`，停止使用 `union_id` |
-| `skill_registry/main.py` | 修改 | 启动时校验新的 OIDC 配置 |
-| `skill_registry/routers/skills.py` | 修改 | `_require_api_key` 语义改为统一写权限校验 |
-| `skill_registry/routers/resources.py` | 修改 | 同上 |
+| `blade_hub/config.py` | 修改 | 删除 legacy auth 配置，新增 OIDC/JWKS 缓存配置 |
+| `blade_hub/auth/providers.py` | 重写 | 只注册 Casdoor OIDC |
+| `blade_hub/auth/routes.py` | 修改 | 删除 provider-specific mapper，改用 OIDC 标准 claims |
+| `blade_hub/auth/deps.py` | 修改 | 删除 service token / API key，新增 discovery + JWKS 校验 |
+| `blade_hub/auth/db.py` | 修改 | 增加 `ensure_casdoor_user()`，停止使用 `union_id` |
+| `blade_hub/main.py` | 修改 | 启动时校验新的 OIDC 配置 |
+| `blade_hub/routers/skills.py` | 修改 | `_require_api_key` 语义改为统一写权限校验 |
+| `blade_hub/routers/resources.py` | 修改 | 同上 |
 | `web/src/pages/LoginPage.tsx` | 修改 | provider label 改为 Casdoor |
 | `web/src/api/http.ts` | 修改 | 删除 API Key 逻辑 |
 | `web/src/AuthContext.tsx` | 修改 | 删除 `hasLegacyAccess` |
@@ -611,7 +611,7 @@ else:
 
 ### 风险
 
-1. **Casdoor 单点故障**：未登录用户无法完成统一登录；已登录用户仍可依赖本地 session JWT（skill-registry）或已签发 Casdoor token（blade-agent）继续工作到 token 过期。
+1. **Casdoor 单点故障**：未登录用户无法完成统一登录；已登录用户仍可依赖本地 session JWT（blade-hub）或已签发 Casdoor token（blade-agent）继续工作到 token 过期。
 2. **Token 过期**：Casdoor access token 默认较短，blade-agent OIDC 登录态会自然过期；refresh token 自动续期不在本次范围。
 3. **用户迁移**：两边历史 `provider=feishu` / `provider=blade-agent` / `union_id` 记录保留但不再新增，用户需要重新用 Casdoor 登录一次。
 4. **同信任域边界**：当前默认同一 Casdoor 租户 / client_id / 用户池内 token 可互通；如果未来接入不同 trust level 的服务，需要重新分层认证模型。

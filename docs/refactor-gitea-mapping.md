@@ -1,4 +1,4 @@
-# 重构对应表：旧 skill_registry → Gitea 后端
+# 重构对应表：旧 blade_hub → Gitea 后端
 
 > 本文档记录 `refactor/blade_hub_for_gitea` 分支的重构：把存储后端从「文件系统 +
 > 自维护 SQLite 表」整体迁移到外部 Gitea 实例，并删除 Resource 子系统。
@@ -225,7 +225,7 @@ Casdoor 首登
 
 ## 7. 配置项变化
 
-### 新增（env `SKILL_REGISTRY_` 前缀）
+### 新增（env `BLADE_HUB_` 前缀）
 
 | 变量 | 作用 |
 |---|---|

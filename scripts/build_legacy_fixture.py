@@ -11,7 +11,7 @@ docs/legacy-data-migration-and-generation.md 的盘点），所以这里**构造
 
 用法：
     python scripts/build_legacy_fixture.py /tmp/legacy_v1
-然后把 SKILL_REGISTRY_LEGACY_DATA_PATH=/tmp/legacy_v1 指过去即可让应用扫到。
+然后把 BLADE_HUB_LEGACY_DATA_PATH=/tmp/legacy_v1 指过去即可让应用扫到。
 """
 
 from __future__ import annotations
@@ -203,4 +203,4 @@ if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/legacy_v1"
     p = build_v1_fixture(out)
     print(f"V1 样本已构造到: {p}")
-    print("用 SKILL_REGISTRY_LEGACY_DATA_PATH 指向它即可被扫描器发现。")
+    print("用 BLADE_HUB_LEGACY_DATA_PATH 指向它即可被扫描器发现。")

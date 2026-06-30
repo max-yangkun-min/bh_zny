@@ -36,19 +36,19 @@ logger = logging.getLogger(__name__)
 def _app_version() -> str | None:
     """当前应用版本（侧边栏展示 + schema_meta 审计）。
 
-    优先读 env ``SKILL_REGISTRY_APP_VERSION``——发版时由镜像构建从 git release tag
+    优先读 env ``BLADE_HUB_APP_VERSION``——发版时由镜像构建从 git release tag
     塞入（见 Dockerfile + .github/workflows），保证「跑着的镜像版本 = 发版 tag」。
     pyproject 的静态 version 没人 bump（团队只打 tag），所以包元数据只作本地兜底。
     """
     import os
 
-    env = (os.environ.get("SKILL_REGISTRY_APP_VERSION") or "").strip().lstrip("vV")
+    env = (os.environ.get("BLADE_HUB_APP_VERSION") or "").strip().lstrip("vV")
     if env:
         return env
     from importlib.metadata import PackageNotFoundError, version
 
     try:
-        return version("skill-registry")
+        return version("blade-hub")
     except PackageNotFoundError:
         return None
 
@@ -103,7 +103,7 @@ async def lifespan(app: FastAPI):
     logger.info("Skill registry shut down")
 
 
-app = FastAPI(title="Skill Registry", lifespan=lifespan)
+app = FastAPI(title="Blade Hub", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -164,7 +164,7 @@ async def runtime_info():
         "legacy_migration_enabled": settings.runtime_mode() == "gitea",
         # 前端运行时配置：blade-agent 站点地址（空=隐藏编辑/对话/AI 辅助入口）。
         "blade_agent_url": settings.blade_agent_url,
-        # 应用版本（= skill-registry 包版本，pyproject）。侧边栏展示，空=不显示。
+        # 应用版本（= blade-hub 包版本，pyproject）。侧边栏展示，空=不显示。
         "app_version": _app_version(),
         # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
         "auth_mock": _auth_mock(),
@@ -318,7 +318,7 @@ if _web_dist.is_dir():
 
 
 def cli():
-    parser = argparse.ArgumentParser(description="Skill Registry Service")
+    parser = argparse.ArgumentParser(description="Blade Hub Service")
     parser.add_argument("--port", type=int, help="Server port")
     parser.add_argument("--host", type=str, help="Server host")
     parser.add_argument(

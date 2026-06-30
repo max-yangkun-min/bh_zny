@@ -9,7 +9,7 @@
 **实地排查推翻了这个假设**，三条硬事实：
 
 1. **DB 默认就丢了。** V1 部署里 `auth.db`、`tool_registry.db`、`users/`（私有 skill）落在
-   **容器内没挂出来的 `/app/data`**（bd 模板把 `SKILL_REGISTRY_DATA_DIR=/data` 当持久化，
+   **容器内没挂出来的 `/app/data`**（bd 模板把 `BLADE_HUB_DATA_DIR=/data` 当持久化，
    但 v0.2.x 的 app 根本没有 `data_dir` 字段，env 是 no-op；DB 默认 `./data` = `/app/data`，
    而 compose 只挂 `/data`）。客户重建容器（尤其部署新版停旧容器）即焚。**所以
    skill_ownership / 私有 skill / resource 默认当全丢。**
@@ -38,7 +38,7 @@
 | 安装/star | `auth.db` 的 `skill_installations` 表 | Gitea repo stars（star==install） |
 | org/team | `auth.db` 的 `dynamic_orgs` 表 | Gitea orgs/teams |
 | resource | `tool_registry.db` 的 `resources` 表 | `resources.db` 的 `resources` 表 |
-| skill 读取路径 | `SkillRegistry.scan_all()` 扫盘 + 内存索引 | 直接查 Gitea API（**扫盘读取器已删除**） |
+| skill 读取路径 | `BladeHub.scan_all()` 扫盘 + 内存索引 | 直接查 Gitea API（**扫盘读取器已删除**） |
 
 **本文档要解决三件事：**
 1. **让 V2 程序能发现并迁移 V1 旧数据**（部署侧自动挂载 + 应用侧扫描器 + 前端自助迁移面板）。
@@ -49,7 +49,7 @@
 
 ## 1. 关键事实（来自代码核实，非假设）
 
-- **V2 在 gitea 模式下没有任何"从文件系统读 skill 来 serve"的活路径**——老的 `SkillRegistry.scan_all` / `skill_dir_for_id` 在重构里删了。磁盘→应用的唯一桥梁是 `bootstrap.py` 的预置播种器（读 `presets.yaml` 的 `source_dir` → push 进 Gitea）。所以**"挂上旧数据就能直接读"不存在；旧数据要可见，只能写进 Gitea = 迁移本身。**
+- **V2 在 gitea 模式下没有任何"从文件系统读 skill 来 serve"的活路径**——老的 `BladeHub.scan_all` / `skill_dir_for_id` 在重构里删了。磁盘→应用的唯一桥梁是 `bootstrap.py` 的预置播种器（读 `presets.yaml` 的 `source_dir` → push 进 Gitea）。所以**"挂上旧数据就能直接读"不存在；旧数据要可见，只能写进 Gitea = 迁移本身。**
 - **`auth.db` / `resources.db` 在 gitea、local 两种模式下都无条件打开**（`main.py:37-41`，在 mode 判断之前）。→ 数据架构代标记放 DB 是安全的。
 - **旧 resource 可能全是 `owner_user_id = NULL`（全局无主）**——实测本地老库 8 条全无主。→ resource 没有可靠的"按人归属"，迁移时全列给用户自选。
 - **旧架构允许用户把 skill 发布进"公共/共享 org"**（v0.2.10 `routers/skills.py:423` 上传端点）：不能发进别人私有空间、不能覆盖预置，但能在共享 org 下创建新 skill 并**自动认领所有权**（写 `skill_ownership`）。→ **用户的 skill 不只在 `data/users/*` 下，也可能散在共享 org 目录里**；区分"用户 skill"与"预置"只能靠 `skill_ownership` 有没有 owner 行（`is_preset = owner_user_id is None`）。
@@ -68,25 +68,25 @@ bd 既部署过 V1 也部署 V2，知道路径约定，且已有现成 `stat`+`w
 1. **`roles/agent/defaults/main.yml`** — 新增变量：
    ```yaml
    # 旧架构(V1)数据目录；存在则只读挂载供迁移扫描。默认从约定路径推导，可用环境变量覆盖。
-   agent_skill_registry_legacy_data_dir: >-
-     {{ lookup('env', 'SKILL_REGISTRY_LEGACY_DATA_DIR')
-        | default(agent_skill_registry_deploy_dir ~ '/legacy-data', true) }}
+   agent_blade_hub_legacy_data_dir: >-
+     {{ lookup('env', 'BLADE_HUB_LEGACY_DATA_DIR')
+        | default(agent_blade_hub_deploy_dir ~ '/legacy-data', true) }}
    ```
-2. **`roles/agent/tasks/install-skill-registry.yml`** — 仿现有 stat 逻辑探测：
+2. **`roles/agent/tasks/install-blade-hub.yml`** — 仿现有 stat 逻辑探测：
    ```yaml
-   - name: Stat skill_registry legacy data dir (V1)
+   - name: Stat blade_hub legacy data dir (V1)
      ansible.builtin.stat:
-       path: "{{ agent_skill_registry_legacy_data_dir }}"
-     register: agent_skill_registry_legacy_data_stat
-     when: agent_skill_registry_legacy_data_dir | length > 0
+       path: "{{ agent_blade_hub_legacy_data_dir }}"
+     register: agent_blade_hub_legacy_data_stat
+     when: agent_blade_hub_legacy_data_dir | length > 0
    ```
-3. **`roles/agent/templates/skill-registry/docker-compose.yaml.j2`** — Jinja2 条件挂载 + 注入环境变量：
+3. **`roles/agent/templates/blade-hub/docker-compose.yaml.j2`** — Jinja2 条件挂载 + 注入环境变量：
    ```jinja
-   {% if agent_skill_registry_legacy_data_stat.stat.exists | default(false) %}
-         - {{ agent_skill_registry_legacy_data_dir }}:/legacy:ro
+   {% if agent_blade_hub_legacy_data_stat.stat.exists | default(false) %}
+         - {{ agent_blade_hub_legacy_data_dir }}:/legacy:ro
    {% endif %}
    ```
-   entrypoint 注入 `SKILL_REGISTRY_LEGACY_DATA_PATH=/legacy`。
+   entrypoint 注入 `BLADE_HUB_LEGACY_DATA_PATH=/legacy`。
 
 **compose 部署**：你自己手动加同样的 `- /宿主/旧data:/legacy:ro` + 环境变量即可，与 bd 互不影响。
 
@@ -94,7 +94,7 @@ bd 既部署过 V1 也部署 V2，知道路径约定，且已有现成 `stat`+`w
 
 ### 2.2 应用侧：legacy 扫描器
 
-> ⚠️ **实现已改为「页面拖拽上传」，本节早期描述的 `SKILL_REGISTRY_LEGACY_DATA_PATH` /
+> ⚠️ **实现已改为「页面拖拽上传」，本节早期描述的 `BLADE_HUB_LEGACY_DATA_PATH` /
 > 挂载 `/legacy` 已废弃，请勿配置（应用不再读取）。** 最终流程见下方「2.4 最终实现」。
 > 本节其余内容（A∪B\C 的 skill 识别逻辑、resource 集合）仍准确——只是数据源从
 > "挂载目录" 换成了"上传解包后的临时目录"，扫描逻辑不变。
@@ -222,7 +222,7 @@ MIGRATIONS = [
 # 启动:while gen < target: 取 frm==gen 的迁移跑，成功后在同事务里 gen = to
 ```
 
-V3 镜像一启动看到戳=2 → 自动跑到 3，无需人工判断；同时可暴露 `skill-registry migrate` CLI 给运维手动触发。
+V3 镜像一启动看到戳=2 → 自动跑到 3，无需人工判断；同时可暴露 `blade-hub migrate` CLI 给运维手动触发。
 
 ### 3.6 注意事项
 
@@ -253,7 +253,7 @@ V3 镜像一启动看到戳=2 → 自动跑到 3，无需人工判断；同时�
 ## 5. 实现状态 / 待办
 
 已落地（本仓库，2026-06-11）：
-- [x] 配置项 `legacy_data_path`（`SKILL_REGISTRY_LEGACY_DATA_PATH`）+ `legacy_migration_enabled()`（config.py）。
+- [x] 配置项 `legacy_data_path`（`BLADE_HUB_LEGACY_DATA_PATH`）+ `legacy_migration_enabled()`（config.py）。
 - [x] `schema_meta` + `migration_ledger` 建表 + 启动分类盖戳 + 迁移链注册表 + 降级保护（`migration/generation.py`、`migration/ledger.py`，已接入 `main.py` lifespan）。
 - [x] 扫描器：`users/* ∪ 共享org用户skill \ 预置`，**owner 行优先 + SHA256SUMS/skill_flags 差集兜底**（auth.db 默认丢），只读、`immutable=1`，缺信号/缺库均告警（`migration/scanner.py`，2026-06-12 重审后改）。
 - [x] 迁移执行器：skill push 进当前用户 Gitea namespace、resource 转写进 resources.db，逐项写 ledger、冲突跳过、幂等续跑（`migration/executor.py`）。

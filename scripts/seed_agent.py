@@ -14,8 +14,8 @@ from pathlib import Path
 # Ensure project root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from skill_registry import database  # noqa: E402
-from skill_registry.resource_models import Resource  # noqa: E402
+from blade_hub import database  # noqa: E402
+from blade_hub.resource_models import Resource  # noqa: E402
 from sqlmodel import select  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 

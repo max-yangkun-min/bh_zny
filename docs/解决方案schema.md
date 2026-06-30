@@ -30,7 +30,7 @@
 > 前缀的 Gitea repo（上传即同步到 `main`）。因此它天然支持分支、提交历史、CI/CD
 > ——把 `.gitea/workflows/` 放进包里即可让 push 触发流水线（详见 §十三）。
 
-约定常量见 `skill_registry/solutions/parser.py`：
+约定常量见 `blade_hub/solutions/parser.py`：
 
 ```python
 SOLUTION_FILENAME = "solution.yaml"
@@ -87,7 +87,7 @@ SOURCE_CODES_DIR  = "source_codes"
 | `roles` | list[str] | `[]` | 角色 ID 列表（对应 `roles/` 子目录名） |
 | `data` | dict | `{}` | 自定义数据 |
 
-对应模型：`SolutionInfo` / `SolutionDetail`（`skill_registry/solutions/models.py`）。
+对应模型：`SolutionInfo` / `SolutionDetail`（`blade_hub/solutions/models.py`）。
 
 示例：
 
@@ -116,7 +116,7 @@ data: {}
 | `local_skills` | list[str] | 本地技能 ID |
 | `imported_skills` | list[str] | 导入技能 ID |
 
-对应模型：`SolutionRoleInfo`（`skill_registry/solutions/models.py`）。
+对应模型：`SolutionRoleInfo`（`blade_hub/solutions/models.py`）。
 
 附带文件：
 - `AGENTS.md.j2`：可选 Jinja2 模板。

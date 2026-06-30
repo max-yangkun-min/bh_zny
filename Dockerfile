@@ -14,7 +14,7 @@ WORKDIR /app
 # .github/workflows/release-image.yml + ci.yml），运行时 _app_version() 读这个 env
 # 当版本号，确保镜像里显示的版本 = 发版 tag。本地裸 build 不传则为空，回退包元数据。
 ARG APP_VERSION=""
-ENV SKILL_REGISTRY_APP_VERSION=${APP_VERSION}
+ENV BLADE_HUB_APP_VERSION=${APP_VERSION}
 
 # Install build dependencies for Python packages
 RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
 
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./
-COPY skill_registry/ ./skill_registry/
+COPY blade_hub/ ./blade_hub/
 RUN pip install --no-cache-dir -e ".[openai]"
 
 # Copy frontend build output
@@ -40,5 +40,5 @@ COPY configs/oauth_config.mock.yaml /app/configs/oauth_config.yaml
 
 EXPOSE 8010
 
-ENTRYPOINT ["skill-registry"]
+ENTRYPOINT ["blade-hub"]
 CMD ["--port", "8010"]

@@ -18,9 +18,9 @@ token 调 Gitea API 做可选的清理 + 重新播种。
     uv run python -m scripts.gitea_reset --all --yes
 
 环境变量（与 bh 一致，从 .env 读）：
-    SKILL_REGISTRY_GITEA_BASE_URL
-    SKILL_REGISTRY_GITEA_ADMIN_TOKEN
-    SKILL_REGISTRY_PRESETS_YAML_PATH
+    BLADE_HUB_GITEA_BASE_URL
+    BLADE_HUB_GITEA_ADMIN_TOKEN
+    BLADE_HUB_PRESETS_YAML_PATH
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ import asyncio
 import logging
 import sys
 
-from skill_registry.bootstrap import run_bootstrap
-from skill_registry.config import settings
-from skill_registry.gitea import service as gitea_service
-from skill_registry.gitea.errors import GiteaError
-from skill_registry.gitea.runtime import close_gitea_client, get_gitea_client
+from blade_hub.bootstrap import run_bootstrap
+from blade_hub.config import settings
+from blade_hub.gitea import service as gitea_service
+from blade_hub.gitea.errors import GiteaError
+from blade_hub.gitea.runtime import close_gitea_client, get_gitea_client
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 for _noisy in ("httpx", "httpcore"):

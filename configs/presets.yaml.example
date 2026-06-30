@@ -5,7 +5,7 @@
 #   - 已有 repo → 跳过（即便内容不一致也不覆盖，避免压盖运维的修改）
 #   - 想强制重建：先在 Gitea 删 repo / org，再重启 server
 #
-# 复制为 presets.yaml 并按需修改；路径由 SKILL_REGISTRY_PRESETS_YAML_PATH 控制
+# 复制为 presets.yaml 并按需修改；路径由 BLADE_HUB_PRESETS_YAML_PATH 控制
 # （默认 ./configs/presets.yaml）。
 #
 # 命名约束（Gitea 限制）：

@@ -10,10 +10,10 @@
 
 ### 1. 回调错误直接透传到前端 URL
 
-- 现象：`skill_registry/auth/routes.py` 和 `blade-agent/server/src/blade_agent/server/oauth/consumer/routes.py` 在 callback 失败时直接把 `str(exc)` 放进 `?error=...`。
+- 现象：`blade_hub/auth/routes.py` 和 `blade-agent/server/src/blade_agent/server/oauth/consumer/routes.py` 在 callback 失败时直接把 `str(exc)` 放进 `?error=...`。
 - 问题：这会把上游 OAuth/OIDC 异常细节直接暴露给浏览器，属于不必要的信息泄漏；前端还会原样展示该字符串。
 - 修复：
-  - `skill-registry@15f3824` `fix(auth): sanitize oidc callback errors`
+  - `blade-hub@15f3824` `fix(auth): sanitize oidc callback errors`
   - `blade-agent@d24d074` `fix(auth): sanitize oidc callback errors`
 - 结果：前端只收到稳定的用户可读错误文案，详细异常留在服务端日志。
 
@@ -29,10 +29,10 @@
 
 - 现象：
   - `blade-agent/.claude/skills/dev/SKILL.md` 的 prompt/workflow 改动与 D-01 ~ D-08 无关，属于本次认证实现之外的流程文档漂移。
-  - `skill-registry` 工作区里还出现过 4 个无关 import 清理（`mysql.py`、`registry.py`、`resource_service.py`、`utils.py`），这类噪音会放大 review 面积。
+  - `blade-hub` 工作区里还出现过 4 个无关 import 清理（`mysql.py`、`registry.py`、`resource_service.py`、`utils.py`），这类噪音会放大 review 面积。
 - 修复：
   - `blade-agent@b0510cc` `chore(dev-skill): drop auth-unrelated edits`
-  - `skill-registry` 的 4 处 import 漂移已在工作区直接回退；因为它们没有形成当前分支上的独立提交，所以没有额外 commit。
+  - `blade-hub` 的 4 处 import 漂移已在工作区直接回退；因为它们没有形成当前分支上的独立提交，所以没有额外 commit。
 - 结果：最终 diff 更聚焦统一认证本身，review 面更干净。
 
 ## D-01 ~ D-08 核对
@@ -52,7 +52,7 @@
 ### D-03 Token 格式 JWT-Standard（RS256）
 
 - 结论：符合。
-- 依据：`skill_registry/auth/deps.py` 与 `blade-agent/server/src/blade_agent/server/auth.py` 都只接受 `RS256`。
+- 依据：`blade_hub/auth/deps.py` 与 `blade-agent/server/src/blade_agent/server/auth.py` 都只接受 `RS256`。
 
 ### D-04 discovery + JWKS 本地验证，严格校验 issuer/时间窗/主体
 
@@ -68,7 +68,7 @@
 - 依据：
   - `blade-agent/server/src/blade_agent/server/routes/skill_data.py` 只在 Casdoor 登录态下透传 `Authorization`。
   - 本地 JWT 模式下不再伪造 service token。
-  - 当前 diff 中也没有 `SKILL_REGISTRY_SERVICE_SECRET` 的残留实现。
+  - 当前 diff 中也没有 `BLADE_HUB_SERVICE_SECRET` 的残留实现。
 
 ### D-06 保留密码登录作为开发模式
 
@@ -77,7 +77,7 @@
   - blade-agent 仍保留本地用户名/密码登录。
   - `DISABLE_PASSWORD_AUTH=true` 时会强制要求完整 Casdoor 配置，避免出现“既没有密码登录，也没有统一登录”的半失效状态。
 
-### D-07 skill-registry 保留无认证降级模式
+### D-07 blade-hub 保留无认证降级模式
 
 - 结论：符合。
 - 依据：`require_write_access()` 在未注册 OIDC provider 时仍保留开放写入，满足本地开发降级。
@@ -95,7 +95,7 @@
 
 - 两个项目都把“本地用户表”降级成统一身份的投影层，而不是继续拿它做跨系统身份桥接。
 - blade-agent 的 HTTP API、技能发布、Socket.IO 三条鉴权路径已经开始朝同一套认证语义收敛，方向正确。
-- skill-registry 的写权限判断明显比旧方案简单：本地 session JWT、Casdoor JWT、无 OIDC 降级，三条路径足够清晰。
+- blade-hub 的写权限判断明显比旧方案简单：本地 session JWT、Casdoor JWT、无 OIDC 降级，三条路径足够清晰。
 
 ### 需要继续警惕的点
 
@@ -105,7 +105,7 @@
 
 ## 最终验证
 
-- `skill-registry`: `uv run pytest tests/test_auth_oauth.py tests/test_resource_api.py tests/test_tool_api.py`
+- `blade-hub`: `uv run pytest tests/test_auth_oauth.py tests/test_resource_api.py tests/test_tool_api.py`
 - `blade-agent`: `uv run pytest tests/test_oauth.py tests/test_server_socketio_handlers.py`
 
 ## 最终判断

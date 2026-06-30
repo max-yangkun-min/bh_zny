@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-from skill_registry.solutions.blade_os import deployment_name
-from skill_registry.solutions.models import SolutionDeploymentStatus
-from skill_registry.solutions.parser import parse_deploy_meta, pick_logo
-from skill_registry.solutions.routers.solutions import _deployment_status_from_row
+from blade_hub.solutions.blade_os import deployment_name
+from blade_hub.solutions.models import SolutionDeploymentStatus
+from blade_hub.solutions.parser import parse_deploy_meta, pick_logo
+from blade_hub.solutions.routers.solutions import _deployment_status_from_row
 
 
 class _FakeReader:

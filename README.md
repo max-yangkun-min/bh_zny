@@ -1,4 +1,4 @@
-# Skill Registry
+# Blade Hub
 
 Skill 注册中心服务。扫描指定目录下的 `SKILL.md` 文件，提供搜索、查询、版本管理、上传、下载等 HTTP API。
 
@@ -19,23 +19,23 @@ Skill 注册中心服务。扫描指定目录下的 `SKILL.md` 文件，提供�
 # 使用 uv（推荐）
 uv sync
 cp .env.example .env  # 编辑配置
-uv run python -m skill_registry
+uv run python -m blade_hub
 
 # 或使用 pip
 pip install -e .
 cp .env.example .env
-python -m skill_registry
+python -m blade_hub
 ```
 
 也可通过命令行参数指定 skill 路径：
 
 ```bash
-uv run python -m skill_registry --paths ./data/org_a/skills ./data/org_b/skills
+uv run python -m blade_hub --paths ./data/org_a/skills ./data/org_b/skills
 ```
 
 ### 本地统一登录
 
-`skill_registry` 在没有 `configs/oauth_config.yaml` 时会自动禁用认证，方便单独开发和只读调试。需要与 Blade Agent 联调统一登录时，只启动一套 Casdoor：使用 `/Users/4paradigm/github/blade-agent/docker-compose.casdoor.yml`，不要同时启动本仓库的 Casdoor。
+`blade_hub` 在没有 `configs/oauth_config.yaml` 时会自动禁用认证，方便单独开发和只读调试。需要与 Blade Agent 联调统一登录时，只启动一套 Casdoor：使用 `/Users/4paradigm/github/blade-agent/docker-compose.casdoor.yml`，不要同时启动本仓库的 Casdoor。
 
 ```bash
 # 1. 在 blade-agent 仓库启动共享 Casdoor
@@ -43,14 +43,14 @@ cd /Users/4paradigm/github/blade-agent
 CASDOOR_MACHINE_IP=localhost uv run python scripts/render_casdoor_bootstrap.py
 docker compose -f docker-compose.casdoor.yml up -d
 
-# 2. 在 skill_registry 仓库启用本地 OAuth 模板
-cd /Users/4paradigm/github/skill_registry
-OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m skill_registry
+# 2. 在 blade_hub 仓库启用本地 OAuth 模板
+cd /Users/4paradigm/github/blade_hub
+OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m blade_hub
 ```
 
-共享 Casdoor 默认监听 `http://localhost:9000`，预置用户为 `admin / blade123` 和 `user / blade123`。OAuth callback 始终走后端端口：Blade Agent 使用 `8020`，Skill Registry 使用 `8010`；前端开发端口 `5927/6173` 不需要写进 Casdoor。
+共享 Casdoor 默认监听 `http://localhost:9000`，预置用户为 `admin / blade123` 和 `user / blade123`。OAuth callback 始终走后端端口：Blade Agent 使用 `8020`，Blade Hub 使用 `8010`；前端开发端口 `5927/6173` 不需要写进 Casdoor。
 
-本仓库的 `docker-compose.casdoor.yml` 只适合单独调试 Skill Registry。两项目联调时如果各自启动一套 Casdoor，即使用户名密码相同，也不是同一个登录系统。
+本仓库的 `docker-compose.casdoor.yml` 只适合单独调试 Blade Hub。两项目联调时如果各自启动一套 Casdoor，即使用户名密码相同，也不是同一个登录系统。
 
 ## 目录结构
 
@@ -59,7 +59,7 @@ OAUTH_CONFIG_YAML_PATH=configs/oauth_config.local.yaml uv run python -m skill_re
 ```
 data/
 ├── org_a/
-│   └── skills/          ← SKILL_REGISTRY_SKILL_PATHS 中的路径
+│   └── skills/          ← BLADE_HUB_SKILL_PATHS 中的路径
 │       ├── skill-foo/
 │       │   ├── metadata.json
 │       │   └── versions/
@@ -90,38 +90,38 @@ data/
 
 ## 配置
 
-通过环境变量或 `.env` 文件配置，详见 `.env.example`。除 `OAUTH_CONFIG_YAML_PATH` 外，后端配置均使用 `SKILL_REGISTRY_` 前缀。
+通过环境变量或 `.env` 文件配置，详见 `.env.example`。除 `OAUTH_CONFIG_YAML_PATH` 外，后端配置均使用 `BLADE_HUB_` 前缀。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `SKILL_REGISTRY_HOST` | `0.0.0.0` | 监听地址 |
-| `SKILL_REGISTRY_PORT` | `8010` | 监听端口 |
-| `SKILL_REGISTRY_CORS_ORIGINS` | `["http://localhost:5173", ...]` | 前端 CORS 允许源（JSON 数组或逗号分隔） |
-| `SKILL_REGISTRY_MAX_FILE_READ_BYTES` | `3145728` | 网页预览单文件正文的上限（3MB；不限制下载） |
-| `SKILL_REGISTRY_AUTH_DB_PATH` | `./data/auth.db` | 用户 / oauth 账号 / 加密 PAT 库 |
-| `SKILL_REGISTRY_RESOURCES_DB_PATH` | `./data/resources.db` | 用户私有 resource 元数据 + 凭据库 |
+| `BLADE_HUB_HOST` | `0.0.0.0` | 监听地址 |
+| `BLADE_HUB_PORT` | `8010` | 监听端口 |
+| `BLADE_HUB_CORS_ORIGINS` | `["http://localhost:5173", ...]` | 前端 CORS 允许源（JSON 数组或逗号分隔） |
+| `BLADE_HUB_MAX_FILE_READ_BYTES` | `3145728` | 网页预览单文件正文的上限（3MB；不限制下载） |
+| `BLADE_HUB_AUTH_DB_PATH` | `./data/auth.db` | 用户 / oauth 账号 / 加密 PAT 库 |
+| `BLADE_HUB_RESOURCES_DB_PATH` | `./data/resources.db` | 用户私有 resource 元数据 + 凭据库 |
 | `OAUTH_CONFIG_YAML_PATH` | `./configs/oauth_config.yaml` | blade-auth-client OAuth YAML（**无前缀**）；文件不存在则 auth 禁用 |
-| `SKILL_REGISTRY_GITEA_BASE_URL` | 空 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
-| `SKILL_REGISTRY_GITEA_ADMIN_TOKEN` | 空 | Gitea site-admin token：bootstrap 预置、匿名浏览兜底、自建模式建号签 PAT |
-| `SKILL_REGISTRY_GITEA_HTTP_TIMEOUT` | `10` | Gitea 请求超时（秒） |
-| `SKILL_REGISTRY_PAT_ENCRYPTION_KEY` | 空 | 加密落库用户 Gitea PAT 的 Fernet 密钥；gitea 模式必配 |
-| `SKILL_REGISTRY_PRESETS_YAML_PATH` | `./configs/presets.yaml` | 预置 org/skill 清单；文件不存在则跳过 bootstrap |
-| `SKILL_REGISTRY_BLADE_AGENT_URL` | 空 | blade-agent 站点地址（浏览器可达裸 origin）；派生技能编辑 / 方案对话 / 资源 AI 辅助三个入口，空=全隐藏。兼容旧名 `BA_EDITOR_URL`、`BLADE_AGENT_PUBLIC_BASE_URL` |
-| `SKILL_REGISTRY_BO_INTERNAL_URL` | 空 | 委托 blade-oauth 取用户 Gitea PAT 的内网地址（与 SECRET 同配才启用委托模式） |
-| `SKILL_REGISTRY_BO_INTERNAL_SECRET` | 空 | 调 bo 内部接口的共享密钥（X-Internal-Secret） |
-| `SKILL_REGISTRY_BLADE_OS_BASE_URL` | 空 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
-| `SKILL_REGISTRY_BLADE_OS_SERVICE_TOKEN` | 空 | blade-os service token（Bearer） |
-| `SKILL_REGISTRY_BLADE_OS_HTTP_TIMEOUT` | `15` | blade-os 请求超时（秒） |
-| `SKILL_REGISTRY_BLADE_OS_PUBLIC_BASE_URL` | 空 | 〔可选〕浏览器跳 blade-os「镜像管理」地址；留空则按请求推断 |
-| `SKILL_REGISTRY_SELF_PUBLIC_BASE_URL` | 空 | 〔可选〕blade-os 回拉本服务归档的基址；留空则用请求 base url |
-| `SKILL_REGISTRY_LOCAL_DATA_PATH` | `./data/local` | 本地文件夹模式根目录（skills/ + solutions/） |
-| `SKILL_REGISTRY_APP_VERSION` | 空 | 镜像版本号（CI 由 git tag 注入），侧边栏展示 |
+| `BLADE_HUB_GITEA_BASE_URL` | 空 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
+| `BLADE_HUB_GITEA_ADMIN_TOKEN` | 空 | Gitea site-admin token：bootstrap 预置、匿名浏览兜底、自建模式建号签 PAT |
+| `BLADE_HUB_GITEA_HTTP_TIMEOUT` | `10` | Gitea 请求超时（秒） |
+| `BLADE_HUB_PAT_ENCRYPTION_KEY` | 空 | 加密落库用户 Gitea PAT 的 Fernet 密钥；gitea 模式必配 |
+| `BLADE_HUB_PRESETS_YAML_PATH` | `./configs/presets.yaml` | 预置 org/skill 清单；文件不存在则跳过 bootstrap |
+| `BLADE_HUB_BLADE_AGENT_URL` | 空 | blade-agent 站点地址（浏览器可达裸 origin）；派生技能编辑 / 方案对话 / 资源 AI 辅助三个入口，空=全隐藏 |
+| `BLADE_HUB_BO_INTERNAL_URL` | 空 | 委托 blade-oauth 取用户 Gitea PAT 的内网地址（与 SECRET 同配才启用委托模式） |
+| `BLADE_HUB_BO_INTERNAL_SECRET` | 空 | 调 bo 内部接口的共享密钥（X-Internal-Secret） |
+| `BLADE_HUB_BLADE_OS_BASE_URL` | 空 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
+| `BLADE_HUB_BLADE_OS_SERVICE_TOKEN` | 空 | blade-os service token（Bearer） |
+| `BLADE_HUB_BLADE_OS_HTTP_TIMEOUT` | `15` | blade-os 请求超时（秒） |
+| `BLADE_HUB_BLADE_OS_PUBLIC_BASE_URL` | 空 | 〔可选〕浏览器跳 blade-os「镜像管理」地址；留空则按请求推断 |
+| `BLADE_HUB_SELF_PUBLIC_BASE_URL` | 空 | 〔可选〕blade-os 回拉本服务归档的基址；留空则用请求 base url |
+| `BLADE_HUB_LOCAL_DATA_PATH` | `./data/local` | 本地文件夹模式根目录（skills/ + solutions/） |
+| `BLADE_HUB_APP_VERSION` | 空 | 镜像版本号（CI 由 git tag 注入），侧边栏展示 |
 
 前端生产产物一律打同源 `/api`（FastAPI 同源托管 + 反代），不再有 build 时的 API 前缀变量。dev 联调用 shell 或 `web/.env` 设置代理目标（这些 `VITE_` 变量不进生产 bundle）：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `VITE_API_TARGET` | `http://localhost:${SKILL_REGISTRY_PORT:-8010}` | Vite dev server `/api` 代理目标（仅 dev） |
+| `VITE_API_TARGET` | `http://localhost:${BLADE_HUB_PORT:-8010}` | Vite dev server `/api` 代理目标（仅 dev） |
 
 ## 搜索机制
 

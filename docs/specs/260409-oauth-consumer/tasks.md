@@ -1,8 +1,8 @@
 # 实施计划
 
 - [x] 1. 认证后端基础设施
-  - 新增 `skill_registry/auth/` 模块：用户库、JWT、provider 注册、依赖、路由
-  - 修改 `skill_registry/config.py`、`skill_registry/main.py`、`.env.example`、`pyproject.toml`
+  - 新增 `blade_hub/auth/` 模块：用户库、JWT、provider 注册、依赖、路由
+  - 修改 `blade_hub/config.py`、`blade_hub/main.py`、`.env.example`、`pyproject.toml`
   - _需求：需求 1、需求 2、需求 3_
 
 - [x] 2. 写接口鉴权兼容

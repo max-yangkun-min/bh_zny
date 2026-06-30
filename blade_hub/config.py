@@ -1,4 +1,4 @@
-"""应用配置——env 通过 `SKILL_REGISTRY_` 前缀注入。
+"""应用配置——env 通过 `BLADE_HUB_` 前缀注入。
 
 重构后字段大幅精简：skill 存储/搜索/版本/资源全部委托 Gitea，本进程不再维护
 文件系统索引、embedding、watchdog、resource handlers。
@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 class Settings(BaseSettings):
     model_config = {
-        "env_prefix": "SKILL_REGISTRY_",
+        "env_prefix": "BLADE_HUB_",
         "env_file": ".env",
         "env_file_encoding": "utf-8",
         "extra": "ignore",
@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     # 避免裸 sqlite3 与 async sqlalchemy 在同一文件上抢锁/连接管理。
     resources_db_path: str = "./data/resources.db"
     # OAuth 配置统一由 blade-auth-client 从 YAML 读取；env 变量名跟 SDK 约定保持
-    # 一致（``OAUTH_CONFIG_YAML_PATH``，无 SKILL_REGISTRY_ 前缀）。
+    # 一致（``OAUTH_CONFIG_YAML_PATH``，无 BLADE_HUB_ 前缀）。
     oauth_config_yaml_path: str = Field(
         default="./configs/oauth_config.yaml",
         alias="OAUTH_CONFIG_YAML_PATH",
@@ -73,17 +73,9 @@ class Settings(BaseSettings):
     #   技能编辑     {base}/studio/skill-editor?skill_id=org/name
     #   方案对话     {base}/open-solution?id=org/name      （界面+skill 假上线外链）
     #   资源 AI 辅助  {base}/chat?mode=embed&intent=...      （详情页内嵌聊天 iframe）
-    # 留空则上述入口全部隐藏。每套部署各自配 env SKILL_REGISTRY_BLADE_AGENT_URL，
-    # 同一镜像即可对不同 box，不必 build 时写死。旧 env 名（BA_EDITOR_URL /
-    # BLADE_AGENT_PUBLIC_BASE_URL）仍兼容，便于平滑升级。
-    blade_agent_url: str = Field(
-        default="",
-        validation_alias=AliasChoices(
-            "SKILL_REGISTRY_BLADE_AGENT_URL",
-            "SKILL_REGISTRY_BA_EDITOR_URL",
-            "SKILL_REGISTRY_BLADE_AGENT_PUBLIC_BASE_URL",
-        ),
-    )
+    # 留空则上述入口全部隐藏。每套部署各自配 env BLADE_HUB_BLADE_AGENT_URL，
+    # 同一镜像即可对不同 box，不必 build 时写死。
+    blade_agent_url: str = ""
 
     # ---- 委托给 Blade OAuth(bo) 经纪人取 Gitea PAT ----
     # 两者都配了 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
@@ -178,8 +170,8 @@ class Settings(BaseSettings):
         if present:
             logger.warning(
                 "检测到已废弃的 SKILL_REGISTRY_BLADE_AGENT_BASE_URL,但未配 "
-                "SKILL_REGISTRY_BLADE_AGENT_URL——BA 编辑/对话/AI 辅助入口将隐藏,"
-                "embedded 方案上线会 503;请改配 SKILL_REGISTRY_BLADE_AGENT_URL "
+                "BLADE_HUB_BLADE_AGENT_URL——BA 编辑/对话/AI 辅助入口将隐藏,"
+                "embedded 方案上线会 503;请改配 BLADE_HUB_BLADE_AGENT_URL "
                 "为浏览器可达的 blade-agent 地址(见 .env.example)。"
             )
         return self

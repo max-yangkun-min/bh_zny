@@ -22,7 +22,7 @@ def _get_fernet() -> Fernet:
     key = settings.pat_encryption_key
     if not key:
         raise RuntimeError(
-            "SKILL_REGISTRY_PAT_ENCRYPTION_KEY 未配置——无法加密存储 Gitea PAT。"
+            "BLADE_HUB_PAT_ENCRYPTION_KEY 未配置——无法加密存储 Gitea PAT。"
             "用 `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` 生成一个 44 字符 base64 密钥并写入 .env。"
         )
     return Fernet(key.encode())

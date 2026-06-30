@@ -1,5 +1,5 @@
 """上传 solution 完整校验器测试(validate_solution_files)。"""
-from skill_registry.solutions.validate import validate_solution_files
+from blade_hub.solutions.validate import validate_solution_files
 
 
 def _b(s: str) -> bytes:

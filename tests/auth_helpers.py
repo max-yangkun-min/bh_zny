@@ -6,7 +6,7 @@ from uuid import uuid4
 from blade_auth_client.errors import InvalidTokenError
 from blade_auth_client.users import CasdoorClaims
 
-from skill_registry.auth.db import User, get_user_db
+from blade_hub.auth.db import User, get_user_db
 
 
 class MockVerifier:
@@ -83,7 +83,7 @@ def disabled_auth() -> None:
 
 def install_mock_auth(monkeypatch) -> tuple[MockBladeAuth, callable]:
     """把 ``deps.get_auth`` 替换成返回 ``MockBladeAuth`` 的 lambda。"""
-    import skill_registry.auth.deps as deps_module
+    import blade_hub.auth.deps as deps_module
 
     verifier = MockVerifier()
     auth = MockBladeAuth(verifier=verifier, provisioner=MockProvisioner())

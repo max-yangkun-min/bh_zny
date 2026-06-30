@@ -1,3 +1,6 @@
+// ponytail: 这些 localStorage/sessionStorage key 故意保留旧 skill_registry_ 前缀——它们是
+// 用户浏览器里的持久标识(token / 已装 skill / 隐藏 org),改名会让老用户登出或丢本地状态,
+// 且 clearLegacyAuthStorage 靠旧名才清得到遗留数据。内部 key、用户不可见,无需跟随品牌改名。
 export const AUTH_TOKEN_STORAGE_KEY = "skill_registry_auth_token";
 export const AUTH_IDENTITY_STORAGE_KEY = "skill_registry_auth_identity";
 

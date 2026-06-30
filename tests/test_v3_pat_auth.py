@@ -154,7 +154,7 @@ async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth(monkeypatch)
 
     # 直接替换 deps.get_auth，避免本地 .env/configs yaml 让 get_auth() 重建出 mock auth
     # 而丢弃这里注入的真实模式实例（与 auth_helpers.install_mock_auth 同一手法）。
-    import skill_registry.auth.deps as deps_module
+    import blade_hub.auth.deps as deps_module
 
     auth = BladeAuth(config, provisioner=MockProvisioner(), http_client=http_client)
     monkeypatch.setattr(deps_module, "get_auth", lambda: auth)
@@ -163,7 +163,7 @@ async def test_fastapi_bearer_v3_pat_in_real_mode_calls_blade_oauth(monkeypatch)
 
     @app.get("/test/me-real")
     async def test_me_endpoint(request: Request):
-        from skill_registry.auth.deps import get_current_user
+        from blade_hub.auth.deps import get_current_user
 
         user = await get_current_user(request)
         return {"user_id": user.id, "username": user.username}
@@ -201,7 +201,7 @@ async def test_fastapi_bearer_v3_pat(monkeypatch) -> None:
         },
     )
     # 直接替换 deps.get_auth，避免本地 .env/configs yaml 让 get_auth() 重建实例。
-    import skill_registry.auth.deps as deps_module
+    import blade_hub.auth.deps as deps_module
 
     auth = BladeAuth(config, provisioner=MockProvisioner())
     monkeypatch.setattr(deps_module, "get_auth", lambda: auth)
@@ -211,7 +211,7 @@ async def test_fastapi_bearer_v3_pat(monkeypatch) -> None:
 
     @app.get("/test/me")
     async def test_me_endpoint(request: Request):
-        from skill_registry.auth.deps import get_current_user
+        from blade_hub.auth.deps import get_current_user
 
         user = await get_current_user(request)
         return {"user_id": user.id, "username": user.username}

@@ -2,7 +2,7 @@
 
 import pytest
 
-from skill_registry import database, skill_stats
+from blade_hub import database, skill_stats
 
 
 @pytest.fixture

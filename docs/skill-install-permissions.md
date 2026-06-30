@@ -1,6 +1,6 @@
 # Skill / 场景 权限与可见性手册
 
-> 适用范围：skill-registry 的 skill 与 resource（scenario / datasource / tool / knowledgebase 统一归入 resource）。本文档描述**后端契约**，前端按此渲染按钮和角标。
+> 适用范围：blade-hub 的 skill 与 resource（scenario / datasource / tool / knowledgebase 统一归入 resource）。本文档描述**后端契约**，前端按此渲染按钮和角标。
 
 ## 0. 核心原则
 
@@ -91,7 +91,7 @@ Resource（scenario）同理，对应字段是 `resources.owner_user_id`。
 
 ## 5. 降级模式（未配置 OIDC）
 
-若 `SKILL_REGISTRY_OIDC_*` 全部留空，`require_write_access` 在无 Bearer 时返回 `None`，**写操作免认证放行**；但：
+若 `BLADE_HUB_OIDC_*` 全部留空，`require_write_access` 在无 Bearer 时返回 `None`，**写操作免认证放行**；但：
 
 - `/api/me/*` 端点仍然要求认证（`require_authenticated_user_id`），降级模式下都是 401
 - Owner 检查仍生效：已有 owner 的 skill，无 token 请求 **DELETE 仍被 403**（不是降级就能绕开 owner）
@@ -167,9 +167,9 @@ resource_installations (
 
 ```
 用户在 blade-agent 用 Casdoor 登录 → 前端持 Casdoor access token
-  → blade-agent 调 GET http://skill-registry/api/me/skills
+  → blade-agent 调 GET http://blade-hub/api/me/skills
      Authorization: Bearer <casdoor access token>
-  → skill-registry: require_authenticated_user_id
+  → blade-hub: require_authenticated_user_id
      → 接受本地 session JWT（HS256）或 Casdoor access token（RS256 via JWKS）
      → 解 sub → find_or_create_oauth_user → 本地 user_id
      → list_installed_skills(user_id)

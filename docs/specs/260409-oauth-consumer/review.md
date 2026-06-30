@@ -6,7 +6,7 @@
 
 ## 已确认覆盖的关键点
 
-1. `blade-agent` 与 `feishu` 两类 provider 的配置注册与回调映射已独立封装在 `skill_registry/auth/providers.py` 和 `skill_registry/auth/routes.py`，未侵入资源主逻辑。
+1. `blade-agent` 与 `feishu` 两类 provider 的配置注册与回调映射已独立封装在 `blade_hub/auth/providers.py` 和 `blade_hub/auth/routes.py`，未侵入资源主逻辑。
 2. 本地用户库支持按 `(provider, provider_user_id)` 复用账号，也支持按 `union_id` 跨 provider 归并到同一本地用户。
 3. 现有写接口继续复用原依赖入口，但内部已切换为 JWT / API Key / 兼容开放模式三分支逻辑，避免了大面积路由改动。
 4. 前端登录页、回调页、顶部身份展示和 token 注入已打通，且未要求前端持有任何 OAuth secret。

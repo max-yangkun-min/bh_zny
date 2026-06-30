@@ -15,8 +15,8 @@ _fixture_mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fixture_mod)  # type: ignore[union-attr]
 build_v1_fixture = _fixture_mod.build_v1_fixture
 
-from skill_registry.migration import generation, ledger
-from skill_registry.migration.scanner import scan_legacy
+from blade_hub.migration import generation, ledger
+from blade_hub.migration.scanner import scan_legacy
 
 
 # --------------------------------------------------------------------------- #
@@ -218,7 +218,7 @@ def test_resource_ledger_key_is_content_based(tmp_path: Path):
     assert r.ledger_key == "resource:" + _h.sha1(ident.encode()).hexdigest()  # 无歧义编码
     assert r.item_key == f"resource:{r.old_id}"  # 前端选择键仍是 old_id
     # 歧义反例:不同 (driver,name) 不应撞同一 key
-    from skill_registry.migration.scanner import LegacyResource
+    from blade_hub.migration.scanner import LegacyResource
     a = LegacyResource(1, "datasource", "db", "mysql/prod", "ro", "", "", "{}", "{}", None)
     b = LegacyResource(2, "datasource", "db", "mysql", "prod/ro", "", "", "{}", "{}", None)
     assert a.ledger_key != b.ledger_key
@@ -226,7 +226,7 @@ def test_resource_ledger_key_is_content_based(tmp_path: Path):
 
 def test_version_fallback_is_semver_aware(tmp_path: Path):
     """无 metadata.json 时,latest 按版本号语义选(1.10.0 > 1.9.0),非字典序（Codex P2 r8）。"""
-    from skill_registry.migration.scanner import _read_metadata
+    from blade_hub.migration.scanner import _read_metadata
 
     sk = tmp_path / "skill"
     for v in ("1.9.0", "1.10.0", "1.2.0"):
@@ -238,7 +238,7 @@ def test_version_fallback_is_semver_aware(tmp_path: Path):
 
 def test_skill_ledger_key_is_target_based(legacy_root: Path):
     """skill ledger_key 用目标 slug（pinyin），跨上传稳定；item_key 仍是旧路径（Codex P2 r7）。"""
-    from skill_registry.gitea.service import pinyin_slug
+    from blade_hub.gitea.service import pinyin_slug
 
     catalog = scan_legacy(legacy_root)
     s = next(s for s in catalog.skills if s.skill_name == "我的爬虫")

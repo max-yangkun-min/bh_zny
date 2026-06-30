@@ -6,7 +6,7 @@ on:
       - main
 
 concurrency:
-  group: skill-registry-ci-${{ github.event.pull_request.number || github.head_ref }}
+  group: blade-hub-ci-${{ github.event.pull_request.number || github.head_ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,4 +46,4 @@ jobs:
         run: npm run build
 
       - name: Build image
-        run: docker build -t skill-registry:ci .
+        run: docker build -t blade-hub:ci .

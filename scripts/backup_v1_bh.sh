@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# backup_v1_bh.sh —— 把【还活着的】旧版(V1 / 老架构,甚至 4 月份的版本)skill_registry
+# backup_v1_bh.sh —— 把【还活着的】旧版(V1 / 老架构,甚至 4 月份的版本)blade_hub
 # 容器里的全部数据抢救备份出来。一次性、只读、版本无关。
 #
 # 为什么这么做(见 docs/legacy-data-migration-and-generation.md):
@@ -13,8 +13,8 @@
 # ⚠️ 备份里含明文凭据(tool_registry.db 的 secret),产物目录权限已设 700,妥善保管、用完即删。
 #
 # 用法:
-#   ./backup_v1_bh.sh                         # 自动找 skill-registry 容器,备份到 ./bh-backup-<时间>
-#   ./backup_v1_bh.sh -c skill-registry       # 指定容器名
+#   ./backup_v1_bh.sh                         # 自动找 blade-hub 容器,备份到 ./bh-backup-<时间>
+#   ./backup_v1_bh.sh -c blade-hub       # 指定容器名
 #   ./backup_v1_bh.sh -o /path/to/out         # 指定输出目录
 #   ./backup_v1_bh.sh -p 8010                 # 指定 BH 对外端口(用于 API 兜底拉 resource)
 #   在远端盒子上:  scp 过去再跑,或  ssh box 'bash -s' < backup_v1_bh.sh
@@ -56,7 +56,7 @@ if [ -z "$CONTAINER" ]; then
     | grep -iE 'skill[-_]registry' | awk '{print $1}' | head -1)
 fi
 if [ -z "$CONTAINER" ]; then
-  err "没找到 skill-registry 容器。用 -c 指定容器名,或 docker ps -a 看一眼。"; exit 1
+  err "没找到 blade-hub 容器。用 -c 指定容器名,或 docker ps -a 看一眼。"; exit 1
 fi
 RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || echo "false")
 IMAGE=$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || echo "?")
@@ -78,7 +78,7 @@ log "输出目录: $OUTDIR"
   echo "running: $RUNNING"
   echo
   echo "## 容器内路径相关 env(看 app 把数据读哪)"
-  docker exec "$CONTAINER" sh -c 'env | grep -iE "SKILL_REGISTRY_(SKILL_PATHS|USER_SKILL_PATH|AUTH_DB_PATH|DB_PATH|DATA_DIR|SKILL_FLAGS_PATH)|^OAUTH" 2>/dev/null' 2>/dev/null || echo "(取不到 env)"
+  docker exec "$CONTAINER" sh -c 'env | grep -iE "BLADE_HUB_(SKILL_PATHS|USER_SKILL_PATH|AUTH_DB_PATH|DB_PATH|DATA_DIR|SKILL_FLAGS_PATH)|^OAUTH" 2>/dev/null' 2>/dev/null || echo "(取不到 env)"
   echo
   echo "## /app/data 布局"
   docker exec "$CONTAINER" sh -c 'ls -la /app/data 2>/dev/null' 2>/dev/null || echo "(无 /app/data)"

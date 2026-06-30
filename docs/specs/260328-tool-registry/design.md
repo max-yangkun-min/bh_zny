@@ -178,17 +178,17 @@ API 响应中密钥做 mask 处理（只显示前4后4位），日志中禁止�
 
 | 文件 | 说明 |
 |------|------|
-| `skill_registry/database.py` | SQLite 引擎初始化、session 管理 |
-| `skill_registry/tool_models.py` | SQLModel 表定义（ToolProvider, Tool） |
-| `skill_registry/tool_schemas.py` | API 请求/响应的 Pydantic 模型 |
-| `skill_registry/providers/base.py` | BaseProvider 抽象基类 |
-| `skill_registry/providers/mcp.py` | MCP 连接、list_tools、探活 |
-| `skill_registry/providers/openapi.py` | OpenAPI 拉取、解析、探活 |
-| `skill_registry/providers/n8n.py` | n8n webhook 验证、探活 |
-| `skill_registry/providers/dify.py` | Dify API 元数据拉取、探活 |
-| `skill_registry/tool_registry.py` | Tool CRUD 操作、Provider 管理 |
-| `skill_registry/health_checker.py` | 后台定时健康检查任务 |
-| `skill_registry/routers/tools.py` | Tool API 路由 |
+| `blade_hub/database.py` | SQLite 引擎初始化、session 管理 |
+| `blade_hub/tool_models.py` | SQLModel 表定义（ToolProvider, Tool） |
+| `blade_hub/tool_schemas.py` | API 请求/响应的 Pydantic 模型 |
+| `blade_hub/providers/base.py` | BaseProvider 抽象基类 |
+| `blade_hub/providers/mcp.py` | MCP 连接、list_tools、探活 |
+| `blade_hub/providers/openapi.py` | OpenAPI 拉取、解析、探活 |
+| `blade_hub/providers/n8n.py` | n8n webhook 验证、探活 |
+| `blade_hub/providers/dify.py` | Dify API 元数据拉取、探活 |
+| `blade_hub/tool_registry.py` | Tool CRUD 操作、Provider 管理 |
+| `blade_hub/health_checker.py` | 后台定时健康检查任务 |
+| `blade_hub/routers/tools.py` | Tool API 路由 |
 | `tests/test_tool_registry.py` | Tool 注册的单元测试 |
 | `tests/test_providers.py` | 各 Provider 的单元测试 |
 | `tests/test_health_checker.py` | 健康检查的单元测试 |
@@ -198,11 +198,11 @@ API 响应中密钥做 mask 处理（只显示前4后4位），日志中禁止�
 
 | 文件 | 修改内容 |
 |------|----------|
-| `skill_registry/main.py` | 注册 tool router、启动 DB 初始化和健康检查任务 |
-| `skill_registry/config.py` | 新增 Tool 相关配置项 |
-| `skill_registry/search/engine.py` | 搜索引擎增加 Tool 索引支持 |
-| `skill_registry/search/bm25.py` | BM25 支持混合 Skill+Tool 文档 |
-| `skill_registry/models.py` | SearchResult 增加 `type` 字段 |
+| `blade_hub/main.py` | 注册 tool router、启动 DB 初始化和健康检查任务 |
+| `blade_hub/config.py` | 新增 Tool 相关配置项 |
+| `blade_hub/search/engine.py` | 搜索引擎增加 Tool 索引支持 |
+| `blade_hub/search/bm25.py` | BM25 支持混合 Skill+Tool 文档 |
+| `blade_hub/models.py` | SearchResult 增加 `type` 字段 |
 | `pyproject.toml` | 新增依赖 |
 
 ### 前端（新增）

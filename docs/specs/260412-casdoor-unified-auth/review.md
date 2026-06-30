@@ -15,7 +15,7 @@
 
 ## 仍需按设计实现的代码点
 
-- skill-registry：`config.py`, `auth/providers.py`, `auth/routes.py`, `auth/deps.py`, `auth/db.py`, `main.py`, `routers/skills.py`, `routers/resources.py`, `web/src/api/http.ts`, `web/src/AuthContext.tsx`, `web/src/pages/LoginPage.tsx`
+- blade-hub：`config.py`, `auth/providers.py`, `auth/routes.py`, `auth/deps.py`, `auth/db.py`, `main.py`, `routers/skills.py`, `routers/resources.py`, `web/src/api/http.ts`, `web/src/AuthContext.tsx`, `web/src/pages/LoginPage.tsx`
 - blade-agent：`oauth/provider/` 删除，`oauth/consumer/providers.py`, `oauth/consumer/routes.py`, `auth.py`, `deps.py`, `routes/skill_data.py`, `socketio_handlers.py`, `app.py`, `web/apps/web/src/pages/LoginPage.tsx`, `web/apps/web/src/pages/OAuthCallbackPage.tsx`
 
 ## 2026-04-12 硬审追加
@@ -23,14 +23,14 @@
 ### 已修复问题
 
 - [高] `blade-agent/server/src/blade_agent/server/oauth/consumer/routes.py`：曾允许调用方覆盖 `resource` 请求不同 audience 的 Casdoor token；删除 audience/resource 概念后，该风险随之消失。commit: `blade-agent@392281e`
-- [高] `skill_registry/config.py`、`blade-agent/server/src/blade_agent/server/auth.py`、`blade-agent/server/src/blade_agent/server/app.py`：OIDC / Casdoor 半配置会静默退化到开放写入或无 OIDC 登录；已改为 fail-fast，且在禁用密码登录时强制要求完整 Casdoor 配置。commit: `skill-registry@33f3fa1`, `blade-agent@392281e`
-- [中] `skill_registry/auth/deps.py`、`blade-agent/server/src/blade_agent/server/auth.py`：OIDC discovery 缓存刷新存在并发穿透，TTL 过期时会重复打 discovery；已串行化刷新并补并发回归测试。commit: `skill-registry@33f3fa1`, `blade-agent@392281e`
-- [中] `.env.example`（两个仓库）：Casdoor issuer 示例仍指向 `http://localhost:8000`，与 `docker-compose.casdoor.yml`/`casdoor/app.conf` 暴露的 `http://localhost:9000` 不一致；已修正。commit: `skill-registry@758256e`, `blade-agent@7d3fd5a`
-- [低] `skill_registry/auth/routes.py`、`skill_registry/auth/deps.py`：Casdoor 用户名 fallback 未包含 `email`，与 blade-agent 不对称；已补齐，避免同一 `sub` 在两个系统里落出不同本地用户名。commit: `skill-registry@33f3fa1`
+- [高] `blade_hub/config.py`、`blade-agent/server/src/blade_agent/server/auth.py`、`blade-agent/server/src/blade_agent/server/app.py`：OIDC / Casdoor 半配置会静默退化到开放写入或无 OIDC 登录；已改为 fail-fast，且在禁用密码登录时强制要求完整 Casdoor 配置。commit: `blade-hub@33f3fa1`, `blade-agent@392281e`
+- [中] `blade_hub/auth/deps.py`、`blade-agent/server/src/blade_agent/server/auth.py`：OIDC discovery 缓存刷新存在并发穿透，TTL 过期时会重复打 discovery；已串行化刷新并补并发回归测试。commit: `blade-hub@33f3fa1`, `blade-agent@392281e`
+- [中] `.env.example`（两个仓库）：Casdoor issuer 示例仍指向 `http://localhost:8000`，与 `docker-compose.casdoor.yml`/`casdoor/app.conf` 暴露的 `http://localhost:9000` 不一致；已修正。commit: `blade-hub@758256e`, `blade-agent@7d3fd5a`
+- [低] `blade_hub/auth/routes.py`、`blade_hub/auth/deps.py`：Casdoor 用户名 fallback 未包含 `email`，与 blade-agent 不对称；已补齐，避免同一 `sub` 在两个系统里落出不同本地用户名。commit: `blade-hub@33f3fa1`
 
 ### 验证
 
-- `skill-registry`: `uv run pytest tests/test_auth_oauth.py`
-- `skill-registry`: `uv run pytest tests/test_resource_api.py`
+- `blade-hub`: `uv run pytest tests/test_auth_oauth.py`
+- `blade-hub`: `uv run pytest tests/test_resource_api.py`
 - `blade-agent`: `uv run pytest tests/test_oauth.py`
 - `blade-agent`: `uv run pytest tests/test_server_socketio_handlers.py`

@@ -39,7 +39,7 @@ def _client() -> httpx.AsyncClient:
     """service-token 客户端——仅用于「读共享托管状态 / 上线下线」这类系统级编排
     (deploy/list/find/teardown),不用于按用户安装(那是用户隔离的,见 _user_client)。"""
     if not settings.blade_os_enabled():
-        raise BladeOsNotConfigured("blade-os 部署能力未配置(SKILL_REGISTRY_BLADE_OS_BASE_URL)")
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(BLADE_HUB_BLADE_OS_BASE_URL)")
     headers = {}
     if settings.blade_os_service_token.strip():
         headers["Authorization"] = f"Bearer {settings.blade_os_service_token.strip()}"
@@ -58,7 +58,7 @@ def _user_client(user_token: str) -> httpx.AsyncClient:
     的桌面),所以**不传 username、不用 service token**(统一身份 + 用户隔离)。
     """
     if not settings.blade_os_enabled():
-        raise BladeOsNotConfigured("blade-os 部署能力未配置(SKILL_REGISTRY_BLADE_OS_BASE_URL)")
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(BLADE_HUB_BLADE_OS_BASE_URL)")
     if not (user_token or "").strip():
         raise BladeOsError("缺少用户身份令牌(blade-oauth PAT),无法按用户安装应用")
     return httpx.AsyncClient(

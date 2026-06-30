@@ -2,7 +2,7 @@
 
 ## 简介
 
-为 `skill_registry` 增加 OAuth Consumer 能力，使其可以接入 `blade-agent` 作为 OAuth Provider，或直接接入飞书 OAuth，从而获得统一的用户身份信息（至少包含 `id`、`username`、`avatar_url`、`union_id`）。本轮目标是补齐最小可用登录闭环，同时保持现有 API Key 写接口兼容。
+为 `blade_hub` 增加 OAuth Consumer 能力，使其可以接入 `blade-agent` 作为 OAuth Provider，或直接接入飞书 OAuth，从而获得统一的用户身份信息（至少包含 `id`、`username`、`avatar_url`、`union_id`）。本轮目标是补齐最小可用登录闭环，同时保持现有 API Key 写接口兼容。
 
 ## 需求
 
@@ -36,8 +36,8 @@
 
 #### 验收标准
 
-1. 当配置了 `SKILL_REGISTRY_FEISHU_APP_ID` 和 `SKILL_REGISTRY_FEISHU_APP_SECRET` 时，系统应该注册 `feishu` provider。
-2. 当配置了 `SKILL_REGISTRY_BLADE_AGENT_URL`、`SKILL_REGISTRY_BLADE_AGENT_CLIENT_ID` 和 `SKILL_REGISTRY_BLADE_AGENT_CLIENT_SECRET` 时，系统应该注册 `blade-agent` provider。
+1. 当配置了 `BLADE_HUB_FEISHU_APP_ID` 和 `BLADE_HUB_FEISHU_APP_SECRET` 时，系统应该注册 `feishu` provider。
+2. 当配置了 `BLADE_HUB_BLADE_AGENT_URL`、`BLADE_HUB_BLADE_AGENT_CLIENT_ID` 和 `BLADE_HUB_BLADE_AGENT_CLIENT_SECRET` 时，系统应该注册 `blade-agent` provider。
 3. 当通过 `blade-agent` provider 获取用户信息时，系统应该解析其 `id`、`username`、`avatar_url` 与可选 `union_id`。
 4. 当通过 `feishu` provider 获取用户信息时，系统应该解析其 `open_id`、`name`、`picture` 与可选 `union_id`。
 

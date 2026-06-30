@@ -1,6 +1,6 @@
 """Casdoor 用户首次出现时，自动在 Gitea 里创建对应账号并签 PAT。
 
-调用入口是 ``ensure_gitea_user``，由 ``SkillRegistryProvisioner.provision_user``
+调用入口是 ``ensure_gitea_user``，由 ``BladeHubProvisioner.provision_user``
 在每个受保护请求触发；做了 fast path 检查，已签 PAT 的用户直接 return。
 
 幂等 + 可恢复:
@@ -33,6 +33,8 @@ from .db import User, UserDB
 
 logger = logging.getLogger(__name__)
 
+# 改名 blade_hub 后**故意保留** "skill-registry":这是每个用户在 Gitea 建的 PAT 名,
+# 改了幂等检查按新名找不到旧 PAT、会给老用户重复建 PAT 留孤儿。别跟随品牌改。
 PAT_TOKEN_NAME = "skill-registry"
 
 # PAT scope 版本——改 PAT_SCOPES 时 +1。落库的 gitea_pat_scope_version 落后此值
@@ -252,6 +254,8 @@ async def _ensure_gitea_user_locked(
     # 2. 用合成 email 建 Gitea 用户——合成 domain 保证跨用户不冲突。
     #    真实 email 万一别人也用同一个 Casdoor 邮箱注册过 Gitea，会撞 422；
     #    user.id 是 12 字符 hex，全局唯一。
+    # 改名后**故意保留** local.skill-registry 域:它是 Gitea 账号接管的幂等键,改了会让
+    # 老用户合成邮箱不匹配、provisioning 拒绝接管。别跟随品牌改。
     synthetic_email = f"{user.id}@local.skill-registry"
     random_password = secrets.token_urlsafe(32)
     existing = await client.get_user(username, token=admin_token)
@@ -322,7 +326,7 @@ async def _ensure_gitea_user_locked(
 
     udb.set_gitea_pat(user.id, encrypted, PAT_SCOPES_VERSION)
     logger.info(
-        "Provisioned Gitea user %s for skill-registry user %s (scope v%d)",
+        "Provisioned Gitea user %s for blade-hub user %s (scope v%d)",
         username, user.id, PAT_SCOPES_VERSION,
     )
 

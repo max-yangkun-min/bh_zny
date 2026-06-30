@@ -1,7 +1,7 @@
 """FastAPI dependencies for auth gating.
 
 SDK 0.4+ 提供 ``BladeAuth.require()`` / ``BladeAuth.current()`` 直接用作
-``Depends``;这里保留 skill-registry 自己的 deps,因为写路径还要做
+``Depends``;这里保留 blade-hub 自己的 deps,因为写路径还要做
 ``registry.ensure_user_space()`` 的 409/503 降级逻辑,不是纯鉴权。
 
 实现上调 ``BladeAuth.verify`` + ``BladeAuth.provision`` 走 SDK 的 token/JWKS

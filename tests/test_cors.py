@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from starlette.middleware.cors import CORSMiddleware
 
-from skill_registry.config import settings
-from skill_registry.main import app
+from blade_hub.config import settings
+from blade_hub.main import app
 
 
 def test_main_app_cors_allows_configured_origins_with_credentials() -> None:

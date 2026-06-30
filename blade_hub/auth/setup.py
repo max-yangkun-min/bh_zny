@@ -1,4 +1,4 @@
-"""BladeAuth facade wiring for skill-registry.
+"""BladeAuth facade wiring for blade-hub.
 
 接入指南见 blade-oauth/sdk/python/docs/接入指南.md。本模块把 SDK 的
 ``BladeAuth`` 装配好:YAML 路径由 ``settings.oauth_config_yaml_path`` 给出,
@@ -22,8 +22,8 @@ from .gitea_provisioning import ensure_gitea_user
 logger = logging.getLogger(__name__)
 
 
-class SkillRegistryProvisioner(LazyProvisioner[User]):
-    """把 Casdoor claims 落到 skill-registry 的 auth.db。
+class BladeHubProvisioner(LazyProvisioner[User]):
+    """把 Casdoor claims 落到 blade-hub 的 auth.db。
 
     ``provision_user`` 每个受保护请求都会被调一次(SDK 契约),所以这里只做
     幂等 upsert + 确保用户私有 skill space。首次登录的重活不在这里做。
@@ -38,7 +38,7 @@ class SkillRegistryProvisioner(LazyProvisioner[User]):
                 claims.picture,
             )
         except Exception as exc:
-            raise UserProvisionError("Failed to provision skill-registry user") from exc
+            raise UserProvisionError("Failed to provision blade-hub user") from exc
 
         # Gitea 账号 + PAT 自动配发。已签过的走 fast path（一次 SELECT）；
         # 调用失败不抛——能登录但 Gitea 写操作会在后续端点报错。
@@ -87,7 +87,7 @@ def get_auth() -> BladeAuth[User] | None:
         _yaml_path_signature = None
         return None
 
-    _auth = BladeAuth(config, provisioner=SkillRegistryProvisioner())
+    _auth = BladeAuth(config, provisioner=BladeHubProvisioner())
     logger.info(
         "BladeAuth initialized from %s (mock=%s, deploy_mode=%s)",
         yaml_path,

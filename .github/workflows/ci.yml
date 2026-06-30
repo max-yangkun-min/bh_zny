@@ -10,7 +10,7 @@ on:
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
-      - "skill_registry/**"
+      - "blade_hub/**"
       - "web/**"
   workflow_dispatch:
 
@@ -19,11 +19,11 @@ permissions:
   packages: write
 
 concurrency:
-  group: skill-registry-main-image-${{ github.ref }}
+  group: blade-hub-main-image-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  IMAGE_NAME: skill-registry
+  IMAGE_NAME: blade-hub
 
 jobs:
   prepare:
@@ -68,7 +68,7 @@ jobs:
     if: always()
     uses: blade-hq/.github/.github/workflows/feishu-release-notify.yml@main
     with:
-      title: "【持续交付】skill-registry"
+      title: "【持续交付】blade-hub"
       event_key: ${{ needs.build-ghcr.result == 'success' && 'main_image_succeeded' || needs.build-ghcr.result == 'cancelled' && 'workflow_cancelled' || 'main_image_failed' }}
       status_text: ${{ needs.build-ghcr.result == 'success' && '构建成功' || needs.build-ghcr.result == 'cancelled' && '构建取消' || '构建失败' }}
       color: ${{ needs.build-ghcr.result == 'success' && 'green' || needs.build-ghcr.result == 'cancelled' && 'yellow' || 'red' }}

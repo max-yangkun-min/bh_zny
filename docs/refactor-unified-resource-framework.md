@@ -226,7 +226,7 @@ POST /resources/1/actions/test_connection
 
 ### 6.1 新增一种数据源（例如 ClickHouse）
 
-**步骤 1**：创建 `skill_registry/handlers/datasource/clickhouse.py`
+**步骤 1**：创建 `blade_hub/handlers/datasource/clickhouse.py`
 
 ```python
 from ..base import ActionResult, ConfigField, ResourceHandler
@@ -352,7 +352,7 @@ Alembic migration `260403_000002_unify_resources_table.py` 自动执行：
 ## 10. 文件结构
 
 ```
-skill_registry/
+blade_hub/
 ├── handlers/
 │   ├── __init__.py          # Handler 注册表 + auto-discover
 │   ├── base.py              # ResourceHandler 基类 + ActionDef + ConfigField

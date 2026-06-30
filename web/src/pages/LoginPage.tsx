@@ -67,10 +67,10 @@ export default function LoginPage() {
             <span>OAuth Consumer</span>
           </div>
           <h1 className="mt-6 text-4xl font-black tracking-tight text-gray-50">
-            登录 Skill Registry
+            登录 Blade Hub
           </h1>
           <p className="mt-4 max-w-xl text-base leading-7 text-gray-400">
-            通过 Casdoor 统一身份进入 Skill Registry，浏览器会跳转到中心认证页完成授权。
+            通过 Casdoor 统一身份进入 Blade Hub，浏览器会跳转到中心认证页完成授权。
           </p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2">
             <div className="rounded-2xl border border-gray-800 bg-black/20 p-5">
