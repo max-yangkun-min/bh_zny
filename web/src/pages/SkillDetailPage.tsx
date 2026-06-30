@@ -305,11 +305,13 @@ export default function SkillDetailPage() {
   return (
     <div>
       <nav className="flex items-center gap-1 text-sm text-gray-400 mb-4">
-        <Link to="/" className="hover:text-gray-50 transition-colors">
+        <Link to="/skills" className="hover:text-gray-50 transition-colors">
           Skill 列表
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <span className="text-gray-500">{skill.org_display_name || org}</span>
+        <Link to={`/skills?org=${encodeURIComponent(org ?? "")}`} className="text-gray-500 hover:text-gray-50 transition-colors">
+          {skill.org_display_name || org}
+        </Link>
         <ChevronRight className="w-3.5 h-3.5" />
         <span className="text-gray-50">{skill.display_name || skill.name || name}</span>
       </nav>

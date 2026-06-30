@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { fetchCategories, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
 import type { OrgOption, SearchResult, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
@@ -199,7 +199,21 @@ export default function SkillListPage() {
   const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [orgFilter, setOrgFilter] = useState<string>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  // ?org is the single source of truth for the org filter: deep-link,
+  // back/forward, and clearing the param (sidebar → /skills) all reflect
+  // automatically, with no local state to drift or setState-in-effect.
+  const orgFilter = searchParams.get("org") || "all";
+  const setOrgFilter = (o: string) =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (o === "all") next.delete("org");
+        else next.set("org", o);
+        return next;
+      },
+      { replace: true },
+    );
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
