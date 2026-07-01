@@ -198,6 +198,10 @@ async def _deployed_solution_repos(access: SkillsAccess) -> list[Any]:
     for row in rows:
         if row.get("origin") != "solution":
             continue
+        # 下线后 blade-os 会保留 status=removed 的托管行；那不算「已上线」——归一到 draft
+        # 后跳过，否则已下线的方案仍出现在所有人的列表里、被发现/安装（Codex #193）。
+        if _deployment_status_from_row(row).status == "draft":
+            continue
         # blade-os 的托管行 name == deployment_name(org, name) == "org/name"
         sol_org, _, sol_name = (row.get("name") or "").partition("/")
         if not sol_org or not sol_name:
@@ -600,12 +604,16 @@ async def delete_solution(
     deployed = None
     if settings.blade_os_enabled():
         try:
-            deployed = await blade_os.find_deployment(org, solution_name)
+            row = await blade_os.find_deployment(org, solution_name)
         except blade_os.BladeOsError:
             raise HTTPException(
                 status_code=503,
                 detail="无法确认方案上线状态（blade-os 不可达），请稍后再试",
             )
+        # status=removed（下线后残留的托管行）归一成「未部署」——否则属主下线后仍被
+        # 409 挡住、永远删不了自己的仓，破坏「管理员下线后属主可删」（Codex #193）。
+        if row is not None and _deployment_status_from_row(row).status != "draft":
+            deployed = row
 
     # 已上线：非管理员不能删（须先由管理员下线）；管理员先下线再删，避免留下孤儿服务。
     if deployed:
