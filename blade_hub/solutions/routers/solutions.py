@@ -964,11 +964,14 @@ async def deploy_solution(
 
     status = _deployment_status_from_row(row)
     # 上线成功 → 给所有已安装该方案的用户补桌面图标（fan-out）。
-    #   embedded：立即 running、链接=agent 深链，直接推。
-    #   custom：仅当 blade-os 已回报 service_url（= 服务真起来了）才推，避免异步部署
-    #           失败/未就绪时留下点开即死的图标。custom 异步「起来之后」补图标暂无 hook，
-    #           属已知限制（见 PR 说明）——deploy_link=meta.service_url 不用于推送。
-    icon_url = status.service_url if sol_type == "custom" else deploy_link
+    #   embedded：deploy_external 立即 running、链接=agent 深链，直接推。
+    #   custom：仅当 status 真的 running 时才推（与 me.py 安装流一致：running + service_url）。
+    #           deploying/probing/error 阶段即使已带 service_url 也不推，避免图标点开的是
+    #           未就绪/失败的服务（Codex #194）。custom 异步「起来之后」补图标暂无 hook，属已知限制。
+    if sol_type == "custom":
+        icon_url = status.service_url if status.status == "running" else None
+    else:
+        icon_url = deploy_link
     if icon_url:
         # 后台跑 fan-out：deploy 立即 202 返回，不被「给 N 个安装者逐个写桌面」拖住
         # （单个 blade-os 慢/超时不该让上线看似失败）——best-effort（Codex #194）。
