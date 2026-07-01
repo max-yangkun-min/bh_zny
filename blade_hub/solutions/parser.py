@@ -206,12 +206,52 @@ def _parse_skill_md(text: str, fallback_id: str) -> tuple[str, str, str | None, 
     return name, description, summary, body
 
 
+def _enumerate_skill_dirs(tree: list[dict]) -> dict[str, tuple[str, str]]:
+    """从 repo tree 枚举内嵌技能目录（不读文件），供 detail 与 list 两条路径共用。
+
+    支持两种布局（与 blade-agent 的 local_skills 一致，两种都认）：
+    - ``skills/builtin/<id>/SKILL.md`` → skill_id ``builtin/<id>``（历史约定）
+    - ``skills/<id>/SKILL.md``（扁平） → skill_id ``<id>``
+    返回 ``sid -> (skill_id, SKILL.md 路径)``；同名时 ``builtin/`` 布局优先，只认直接子目录。
+    """
+    skills_prefix = f"{SKILLS_DIR}/"
+    builtin_prefix = f"{SKILLS_DIR}/{BUILTIN_DIR}/"
+    found: dict[str, tuple[str, str]] = {}
+    for entry in tree:
+        path = entry.get("path") or ""
+        if not path.endswith(f"/{SKILL_FILENAME}"):
+            continue
+        if path.startswith(builtin_prefix):
+            rel = path[len(builtin_prefix):]  # 期望 "<id>/SKILL.md"
+            if rel.count("/") != 1:
+                continue
+            sid = rel.split("/", 1)[0]
+            if _SAFE_ID_RE.match(sid):
+                found[sid] = (f"{BUILTIN_DIR}/{sid}", path)  # builtin 总是覆盖
+        elif path.startswith(skills_prefix):
+            rel = path[len(skills_prefix):]  # 期望 "<id>/SKILL.md"（只认直接子目录）
+            if rel.count("/") != 1:
+                continue
+            sid = rel.split("/", 1)[0]
+            if sid == BUILTIN_DIR:  # skills/builtin/... 归上面的分支
+                continue
+            if _SAFE_ID_RE.match(sid) and sid not in found:
+                found[sid] = (sid, path)
+    return found
+
+
 async def _collect_builtin_skills(
     reader: SolutionReader,
 ) -> tuple[list[str], list[SolutionBuiltinSkill]]:
-    """走一遍 `skills/builtin/`：返回 (id 列表, builtin 详情列表)。
+    """收集方案内嵌技能：返回 (id 列表, 详情列表)。
 
-    用 get_tree 拿全 repo 树后按前缀过滤出 builtin 子目录，再逐个读 SKILL.md。
+    支持两种布局（与 blade-agent 一致，blade-agent 的 local_skills 两种都认）：
+    - ``skills/builtin/<id>/SKILL.md``：id 记为 ``builtin/<id>``（历史约定）。
+    - ``skills/<id>/SKILL.md``（扁平，app-dev 等常用）：id 记为 ``<id>``。
+    同名时 ``builtin/`` 布局优先。以前只走 ``skills/builtin/``，导致扁平布局的方案
+    「内置技能」计数为 0，故在此兼容。
+
+    用 get_tree 拿全 repo 树后过滤出技能目录，再逐个读 SKILL.md。
     detail 响应里 builtin 正文聚合超 _MAX_TOTAL_BUILTIN_BYTES 后剩下的 content 留空。
     """
     try:
@@ -221,25 +261,12 @@ async def _collect_builtin_skills(
     except GiteaError:
         return [], []
 
-    prefix = f"{SKILLS_DIR}/{BUILTIN_DIR}/"
-    builtin_ids: list[str] = []
-    for entry in tree:
-        path = entry.get("path") or ""
-        if not path.startswith(prefix):
-            continue
-        rel = path[len(prefix):]
-        # 形如 "<skill-id>/SKILL.md"——只算 SKILL.md 锁定到一个 builtin
-        if "/" not in rel or not rel.endswith(f"/{SKILL_FILENAME}"):
-            continue
-        sid = rel.split("/", 1)[0]
-        if _SAFE_ID_RE.match(sid) and sid not in builtin_ids:
-            builtin_ids.append(sid)
-    builtin_ids.sort()
+    found = _enumerate_skill_dirs(tree)
 
     out: list[SolutionBuiltinSkill] = []
     total_bytes = 0
-    for sid in builtin_ids:
-        path = f"{prefix}{sid}/{SKILL_FILENAME}"
+    for sid in sorted(found):
+        skill_id, path = found[sid]
         f = await reader.get_file(path)
         if f is None:
             continue
@@ -247,7 +274,7 @@ async def _collect_builtin_skills(
         if len(text.encode("utf-8")) > _MAX_SKILL_MD_BYTES:
             name, description, summary, _ = _parse_skill_md(text, sid)
             out.append(SolutionBuiltinSkill(
-                id=f"{BUILTIN_DIR}/{sid}", name=name, description=description,
+                id=skill_id, name=name, description=description,
                 summary=summary, content="",
             ))
             continue
@@ -258,10 +285,10 @@ async def _collect_builtin_skills(
         else:
             total_bytes += body_bytes
         out.append(SolutionBuiltinSkill(
-            id=f"{BUILTIN_DIR}/{sid}", name=name, description=description,
+            id=skill_id, name=name, description=description,
             summary=summary, content=body,
         ))
-    return [f"{BUILTIN_DIR}/{s}" for s in builtin_ids], out
+    return [found[sid][0] for sid in sorted(found)], out
 
 
 async def parse_deploy_meta(reader: SolutionReader) -> SolutionDeployMeta | None:
@@ -385,27 +412,20 @@ async def parse_summary_only(
     if not raw:
         return None
 
-    # 仅数 builtin 数目 + 顺便挑 logo:扫一次 tree。
+    # 仅数内嵌技能数目 + 顺便挑 logo:扫一次 tree。计数与 detail 页共用同一枚举器
+    # （两种布局都算），避免列表卡片对扁平布局方案报 0。
     builtin_count = 0
     logo_path = None
     try:
         tree = await reader.client.get_tree(
             reader.owner, reader.repo, reader.ref, token=reader.token
         )
-        prefix = f"{SKILLS_DIR}/{BUILTIN_DIR}/"
-        seen: set[str] = set()
+        builtin_count = len(_enumerate_skill_dirs(tree))
         all_paths: set[str] = set()
         for entry in tree:
             path = entry.get("path") or ""
             if path:
                 all_paths.add(path)
-            if path.startswith(prefix):
-                rel = path[len(prefix):]
-                if "/" in rel and rel.endswith(f"/{SKILL_FILENAME}"):
-                    sid = rel.split("/", 1)[0]
-                    if _SAFE_ID_RE.match(sid):
-                        seen.add(sid)
-        builtin_count = len(seen)
         logo_path = pick_logo(all_paths, raw)
     except GiteaError:
         pass
