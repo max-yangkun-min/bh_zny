@@ -30,6 +30,7 @@ from ...gitea import service as gitea_service
 from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
 from ...auth.deps import require_admin
+from ...auth.db import get_user_db
 from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
 from .. import (
     SOLUTION_REPO_PREFIX,
@@ -49,6 +50,7 @@ from ..models import (
 from ..validate import validate_solution_files
 from ..parser import (
     SolutionReader,
+    load_solution_logo,
     normalize_solution_type,
     parse_deploy_meta,
     parse_solution,
@@ -795,6 +797,88 @@ def _open_solution_url(base: str, org: str, solution_name: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query, safe="/"), ""))
 
 
+async def _fanout_solution_desktop_icon(
+    access: SkillsAccess, org: str, solution_name: str, *,
+    action: str,  # "install" | "remove"
+    title: str = "",
+    service_url: str | None = None,
+) -> None:
+    """给**所有已安装(star)该方案**的用户在其 blade-os 桌面推/撤图标。
+
+    桌面图标 = (用户已安装) ∧ (方案已上线)：上线时给所有安装者补图标，下线时撤。
+    拿不到各安装者的 blade-oauth token，故走 service token 代指定用户（bos 支持 username 代理）。
+    best-effort：枚举失败/单用户失败只记日志，不阻断上线/下线整体。
+    """
+    if not settings.blade_os_enabled():
+        return
+    repo_name = to_gitea_solution_repo(solution_name)
+    # 枚举 stargazers（repo 为 public，管理员 PAT 可读）
+    users: list[Any] = []
+    page = 1
+    while page <= _MAX_LIST_PAGES:
+        try:
+            batch = await access.client.list_stargazers(
+                org, repo_name, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+            )
+        except GiteaError:
+            logger.warning("枚举 stargazers 失败 %s/%s，跳过桌面 fan-out", org, solution_name)
+            return
+        users.extend(batch)
+        if len(batch) < _LIST_PAGE_SIZE:
+            break
+        page += 1
+    if page > _MAX_LIST_PAGES:
+        logger.warning(
+            "stargazers 超过分页上限 %d，%s/%s 尾部安装者可能漏推/漏撤图标",
+            _MAX_LIST_PAGES, org, solution_name,
+        )
+    if not users:
+        return
+
+    logo = None
+    if action == "install":
+        try:
+            repo = await access.client.get_repo(org, repo_name, token=access.token)
+            if repo is not None:
+                logo = await load_solution_logo(
+                    access.client, org, repo_name,
+                    ref=repo.default_branch or "main", token=access.token,
+                )
+        except GiteaError:
+            pass
+
+    udb = get_user_db()
+    for u in users:
+        gitea_login = getattr(u, "login", None)
+        if not gitea_login:
+            continue
+        uid = udb.find_gitea_username_owner(gitea_login)  # gitea 用户名 → bh user_id
+        if not uid:
+            continue  # 该 gitea 用户未关联 bh 用户，跳过
+        bh_user = udb.get_by_id(uid)
+        if bh_user is None:
+            continue
+        # app_id 必须与 install 时一致（user_key=bh user_id），撤销才能命中
+        app_id = blade_os.app_id_for(org, solution_name, user_key=uid)
+        try:
+            if action == "install":
+                if not service_url:
+                    continue
+                await blade_os.install_app_for_target_user(
+                    username=bh_user.username, app_id=app_id,
+                    title=title or solution_name, external_url=service_url, logo=logo,
+                )
+            else:
+                await blade_os.uninstall_app_for_target_user(
+                    username=bh_user.username, app_id=app_id,
+                )
+        except blade_os.BladeOsError as exc:
+            logger.warning(
+                "桌面 fan-out %s 失败 user=%s %s/%s: %s",
+                action, bh_user.username, org, solution_name, exc,
+            )
+
+
 @router.post(
     "/{org}/{solution_name}/deploy",
     response_model=SolutionDeploymentStatus,
@@ -845,12 +929,14 @@ async def deploy_solution(
             detail="custom(自定义)方案需在 deploy/meta.yaml 配置 install_required: true"
             "(自带前端/服务)才能上线",
         )
+    deploy_link: str | None = None
     try:
         if sol_type == "custom":
             # 服务型:compose 上线,blade-os 回拉归档起容器,链接 = service_url。
             row = await blade_os.deploy(
                 org, solution_name, registry_base=_registry_base(request), title=title,
             )
+            # custom 异步部署：起来后由 status.service_url 决定是否推图标（见下方 fan-out）。
         else:
             # 内嵌(界面+skill):假上线——登记指向 blade-agent 对话页的外链,立即 running。
             agent_base = _blade_agent_base()
@@ -866,12 +952,25 @@ async def deploy_solution(
             row = await blade_os.deploy_external(
                 org, solution_name, external_url=agent_url, title=title,
             )
+            deploy_link = agent_url
     except blade_os.BladeOsNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 上线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"上线调用失败: {exc}") from exc
-    return _deployment_status_from_row(row)
+
+    status = _deployment_status_from_row(row)
+    # 上线成功 → 给所有已安装该方案的用户补桌面图标（fan-out）。
+    #   embedded：立即 running、链接=agent 深链，直接推。
+    #   custom：仅当 blade-os 已回报 service_url（= 服务真起来了）才推，避免异步部署
+    #           失败/未就绪时留下点开即死的图标。custom 异步「起来之后」补图标暂无 hook，
+    #           属已知限制（见 PR 说明）——deploy_link=meta.service_url 不用于推送。
+    icon_url = status.service_url if sol_type == "custom" else deploy_link
+    if icon_url:
+        await _fanout_solution_desktop_icon(
+            access, org, solution_name, action="install", title=title, service_url=icon_url,
+        )
+    return status
 
 
 @router.get(
@@ -920,6 +1019,10 @@ async def teardown_solution_deployment(
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
+
+    # 下线成功 → 撤掉所有已安装用户桌面上的该方案图标（图标 = 已安装 ∧ 已上线）。
+    # stargazer 记录在 gitea repo 上（下线只拆 blade-os 服务、repo 还在），故此处仍可枚举。
+    await _fanout_solution_desktop_icon(access, org, solution_name, action="remove")
     return Response(status_code=202)
 
 

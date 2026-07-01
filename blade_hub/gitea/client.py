@@ -809,6 +809,18 @@ class GiteaClient:
         )
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
+    async def list_stargazers(
+        self, owner: str, repo: str, *, token: str, page: int = 1, limit: int = 50,
+    ) -> list[GiteaUser]:
+        """列出 star 了该 repo 的用户（= 安装了该 solution 的人）。上线/下线 fan-out 用。"""
+        data = await self._request(
+            "GET",
+            f"/repos/{_q(owner)}/{_q(repo)}/stargazers",
+            token=token,
+            params={"page": page, "limit": limit},
+        )
+        return [GiteaUser.model_validate(item) for item in (data or [])]
+
     async def is_starred(self, owner: str, repo: str, *, token: str) -> bool:
         try:
             await self._request(

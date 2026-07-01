@@ -236,6 +236,55 @@ async def uninstall_app_for_user(*, user_token: str, app_id: str) -> None:
         raise BladeOsError(f"从 blade-os 卸载失败 {resp.status_code}: {resp.text[:200]}")
 
 
+def _icon_payload(title: str, logo: tuple[bytes, str] | None) -> dict:
+    import base64
+
+    if logo and logo[0] and len(logo[0]) <= _ICON_DATA_MAX_BYTES:
+        data, mime = logo
+        return {"data": base64.b64encode(data).decode("ascii"), "mime": mime}
+    return {"text": (title or "S")[:1]}
+
+
+async def install_app_for_target_user(
+    *, username: str, app_id: str, title: str, external_url: str,
+    open_in: str = "newTab", logo: tuple[bytes, str] | None = None,
+) -> None:
+    """**service token 代指定用户**（username）把外链 app 装到 TA 的 blade-os 桌面。
+
+    上线 fan-out 用：管理员上线时给所有已安装该方案的用户补图标——拿不到各自的
+    blade-oauth token，故走 service token + username（bos ``_resolve_target_user`` 代理）。
+    """
+    body = {
+        "type": "external",
+        "id": app_id,
+        "title": title,
+        "icon": _icon_payload(title, logo),
+        "externalUrl": host_placeholder_url(external_url),
+        "openIn": open_in,
+        "username": username,  # service token 代该用户安装
+    }
+    async with _client() as client:
+        try:
+            resp = await client.post("/api/v1/apps/install", json=body)
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 201):
+        raise BladeOsError(f"代装到 blade-os 失败 {resp.status_code}: {resp.text[:200]}")
+
+
+async def uninstall_app_for_target_user(*, username: str, app_id: str) -> None:
+    """**service token 代指定用户**从其 blade-os 桌面卸载该外链 app（下线 fan-out）。404 视为已不存在。"""
+    async with _client() as client:
+        try:
+            resp = await client.delete(
+                f"/api/v1/apps/{app_id}", params={"username": username}
+            )
+        except httpx.HTTPError as exc:
+            raise BladeOsError(f"blade-os 不可达: {exc}") from exc
+    if resp.status_code not in (200, 204, 404):
+        raise BladeOsError(f"代卸从 blade-os 失败 {resp.status_code}: {resp.text[:200]}")
+
+
 async def teardown(blade_os_id: str) -> None:
     """下线/拆除:DELETE /api/v1/services/managed/{id}。"""
     async with _client() as client:
