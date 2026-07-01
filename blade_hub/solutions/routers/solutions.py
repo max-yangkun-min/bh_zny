@@ -153,40 +153,113 @@ def _info_to_detail(
     )
 
 
+def _admin_token() -> str:
+    return settings.gitea_admin_token or ""
+
+
+async def _admin_all_solution_repos(access: SkillsAccess) -> list[Any]:
+    """管理员全量：用 gitea admin token 搜全实例的 solution-- repo（跨所有用户 / org）。
+    这样管理员才能看到别人个人空间里上传的 solution 并选择上线。"""
+    token = _admin_token()
+    if not token:
+        logger.warning("管理员全量视图需要 gitea admin token，但未配置——返回空列表")
+        return []
+    out: list[Any] = []
+    page = 1
+    while page <= _MAX_LIST_PAGES:
+        # 用 "solution" 关键词而非整前缀 "solution--"：Gitea 会按 "--" 分词，搜整前缀可能命中 0。
+        # 末尾统一的 is_solution_repo(前缀) 过滤保证只留真正的 solution repo。
+        batch = await access.client.search_repos(
+            token=token, q="solution", page=page, limit=_LIST_PAGE_SIZE,
+        )
+        out.extend(batch)
+        if len(batch) < _LIST_PAGE_SIZE:
+            break
+        page += 1
+    if page > _MAX_LIST_PAGES:
+        logger.warning(
+            "管理员全量 solution 搜索达到分页上限 %d 页——可能有 solution 未列全",
+            _MAX_LIST_PAGES,
+        )
+    return out
+
+
+async def _deployed_solution_repos(access: SkillsAccess) -> list[Any]:
+    """所有已上线（blade-os 上 origin=solution 的托管行）的 solution —— published，对所有人可见。
+    用 admin token 取元数据：别人 namespace 的私有 repo，调用者自己的 PAT 读不到。"""
+    token = _admin_token()
+    if not token or not settings.blade_os_enabled():
+        return []
+    try:
+        rows = await blade_os.list_services()
+    except blade_os.BladeOsError:
+        return []
+    out: list[Any] = []
+    for row in rows:
+        if row.get("origin") != "solution":
+            continue
+        # blade-os 的托管行 name == deployment_name(org, name) == "org/name"
+        sol_org, _, sol_name = (row.get("name") or "").partition("/")
+        if not sol_org or not sol_name:
+            continue
+        try:
+            repo = await access.client.get_repo(
+                sol_org, to_gitea_solution_repo(sol_name), token=token,
+            )
+        except GiteaError:
+            continue
+        if repo is not None:
+            out.append(repo)
+    return out
+
+
 async def _fetch_solution_repos(
     access: SkillsAccess, *, org: str | None = None
 ) -> list[Any]:
-    """翻页拉 repo 并过滤出带 solution-- 前缀的——非登录用户限制到 preset org。"""
+    """翻页拉 repo 并过滤出带 solution-- 前缀的。
+
+    可见性分层：
+    - 管理员：全实例所有 solution（admin token 搜），跨 org、含所有人上传的（据此挑上线）。
+    - 普通 / 匿名：preset org + 自己看得到的（个人 + 加入的 org）+ 所有**已上线**的（published）。
+    """
     repos: list[Any] = []
     page = 1
     if org is None:
-        # 不分 org 的"全部"视图：preset org + 用户自己看得到的（个人 + 加入的 org）。
-        # 不带 preset 的话登录用户看不到种子的 solutions，反而比匿名状态少东西
-        # （Codex P2 反馈）。
-        for preset in gitea_service.preset_org_names():
-            page = 1
-            while page <= _MAX_LIST_PAGES:
-                batch = await access.client.list_repos_in_org(
-                    preset, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
-                )
-                repos.extend(batch)
-                if len(batch) < _LIST_PAGE_SIZE:
-                    break
-                page += 1
-        if access.is_authenticated:
-            page = 1
-            while page <= _MAX_LIST_PAGES:
-                batch = await access.client.list_my_repos(
-                    token=access.token, page=page, limit=_LIST_PAGE_SIZE,
-                )
-                repos.extend(batch)
-                if len(batch) < _LIST_PAGE_SIZE:
-                    break
-                page += 1
+        if access.is_admin:
+            repos.extend(await _admin_all_solution_repos(access))
+        else:
+            # preset org + 用户自己看得到的（个人 + 加入的 org）。不带 preset 的话登录用户
+            # 看不到种子 solutions，反而比匿名还少（Codex P2 反馈）。
+            for preset in gitea_service.preset_org_names():
+                page = 1
+                while page <= _MAX_LIST_PAGES:
+                    batch = await access.client.list_repos_in_org(
+                        preset, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                    )
+                    repos.extend(batch)
+                    if len(batch) < _LIST_PAGE_SIZE:
+                        break
+                    page += 1
+            if access.is_authenticated:
+                page = 1
+                while page <= _MAX_LIST_PAGES:
+                    batch = await access.client.list_my_repos(
+                        token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                    )
+                    repos.extend(batch)
+                    if len(batch) < _LIST_PAGE_SIZE:
+                        break
+                    page += 1
+            # 已上线的 solution 对**登录用户**可见（含别人上传的）——据此发现可安装的方案。
+            # 匿名不加：匿名的 detail/files/logo 仍走 preset 白名单，加了会「看得到卡片、点不开」。
+            if access.is_authenticated:
+                repos.extend(await _deployed_solution_repos(access))
     else:
+        # 指定 org：管理员用 admin token 看任意 org，否则走调用者 PAT（受 Gitea 成员关系限制）。
+        tok = _admin_token() if (access.is_admin and _admin_token()) else access.token
         while page <= _MAX_LIST_PAGES:
             batch = await access.client.list_repos_in_org(
-                org, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                org, token=tok, page=page, limit=_LIST_PAGE_SIZE,
             )
             repos.extend(batch)
             if len(batch) < _LIST_PAGE_SIZE:
@@ -521,8 +594,41 @@ async def delete_solution(
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
     repo_name = to_gitea_solution_repo(solution_name)
+
+    # 查当前上线状态（删除守卫 + 管理员删前下线用）。blade-os 不可达时 **fail-closed**：
+    # 无法确认是否上线就不删，避免误删已上线方案、坑掉已安装用户。
+    deployed = None
+    if settings.blade_os_enabled():
+        try:
+            deployed = await blade_os.find_deployment(org, solution_name)
+        except blade_os.BladeOsError:
+            raise HTTPException(
+                status_code=503,
+                detail="无法确认方案上线状态（blade-os 不可达），请稍后再试",
+            )
+
+    # 已上线：非管理员不能删（须先由管理员下线）；管理员先下线再删，避免留下孤儿服务。
+    if deployed:
+        if not access.is_admin:
+            raise HTTPException(
+                status_code=409,
+                detail="该方案已上线，请联系管理员下线后再删除",
+            )
+        if deployed.get("id"):
+            try:
+                await blade_os.teardown(deployed["id"])
+            except blade_os.BladeOsError:
+                raise HTTPException(
+                    status_code=502,
+                    detail="下线该方案失败，未执行删除；请重试或手动下线后再删",
+                )
+
+    # 管理员用 admin token 删（越过 Gitea 属主限制，可删任意人上传的）；否则走调用者 PAT。
+    if access.is_admin and not _admin_token():
+        logger.warning("管理员删除但未配置 gitea admin token，降级用用户 PAT（可能删不了别人的）")
+    del_token = _admin_token() if (access.is_admin and _admin_token()) else access.token
     try:
-        await access.client.delete_repo(org, repo_name, token=access.token)
+        await access.client.delete_repo(org, repo_name, token=del_token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     except GiteaError as exc:
@@ -530,15 +636,6 @@ async def delete_solution(
             raise HTTPException(status_code=403, detail="无权删除该 solution")
         logger.exception("删 solution repo 失败 %s/%s", org, repo_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
-
-    # 删仓后顺带拆掉 blade-os 上该方案的托管部署,避免留下孤儿服务(best-effort,不阻断删除)。
-    if settings.blade_os_enabled():
-        try:
-            row = await blade_os.find_deployment(org, solution_name)
-            if row and row.get("id"):
-                await blade_os.teardown(row["id"])
-        except blade_os.BladeOsError:
-            logger.warning("删 solution 后拆 blade-os 部署失败 %s/%s", org, solution_name)
 
 
 @router.get("/{org}/{solution_name}/files", response_model=FileListResponse)

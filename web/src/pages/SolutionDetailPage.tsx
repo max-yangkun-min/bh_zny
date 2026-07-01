@@ -409,7 +409,8 @@ export default function SolutionDetailPage() {
               <Power className="h-4 w-4" /> 下线
             </button>
           )}
-          {detail.is_owner && (
+          {/* 管理员可删任意方案；普通属主仅在方案未上线(非 running)时可删——已上线须先由管理员下线。 */}
+          {(detail.is_owner || isAdmin) && (isAdmin || status !== "running") && (
             <button
               onClick={handleDelete}
               disabled={busy}

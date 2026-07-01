@@ -113,6 +113,7 @@ class SkillsAccess:
     token: str
     user: User | None
     gitea_username: str | None  # None = 匿名或 PAT 未配发
+    is_admin: bool = False       # 平台管理员（bo is_admin claim）；跨 org 全量视图 + 删除越权用
 
     @property
     def is_authenticated(self) -> bool:
@@ -127,6 +128,11 @@ async def get_skills_access(request: Request) -> SkillsAccess:
         )
 
     user = await _resolve_current_user(request)
+    # 平台管理员标记：bo 的 is_admin claim。**必须在 _resolve_current_user 之后读**——
+    # 是它把 blade_auth_claims 挂到 request.state 的（本地/无 auth 模式视为 admin，与 require_admin 一致）。
+    claims = getattr(request.state, "blade_auth_claims", None)
+    is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
+
     if user is not None:
         # delegate 模式：每次问 bo 要当前 PAT（bo 权威，撤销/重签即时生效），不吃本地陈旧缓存。
         # 用 OAuth sub（= bo 侧用户 id）去问 bo，而非 bh 内部 user.id（两者不相等）。
@@ -139,7 +145,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
 
             try:
                 username, pat = await fetch_gitea_pat_from_bo(sub)
-                return SkillsAccess(client, pat, user, username)
+                return SkillsAccess(client, pat, user, username, is_admin)
             except GiteaAccessRevoked as exc:
                 raise HTTPException(
                     status_code=403,
@@ -158,7 +164,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
             except Exception:
                 logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
             else:
-                return SkillsAccess(client, pat, user, username)
+                return SkillsAccess(client, pat, user, username, is_admin)
         # 已登录但 PAT 尚未配发——降级走 admin token，只能看 preset
         logger.warning(
             "用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id
@@ -169,7 +175,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
             status_code=503,
             detail="后端管理凭证未配置——无法处理匿名/未配发请求",
         )
-    return SkillsAccess(client, settings.gitea_admin_token, None, None)
+    return SkillsAccess(client, settings.gitea_admin_token, None, None, is_admin)
 
 
 async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)) -> SkillsAccess:
