@@ -57,3 +57,31 @@ def test_custom_needs_deploy():
     }
     errs = validate_solution_files(sol)
     assert any("custom" in e and "deploy" in e for e in errs)
+
+
+def _custom_with_build(dockerfile_present: bool, context: str = "../source_codes/frontend"):
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: docker-compose.yaml\n"),
+        "deploy/docker-compose.yaml": _b(
+            "services:\n  app:\n    build:\n      context: " + context + "\n"
+        ),
+        "source_codes/frontend/package.json": _b("{}"),
+    }
+    if dockerfile_present:
+        files["source_codes/frontend/Dockerfile"] = _b("FROM nginx")
+    return files
+
+
+def test_custom_build_ok_when_dockerfile_present():
+    assert validate_solution_files(_custom_with_build(True)) == []
+
+
+def test_custom_build_missing_dockerfile():
+    errs = validate_solution_files(_custom_with_build(False))
+    assert any("Dockerfile" in e and "app" in e for e in errs)
+
+
+def test_custom_build_context_escape():
+    errs = validate_solution_files(_custom_with_build(True, context="../../etc"))
+    assert any("越界" in e for e in errs)

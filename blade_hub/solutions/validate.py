@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from typing import Any
 
@@ -159,9 +160,49 @@ def validate_solution_files(files: dict[str, bytes]) -> list[str]:
             errors.append("custom 方案的 deploy/meta.yaml 需设 install_required: true 才能真正部署")
         elif isinstance(meta, dict):
             compose = str(meta.get("compose_file") or "docker-compose.yaml")
+            compose_data = _load_yaml(files, f"deploy/{compose}")
             if f"deploy/{compose}" not in files:
                 errors.append(f"deploy/ 缺少编排文件 {compose}")
-            elif _load_yaml(files, f"deploy/{compose}") is _INVALID:
+            elif compose_data is _INVALID:
                 errors.append(f"deploy/{compose} 不是合法的 YAML")
+            else:
+                errors.extend(_check_build_dockerfiles(compose_data, files))
 
     return errors
+
+
+def _check_build_dockerfiles(compose: Any, files: dict[str, bytes]) -> list[str]:
+    """custom 静态校验:compose 里 build 的 service，其 build.context/Dockerfile 必须在包内。
+
+    只做静态检查（Dockerfile 是否齐全、context 是否越界），**不真构建**——真正的
+    预编译由 CLI（``blade solution publish``）在发布前跑，服务端不背构建负担。
+    """
+    out: list[str] = []
+    services = compose.get("services") if isinstance(compose, dict) else None
+    if not isinstance(services, dict):
+        return out
+    for sname, svc in services.items():
+        if not isinstance(svc, dict):
+            continue
+        build = svc.get("build")
+        if build is None:
+            continue
+        if isinstance(build, str):
+            ctx, dockerfile = build, "Dockerfile"
+        elif isinstance(build, dict):
+            ctx, dockerfile = build.get("context"), str(build.get("dockerfile") or "Dockerfile")
+        else:
+            out.append(f"service {sname!r} 的 build 必须是字符串或映射")
+            continue
+        if not ctx:
+            out.append(f"service {sname!r} 的 build 缺少 context")
+            continue
+        # context 相对 compose 文件(deploy/)解析成方案内相对路径
+        rel = posixpath.normpath(posixpath.join("deploy", str(ctx)))
+        if rel == ".." or rel.startswith("../"):
+            out.append(f"service {sname!r} 的 build context 越界方案目录: {ctx!r}")
+            continue
+        df = posixpath.normpath(posixpath.join(rel, dockerfile))
+        if df not in files:
+            out.append(f"service {sname!r} 的 build 需要 {df}，但方案里没有")
+    return out
