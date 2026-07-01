@@ -23,7 +23,9 @@ from typing import Any
 
 import httpx
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile,
+)
 
 from ...config import settings
 from ...gitea import service as gitea_service
@@ -886,6 +888,7 @@ async def _fanout_solution_desktop_icon(
 )
 async def deploy_solution(
     org: str, solution_name: str, request: Request,
+    background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
     _admin: None = Depends(require_admin),  # 上线仅平台管理员
 ):
@@ -967,7 +970,10 @@ async def deploy_solution(
     #           属已知限制（见 PR 说明）——deploy_link=meta.service_url 不用于推送。
     icon_url = status.service_url if sol_type == "custom" else deploy_link
     if icon_url:
-        await _fanout_solution_desktop_icon(
+        # 后台跑 fan-out：deploy 立即 202 返回，不被「给 N 个安装者逐个写桌面」拖住
+        # （单个 blade-os 慢/超时不该让上线看似失败）——best-effort（Codex #194）。
+        background.add_task(
+            _fanout_solution_desktop_icon,
             access, org, solution_name, action="install", title=title, service_url=icon_url,
         )
     return status
@@ -1004,6 +1010,7 @@ async def get_solution_deployment(
 @router.delete("/{org}/{solution_name}/deployment", status_code=202)
 async def teardown_solution_deployment(
     org: str, solution_name: str,
+    background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
     _admin: None = Depends(require_admin),  # 下线仅平台管理员
 ):
@@ -1020,9 +1027,12 @@ async def teardown_solution_deployment(
         logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
 
-    # 下线成功 → 撤掉所有已安装用户桌面上的该方案图标（图标 = 已安装 ∧ 已上线）。
-    # stargazer 记录在 gitea repo 上（下线只拆 blade-os 服务、repo 还在），故此处仍可枚举。
-    await _fanout_solution_desktop_icon(access, org, solution_name, action="remove")
+    # 下线成功 → 后台撤掉所有已安装用户桌面上的该方案图标（图标 = 已安装 ∧ 已上线）。
+    # 后台跑：立即 202 返回，不被逐个撤图标拖住（Codex #194）。stargazer 记录在 gitea
+    # repo 上（下线只拆 blade-os 服务、repo 还在），故 fan-out 时仍可枚举。
+    background.add_task(
+        _fanout_solution_desktop_icon, access, org, solution_name, action="remove",
+    )
     return Response(status_code=202)
 
 
