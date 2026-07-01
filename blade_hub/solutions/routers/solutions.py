@@ -233,14 +233,10 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
                     display_by_slug[o.username] = o.full_name
         except GiteaError:
             logger.exception("list_my_orgs 失败 user=%s", access.user.id if access.user else "?")
-    for p in preset:
-        try:
-            info = await access.client.get_org(p, token=access.token)
-            if info and info.full_name:
-                display_by_slug[p] = info.full_name
-        except GiteaError:
-            pass
-    orgs = preset + user_orgs_names
+    # solution 没有「精选」概念：presets 只铺 skill，featured/preset org 里没有任何
+    # solution，列出来就是个空的只读 tab（误导）。故 solution 归属只列用户可写空间
+    # （个人 namespace + 已加入的非 preset org），不含 preset。
+    orgs = list(user_orgs_names)
     if access.gitea_username and access.gitea_username not in orgs:
         orgs.append(access.gitea_username)
     options = [

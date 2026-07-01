@@ -99,7 +99,7 @@ export default function UploadPage() {
               onChange={(e) => setTargetOrg(e.target.value)}
               className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
             >
-              <option value="">个人空间</option>
+              <option value="">我的</option>
               {authorOrgs.filter((o) => !o.is_mine).map((o) => (
                 <option key={o.id} value={o.id}>{o.display_name}</option>
               ))}

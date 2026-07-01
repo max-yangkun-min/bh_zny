@@ -54,7 +54,7 @@ export default function ForkDialog({ sourceOrg, sourceName, onClose, onForked }:
 
   const destLabel = targetOrg
     ? authorOrgs.find((o) => o.id === targetOrg)?.display_name ?? targetOrg
-    : "你的个人空间";
+    : "我的";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
@@ -84,7 +84,7 @@ export default function ForkDialog({ sourceOrg, sourceName, onClose, onForked }:
               >
                 {authorOrgs.map((o) => (
                   <option key={o.id} value={o.is_mine ? "" : o.id}>
-                    {o.is_mine ? "我的个人空间" : o.display_name}
+                    {o.is_mine ? "我的" : o.display_name}
                   </option>
                 ))}
               </select>
