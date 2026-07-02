@@ -1,4 +1,6 @@
 """上传 solution 完整校验器测试(validate_solution_files)。"""
+import json
+
 from blade_hub.solutions.validate import validate_solution_files
 
 
@@ -6,11 +8,23 @@ def _b(s: str) -> bytes:
     return s.encode()
 
 
+_UI_JSON = _b(
+    json.dumps(
+        {
+            "branding": {"name": "演示", "icon_text": "演"},
+            "list": {"title": "项目"},
+            "create": {"title": "新建", "sections": []},
+        },
+        ensure_ascii=False,
+    )
+)
+
 GOOD = {
     "solution.yaml": _b(
         "id: demo\nname: 演示\nmanifest_version: 3\ntype: embedded\n"
         "layout_type: solution-app\nroles:\n  - default\n"
     ),
+    "ui.json": _UI_JSON,
     "roles/default/role.yaml": _b("id: default\nname: 助手\nlocal_skills:\n  - hello\n"),
     "roles/default/AGENTS.md.j2": _b("你好 {{ workspace_dir }}"),
     "skills/builtin/hello/SKILL.md": _b("---\nname: 打招呼\ndescription: 示例\n---\n正文"),
@@ -19,6 +33,57 @@ GOOD = {
 
 def test_good_solution_passes():
     assert validate_solution_files(GOOD) == []
+
+
+def test_type_is_required():
+    sol = {
+        "solution.yaml": _b("id: demo\nname: 演示\nmanifest_version: 3\nroles: []\n"),
+    }
+    errs = validate_solution_files(sol)
+    assert any("缺少 type" in e for e in errs)
+
+
+def test_type_must_be_embedded_or_custom():
+    sol = {
+        "solution.yaml": _b("id: demo\nname: 演示\ntype: whatever\nroles: []\n"),
+    }
+    errs = validate_solution_files(sol)
+    assert any("type 非法" in e for e in errs)
+
+
+def test_embedded_requires_ui_json():
+    sol = dict(GOOD)
+    sol.pop("ui.json")
+    errs = validate_solution_files(sol)
+    assert any("ui.json" in e for e in errs)
+
+
+def test_embedded_ui_json_must_be_valid_json():
+    sol = dict(GOOD)
+    sol["ui.json"] = _b("{not valid json")
+    errs = validate_solution_files(sol)
+    assert any("ui.json" in e and "JSON" in e for e in errs)
+
+
+def test_solution_app_ui_json_must_be_complete():
+    sol = dict(GOOD)
+    sol["ui.json"] = _b(json.dumps({"branding": {"name": "x", "icon_text": "x"}}))
+    errs = validate_solution_files(sol)
+    # 缺 list / create 两块
+    assert any("ui.json" in e and "list" in e and "create" in e for e in errs)
+
+
+def test_custom_does_not_need_ui_json():
+    sol = {
+        "solution.yaml": _b(
+            "id: c\nname: c\nmanifest_version: 3\ntype: custom\nroles: []\n"
+        ),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: docker-compose.yaml\n"),
+        "deploy/docker-compose.yaml": _b("services: {}\n"),
+    }
+    errs = validate_solution_files(sol)
+    assert not any("ui.json" in e for e in errs)
+    assert errs == []
 
 
 def test_missing_solution_yaml():
