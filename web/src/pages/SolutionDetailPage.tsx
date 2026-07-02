@@ -83,7 +83,8 @@ export default function SolutionDetailPage() {
   const { org = "", name = "" } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user, authEnabled } = useAuth();
-  // 上线/下线属于平台运维动作,仅管理员可见可操作(无 OAuth 的本地模式放行)。
+  // custom(自带服务)的上线/下线是平台运维动作,仅管理员;embedded(界面+skill 假上线)
+  // 放行方案属主——见下方 canDeploy(无 OAuth 的本地模式放行)。
   const isAdmin = !authEnabled || !!user?.is_admin;
 
   const [detail, setDetail] = useState<SolutionDetail | null>(null);
@@ -146,8 +147,30 @@ export default function SolutionDetailPage() {
     };
   }, [org, name, selectedFile]);
 
+  function notifyAdminOnly(action: string) {
+    void confirm({
+      title: `${action}需要管理员`,
+      message: "自定义(custom)方案自带后端服务,上线/下线属于平台运维操作,仅管理员可执行。",
+      confirmText: "知道了",
+      hideCancel: true,
+    });
+  }
+
   async function handleDelete() {
     if (!detail) return;
+    // 存在部署行(非 draft,含 error/stopped/过渡态)须先下线才能删——与后端删除守卫
+    // 的判定一致,否则确认后才吃 409;管理员走后端「先拆再删」不拦。
+    if (status !== "draft" && !isAdmin) {
+      void confirm({
+        title: "请先下线",
+        message: detail.type === "custom"
+          ? "该方案存在上线部署,自定义(custom)方案需联系管理员下线后才能删除。"
+          : "该方案存在上线部署,请先下线后再删除。",
+        confirmText: "知道了",
+        hideCancel: true,
+      });
+      return;
+    }
     if (
       !(await confirm({
         title: "删除方案",
@@ -182,6 +205,11 @@ export default function SolutionDetailPage() {
   // blade-agent 对话页)。上线/下线/打开 不再按 install_required 区分。
   const status: DeployStatus = deployment?.status ?? "draft";
   const isTransitional = !TERMINAL.has(status);
+  // 上线/下线判权(与后端一致):custom 仅管理员;embedded 放行方案属主。
+  const isCustom = detail?.type === "custom";
+  const canDeploy = isAdmin || (!!detail?.is_owner && !isCustom);
+  // 属主视角上线/下线/删除按钮始终可见;无权时(custom 属主)置灰、点击弹提示而非隐藏。
+  const showLifecycle = isAdmin || !!detail?.is_owner;
 
   // 部署进行中时轮询管理态,直到落到终态(假上线直接 running,不会进这分支)。
   useEffect(() => {
@@ -361,11 +389,16 @@ export default function SolutionDetailPage() {
               <ExternalLink className="h-4 w-4" /> 打开方案
             </button>
           )}
-          {isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
+          {showLifecycle && (status === "draft" || status === "stopped" || status === "error") && (
             <button
-              onClick={handleDeploy}
+              onClick={canDeploy ? handleDeploy : () => notifyAdminOnly("上线")}
               disabled={deployBusy}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+              title={canDeploy ? undefined : "自定义方案仅管理员可上线"}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm font-medium disabled:opacity-50 ${
+                canDeploy
+                  ? "bg-blue-600 text-white hover:bg-blue-500"
+                  : "cursor-not-allowed bg-blue-600/30 text-white/50"
+              }`}
             >
               <Rocket className="h-4 w-4" /> {status === "error" ? "重试上线" : "上线"}
             </button>
@@ -375,9 +408,12 @@ export default function SolutionDetailPage() {
               disabled
               className="inline-flex items-center gap-1 rounded-lg bg-amber-600/80 px-3 py-1.5 text-sm font-medium text-white"
             >
-              <Loader2 className="h-4 w-4 animate-spin" /> 部署中…
+              <Loader2 className="h-4 w-4 animate-spin" /> {status === "tearing_down" || status === "stopping" ? "下线中…" : "部署中…"}
             </button>
           )}
+          {/* 安装只对已上线的方案开放:未上线装了也没有可用的桌面入口。
+              已安装的例外——下线后仍保留按钮,否则用户失去唯一的卸载入口。 */}
+          {(status === "running" || installed) && (
           <button
             onClick={handleToggleInstall}
             disabled={installBusy}
@@ -392,6 +428,7 @@ export default function SolutionDetailPage() {
             {/* 默认显示「已安装」,hover 时变「卸载」,明确这是给自己卸载、非下线 */}
             {installed ? <><span className="group-hover:hidden">已安装</span><span className="hidden group-hover:inline">卸载</span></> : "安装"}
           </button>
+          )}
           {detail.is_owner && (
             <button
               onClick={handleDownload}
@@ -400,16 +437,23 @@ export default function SolutionDetailPage() {
               <Download className="h-4 w-4" /> 下载 zip
             </button>
           )}
-          {isAdmin && status === "running" && (
+          {/* 有部署行(含 error/stopped)就给下线入口——属主删除前需能自助拆掉残留行。 */}
+          {showLifecycle && TERMINAL.has(status) && status !== "draft" && (
             <button
-              onClick={handleTeardown}
+              onClick={canDeploy ? handleTeardown : () => notifyAdminOnly("下线")}
               disabled={deployBusy}
-              className="inline-flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-sm text-gray-300 hover:border-amber-500 disabled:opacity-50"
+              title={canDeploy ? undefined : "自定义方案仅管理员可下线"}
+              className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${
+                canDeploy
+                  ? "border-gray-700 bg-gray-900 text-gray-300 hover:border-amber-500"
+                  : "cursor-not-allowed border-gray-800 bg-gray-900/60 text-gray-600"
+              }`}
             >
               <Power className="h-4 w-4" /> 下线
             </button>
           )}
-          {detail.is_owner && (
+          {/* 删除按钮属主/管理员始终可见;已上线时属主点击弹「先下线再删除」(见 handleDelete),管理员走后端先拆再删。 */}
+          {(detail.is_owner || isAdmin) && (
             <button
               onClick={handleDelete}
               disabled={busy}
@@ -615,6 +659,9 @@ function deployStatusView(status: DeployStatus): { label: string; dot: string; t
       return { label: "已停用", dot: "bg-gray-400", text: "text-gray-300" };
     case "draft":
       return { label: "未上线", dot: "bg-gray-500", text: "text-gray-400" };
+    case "tearing_down":
+    case "stopping":
+      return { label: "下线中", dot: "bg-amber-400 animate-pulse", text: "text-amber-300" };
     default:
       return { label: "启动中", dot: "bg-amber-400 animate-pulse", text: "text-amber-300" };
   }

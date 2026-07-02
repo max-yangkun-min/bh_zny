@@ -23,13 +23,15 @@ from typing import Any
 
 import httpx
 import yaml
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import (
+    APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile,
+)
 
 from ...config import settings
 from ...gitea import service as gitea_service
 from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
-from ...auth.deps import require_admin
+from ...auth.db import get_user_db
 from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
 from .. import (
     SOLUTION_REPO_PREFIX,
@@ -49,6 +51,7 @@ from ..models import (
 from ..validate import validate_solution_files
 from ..parser import (
     SolutionReader,
+    load_solution_logo,
     normalize_solution_type,
     parse_deploy_meta,
     parse_solution,
@@ -153,40 +156,117 @@ def _info_to_detail(
     )
 
 
+def _admin_token() -> str:
+    return settings.gitea_admin_token or ""
+
+
+async def _admin_all_solution_repos(access: SkillsAccess) -> list[Any]:
+    """管理员全量：用 gitea admin token 搜全实例的 solution-- repo（跨所有用户 / org）。
+    这样管理员才能看到别人个人空间里上传的 solution 并选择上线。"""
+    token = _admin_token()
+    if not token:
+        logger.warning("管理员全量视图需要 gitea admin token，但未配置——返回空列表")
+        return []
+    out: list[Any] = []
+    page = 1
+    while page <= _MAX_LIST_PAGES:
+        # 用 "solution" 关键词而非整前缀 "solution--"：Gitea 会按 "--" 分词，搜整前缀可能命中 0。
+        # 末尾统一的 is_solution_repo(前缀) 过滤保证只留真正的 solution repo。
+        batch = await access.client.search_repos(
+            token=token, q="solution", page=page, limit=_LIST_PAGE_SIZE,
+        )
+        out.extend(batch)
+        if len(batch) < _LIST_PAGE_SIZE:
+            break
+        page += 1
+    if page > _MAX_LIST_PAGES:
+        logger.warning(
+            "管理员全量 solution 搜索达到分页上限 %d 页——可能有 solution 未列全",
+            _MAX_LIST_PAGES,
+        )
+    return out
+
+
+async def _deployed_solution_repos(access: SkillsAccess) -> list[Any]:
+    """所有已上线（blade-os 上 origin=solution 的托管行）的 solution —— published，对所有人可见。
+    用 admin token 取元数据：别人 namespace 的私有 repo，调用者自己的 PAT 读不到。"""
+    token = _admin_token()
+    if not token or not settings.blade_os_enabled():
+        return []
+    try:
+        rows = await blade_os.list_services()
+    except blade_os.BladeOsError:
+        return []
+    out: list[Any] = []
+    for row in rows:
+        if row.get("origin") != "solution":
+            continue
+        # 下线后 blade-os 会保留 status=removed 的托管行；那不算「已上线」——归一到 draft
+        # 后跳过，否则已下线的方案仍出现在所有人的列表里、被发现/安装（Codex #193）。
+        if _deployment_status_from_row(row).status == "draft":
+            continue
+        # blade-os 的托管行 name == deployment_name(org, name) == "org/name"
+        sol_org, _, sol_name = (row.get("name") or "").partition("/")
+        if not sol_org or not sol_name:
+            continue
+        try:
+            repo = await access.client.get_repo(
+                sol_org, to_gitea_solution_repo(sol_name), token=token,
+            )
+        except GiteaError:
+            continue
+        if repo is not None:
+            out.append(repo)
+    return out
+
+
 async def _fetch_solution_repos(
     access: SkillsAccess, *, org: str | None = None
 ) -> list[Any]:
-    """翻页拉 repo 并过滤出带 solution-- 前缀的——非登录用户限制到 preset org。"""
+    """翻页拉 repo 并过滤出带 solution-- 前缀的。
+
+    可见性分层：
+    - 管理员：全实例所有 solution（admin token 搜），跨 org、含所有人上传的（据此挑上线）。
+    - 普通 / 匿名：preset org + 自己看得到的（个人 + 加入的 org）+ 所有**已上线**的（published）。
+    """
     repos: list[Any] = []
     page = 1
     if org is None:
-        # 不分 org 的"全部"视图：preset org + 用户自己看得到的（个人 + 加入的 org）。
-        # 不带 preset 的话登录用户看不到种子的 solutions，反而比匿名状态少东西
-        # （Codex P2 反馈）。
-        for preset in gitea_service.preset_org_names():
-            page = 1
-            while page <= _MAX_LIST_PAGES:
-                batch = await access.client.list_repos_in_org(
-                    preset, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
-                )
-                repos.extend(batch)
-                if len(batch) < _LIST_PAGE_SIZE:
-                    break
-                page += 1
-        if access.is_authenticated:
-            page = 1
-            while page <= _MAX_LIST_PAGES:
-                batch = await access.client.list_my_repos(
-                    token=access.token, page=page, limit=_LIST_PAGE_SIZE,
-                )
-                repos.extend(batch)
-                if len(batch) < _LIST_PAGE_SIZE:
-                    break
-                page += 1
+        if access.is_admin:
+            repos.extend(await _admin_all_solution_repos(access))
+        else:
+            # preset org + 用户自己看得到的（个人 + 加入的 org）。不带 preset 的话登录用户
+            # 看不到种子 solutions，反而比匿名还少（Codex P2 反馈）。
+            for preset in gitea_service.preset_org_names():
+                page = 1
+                while page <= _MAX_LIST_PAGES:
+                    batch = await access.client.list_repos_in_org(
+                        preset, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                    )
+                    repos.extend(batch)
+                    if len(batch) < _LIST_PAGE_SIZE:
+                        break
+                    page += 1
+            if access.is_authenticated:
+                page = 1
+                while page <= _MAX_LIST_PAGES:
+                    batch = await access.client.list_my_repos(
+                        token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                    )
+                    repos.extend(batch)
+                    if len(batch) < _LIST_PAGE_SIZE:
+                        break
+                    page += 1
+            # 已上线的 solution 对**登录用户**可见（含别人上传的）——据此发现可安装的方案。
+            # 匿名不加：匿名的 detail/files/logo 仍走 preset 白名单，加了会「看得到卡片、点不开」。
+            if access.is_authenticated:
+                repos.extend(await _deployed_solution_repos(access))
     else:
+        # 指定 org：管理员用 admin token 看任意 org，否则走调用者 PAT（受 Gitea 成员关系限制）。
+        tok = _admin_token() if (access.is_admin and _admin_token()) else access.token
         while page <= _MAX_LIST_PAGES:
             batch = await access.client.list_repos_in_org(
-                org, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+                org, token=tok, page=page, limit=_LIST_PAGE_SIZE,
             )
             repos.extend(batch)
             if len(batch) < _LIST_PAGE_SIZE:
@@ -521,8 +601,46 @@ async def delete_solution(
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
     repo_name = to_gitea_solution_repo(solution_name)
+
+    # 查当前上线状态（删除守卫 + 管理员删前下线用）。blade-os 不可达时 **fail-closed**：
+    # 无法确认是否上线就不删，避免误删已上线方案、坑掉已安装用户。
+    deployed = None
+    if settings.blade_os_enabled():
+        try:
+            row = await blade_os.find_deployment(org, solution_name)
+        except blade_os.BladeOsError:
+            raise HTTPException(
+                status_code=503,
+                detail="无法确认方案上线状态（blade-os 不可达），请稍后再试",
+            )
+        # status=removed（下线后残留的托管行）归一成「未部署」——否则属主下线后仍被
+        # 409 挡住、永远删不了自己的仓，破坏「管理员下线后属主可删」（Codex #193）。
+        if row is not None and _deployment_status_from_row(row).status != "draft":
+            deployed = row
+
+    # 已上线：非管理员不能删（embedded 属主可自行下线后再删；custom 须管理员下线）；
+    # 管理员先下线再删，避免留下孤儿服务。
+    if deployed:
+        if not access.is_admin:
+            raise HTTPException(
+                status_code=409,
+                detail="该方案已上线，请先下线后再删除（custom 方案须由平台管理员下线）",
+            )
+        if deployed.get("id"):
+            try:
+                await blade_os.teardown(deployed["id"])
+            except blade_os.BladeOsError:
+                raise HTTPException(
+                    status_code=502,
+                    detail="下线该方案失败，未执行删除；请重试或手动下线后再删",
+                )
+
+    # 管理员用 admin token 删（越过 Gitea 属主限制，可删任意人上传的）；否则走调用者 PAT。
+    if access.is_admin and not _admin_token():
+        logger.warning("管理员删除但未配置 gitea admin token，降级用用户 PAT（可能删不了别人的）")
+    del_token = _admin_token() if (access.is_admin and _admin_token()) else access.token
     try:
-        await access.client.delete_repo(org, repo_name, token=access.token)
+        await access.client.delete_repo(org, repo_name, token=del_token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     except GiteaError as exc:
@@ -530,15 +648,6 @@ async def delete_solution(
             raise HTTPException(status_code=403, detail="无权删除该 solution")
         logger.exception("删 solution repo 失败 %s/%s", org, repo_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
-
-    # 删仓后顺带拆掉 blade-os 上该方案的托管部署,避免留下孤儿服务(best-effort,不阻断删除)。
-    if settings.blade_os_enabled():
-        try:
-            row = await blade_os.find_deployment(org, solution_name)
-            if row and row.get("id"):
-                await blade_os.teardown(row["id"])
-        except blade_os.BladeOsError:
-            logger.warning("删 solution 后拆 blade-os 部署失败 %s/%s", org, solution_name)
 
 
 @router.get("/{org}/{solution_name}/files", response_model=FileListResponse)
@@ -795,6 +904,88 @@ def _open_solution_url(base: str, org: str, solution_name: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query, safe="/"), ""))
 
 
+async def _fanout_solution_desktop_icon(
+    access: SkillsAccess, org: str, solution_name: str, *,
+    action: str,  # "install" | "remove"
+    title: str = "",
+    service_url: str | None = None,
+) -> None:
+    """给**所有已安装(star)该方案**的用户在其 blade-os 桌面推/撤图标。
+
+    桌面图标 = (用户已安装) ∧ (方案已上线)：上线时给所有安装者补图标，下线时撤。
+    拿不到各安装者的 blade-oauth token，故走 service token 代指定用户（bos 支持 username 代理）。
+    best-effort：枚举失败/单用户失败只记日志，不阻断上线/下线整体。
+    """
+    if not settings.blade_os_enabled():
+        return
+    repo_name = to_gitea_solution_repo(solution_name)
+    # 枚举 stargazers（repo 为 public，管理员 PAT 可读）
+    users: list[Any] = []
+    page = 1
+    while page <= _MAX_LIST_PAGES:
+        try:
+            batch = await access.client.list_stargazers(
+                org, repo_name, token=access.token, page=page, limit=_LIST_PAGE_SIZE,
+            )
+        except GiteaError:
+            logger.warning("枚举 stargazers 失败 %s/%s，跳过桌面 fan-out", org, solution_name)
+            return
+        users.extend(batch)
+        if len(batch) < _LIST_PAGE_SIZE:
+            break
+        page += 1
+    if page > _MAX_LIST_PAGES:
+        logger.warning(
+            "stargazers 超过分页上限 %d，%s/%s 尾部安装者可能漏推/漏撤图标",
+            _MAX_LIST_PAGES, org, solution_name,
+        )
+    if not users:
+        return
+
+    logo = None
+    if action == "install":
+        try:
+            repo = await access.client.get_repo(org, repo_name, token=access.token)
+            if repo is not None:
+                logo = await load_solution_logo(
+                    access.client, org, repo_name,
+                    ref=repo.default_branch or "main", token=access.token,
+                )
+        except GiteaError:
+            pass
+
+    udb = get_user_db()
+    for u in users:
+        gitea_login = getattr(u, "login", None)
+        if not gitea_login:
+            continue
+        uid = udb.find_gitea_username_owner(gitea_login)  # gitea 用户名 → bh user_id
+        if not uid:
+            continue  # 该 gitea 用户未关联 bh 用户，跳过
+        bh_user = udb.get_by_id(uid)
+        if bh_user is None:
+            continue
+        # app_id 必须与 install 时一致（user_key=bh user_id），撤销才能命中
+        app_id = blade_os.app_id_for(org, solution_name, user_key=uid)
+        try:
+            if action == "install":
+                if not service_url:
+                    continue
+                await blade_os.install_app_for_target_user(
+                    username=bh_user.username, app_id=app_id,
+                    title=title or solution_name, external_url=service_url, logo=logo,
+                )
+            else:
+                await blade_os.uninstall_app_for_target_user(
+                    username=bh_user.username, app_id=app_id,
+                )
+        except blade_os.BladeOsError as exc:
+            logger.warning(
+                "桌面 fan-out %s 失败 user=%s %s/%s: %s",
+                action, bh_user.username, org, solution_name, exc,
+            )
+
+
 @router.post(
     "/{org}/{solution_name}/deploy",
     response_model=SolutionDeploymentStatus,
@@ -802,10 +993,13 @@ def _open_solution_url(base: str, org: str, solution_name: str) -> str:
 )
 async def deploy_solution(
     org: str, solution_name: str, request: Request,
+    background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
-    _admin: None = Depends(require_admin),  # 上线仅平台管理员
 ):
     """上线:校验 deploy/meta.install_required=true → 调 blade-os 部署。
+
+    权限:custom(自带前端/服务,占平台资源)仅平台管理员;embedded(界面+skill,
+    假上线无容器)放行方案属主——见 sol_type 算出后的判权。
 
     blade-os 据 solution_id + registry_base 回拉本服务归档、起 compose、探活。
     立即 202 返回当前管理态,前端轮询 GET .../deployment 看流转。
@@ -834,6 +1028,29 @@ async def deploy_solution(
     sol_type = normalize_solution_type(
         raw, install_required=bool(meta and meta.install_required)
     )
+    # 判权须等 sol_type 算出:custom(起容器,占平台资源)上线仅平台管理员;
+    # embedded(external 假上线,无容器)放行方案属主(对仓库有 admin 权限,同 is_owner)。
+    if not access.is_admin:
+        if sol_type == "custom":
+            raise HTTPException(
+                status_code=403, detail="custom(自定义)方案上线需平台管理员权限"
+            )
+        if not (repo.permissions and repo.permissions.admin):
+            raise HTTPException(
+                status_code=403, detail="上线仅限方案属主或平台管理员"
+            )
+        # embedded 假上线不得顶替已存在的 custom 托管行:防止属主把 running 的 custom
+        # manifest 改成 embedded 后重新上线,在旧行旁登记 external 行、绕过 admin-only
+        # 生命周期(与 teardown 同口径,按托管行 kind 判,Codex PR #199 P1)。
+        try:
+            existing = await blade_os.find_deployment(org, solution_name)
+        except blade_os.BladeOsError as exc:
+            raise HTTPException(status_code=502, detail=f"上线调用失败: {exc}") from exc
+        if existing is not None and existing.get("kind") != "external":
+            raise HTTPException(
+                status_code=409,
+                detail="该方案已有 custom 托管记录,请先由平台管理员下线",
+            )
     title = (repo.description or "").strip() or solution_name
 
     # 「整体类型」决定能否/如何上线 + 链接怎么渲染:
@@ -845,12 +1062,14 @@ async def deploy_solution(
             detail="custom(自定义)方案需在 deploy/meta.yaml 配置 install_required: true"
             "(自带前端/服务)才能上线",
         )
+    deploy_link: str | None = None
     try:
         if sol_type == "custom":
             # 服务型:compose 上线,blade-os 回拉归档起容器,链接 = service_url。
             row = await blade_os.deploy(
                 org, solution_name, registry_base=_registry_base(request), title=title,
             )
+            # custom 异步部署：起来后由 status.service_url 决定是否推图标（见下方 fan-out）。
         else:
             # 内嵌(界面+skill):假上线——登记指向 blade-agent 对话页的外链,立即 running。
             agent_base = _blade_agent_base()
@@ -866,12 +1085,31 @@ async def deploy_solution(
             row = await blade_os.deploy_external(
                 org, solution_name, external_url=agent_url, title=title,
             )
+            deploy_link = agent_url
     except blade_os.BladeOsNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 上线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"上线调用失败: {exc}") from exc
-    return _deployment_status_from_row(row)
+
+    status = _deployment_status_from_row(row)
+    # 上线成功 → 给所有已安装该方案的用户补桌面图标（fan-out）。
+    #   embedded：deploy_external 立即 running、链接=agent 深链，直接推。
+    #   custom：仅当 status 真的 running 时才推（与 me.py 安装流一致：running + service_url）。
+    #           deploying/probing/error 阶段即使已带 service_url 也不推，避免图标点开的是
+    #           未就绪/失败的服务（Codex #194）。custom 异步「起来之后」补图标暂无 hook，属已知限制。
+    if sol_type == "custom":
+        icon_url = status.service_url if status.status == "running" else None
+    else:
+        icon_url = deploy_link
+    if icon_url:
+        # 后台跑 fan-out：deploy 立即 202 返回，不被「给 N 个安装者逐个写桌面」拖住
+        # （单个 blade-os 慢/超时不该让上线看似失败）——best-effort（Codex #194）。
+        background.add_task(
+            _fanout_solution_desktop_icon,
+            access, org, solution_name, action="install", title=title, service_url=icon_url,
+        )
+    return status
 
 
 @router.get(
@@ -905,21 +1143,54 @@ async def get_solution_deployment(
 @router.delete("/{org}/{solution_name}/deployment", status_code=202)
 async def teardown_solution_deployment(
     org: str, solution_name: str,
+    background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
-    _admin: None = Depends(require_admin),  # 下线仅平台管理员
 ):
-    """下线/拆除:在 blade-os 上拆掉该方案的托管服务。"""
+    """下线/拆除:在 blade-os 上拆掉该方案的托管服务。
+
+    权限与上线对称:custom 仅平台管理员;embedded 放行方案属主。判类型用托管行
+    的 kind(部署时固化)而非重读 manifest——属主可把 running 的 custom 方案的
+    solution.yaml 改成 embedded 来绕过 admin-only 下线(Codex PR #199 P1)。
+    """
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
     if not settings.blade_os_enabled():
         raise HTTPException(status_code=503, detail="部署能力未配置(blade-os)")
     try:
         row = await blade_os.find_deployment(org, solution_name)
+    except blade_os.BladeOsError as exc:
+        logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
+        raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
+    if not access.is_admin:
+        # kind=external 才是 embedded 假上线;deployment/缺失 一律按 custom fail-closed。
+        if row is not None and row.get("kind") != "external":
+            raise HTTPException(
+                status_code=403, detail="custom(自定义)方案下线需平台管理员权限"
+            )
+        repo = await access.client.get_repo(
+            org, to_gitea_solution_repo(solution_name), token=access.token
+        )
+        if repo is None:
+            raise HTTPException(
+                status_code=404, detail=f"Solution not found: {org}/{solution_name}"
+            )
+        if not (repo.permissions and repo.permissions.admin):
+            raise HTTPException(
+                status_code=403, detail="下线仅限方案属主或平台管理员"
+            )
+    try:
         if row and row.get("id"):
             await blade_os.teardown(row["id"])
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
+
+    # 下线成功 → 后台撤掉所有已安装用户桌面上的该方案图标（图标 = 已安装 ∧ 已上线）。
+    # 后台跑：立即 202 返回，不被逐个撤图标拖住（Codex #194）。stargazer 记录在 gitea
+    # repo 上（下线只拆 blade-os 服务、repo 还在），故 fan-out 时仍可枚举。
+    background.add_task(
+        _fanout_solution_desktop_icon, access, org, solution_name, action="remove",
+    )
     return Response(status_code=202)
 
 
