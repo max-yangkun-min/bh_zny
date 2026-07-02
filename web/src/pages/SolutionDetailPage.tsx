@@ -378,7 +378,7 @@ export default function SolutionDetailPage() {
               disabled
               className="inline-flex items-center gap-1 rounded-lg bg-amber-600/80 px-3 py-1.5 text-sm font-medium text-white"
             >
-              <Loader2 className="h-4 w-4 animate-spin" /> 部署中…
+              <Loader2 className="h-4 w-4 animate-spin" /> {status === "tearing_down" || status === "stopping" ? "下线中…" : "部署中…"}
             </button>
           )}
           <button
@@ -619,6 +619,9 @@ function deployStatusView(status: DeployStatus): { label: string; dot: string; t
       return { label: "已停用", dot: "bg-gray-400", text: "text-gray-300" };
     case "draft":
       return { label: "未上线", dot: "bg-gray-500", text: "text-gray-400" };
+    case "tearing_down":
+    case "stopping":
+      return { label: "下线中", dot: "bg-amber-400 animate-pulse", text: "text-amber-300" };
     default:
       return { label: "启动中", dot: "bg-amber-400 animate-pulse", text: "text-amber-300" };
   }
