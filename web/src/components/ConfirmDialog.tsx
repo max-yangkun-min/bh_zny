@@ -8,6 +8,8 @@ export interface ConfirmOptions {
   cancelText?: string;
   /** 破坏性操作:确认按钮用红色(删除/下线)。 */
   danger?: boolean;
+  /** 纯提示框:只留确认按钮(如「知道了」),隐藏取消。 */
+  hideCancel?: boolean;
 }
 
 /**
@@ -20,6 +22,7 @@ export default function ConfirmDialog({
   confirmText = "确认",
   cancelText = "取消",
   danger = false,
+  hideCancel = false,
   onConfirm,
   onCancel,
 }: ConfirmOptions & { onConfirm: () => void; onCancel: () => void }) {
@@ -38,12 +41,14 @@ export default function ConfirmDialog({
         </div>
         <div className="mb-6 text-sm leading-relaxed text-gray-300">{message}</div>
         <div className="flex justify-end gap-2">
-          <button
-            onClick={onCancel}
-            className="rounded-lg bg-gray-800 px-4 py-2 text-sm text-gray-300 transition-colors hover:bg-gray-700"
-          >
-            {cancelText}
-          </button>
+          {!hideCancel && (
+            <button
+              onClick={onCancel}
+              className="rounded-lg bg-gray-800 px-4 py-2 text-sm text-gray-300 transition-colors hover:bg-gray-700"
+            >
+              {cancelText}
+            </button>
+          )}
           <button
             onClick={onConfirm}
             className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors ${
