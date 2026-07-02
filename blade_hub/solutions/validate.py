@@ -4,12 +4,14 @@
 **一次性**收集**所有**问题,返回中文自然语言清单(空 = 通过)。上传端点据此整批返回,
 让用户一次看到全部要改的地方,而不是改一个报一个。
 
-校验项:solution.yaml 必填/枚举 → 角色目录/role.yaml/AGENTS.md.j2 可编译/local_skills →
+校验项:solution.yaml 必填/枚举(type 必填,只能 embedded/custom) → embedded 必须带
+ui.json(solution-app 还要三块齐全) → 角色目录/role.yaml/AGENTS.md.j2 可编译/local_skills →
 每个 SKILL.md frontmatter → logo 路径 → type 与 deploy/ 一致性(custom 必须可部署)。
 """
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 from typing import Any
@@ -68,9 +70,38 @@ def validate_solution_files(files: dict[str, bytes]) -> list[str]:
         errors.append(
             f"layout_type 非法:{layout!r}(可选:{', '.join(sorted(ALLOWED_LAYOUT_TYPES))})"
         )
+    # type 必填:显式声明 embedded(内嵌) / custom(自定义),不再从 deploy/ 推断默认。
     sol_type = raw.get("type")
-    if sol_type is not None and sol_type not in SOLUTION_TYPES:
+    if sol_type is None or (isinstance(sol_type, str) and not sol_type.strip()):
+        errors.append("solution.yaml 缺少 type 字段(必须显式声明,只能是 embedded 或 custom)")
+        sol_type = None
+    elif sol_type not in SOLUTION_TYPES:
         errors.append(f"type 非法:{sol_type!r}(只能是 embedded 或 custom)")
+        sol_type = None
+
+    # embedded 必须带 ui.json(内嵌方案的应用界面配置):平台据此渲染方案页,缺失会白屏。
+    # solution-app 布局还要 branding/list/create 三块齐全——只写一半平台读到残缺配置会崩
+    # (见 solution_dev_guide/embedded.md)。custom 自带前端,不看 ui.json。
+    if sol_type == "embedded":
+        if "ui.json" not in files:
+            errors.append("type 为 embedded(内嵌)但缺少 ui.json(内嵌方案的应用界面配置,必需)")
+        else:
+            try:
+                ui: Any = json.loads(files["ui.json"].decode("utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                ui = _INVALID
+            if ui is _INVALID:
+                errors.append("ui.json 不是合法的 JSON,无法解析")
+            elif not isinstance(ui, dict) or not ui:
+                errors.append("ui.json 内容为空或不是 JSON 对象(应含 branding / list / create)")
+            elif layout == "solution-app":
+                missing = [k for k in ("branding", "list", "create") if k not in ui]
+                if missing:
+                    errors.append(
+                        "ui.json 缺少必需的顶层块:" + "、".join(missing)
+                        + "(solution-app 布局要 branding / list / create 三块齐全,缺了界面会崩)"
+                    )
+
     logo = raw.get("logo")
     if isinstance(logo, str) and logo.strip():
         lp = logo.strip().lstrip("/")
