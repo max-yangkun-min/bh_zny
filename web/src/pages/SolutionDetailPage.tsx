@@ -83,7 +83,8 @@ export default function SolutionDetailPage() {
   const { org = "", name = "" } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user, authEnabled } = useAuth();
-  // 上线/下线属于平台运维动作,仅管理员可见可操作(无 OAuth 的本地模式放行)。
+  // custom(自带服务)的上线/下线是平台运维动作,仅管理员;embedded(界面+skill 假上线)
+  // 放行方案属主——见下方 canDeploy(无 OAuth 的本地模式放行)。
   const isAdmin = !authEnabled || !!user?.is_admin;
 
   const [detail, setDetail] = useState<SolutionDetail | null>(null);
@@ -182,6 +183,8 @@ export default function SolutionDetailPage() {
   // blade-agent 对话页)。上线/下线/打开 不再按 install_required 区分。
   const status: DeployStatus = deployment?.status ?? "draft";
   const isTransitional = !TERMINAL.has(status);
+  // 上线/下线判权(与后端一致):custom 仅管理员;embedded 放行方案属主。
+  const canDeploy = isAdmin || (!!detail?.is_owner && detail?.type !== "custom");
 
   // 部署进行中时轮询管理态,直到落到终态(假上线直接 running,不会进这分支)。
   useEffect(() => {
@@ -361,7 +364,7 @@ export default function SolutionDetailPage() {
               <ExternalLink className="h-4 w-4" /> 打开方案
             </button>
           )}
-          {isAdmin && (status === "draft" || status === "stopped" || status === "error") && (
+          {canDeploy && (status === "draft" || status === "stopped" || status === "error") && (
             <button
               onClick={handleDeploy}
               disabled={deployBusy}
@@ -400,7 +403,7 @@ export default function SolutionDetailPage() {
               <Download className="h-4 w-4" /> 下载 zip
             </button>
           )}
-          {isAdmin && status === "running" && (
+          {canDeploy && status === "running" && (
             <button
               onClick={handleTeardown}
               disabled={deployBusy}
@@ -409,7 +412,7 @@ export default function SolutionDetailPage() {
               <Power className="h-4 w-4" /> 下线
             </button>
           )}
-          {/* 管理员可删任意方案；普通属主仅在方案未上线(非 running)时可删——已上线须先由管理员下线。 */}
+          {/* 管理员可删任意方案；普通属主仅在方案未上线(非 running)时可删——embedded 属主可自行下线后删,custom 须管理员下线。 */}
           {(detail.is_owner || isAdmin) && (isAdmin || status !== "running") && (
             <button
               onClick={handleDelete}

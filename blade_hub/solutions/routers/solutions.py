@@ -31,7 +31,6 @@ from ...config import settings
 from ...gitea import service as gitea_service
 from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
-from ...auth.deps import require_admin
 from ...auth.db import get_user_db
 from ...routers.skills import SkillsAccess, get_skills_access, require_skills_write
 from .. import (
@@ -619,12 +618,13 @@ async def delete_solution(
         if row is not None and _deployment_status_from_row(row).status != "draft":
             deployed = row
 
-    # 已上线：非管理员不能删（须先由管理员下线）；管理员先下线再删，避免留下孤儿服务。
+    # 已上线：非管理员不能删（embedded 属主可自行下线后再删；custom 须管理员下线）；
+    # 管理员先下线再删，避免留下孤儿服务。
     if deployed:
         if not access.is_admin:
             raise HTTPException(
                 status_code=409,
-                detail="该方案已上线，请联系管理员下线后再删除",
+                detail="该方案已上线，请先下线后再删除（custom 方案须由平台管理员下线）",
             )
         if deployed.get("id"):
             try:
@@ -995,9 +995,11 @@ async def deploy_solution(
     org: str, solution_name: str, request: Request,
     background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
-    _admin: None = Depends(require_admin),  # 上线仅平台管理员
 ):
     """上线:校验 deploy/meta.install_required=true → 调 blade-os 部署。
+
+    权限:custom(自带前端/服务,占平台资源)仅平台管理员;embedded(界面+skill,
+    假上线无容器)放行方案属主——见 sol_type 算出后的判权。
 
     blade-os 据 solution_id + registry_base 回拉本服务归档、起 compose、探活。
     立即 202 返回当前管理态,前端轮询 GET .../deployment 看流转。
@@ -1026,6 +1028,29 @@ async def deploy_solution(
     sol_type = normalize_solution_type(
         raw, install_required=bool(meta and meta.install_required)
     )
+    # 判权须等 sol_type 算出:custom(起容器,占平台资源)上线仅平台管理员;
+    # embedded(external 假上线,无容器)放行方案属主(对仓库有 admin 权限,同 is_owner)。
+    if not access.is_admin:
+        if sol_type == "custom":
+            raise HTTPException(
+                status_code=403, detail="custom(自定义)方案上线需平台管理员权限"
+            )
+        if not (repo.permissions and repo.permissions.admin):
+            raise HTTPException(
+                status_code=403, detail="上线仅限方案属主或平台管理员"
+            )
+        # embedded 假上线不得顶替已存在的 custom 托管行:防止属主把 running 的 custom
+        # manifest 改成 embedded 后重新上线,在旧行旁登记 external 行、绕过 admin-only
+        # 生命周期(与 teardown 同口径,按托管行 kind 判,Codex PR #199 P1)。
+        try:
+            existing = await blade_os.find_deployment(org, solution_name)
+        except blade_os.BladeOsError as exc:
+            raise HTTPException(status_code=502, detail=f"上线调用失败: {exc}") from exc
+        if existing is not None and existing.get("kind") != "external":
+            raise HTTPException(
+                status_code=409,
+                detail="该方案已有 custom 托管记录,请先由平台管理员下线",
+            )
     title = (repo.description or "").strip() or solution_name
 
     # 「整体类型」决定能否/如何上线 + 链接怎么渲染:
@@ -1120,15 +1145,40 @@ async def teardown_solution_deployment(
     org: str, solution_name: str,
     background: BackgroundTasks,
     access: SkillsAccess = Depends(require_skills_write),
-    _admin: None = Depends(require_admin),  # 下线仅平台管理员
 ):
-    """下线/拆除:在 blade-os 上拆掉该方案的托管服务。"""
+    """下线/拆除:在 blade-os 上拆掉该方案的托管服务。
+
+    权限与上线对称:custom 仅平台管理员;embedded 放行方案属主。判类型用托管行
+    的 kind(部署时固化)而非重读 manifest——属主可把 running 的 custom 方案的
+    solution.yaml 改成 embedded 来绕过 admin-only 下线(Codex PR #199 P1)。
+    """
     _validate_path_component(org, "org")
     _validate_path_component(solution_name, "solution_name")
     if not settings.blade_os_enabled():
         raise HTTPException(status_code=503, detail="部署能力未配置(blade-os)")
     try:
         row = await blade_os.find_deployment(org, solution_name)
+    except blade_os.BladeOsError as exc:
+        logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
+        raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
+    if not access.is_admin:
+        # kind=external 才是 embedded 假上线;deployment/缺失 一律按 custom fail-closed。
+        if row is not None and row.get("kind") != "external":
+            raise HTTPException(
+                status_code=403, detail="custom(自定义)方案下线需平台管理员权限"
+            )
+        repo = await access.client.get_repo(
+            org, to_gitea_solution_repo(solution_name), token=access.token
+        )
+        if repo is None:
+            raise HTTPException(
+                status_code=404, detail=f"Solution not found: {org}/{solution_name}"
+            )
+        if not (repo.permissions and repo.permissions.admin):
+            raise HTTPException(
+                status_code=403, detail="下线仅限方案属主或平台管理员"
+            )
+    try:
         if row and row.get("id"):
             await blade_os.teardown(row["id"])
     except blade_os.BladeOsError as exc:

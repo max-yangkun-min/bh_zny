@@ -100,6 +100,7 @@ export interface SolutionDetail {
   install_count?: number; // = Gitea stars（star==安装），「安装量」
   is_owner?: boolean; // 当前用户对该方案仓库有 admin 权限(owner)——删除/下载才展示
   deployment?: SolutionDeploymentStatus | null;
+  type?: string; // solution.yaml 的 type:embedded(内嵌)|custom(自定义)——上线/下线判权用
   logo_path?: string | null;
 }
 
