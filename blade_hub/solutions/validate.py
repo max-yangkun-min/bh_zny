@@ -191,20 +191,31 @@ def validate_solution_files(files: dict[str, bytes]) -> list[str]:
             errors.append("custom 方案的 deploy/meta.yaml 需设 install_required: true 才能真正部署")
         elif isinstance(meta, dict):
             compose = str(meta.get("compose_file") or "docker-compose.yaml")
-            compose_data = _load_yaml(files, f"deploy/{compose}")
-            if f"deploy/{compose}" not in files:
+            compose_path = posixpath.normpath(posixpath.join("deploy", compose))
+            compose_data = _load_yaml(files, compose_path)
+            if compose_path not in files:
                 errors.append(f"deploy/ 缺少编排文件 {compose}")
             elif compose_data is _INVALID:
                 errors.append(f"deploy/{compose} 不是合法的 YAML")
             else:
-                errors.extend(_check_build_dockerfiles(compose_data, files))
+                # build context 按 docker 惯例相对 compose 文件所在目录解析——
+                # compose_file 指到子目录(如 prod/docker-compose.yaml)时基准跟着走,
+                # 不能写死 deploy/(Codex PR #192 P2)。
+                errors.extend(
+                    _check_build_dockerfiles(
+                        compose_data, files, base_dir=posixpath.dirname(compose_path)
+                    )
+                )
 
     return errors
 
 
-def _check_build_dockerfiles(compose: Any, files: dict[str, bytes]) -> list[str]:
+def _check_build_dockerfiles(
+    compose: Any, files: dict[str, bytes], *, base_dir: str = "deploy"
+) -> list[str]:
     """custom 静态校验:compose 里 build 的 service，其 build.context/Dockerfile 必须在包内。
 
+    ``base_dir`` 是 compose 文件所在目录（方案内相对路径）,相对 context 以它为基准。
     只做静态检查（Dockerfile 是否齐全、context 是否越界），**不真构建**——真正的
     预编译由 CLI（``blade solution publish``）在发布前跑，服务端不背构建负担。
     """
@@ -228,8 +239,8 @@ def _check_build_dockerfiles(compose: Any, files: dict[str, bytes]) -> list[str]
         if not ctx:
             out.append(f"service {sname!r} 的 build 缺少 context")
             continue
-        # context 相对 compose 文件(deploy/)解析成方案内相对路径
-        rel = posixpath.normpath(posixpath.join("deploy", str(ctx)))
+        # context 相对 compose 文件所在目录解析成方案内相对路径
+        rel = posixpath.normpath(posixpath.join(base_dir, str(ctx)))
         if rel == ".." or rel.startswith("../"):
             out.append(f"service {sname!r} 的 build context 越界方案目录: {ctx!r}")
             continue

@@ -150,3 +150,19 @@ def test_custom_build_missing_dockerfile():
 def test_custom_build_context_escape():
     errs = validate_solution_files(_custom_with_build(True, context="../../etc"))
     assert any("越界" in e for e in errs)
+
+
+def test_custom_build_compose_in_subdir():
+    # compose_file 指到子目录时,build context 以 compose 所在目录为基准解析
+    # (docker 惯例;不能写死 deploy/,Codex PR #192 P2)。
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: prod/docker-compose.yaml\n"),
+        "deploy/prod/docker-compose.yaml": _b("services:\n  app:\n    build: .\n"),
+        "deploy/prod/Dockerfile": _b("FROM nginx"),
+    }
+    assert validate_solution_files(files) == []
+    # 同样的包但 Dockerfile 缺失 → 报的是 deploy/prod/Dockerfile 而非 deploy/Dockerfile
+    del files["deploy/prod/Dockerfile"]
+    errs = validate_solution_files(files)
+    assert any("deploy/prod/Dockerfile" in e for e in errs)
