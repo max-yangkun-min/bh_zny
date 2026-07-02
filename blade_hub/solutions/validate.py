@@ -12,6 +12,7 @@ ui.json(solution-app 还要三块齐全) → 角色目录/role.yaml/AGENTS.md.j2
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from typing import Any
 
@@ -190,9 +191,70 @@ def validate_solution_files(files: dict[str, bytes]) -> list[str]:
             errors.append("custom 方案的 deploy/meta.yaml 需设 install_required: true 才能真正部署")
         elif isinstance(meta, dict):
             compose = str(meta.get("compose_file") or "docker-compose.yaml")
-            if f"deploy/{compose}" not in files:
+            compose_path = posixpath.normpath(posixpath.join("deploy", compose))
+            compose_data = _load_yaml(files, compose_path)
+            # compose_file 约定在 deploy/ 下;带 .. 逃出去会把包根下任意 YAML 当
+            # compose 读(无 services 即静默通过,部署时才炸)——先拒(Codex PR #192 P2)。
+            if not compose_path.startswith("deploy/"):
+                errors.append(f"compose_file 越界 deploy/ 目录: {compose!r}")
+            elif compose_path not in files:
                 errors.append(f"deploy/ 缺少编排文件 {compose}")
-            elif _load_yaml(files, f"deploy/{compose}") is _INVALID:
+            elif compose_data is _INVALID:
                 errors.append(f"deploy/{compose} 不是合法的 YAML")
+            else:
+                # build context 按 docker 惯例相对 compose 文件所在目录解析——
+                # compose_file 指到子目录(如 prod/docker-compose.yaml)时基准跟着走,
+                # 不能写死 deploy/(Codex PR #192 P2)。
+                errors.extend(
+                    _check_build_dockerfiles(
+                        compose_data, files, base_dir=posixpath.dirname(compose_path)
+                    )
+                )
 
     return errors
+
+
+def _check_build_dockerfiles(
+    compose: Any, files: dict[str, bytes], *, base_dir: str = "deploy"
+) -> list[str]:
+    """custom 静态校验:compose 里 build 的 service，其 build.context/Dockerfile 必须在包内。
+
+    ``base_dir`` 是 compose 文件所在目录（方案内相对路径）,相对 context 以它为基准。
+    只做静态检查（Dockerfile 是否齐全、context 是否越界），**不真构建**——真正的
+    预编译由 CLI（``blade solution publish``）在发布前跑，服务端不背构建负担。
+    """
+    out: list[str] = []
+    services = compose.get("services") if isinstance(compose, dict) else None
+    if not isinstance(services, dict):
+        return out
+    for sname, svc in services.items():
+        if not isinstance(svc, dict):
+            continue
+        build = svc.get("build")
+        if build is None:
+            continue
+        inline = ""
+        if isinstance(build, str):
+            ctx, dockerfile = build, "Dockerfile"
+        elif isinstance(build, dict):
+            ctx, dockerfile = build.get("context"), str(build.get("dockerfile") or "Dockerfile")
+            inline = str(build.get("dockerfile_inline") or "").strip()
+        else:
+            out.append(f"service {sname!r} 的 build 必须是字符串或映射")
+            continue
+        if not ctx:
+            out.append(f"service {sname!r} 的 build 缺少 context")
+            continue
+        # context 相对 compose 文件所在目录解析成方案内相对路径
+        rel = posixpath.normpath(posixpath.join(base_dir, str(ctx)))
+        if rel == ".." or rel.startswith("../"):
+            out.append(f"service {sname!r} 的 build context 越界方案目录: {ctx!r}")
+            continue
+        # dockerfile_inline:Dockerfile 内容直接写在 compose 里,包内无需实体文件
+        # (compose 规范且与 dockerfile 互斥,Codex PR #192 P2)。
+        if inline:
+            continue
+        df = posixpath.normpath(posixpath.join(rel, dockerfile))
+        if df not in files:
+            out.append(f"service {sname!r} 的 build 需要 {df}，但方案里没有")
+    return out

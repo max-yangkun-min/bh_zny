@@ -122,3 +122,71 @@ def test_custom_needs_deploy():
     }
     errs = validate_solution_files(sol)
     assert any("custom" in e and "deploy" in e for e in errs)
+
+
+def _custom_with_build(dockerfile_present: bool, context: str = "../source_codes/frontend"):
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: docker-compose.yaml\n"),
+        "deploy/docker-compose.yaml": _b(
+            "services:\n  app:\n    build:\n      context: " + context + "\n"
+        ),
+        "source_codes/frontend/package.json": _b("{}"),
+    }
+    if dockerfile_present:
+        files["source_codes/frontend/Dockerfile"] = _b("FROM nginx")
+    return files
+
+
+def test_custom_build_ok_when_dockerfile_present():
+    assert validate_solution_files(_custom_with_build(True)) == []
+
+
+def test_custom_build_missing_dockerfile():
+    errs = validate_solution_files(_custom_with_build(False))
+    assert any("Dockerfile" in e and "app" in e for e in errs)
+
+
+def test_custom_build_context_escape():
+    errs = validate_solution_files(_custom_with_build(True, context="../../etc"))
+    assert any("越界" in e for e in errs)
+
+
+def test_custom_compose_file_escape_rejected():
+    # compose_file 带 .. 逃出 deploy/ → 拒(否则包根任意 YAML 被当 compose 读,
+    # 无 services 即静默通过,Codex PR #192 P2)。
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: ../solution.yaml\n"),
+    }
+    errs = validate_solution_files(files)
+    assert any("compose_file 越界" in e for e in errs)
+
+
+def test_custom_build_dockerfile_inline_ok():
+    # dockerfile_inline:Dockerfile 内容在 compose 里,包内无实体文件也合法。
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: docker-compose.yaml\n"),
+        "deploy/docker-compose.yaml": _b(
+            "services:\n  app:\n    build:\n      context: .\n"
+            "      dockerfile_inline: |\n        FROM nginx\n"
+        ),
+    }
+    assert validate_solution_files(files) == []
+
+
+def test_custom_build_compose_in_subdir():
+    # compose_file 指到子目录时,build context 以 compose 所在目录为基准解析
+    # (docker 惯例;不能写死 deploy/,Codex PR #192 P2)。
+    files = {
+        "solution.yaml": _b("id: c\nname: c\nversion: \"0.1\"\nmanifest_version: 3\ntype: custom\n"),
+        "deploy/meta.yaml": _b("install_required: true\ncompose_file: prod/docker-compose.yaml\n"),
+        "deploy/prod/docker-compose.yaml": _b("services:\n  app:\n    build: .\n"),
+        "deploy/prod/Dockerfile": _b("FROM nginx"),
+    }
+    assert validate_solution_files(files) == []
+    # 同样的包但 Dockerfile 缺失 → 报的是 deploy/prod/Dockerfile 而非 deploy/Dockerfile
+    del files["deploy/prod/Dockerfile"]
+    errs = validate_solution_files(files)
+    assert any("deploy/prod/Dockerfile" in e for e in errs)
