@@ -193,7 +193,11 @@ def validate_solution_files(files: dict[str, bytes]) -> list[str]:
             compose = str(meta.get("compose_file") or "docker-compose.yaml")
             compose_path = posixpath.normpath(posixpath.join("deploy", compose))
             compose_data = _load_yaml(files, compose_path)
-            if compose_path not in files:
+            # compose_file 约定在 deploy/ 下;带 .. 逃出去会把包根下任意 YAML 当
+            # compose 读(无 services 即静默通过,部署时才炸)——先拒(Codex PR #192 P2)。
+            if not compose_path.startswith("deploy/"):
+                errors.append(f"compose_file 越界 deploy/ 目录: {compose!r}")
+            elif compose_path not in files:
                 errors.append(f"deploy/ 缺少编排文件 {compose}")
             elif compose_data is _INVALID:
                 errors.append(f"deploy/{compose} 不是合法的 YAML")
@@ -229,10 +233,12 @@ def _check_build_dockerfiles(
         build = svc.get("build")
         if build is None:
             continue
+        inline = ""
         if isinstance(build, str):
             ctx, dockerfile = build, "Dockerfile"
         elif isinstance(build, dict):
             ctx, dockerfile = build.get("context"), str(build.get("dockerfile") or "Dockerfile")
+            inline = str(build.get("dockerfile_inline") or "").strip()
         else:
             out.append(f"service {sname!r} 的 build 必须是字符串或映射")
             continue
@@ -243,6 +249,10 @@ def _check_build_dockerfiles(
         rel = posixpath.normpath(posixpath.join(base_dir, str(ctx)))
         if rel == ".." or rel.startswith("../"):
             out.append(f"service {sname!r} 的 build context 越界方案目录: {ctx!r}")
+            continue
+        # dockerfile_inline:Dockerfile 内容直接写在 compose 里,包内无需实体文件
+        # (compose 规范且与 dockerfile 互斥,Codex PR #192 P2)。
+        if inline:
             continue
         df = posixpath.normpath(posixpath.join(rel, dockerfile))
         if df not in files:
