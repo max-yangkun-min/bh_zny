@@ -26,6 +26,7 @@ from ..gitea.client import GiteaClient
 from ..gitea.crypto import decrypt_pat
 from ..gitea.runtime import get_gitea_client
 from .db import User, get_user_db
+from .license import LicenseCheckFailed, get_license_client
 from .setup import get_auth
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,16 @@ async def _resolve_current_user(request: Request) -> User | None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to provision user",
+        ) from exc
+
+    # 整机 license 门：证书无效即拦（覆盖所有走鉴权的路径）。invalid → 403；
+    # 未配置 / bo 不可达 → 放行（fail-open）。按 token 有效期缓存，每会话约一次。
+    try:
+        await get_license_client().require_valid_license(token)
+    except LicenseCheckFailed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"证书校验失败: {exc}",
         ) from exc
 
     _set_request_state(request, token=token, claims=claims, user=user)

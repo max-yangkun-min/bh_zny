@@ -87,6 +87,15 @@ class Settings(BaseSettings):
     def delegate_pat_to_bo(self) -> bool:
         return bool(self.bo_internal_url.strip() and self.bo_internal_secret.strip())
 
+    # ---- 整机 license 校验门 ----
+    # 每个已认证请求校验 bo 的证书状态（invalid → 403）。license_url 留空则回退
+    # bo_internal_url。两者与 token 任一为空 → 门不启用（fail-open，local/dev 一致）。
+    license_url: str = ""
+    license_service_token: str = ""
+
+    def license_base_url(self) -> str:
+        return (self.license_url or self.bo_internal_url).strip()
+
     # ---- Blade OS 部署集成（解决方案"上线/部署"调 os 能力） ----
     # 配了 base_url 才开放 solution 的部署端点;部署时调 blade-os
     # POST /api/v1/services/managed{kind:deployment},由 blade-os 回拉归档起 compose。
