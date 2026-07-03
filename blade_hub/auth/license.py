@@ -78,7 +78,10 @@ class LicenseClient:
         url = f"{self._base_url}/api/v1/license/validate"
         headers = {"Authorization": f"Bearer {self._service_token}"}
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            # trust_env=False：带 service token 的内部 bo 调用，别被部署/开发 shell 里的
+            # HTTP(S)_PROXY 劫持去走代理（既有 gitea 内部客户端同样 trust_env=False）——
+            # 否则代理不可达会吞成 unknown 而 fail-open 放行 license。
+            async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
                 resp = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             logger.warning("license validate network error (fail-open): %s", exc)
