@@ -7,16 +7,13 @@ blade-hub 在鉴权入口（``auth/deps.py`` 的 ``_resolve_current_user``）上
 （封顶 ``_MAX_CACHE_TTL``）。语义上等于「每个登录会话校验一次」——license 中途
 过期时，存量会话凭缓存的 valid 用到自己 token 过期那一刻，下次校验即被拦。
 
-配置（``BLADE_HUB_`` 前缀，与其余 bh env 一致）：
-- ``BLADE_HUB_LICENSE_URL``：bo 基址；留空则回退 ``BLADE_HUB_BO_INTERNAL_URL``。
-- ``BLADE_HUB_LICENSE_SERVICE_TOKEN``：bk- service token（复用 blade-agent-license-key）。
-两者任一为空则 license 门不启用（fail-open），与 local/dev 一致。
+配置经 ``Settings``（读 env + ``.env``）：``license_url``（留空回退 bo_internal_url）
+与 ``license_service_token``。任一为空则门不启用（fail-open），与 local/dev 一致。
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 from dataclasses import dataclass
@@ -59,30 +56,30 @@ def _token_ttl(token: str | None) -> float:
 
 class LicenseClient:
     def __init__(self, base_url: str | None = None, service_token: str | None = None) -> None:
-        raw_base = base_url if base_url is not None else (
-            os.environ.get("BLADE_HUB_LICENSE_URL")
-            or os.environ.get("BLADE_HUB_BO_INTERNAL_URL", "")
-        )
-        self._base_url = raw_base.rstrip("/")
-        self._service_token = (
-            service_token
-            if service_token is not None
-            else os.environ.get("BLADE_HUB_LICENSE_SERVICE_TOKEN", "")
-        )
+        if base_url is None or service_token is None:
+            from ..config import settings
+
+            base_url = base_url if base_url is not None else settings.license_base_url()
+            service_token = (
+                service_token if service_token is not None else settings.license_service_token
+            )
+        self._base_url = base_url.rstrip("/")
+        self._service_token = service_token
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, _Result]] = {}
 
     def is_configured(self) -> bool:
         return bool(self._base_url and self._service_token)
 
-    def _validate(self) -> _Result:
+    async def _validate(self) -> _Result:
         if not self.is_configured():
             return _Result(state="unknown", validate=False, message="license client not configured")
 
         url = f"{self._base_url}/api/v1/license/validate"
         headers = {"Authorization": f"Bearer {self._service_token}"}
         try:
-            resp = httpx.get(url, headers=headers, timeout=_TIMEOUT)
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                resp = await client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             logger.warning("license validate network error (fail-open): %s", exc)
             return _Result(state="unknown", validate=False, message=str(exc))
@@ -103,7 +100,7 @@ class LicenseClient:
             message=data.get("message", ""),
         )
 
-    def _validate_cached(self, token: str | None) -> _Result:
+    async def _validate_cached(self, token: str | None) -> _Result:
         cache_key = token or ""
         now = time.time()
         with self._lock:
@@ -111,7 +108,7 @@ class LicenseClient:
             if hit is not None and hit[0] > now:
                 return hit[1]
 
-        result = self._validate()
+        result = await self._validate()
         if result.state != "unknown":
             ttl = _token_ttl(token)
             if ttl > 0:
@@ -119,9 +116,9 @@ class LicenseClient:
                     self._cache[cache_key] = (now + ttl, result)
         return result
 
-    def require_valid_license(self, token: str | None = None) -> None:
+    async def require_valid_license(self, token: str | None = None) -> None:
         """invalid → 抛 LicenseCheckFailed；unknown（未配置/bo 不可达）→ 放行。"""
-        result = self._validate_cached(token)
+        result = await self._validate_cached(token)
         if result.state == "unknown":
             return
         if not result.validate:

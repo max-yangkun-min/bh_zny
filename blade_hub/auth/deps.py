@@ -92,7 +92,7 @@ async def _resolve_current_user(request: Request) -> User | None:
     # 整机 license 门：证书无效即拦（覆盖所有走鉴权的路径）。invalid → 403；
     # 未配置 / bo 不可达 → 放行（fail-open）。按 token 有效期缓存，每会话约一次。
     try:
-        get_license_client().require_valid_license(token)
+        await get_license_client().require_valid_license(token)
     except LicenseCheckFailed as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
