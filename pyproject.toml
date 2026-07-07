@@ -41,3 +41,6 @@ blade-hub = "blade_hub.main:cli"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = [
+    "real_license: 验证真实 license 门（fail-close/宽限）的测试，不走 conftest 的 bypass_license_gate stub",
+]
