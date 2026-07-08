@@ -10,6 +10,7 @@ provisioner 把 OIDC claims 落到本地 auth.db 并顺手给用户建私有 ski
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from blade_auth_client import AuthConfig, BladeAuth, CasdoorClaims, LazyProvisioner
@@ -56,6 +57,39 @@ _auth: BladeAuth[User] | None = None
 _yaml_path_signature: str | None = None
 
 
+def _is_production() -> bool:
+    return os.environ.get("BLADE_ENV", "").strip().lower() == "production"
+
+
+def _enforce_fail_close_startup_guards(config: AuthConfig) -> None:
+    """启动期硬失败守卫（spec 260707-license-fail-close，与 blade-agent 对称）。
+
+    生产环境把两类"能静默绕过 license 的部署形态"提前拦成启动失败：
+      1. mock 模式（``oauth.mock``）短路真实鉴权，生产禁止（dev/local 保留）。
+      2. license 门未配置：``license_base_url()``（license_url 或回退 bo_internal_url）
+         与 ``license_service_token`` 缺失会让运行期校验退化成 unknown，生产必须配齐。
+    """
+    if not _is_production():
+        return
+
+    if bool(getattr(config.oauth, "mock", False)):
+        raise RuntimeError(
+            "BLADE_ENV=production 下禁止 mock 模式（oauth.mock=true）——"
+            "mock 会短路真实鉴权与 license 校验。请在生产配置里设 oauth.mock=false。"
+        )
+
+    missing = []
+    if not settings.license_base_url():
+        missing.append("BLADE_HUB_LICENSE_URL（或回退的 BLADE_HUB_BO_INTERNAL_URL）")
+    if not settings.license_service_token.strip():
+        missing.append("BLADE_HUB_LICENSE_SERVICE_TOKEN")
+    if missing:
+        raise RuntimeError(
+            f"BLADE_ENV=production 下 license 门必需的配置缺失: {', '.join(missing)}。"
+            "缺失会导致 license 校验退化为放行。请在部署环境配齐。"
+        )
+
+
 def get_auth() -> BladeAuth[User] | None:
     """进程级单例。返回 ``None`` 表示 auth 未启用(YAML 文件不存在)。"""
     global _auth, _yaml_path_signature
@@ -87,6 +121,7 @@ def get_auth() -> BladeAuth[User] | None:
         _yaml_path_signature = None
         return None
 
+    _enforce_fail_close_startup_guards(config)
     _auth = BladeAuth(config, provisioner=BladeHubProvisioner())
     logger.info(
         "BladeAuth initialized from %s (mock=%s, deploy_mode=%s)",

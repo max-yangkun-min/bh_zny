@@ -10,6 +10,9 @@ import pytest
 
 from blade_hub.auth.license import LicenseCheckFailed, LicenseClient
 
+# 本文件验证真实 license 门逻辑，禁用 conftest 的 bypass_license_gate stub。
+pytestmark = pytest.mark.real_license
+
 _KEY = "secret-key-at-least-32-bytes-long-xx"
 
 
@@ -48,19 +51,65 @@ async def test_invalid_blocks(monkeypatch):
         await client.require_valid_license(_tok())
 
 
-async def test_unreachable_fails_open(monkeypatch):
+async def test_unreachable_new_session_denied(monkeypatch):
+    # fail-close：bo 不可达且无 valid 缓存 → 新会话拒。
     def handler(request):
         raise httpx.ConnectError("refused")
 
     _patch_transport(monkeypatch, handler)
     client = LicenseClient("http://bo:8080", "bk-token")
-    await client.require_valid_license(_tok())  # fail-open, no raise
+    with pytest.raises(LicenseCheckFailed, match="不可达"):
+        await client.require_valid_license(_tok())
 
 
-async def test_not_configured_fails_open():
+async def test_not_configured_denied():
+    # fail-close：未配 token → validate 返回 unknown → 拒。
     client = LicenseClient("http://bo:8080", "")
     assert not client.is_configured()
-    await client.require_valid_license(_tok())  # no raise
+    with pytest.raises(LicenseCheckFailed):
+        await client.require_valid_license(_tok())
+
+
+async def test_online_session_graced_then_denied(monkeypatch):
+    # 已在线会话：valid 写缓存后 bo 转不可达，缓存有效期内宽限，过期后拒。
+    reachable = {"v": True}
+
+    def handler(request):
+        if not reachable["v"]:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200, json={"state": "valid", "validate": True})
+
+    _patch_transport(monkeypatch, handler)
+    client = LicenseClient("http://bo:8080", "bk-token")
+    token = _tok(ttl=1)
+    await client.require_valid_license(token)  # valid，写缓存
+    reachable["v"] = False
+    await client.require_valid_license(token)  # 宽限放行
+
+    with client._lock:  # 强制缓存过期
+        k = token or ""
+        _, res = client._cache[k]
+        client._cache[k] = (time.time() - 1, res)
+    with pytest.raises(LicenseCheckFailed):
+        await client.require_valid_license(token)
+
+
+async def test_invalid_not_cached_recovers(monkeypatch):
+    # invalid 不缓存：证书恢复后立即翻正。
+    state = {"v": "invalid"}
+
+    def handler(request):
+        if state["v"] == "invalid":
+            return httpx.Response(200, json={"state": "invalid", "validate": False, "message": "过期"})
+        return httpx.Response(200, json={"state": "valid", "validate": True})
+
+    _patch_transport(monkeypatch, handler)
+    client = LicenseClient("http://bo:8080", "bk-token")
+    token = _tok()
+    with pytest.raises(LicenseCheckFailed):
+        await client.require_valid_license(token)
+    state["v"] = "valid"
+    await client.require_valid_license(token)  # 立即放行
 
 
 async def test_401_blocks(monkeypatch):
