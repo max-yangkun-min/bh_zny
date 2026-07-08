@@ -110,6 +110,29 @@ async def test_module_absent_fail_close(monkeypatch):
         await _bare_client().require_valid_license("tok")
 
 
+async def test_cached_unlock_reverifies_after_exp(monkeypatch):
+    """缓存的放行结果在密串 exp 之后必须失效并重新 fail-close（不因长跑进程一直放行）。"""
+    exp = time.time() + 60
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", _make_passphrase(exp=exp))
+    assert dev_license_unlock.is_dev_unlocked() is True
+    monkeypatch.setattr(dev_license_unlock.time, "time", lambda: exp + 1)
+    assert dev_license_unlock.is_dev_unlocked() is False
+    with pytest.raises(LicenseCheckFailed):
+        await _bare_client().require_valid_license("tok")
+
+
+@pytest.mark.parametrize("bad", [
+    "bdlu2.not!!base64.also!!bad",
+    "bdlu2." + base64.urlsafe_b64encode(b"123").decode().rstrip("=") + ".x",
+    "bdlu2." + base64.urlsafe_b64encode(b'"str"').decode().rstrip("=") + ".x",
+    "bdlu2..",
+])
+def test_malformed_never_raises(monkeypatch, bad):
+    """坏密串必须 fail-close（返回 False），绝不向上抛异常（否则请求 500 而非 403）。"""
+    monkeypatch.setenv("BLADE_DEV_LICENSE_UNLOCK", bad)
+    assert dev_license_unlock.is_dev_unlocked() is False
+
+
 def test_gate_helper_false_on_import_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "blade_hub.auth.dev_license_unlock", None)
     assert license._dev_unlocked() is False
