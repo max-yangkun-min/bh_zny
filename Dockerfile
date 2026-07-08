@@ -23,7 +23,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./
 COPY blade_hub/ ./blade_hub/
+# license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
+# 剔除。editable 安装后源文件即运行文件，剔除后 import 恒失败（终态断言兜底）。
+RUN rm -f blade_hub/auth/dev_license_unlock.py
 RUN pip install --no-cache-dir -e ".[openai]"
+# 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言旁路模块既无源文件
+# 也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
+RUN python -c "import blade_hub.auth.license" && \
+    test ! -e /app/blade_hub/auth/dev_license_unlock.py && \
+    ! python -c "import blade_hub.auth.dev_license_unlock" 2>/dev/null
 
 # Copy frontend build output
 COPY --from=frontend-build /app/web/dist ./web/dist
