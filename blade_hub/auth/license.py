@@ -149,10 +149,15 @@ class LicenseClient:
         - ``invalid`` → 抛 ``LicenseCheckFailed``；
         - ``unknown``（bo 不可达 / 5xx / 未配置）→ **默认拒**。
 
+        开发旁路（改动 F / design §5A）：``dev_license_unlock`` 模块存在（仅源码环境，
+        镜像构建时剔除并断言）且三道互锁通过时直接放行。与 blade-agent 对称。
+
         会话宽限由缓存本身承载：只缓存 valid，故只要该 token 有未过期 valid 缓存，
         第一步就命中返回 valid（放行），不会回源拿到 unknown。宽限窗 = valid 缓存
         有效期。缓存过期后回源，bo 仍不可达 → unknown → 拒。
         """
+        if _dev_unlocked():
+            return
         result = await self._validate_cached(token)
         if result.state == "valid" and result.validate:
             return
@@ -163,6 +168,15 @@ class LicenseClient:
         raise LicenseCheckFailed(
             result.message or "证书服务不可达，且无有效宽限凭据，拒绝访问"
         )
+
+
+def _dev_unlocked() -> bool:
+    """开发构建专用旁路（design §5A）。模块被镜像构建剔除 → ImportError → 恒 False。"""
+    try:
+        from blade_hub.auth.dev_license_unlock import is_dev_unlocked
+    except ImportError:
+        return False
+    return is_dev_unlocked()
 
 
 _default_client: LicenseClient | None = None
