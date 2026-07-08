@@ -20,6 +20,8 @@ import NotFoundPage from "./pages/NotFoundPage";
 import OAuthCallbackPage from "./pages/OAuthCallbackPage";
 import SkillDetailPage from "./pages/SkillDetailPage";
 import SkillListPage from "./pages/SkillListPage";
+import SoftwareFactoryDetailPage from "./pages/SoftwareFactoryDetailPage";
+import SoftwareFactoryListPage from "./pages/SoftwareFactoryListPage";
 import SolutionDetailPage from "./pages/SolutionDetailPage";
 import SolutionListPage from "./pages/SolutionListPage";
 import SolutionUploadPage from "./pages/SolutionUploadPage";
@@ -51,6 +53,8 @@ export default function App() {
           <Route path="/data-sources" element={<DataSourceListPage />} />
           <Route path="/data-sources/register" element={<DataSourceRegisterPage />} />
           <Route path="/data-sources/:id" element={<DataSourceDetailPage />} />
+          <Route path="/software-factory" element={<SoftwareFactoryListPage />} />
+          <Route path="/software-factory/:slug" element={<SoftwareFactoryDetailPage />} />
           <Route path="/tools" element={<ToolListPage />} />
           <Route path="/tools/register" element={<ToolRegisterPage />} />
           <Route path="/tools/:id" element={<ToolDetailPage />} />

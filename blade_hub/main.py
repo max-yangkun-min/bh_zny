@@ -25,6 +25,7 @@ from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
 from .routers.skill_stats_router import router as skill_stats_router
 from .routers.skills import router as gitea_skills_router
+from .software_factory.router import router as software_factory_router
 from .solutions.routers.solutions import router as gitea_solutions_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)-7s] %(name)s - %(message)s")
@@ -85,6 +86,14 @@ async def lifespan(app: FastAPI):
             await run_bootstrap()
         except Exception:
             logger.exception("bootstrap 抛出未捕获异常——继续启动")
+        # 软件工厂模板播种：把种子目录里的模板包 commit 成专用 org 下的 template-- repo，
+        # 幂等（已存在跳过）。Gitea 不可达/失败不抛，记 warning 继续启动。
+        try:
+            from .software_factory.seed import seed_templates
+
+            await seed_templates()
+        except Exception:
+            logger.exception("软件工厂模板播种抛出未捕获异常——继续启动")
     else:
         # 本地模式：确保目录存在，提示用户在哪儿放 skill / solution
         from pathlib import Path as _Path
@@ -122,6 +131,9 @@ if settings.runtime_mode() == "gitea":
     app.include_router(gitea_solutions_router, prefix="/api")
     app.include_router(me_router, prefix="/api")
     app.include_router(orgs_router, prefix="/api")
+    # 软件工厂模板：gitea-native（模板 = 专用 org 下的 template-- repo），只读展示 + 下载。
+    # 仅 gitea 模式提供；本地模式只保留 skill / solution。
+    app.include_router(software_factory_router, prefix="/api")
     # 旧版(V1)数据迁移——gitea 模式下常驻（走拖拽上传备份包，不再依赖 LEGACY_DATA_PATH）。
     from .routers.migration import router as migration_router
 

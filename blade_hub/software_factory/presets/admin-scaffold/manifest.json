@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "id": "app-dev.admin-scaffold",
+  "slug": "admin-scaffold",
+  "order": 3,
+  "title": "管理后台脚手架",
+  "summary": "开箱即用的内部运营后台，含权限、菜单、表格与表单骨架。",
+  "description": "面向内部运营场景的管理后台模板。预置了权限体系、侧边菜单、数据表格与表单骨架，适合快速搭建一个可用的后台系统，把精力集中在业务字段上。",
+  "category": { "id": "admin", "label": "管理后台" },
+  "badge": { "text": "管", "color": "#10b981" },
+  "meta": {
+    "stack": ["权限管理", "菜单路由", "CRUD"],
+    "fit": ["内部运营", "权限后台", "数据管理"],
+    "tags": ["管理后台", "权限", "表格", "表单"],
+    "difficulty": "medium",
+    "estimated_minutes": 4,
+    "author": "Blade AI",
+    "updated_at": "2026-07-08T00:00:00+08:00"
+  },
+  "media": {
+    "cover": { "path": "assets/cover.png", "alt": "管理后台脚手架封面" },
+    "demo_video": { "path": "assets/demo.mp4", "duration_seconds": 40, "title": "管理后台脚手架演示" }
+  },
+  "included": ["权限与角色体系", "侧边菜单与路由", "数据表格（增删改查）", "表单与校验骨架"],
+  "usage_steps": [
+    { "step": 1, "title": "选择模板", "description": "在软件工厂中选择管理后台脚手架模板。" },
+    { "step": 2, "title": "定义实体", "description": "描述要管理的业务实体与字段。" },
+    { "step": 3, "title": "生成后台", "description": "系统自动生成菜单、列表与表单页面。" }
+  ],
+  "creation": {
+    "mode": "scaffold",
+    "default_project_name": "管理后台",
+    "initial_prompt": "请基于管理后台脚手架模板，生成一个含权限、菜单、表格与表单的内部运营后台。"
+  },
+  "capabilities": ["rbac", "crud", "menu_routing"],
+  "outputs": [
+    { "type": "admin_panel", "name": "管理后台", "description": "含权限与 CRUD 的内部运营后台。" }
+  ]
+}

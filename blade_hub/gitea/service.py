@@ -639,6 +639,7 @@ def view_to_detail(
 
 _BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
+    ".mp4", ".webm", ".mov", ".mkv", ".avi", ".mp3", ".wav", ".ogg",
     ".zip", ".gz", ".tar", ".bz2", ".7z", ".rar",
     ".exe", ".dll", ".so", ".dylib",
     ".pdf", ".doc", ".docx", ".xls", ".xlsx",

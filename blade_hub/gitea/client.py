@@ -662,6 +662,15 @@ class GiteaClient:
         suffix = "zip" if fmt == "zip" else "tar.gz"
         return f"{self.base_url}/api/v1/repos/{_q(owner)}/{_q(repo)}/archive/{_q(ref)}.{suffix}"
 
+    def media_url(self, owner: str, repo: str, path: str, *, ref: str | None = None) -> str:
+        """repo 内单个文件的原始字节 URL（Gitea `/media/` 端点，支持 Range 请求）。
+
+        用于服务图片 / 视频等二进制素材——比 Contents API 的 base64 内联更省内存、
+        且能 206 断点续传（视频可拖动）。调用方自行带 `Authorization: token`。
+        """
+        base = f"{self.base_url}/api/v1/repos/{_q(owner)}/{_q(repo)}/media/{_qp(path)}"
+        return f"{base}?ref={_q(ref)}" if ref else base
+
     # ---- Releases ----------------------------------------------------------
 
     async def list_releases(

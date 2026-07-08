@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "id": "app-dev.smart-report-generator",
+  "slug": "smart-report-generator",
+  "order": 5,
+  "title": "智能报告生成器",
+  "summary": "上传数据，智能体自动分析并生成结构化报告，支持复核与导出。",
+  "description": "面向数据分析与报告场景的模板。用户上传数据后，智能体自动完成清洗、分析与洞察，生成结构化报告，支持人工复核、追问重算与一键导出。",
+  "category": { "id": "agent", "label": "含智能体" },
+  "badge": { "text": "报", "color": "#8b5cf6" },
+  "meta": {
+    "stack": ["数据分析", "智能体编排", "报告导出"],
+    "fit": ["数据分析", "经营报告", "周期性汇报"],
+    "tags": ["智能体", "报告", "数据分析", "导出"],
+    "difficulty": "easy",
+    "estimated_minutes": 4,
+    "author": "Blade AI",
+    "updated_at": "2026-07-08T00:00:00+08:00"
+  },
+  "media": {
+    "cover": { "path": "assets/cover.png", "alt": "智能报告生成器封面" },
+    "demo_video": { "path": "assets/demo.mp4", "duration_seconds": 38, "title": "智能报告生成器演示" }
+  },
+  "included": ["数据上传与清洗", "智能体自动分析", "结构化报告生成", "追问重算与一键导出"],
+  "usage_steps": [
+    { "step": 1, "title": "选择模板", "description": "在软件工厂中选择智能报告生成器模板。" },
+    { "step": 2, "title": "上传数据", "description": "上传要分析的数据文件。" },
+    { "step": 3, "title": "生成报告", "description": "智能体自动分析并生成结构化报告。" }
+  ],
+  "creation": {
+    "mode": "scaffold",
+    "default_project_name": "智能报告",
+    "initial_prompt": "请基于智能报告生成器模板，生成一个支持数据上传、自动分析与报告导出的应用。"
+  },
+  "capabilities": ["data_analysis", "agent_workflow", "report_export"],
+  "agents": [
+    {
+      "key": "data-analyst",
+      "name": "数据分析智能体",
+      "role": "清洗数据、执行分析并提炼洞察",
+      "default": true
+    }
+  ],
+  "outputs": [
+    { "type": "report", "name": "结构化报告", "description": "根据上传数据自动生成的分析报告。" }
+  ]
+}

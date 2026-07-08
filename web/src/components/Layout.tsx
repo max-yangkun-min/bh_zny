@@ -6,6 +6,7 @@ import {
   BookOpen,
   Database,
   DatabaseBackup,
+  Factory,
   HardDrive,
   LayoutDashboard,
   LayoutGrid,
@@ -30,6 +31,7 @@ const NAV = [
   { to: "/skills", label: "Skill 商店", icon: Store },
   { to: "/solutions", label: "解决方案", icon: LayoutGrid },
   { to: "/data-sources", label: "数据源", icon: Database },
+  { to: "/software-factory", label: "软件工厂", icon: Factory },
   { to: "/tools", label: "工具", icon: Wrench },
   { to: "/knowledge-bases", label: "知识库", icon: BookOpen },
   { to: "/agents", label: "智能体", icon: Bot },
@@ -40,6 +42,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
   const { isLocal, legacyMigrationEnabled, appVersion } = useRuntime();
+  // 软件工厂只在 gitea 模式挂载后端路由；本地模式隐藏入口，避免点进去打到未挂载的
+  // /api/software-factory 落到 404 空视图。
+  const navItems = isLocal ? NAV.filter((n) => n.to !== "/software-factory") : NAV;
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -105,7 +110,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         {/* Nav（可滚动，挤不下底部控件时不会被裁切） */}
         <nav className="flex-1 overflow-y-auto flex flex-col gap-0.5 px-2 py-2.5">
-          {NAV.map(({ to, label, icon: Icon, end }) => (
+          {navItems.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
@@ -248,7 +253,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
         {mobileOpen && (
           <nav className="sm:hidden border-b border-gray-800 bg-gray-900 light:bg-white px-2 py-2 flex flex-col gap-0.5">
-            {NAV.map(({ to, label, icon: Icon, end }) => (
+            {navItems.map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
                 to={to}

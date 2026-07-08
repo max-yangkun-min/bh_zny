@@ -118,6 +118,15 @@ class Settings(BaseSettings):
     # 无 star/team/release/diff/fork，敏捷开发临时调试用。
     local_data_path: str = "./data/local"
 
+    # ---- 软件工厂模板（gitea-native） ----
+    # 模板作为 gitea repo 存在专用 org 下（repo 名 template--<slug>），预热时由
+    # seed_templates() 从下面的种子目录 commit 进去，只读展示 + 下载。仅 gitea 模式
+    # 提供（本地模式不带软件工厂）。
+    software_factory_org: str = "software-factory"
+    # 预热 seed 的种子包目录——每个子目录一个模板（manifest.json + assets + scaffold）。
+    # 留空则用包内自带的 presets（blade_hub/software_factory/presets），随镜像发布。
+    software_factory_path: str = ""
+
     def runtime_mode(self) -> str:
         """`gitea` 或 `local`——Gitea base url 配了就是 gitea，否则 local。"""
         return "gitea" if self.gitea_base_url.strip() else "local"
