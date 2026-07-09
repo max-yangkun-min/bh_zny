@@ -44,7 +44,9 @@ class SkillShare(SQLModel, table=True):
     # 不碰运维/外部手加的既有协作者（False = 分享前对方已是协作者，撤销不动 Gitea）。
     created_collaborator: bool = Field(
         default=True,
-        sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        # server_default 用 sa.true()（方言无关）：SQLite 渲染 1、PG 渲染 true。
+        # 别用 sa.text("1")——PG 严格类型会拒 "boolean 列默认值是 integer"。
+        sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.true()),
     )
     created_at: str = Field(
         default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)

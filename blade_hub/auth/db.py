@@ -1,15 +1,32 @@
+"""OIDC 身份存储（users / oauth_accounts）——SQLAlchemy 同步 ORM 版。
+
+原为裸 sqlite3 + 手写 SQL（`?` 占位符、AUTOINCREMENT、partial index、PRAGMA），
+换驱动即崩、迁 PG/达梦困难。改为经 ORM（.models）访问，可移植：
+- 默认 SQLite（auth_db_path 独立文件，存量盒子零迁移）；
+- 配了 ``BLADE_HUB_DATABASE_URL`` → 与 resources 共用同一个 PG/达梦库，表由 Alembic 建。
+
+对外 API（方法签名、返回的 pydantic User/OAuthUserInfo、provisioning 并发语义、
+IntegrityError 重试）保持不变。schema 迁移不再手写 ALTER——SQLite 靠 create_all
+幂等，PG 靠 Alembic。
+"""
+
 from __future__ import annotations
 
 import secrets
-import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 from pydantic import BaseModel
+from sqlalchemy import create_engine, event, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import settings
+from .models import AuthBase, AuthUser, OAuthAccount
 
 
 class User(BaseModel):
@@ -26,99 +43,137 @@ class OAuthUserInfo(BaseModel):
     avatar_url: str | None = None
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _to_user(row: AuthUser) -> User:
+    return User(
+        id=row.id,
+        username=row.username,
+        avatar_url=row.avatar_url,
+        created_at=datetime.fromisoformat(row.created_at),
+    )
+
+
+def _auth_engine_url(db_path: Path) -> str:
+    """auth engine 的同步 URL：配了 DATABASE_URL 走统一 PG/达梦（同步驱动），
+    否则用 auth 自己的 sqlite 文件。
+
+    只在 database_url 是【非 sqlite】外部库时才改道——sqlite 情形（含
+    database_url=sqlite:///... 这种 external_db()=False 的场景）一律回落 auth_db_path，
+    与 main.py 里裸 sqlite3 的数据代号/降级机制(读 auth_db_path)保持同一个文件，
+    避免"auth 表在 A、代号检查在 B"的错配。"""
+    raw = settings.database_url.strip()
+    if raw and not raw.startswith("sqlite"):
+        if raw.startswith("postgresql+asyncpg://"):
+            return raw.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
+        if raw.startswith("postgresql://") or raw.startswith("postgres://"):
+            return raw.replace("postgres://", "postgresql://", 1).replace(
+                "postgresql://", "postgresql+psycopg://", 1
+            )
+        return raw  # dm+dmPython:// 等同步驱动原样用
+    return f"sqlite:///{db_path}"
+
+
 class UserDB:
-    """SQLite-backed user store for OIDC identities."""
+    """SQLite/PG 通用的 OIDC 身份存储（同步 ORM）。"""
 
-    def __init__(self, db_path: Path, conn: sqlite3.Connection | None = None) -> None:
-        self._owns_connection = conn is None
+    def __init__(self, db_path: Path) -> None:
         self._provisioning_lock = threading.Lock()
-        if conn is not None:
-            self._conn = conn
-        else:
+        url = _auth_engine_url(db_path)
+        self._is_sqlite = url.startswith("sqlite")
+        connect_args: dict[str, object] = {}
+        engine_kwargs: dict[str, object] = {}
+        if self._is_sqlite:
+            connect_args["check_same_thread"] = False
             db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(db_path), timeout=10, check_same_thread=False)
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA busy_timeout=5000")
+        else:
+            # 摁住连接数：非 sqlite 默认池是 5+10 overflow，与 resources engine(5+5) 及
+            # deploy/postgres 的 max_connections 预算(按两套池各 5+5 算)对齐，避免多 worker
+            # 下 auth 池撑爆连接数触发 too many connections。
+            engine_kwargs["pool_size"] = 5
+            engine_kwargs["max_overflow"] = 5
+            engine_kwargs["pool_pre_ping"] = True
+        self._engine = create_engine(
+            url, future=True, connect_args=connect_args, **engine_kwargs
+        )
 
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL DEFAULT '',
-                avatar_url TEXT,
-                created_at TEXT NOT NULL
-            )
-            """
+        if self._is_sqlite:
+
+            @event.listens_for(self._engine, "connect")
+            def _pragma(dbapi_conn, _rec) -> None:  # noqa: ANN001
+                cur = dbapi_conn.cursor()
+                try:
+                    cur.execute("PRAGMA journal_mode=WAL")
+                    cur.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cur.close()
+
+            # SQLite：create_all 幂等建表（存量库已有则 no-op，匹配旧 schema）。
+            # PG/达梦：表由 Alembic 建（init_db 跑 upgrade head），这里不 create_all。
+            AuthBase.metadata.create_all(self._engine)
+            self._ensure_sqlite_legacy_schema()
+
+        self._sessionmaker: sessionmaker[Session] = sessionmaker(
+            bind=self._engine, autoflush=False, expire_on_commit=False, future=True
         )
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS oauth_accounts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                provider_user_id TEXT NOT NULL,
-                union_id TEXT,
-                provider_username TEXT,
-                avatar_url TEXT,
-                created_at TEXT NOT NULL,
-                UNIQUE(provider, provider_user_id)
-            )
-            """
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id ON oauth_accounts(user_id)"
-        )
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id ON oauth_accounts(union_id)"
-        )
-        # Gitea 凭证迁移：把每个 OAuth 账号映射到一个 Gitea 用户（用户名 + 加密 PAT）。
-        # 旧库走 ALTER TABLE ADD COLUMN；新库 CREATE TABLE 已在上面覆盖（缺这两列也无所谓——
-        # _ensure_column 是幂等的）。
-        self._ensure_column("oauth_accounts", "gitea_username", "TEXT")
-        self._ensure_column("oauth_accounts", "gitea_pat_encrypted", "TEXT")
-        # PAT 签发时的 scope 版本。改了 PAT_SCOPES（如新增 write:organization）后
-        # bump 版本号，老 PAT 的版本落后 → provisioning 自动重签。NULL = 远古版本。
-        self._ensure_column("oauth_accounts", "gitea_pat_scope_version", "INTEGER")
-        # 首次 PAT 就位后给用户预装 preset skill 的标志位（NULL=未装，时间戳=已装过一次）。
-        self._ensure_column("oauth_accounts", "presets_installed_at", "TEXT")
-        # 跨进程屏障：同一个 gitea_username 不允许属于多个 user_id。NULL 不参与
-        # UNIQUE 约束（SQLite 默认行为），所以"已分配""未分配"用户可共存。
-        self._conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_accounts_gitea_username "
-            "ON oauth_accounts(gitea_username) WHERE gitea_username IS NOT NULL"
-        )
-        # 旧版表（skill_ownership / skill_installations / user_bootstrap /
-        # dynamic_orgs）已废弃——对应能力下沉到 Gitea：owner = repo.owner、
-        # installation = star、bootstrap = 启动期 bootstrap 模块、orgs = Gitea orgs。
-        # 老库里这些表的数据不删，但本进程不再读写——这样如有回滚需求可还原。
-        self._conn.commit()
+
+    @contextmanager
+    def _session(self) -> Iterator[Session]:
+        s = self._sessionmaker()
+        try:
+            yield s
+        finally:
+            s.close()
 
     def close(self) -> None:
-        if self._owns_connection:
-            self._conn.close()
+        self._engine.dispose()
+
+    def _ensure_sqlite_legacy_schema(self) -> None:
+        """给存量 SQLite auth.db 补历史 ALTER 加的列 + 索引。
+
+        create_all 不会给【已存在】的表加列/索引——老盒子的 oauth_accounts 可能缺
+        gitea_* / presets_installed_at，不补则首次读 gitea 凭证即
+        `no such column`。全新库这些已由 create_all 建好，这里 IF NOT EXISTS / 吞
+        duplicate 都是 no-op。仅 SQLite 走这条（PG 由 Alembic 管）。
+        """
+        from sqlalchemy import text
+
+        with self._engine.begin() as conn:
+            for col, decl in (
+                ("gitea_username", "TEXT"),
+                ("gitea_pat_encrypted", "TEXT"),
+                ("gitea_pat_scope_version", "INTEGER"),
+                ("presets_installed_at", "TEXT"),
+            ):
+                try:
+                    conn.exec_driver_sql(f"ALTER TABLE oauth_accounts ADD COLUMN {col} {decl}")
+                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
+                    pass
+            for ddl in (
+                "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id "
+                "ON oauth_accounts(user_id)",
+                "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id "
+                "ON oauth_accounts(union_id)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_accounts_gitea_username "
+                "ON oauth_accounts(gitea_username) WHERE gitea_username IS NOT NULL",
+            ):
+                conn.execute(text(ddl))
+
+    # ------------------------------------------------------------------
+    # 用户读写
+    # ------------------------------------------------------------------
 
     def get_by_id(self, user_id: str) -> User | None:
-        row = self._conn.execute(
-            "SELECT id, username, avatar_url, created_at FROM users WHERE id = ?",
-            (user_id,),
-        ).fetchone()
-        if not row:
-            return None
-        return User(
-            id=row[0],
-            username=row[1],
-            avatar_url=row[2],
-            created_at=datetime.fromisoformat(row[3]),
-        )
+        with self._session() as s:
+            row = s.get(AuthUser, user_id)
+            return _to_user(row) if row else None
 
     def find_user_id_by_username(self, username: str) -> str | None:
         """按 bh 用户名（users.username，UNIQUE）反查 user_id。"""
-        row = self._conn.execute(
-            "SELECT id FROM users WHERE username = ? LIMIT 1",
-            (username,),
-        ).fetchone()
-        return row[0] if row else None
+        with self._session() as s:
+            return s.scalar(select(AuthUser.id).where(AuthUser.username == username).limit(1))
 
     def create_oauth_user(
         self,
@@ -128,18 +183,22 @@ class UserDB:
         user_id: str | None = None,
     ) -> User:
         resolved_user_id = user_id or uuid.uuid4().hex[:12]
-        now = datetime.now(timezone.utc).isoformat()
-        try:
-            self._conn.execute(
-                """
-                INSERT INTO users (id, username, password_hash, avatar_url, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (resolved_user_id, username, "", avatar_url, now),
+        now = _now_iso()
+        with self._session() as s:
+            s.add(
+                AuthUser(
+                    id=resolved_user_id,
+                    username=username,
+                    password_hash="",
+                    avatar_url=avatar_url,
+                    created_at=now,
+                )
             )
-            self._conn.commit()
-        except sqlite3.IntegrityError as exc:
-            raise ValueError(f"Username '{username}' already exists") from exc
+            try:
+                s.commit()
+            except IntegrityError as exc:
+                s.rollback()
+                raise ValueError(f"Username '{username}' already exists") from exc
         return User(
             id=resolved_user_id,
             username=username,
@@ -156,7 +215,6 @@ class UserDB:
         seed = base_name.strip() or "user"
         if not self._username_exists(seed, exclude_user_id=exclude_user_id):
             return seed
-
         while True:
             candidate = f"{seed}_{secrets.token_hex(2)}"
             if not self._username_exists(candidate, exclude_user_id=exclude_user_id):
@@ -175,71 +233,58 @@ class UserDB:
 
         next_username = current.username
         if username is not None and username.strip():
-            next_username = self.ensure_unique_username(
-                username,
-                exclude_user_id=user_id,
-            )
+            next_username = self.ensure_unique_username(username, exclude_user_id=user_id)
 
-        self._conn.execute(
-            "UPDATE users SET username = ?, avatar_url = ? WHERE id = ?",
-            (next_username, avatar_url, user_id),
-        )
-        self._conn.commit()
+        with self._session() as s:
+            s.execute(
+                update(AuthUser)
+                .where(AuthUser.id == user_id)
+                .values(username=next_username, avatar_url=avatar_url)
+            )
+            s.commit()
         return self.get_by_id(user_id)
 
-    def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
-        existing = self._conn.execute(
-            """
-            SELECT user_id
-            FROM oauth_accounts
-            WHERE provider = ? AND provider_user_id = ?
-            """,
-            (provider, info.provider_user_id),
-        ).fetchone()
-        if existing:
-            self._conn.execute(
-                """
-                UPDATE oauth_accounts
-                SET user_id = ?, union_id = ?, provider_username = ?, avatar_url = ?
-                WHERE provider = ? AND provider_user_id = ?
-                """,
-                (
-                    user_id,
-                    info.union_id,
-                    info.username,
-                    info.avatar_url,
-                    provider,
-                    info.provider_user_id,
-                ),
-            )
-            self._conn.commit()
-            return
+    # ------------------------------------------------------------------
+    # OAuth 账号
+    # ------------------------------------------------------------------
 
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            """
-                INSERT INTO oauth_accounts (
-                    user_id,
-                    provider,
-                    provider_user_id,
-                    union_id,
-                    provider_username,
-                    avatar_url,
-                    created_at
+    def link_oauth(self, user_id: str, provider: str, info: OAuthUserInfo) -> None:
+        with self._session() as s:
+            existing = s.scalar(
+                select(OAuthAccount.user_id).where(
+                    OAuthAccount.provider == provider,
+                    OAuthAccount.provider_user_id == info.provider_user_id,
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    user_id,
-                    provider,
-                    info.provider_user_id,
-                    info.union_id,
-                    info.username,
-                    info.avatar_url,
-                    now,
-            ),
-        )
-        self._conn.commit()
+            )
+            if existing is not None:
+                s.execute(
+                    update(OAuthAccount)
+                    .where(
+                        OAuthAccount.provider == provider,
+                        OAuthAccount.provider_user_id == info.provider_user_id,
+                    )
+                    .values(
+                        user_id=user_id,
+                        union_id=info.union_id,
+                        provider_username=info.username,
+                        avatar_url=info.avatar_url,
+                    )
+                )
+                s.commit()
+                return
+
+            s.add(
+                OAuthAccount(
+                    user_id=user_id,
+                    provider=provider,
+                    provider_user_id=info.provider_user_id,
+                    union_id=info.union_id,
+                    provider_username=info.username,
+                    avatar_url=info.avatar_url,
+                    created_at=_now_iso(),
+                )
+            )
+            s.commit()
 
     def find_or_create_oauth_user(
         self,
@@ -251,15 +296,13 @@ class UserDB:
         sync_username = info.username if update_username else None
 
         def lookup_existing_user_id() -> str | None:
-            row = self._conn.execute(
-                """
-                SELECT user_id
-                FROM oauth_accounts
-                WHERE provider = ? AND provider_user_id = ?
-                """,
-                (provider, info.provider_user_id),
-            ).fetchone()
-            return row[0] if row else None
+            with self._session() as s:
+                return s.scalar(
+                    select(OAuthAccount.user_id).where(
+                        OAuthAccount.provider == provider,
+                        OAuthAccount.provider_user_id == info.provider_user_id,
+                    )
+                )
 
         # Read-only fast path: existing user with no profile sync needed.
         # Avoids contending the provisioning lock on hot verifier reads.
@@ -270,9 +313,8 @@ class UserDB:
                 if user is not None:
                     return user
 
-        # All write paths serialize through one lock so cross-thread DB
-        # mutations on the shared sqlite connection don't interleave
-        # transaction state ("cannot start a transaction within a transaction").
+        # All write paths serialize through one lock so concurrent provisioning
+        # doesn't interleave（跨进程再靠 UNIQUE / partial index 兜底）。
         with self._provisioning_lock:
             for _ in range(3):
                 existing_user_id = lookup_existing_user_id()
@@ -312,61 +354,59 @@ class UserDB:
         provider: str,
         info: OAuthUserInfo,
     ) -> User | None:
-        """Atomically insert users + oauth_accounts in a single transaction.
+        """在单个事务里原子插入 users + oauth_accounts。
 
-        Returns the new User on success. Returns None if (provider, provider_user_id)
-        was already claimed by another writer (so the caller should re-fetch).
+        成功返回新 User。若 (provider, provider_user_id) 已被别的 writer 抢占，
+        返回 None（调用方据此 re-fetch）。
         """
         user_id = uuid.uuid4().hex[:12]
-        now = datetime.now(timezone.utc).isoformat()
+        now = _now_iso()
         base_name = info.username.strip() or "user"
 
         for _ in range(10):
             username = self.ensure_unique_username(base_name)
-            try:
-                self._conn.execute(
-                    """
-                    INSERT INTO users (id, username, password_hash, avatar_url, created_at)
-                    VALUES (?, ?, '', ?, ?)
-                    """,
-                    (user_id, username, info.avatar_url, now),
-                )
-                self._conn.execute(
-                    """
-                    INSERT INTO oauth_accounts (
-                        user_id, provider, provider_user_id, union_id,
-                        provider_username, avatar_url, created_at
+            with self._session() as s:
+                s.add(
+                    AuthUser(
+                        id=user_id,
+                        username=username,
+                        password_hash="",
+                        avatar_url=info.avatar_url,
+                        created_at=now,
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        provider,
-                        info.provider_user_id,
-                        info.union_id,
-                        info.username,
-                        info.avatar_url,
-                        now,
-                    ),
                 )
-                self._conn.commit()
-                return User(
-                    id=user_id,
-                    username=username,
-                    avatar_url=info.avatar_url,
-                    created_at=datetime.fromisoformat(now),
+                s.add(
+                    OAuthAccount(
+                        user_id=user_id,
+                        provider=provider,
+                        provider_user_id=info.provider_user_id,
+                        union_id=info.union_id,
+                        provider_username=info.username,
+                        avatar_url=info.avatar_url,
+                        created_at=now,
+                    )
                 )
-            except sqlite3.IntegrityError:
-                # One INSERT failed → both rolled back atomically (single implicit txn).
-                self._conn.rollback()
-                claimed = self._conn.execute(
-                    "SELECT 1 FROM oauth_accounts WHERE provider = ? AND provider_user_id = ?",
-                    (provider, info.provider_user_id),
-                ).fetchone()
-                if claimed:
-                    return None
-                # Username collision under race; retry with a fresh suffix.
-                continue
+                try:
+                    s.commit()
+                except IntegrityError:
+                    # 一条 INSERT 失败 → 整个事务回滚（users/oauth 同事务）。
+                    s.rollback()
+                    claimed = s.scalar(
+                        select(OAuthAccount.id).where(
+                            OAuthAccount.provider == provider,
+                            OAuthAccount.provider_user_id == info.provider_user_id,
+                        )
+                    )
+                    if claimed is not None:
+                        return None
+                    # Username collision under race; retry with a fresh suffix.
+                    continue
+            return User(
+                id=user_id,
+                username=username,
+                avatar_url=info.avatar_url,
+                created_at=datetime.fromisoformat(now),
+            )
         raise RuntimeError("failed to find unique username after retries")
 
     def ensure_casdoor_user(
@@ -396,52 +436,31 @@ class UserDB:
             return existing
 
         base_name = (username or "").strip() or user_id
-        now = datetime.now(timezone.utc).isoformat()
+        now = _now_iso()
 
-        # Serialize sqlite writes on the shared connection. Unlike OIDC
-        # provisioning, local shared-JWT SSO must not silently rename on
-        # username collisions: same user_id race is recoverable; unrelated
-        # username conflicts should surface as auth failure to the caller.
+        # 与 OIDC provisioning 不同：本地 shared-JWT SSO 不能在用户名冲突时静默改名——
+        # 同 user_id 竞争可恢复；不相关的用户名冲突应作为 auth 失败上抛。
         with self._provisioning_lock:
             existing = self.get_by_id(user_id)
             if existing is not None:
                 return existing
-            try:
-                self._conn.execute(
-                    """
-                    INSERT INTO users (id, username, password_hash, avatar_url, created_at)
-                    VALUES (?, ?, '', ?, ?)
-                    """,
-                    (user_id, base_name, avatar_url, now),
+            with self._session() as s:
+                s.add(
+                    AuthUser(
+                        id=user_id,
+                        username=base_name,
+                        password_hash="",
+                        avatar_url=avatar_url,
+                        created_at=now,
+                    )
                 )
-                self._conn.commit()
-            except sqlite3.IntegrityError:
-                self._conn.rollback()
-                return self.get_by_id(user_id)
+                try:
+                    s.commit()
+                except IntegrityError:
+                    s.rollback()
+                    return self.get_by_id(user_id)
 
         return self.get_by_id(user_id)
-
-    # ------------------------------------------------------------------
-    # Schema 迁移辅助
-    # ------------------------------------------------------------------
-
-    def _ensure_column(self, table: str, column: str, decl: str) -> None:
-        """幂等地给已存在的表加列。SQLite 没有 ADD COLUMN IF NOT EXISTS。
-
-        多进程同时启动时，两个 worker 都可能在 PRAGMA 看到缺列再 ALTER；
-        第二个会撞 `duplicate column name`，我们收住继续——schema 已经是
-        期望状态。
-        """
-        rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
-        existing = {r[1] for r in rows}
-        if column in existing:
-            return
-        try:
-            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
-            self._conn.commit()
-        except sqlite3.OperationalError as exc:
-            if "duplicate column name" not in str(exc).lower():
-                raise
 
     # ------------------------------------------------------------------
     # Gitea 凭证存取
@@ -449,152 +468,150 @@ class UserDB:
 
     def has_installed_presets(self, user_id: str) -> bool:
         """该用户是否已做过一次 preset 预装（标志位）。"""
-        row = self._conn.execute(
-            "SELECT 1 FROM oauth_accounts "
-            "WHERE user_id = ? AND presets_installed_at IS NOT NULL LIMIT 1",
-            (user_id,),
-        ).fetchone()
+        with self._session() as s:
+            row = s.scalar(
+                select(OAuthAccount.id).where(
+                    OAuthAccount.user_id == user_id,
+                    OAuthAccount.presets_installed_at.is_not(None),
+                )
+            )
         return row is not None
 
     def mark_presets_installed(self, user_id: str) -> None:
         """标记该用户已预装 preset（时间戳写到其所有 oauth 行）。"""
-        now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
-            "UPDATE oauth_accounts SET presets_installed_at = ? WHERE user_id = ?",
-            (now, user_id),
-        )
-        self._conn.commit()
+        with self._session() as s:
+            s.execute(
+                update(OAuthAccount)
+                .where(OAuthAccount.user_id == user_id)
+                .values(presets_installed_at=_now_iso())
+            )
+            s.commit()
 
     def reserve_gitea_username(self, user_id: str, gitea_username: str) -> bool:
         """把 gitea_username 预占给这个 user_id（PAT 仍空）。
 
-        UNIQUE INDEX 保证跨进程互斥：如果同名 username 已属于别的 user_id，
-        IntegrityError 抛出，返回 False；调用方据此走"换个名字重试"分支。
-        同一 user_id 重复占名是幂等的——直接覆盖自己的 NULL 占位。
+        partial unique index 保证跨进程互斥：同名已属别的 user_id → IntegrityError →
+        返回 False，调用方据此走"换名重试"。同一 user_id 重复占名幂等。
         """
-        try:
-            self._conn.execute(
-                """
-                UPDATE oauth_accounts
-                SET gitea_username = ?
-                WHERE user_id = ?
-                """,
-                (gitea_username, user_id),
-            )
-            self._conn.commit()
-            return True
-        except sqlite3.IntegrityError:
-            self._conn.rollback()
-            return False
+        with self._session() as s:
+            try:
+                # Core update() 立即执行 SQL（约束冲突在此抛，不在 commit）——
+                # 故 execute 必须进 try。
+                s.execute(
+                    update(OAuthAccount)
+                    .where(OAuthAccount.user_id == user_id)
+                    .values(gitea_username=gitea_username)
+                )
+                s.commit()
+                return True
+            except IntegrityError:
+                s.rollback()
+                return False
 
-    def set_gitea_pat(
-        self, user_id: str, gitea_pat_encrypted: str, scope_version: int
-    ) -> None:
-        """把加密 PAT + 其 scope 版本写入该用户的所有 oauth_accounts 行
-        （username 此前已占好）。"""
-        self._conn.execute(
-            """
-            UPDATE oauth_accounts
-            SET gitea_pat_encrypted = ?, gitea_pat_scope_version = ?
-            WHERE user_id = ?
-            """,
-            (gitea_pat_encrypted, scope_version, user_id),
-        )
-        self._conn.commit()
+    def set_gitea_pat(self, user_id: str, gitea_pat_encrypted: str, scope_version: int) -> None:
+        """把加密 PAT + scope 版本写入该用户所有 oauth_accounts 行（username 已占好）。"""
+        with self._session() as s:
+            s.execute(
+                update(OAuthAccount)
+                .where(OAuthAccount.user_id == user_id)
+                .values(
+                    gitea_pat_encrypted=gitea_pat_encrypted,
+                    gitea_pat_scope_version=scope_version,
+                )
+            )
+            s.commit()
 
     def set_gitea_identity(
         self, user_id: str, gitea_username: str, gitea_pat_encrypted: str, scope_version: int
     ) -> bool:
         """单条 UPDATE 原子写入 gitea_username + 加密 PAT + scope 版本。
 
-        相比"先 reserve 用户名、再 set_gitea_pat"两步：切换用户名时不会出现
-        "新用户名 + 旧 PAT"的中间错配（即便进程在两步之间崩溃）。
-        UNIQUE 冲突（用户名已被别的 user 占）→ 返回 False，调用方据此中止。
+        避免"新用户名 + 旧 PAT"的中间错配。UNIQUE 冲突（用户名被别人占）→ False。
         """
-        try:
-            self._conn.execute(
-                """
-                UPDATE oauth_accounts
-                SET gitea_username = ?, gitea_pat_encrypted = ?, gitea_pat_scope_version = ?
-                WHERE user_id = ?
-                """,
-                (gitea_username, gitea_pat_encrypted, scope_version, user_id),
-            )
-            self._conn.commit()
-            return True
-        except sqlite3.IntegrityError:
-            self._conn.rollback()
-            return False
+        with self._session() as s:
+            try:
+                # Core update() 立即执行 SQL（约束冲突在此抛，不在 commit）——execute 进 try。
+                s.execute(
+                    update(OAuthAccount)
+                    .where(OAuthAccount.user_id == user_id)
+                    .values(
+                        gitea_username=gitea_username,
+                        gitea_pat_encrypted=gitea_pat_encrypted,
+                        gitea_pat_scope_version=scope_version,
+                    )
+                )
+                s.commit()
+                return True
+            except IntegrityError:
+                s.rollback()
+                return False
 
     def get_gitea_pat_scope_version(self, user_id: str) -> int | None:
-        """已签 PAT 的 scope 版本；没签或远古无版本列返回 None。"""
-        row = self._conn.execute(
-            """
-            SELECT gitea_pat_scope_version
-            FROM oauth_accounts
-            WHERE user_id = ? AND gitea_pat_encrypted IS NOT NULL
-            LIMIT 1
-            """,
-            (user_id,),
-        ).fetchone()
-        return row[0] if row and row[0] is not None else None
+        """已签 PAT 的 scope 版本；没签或远古无版本返回 None。"""
+        with self._session() as s:
+            return s.scalar(
+                select(OAuthAccount.gitea_pat_scope_version)
+                .where(
+                    OAuthAccount.user_id == user_id,
+                    OAuthAccount.gitea_pat_encrypted.is_not(None),
+                )
+                .limit(1)
+            )
 
     def get_gitea_username(self, user_id: str) -> str | None:
-        """已预占或已完成的 Gitea 用户名；纯 username 检查，不要求 PAT 已签。"""
-        row = self._conn.execute(
-            """
-            SELECT gitea_username
-            FROM oauth_accounts
-            WHERE user_id = ? AND gitea_username IS NOT NULL
-            LIMIT 1
-            """,
-            (user_id,),
-        ).fetchone()
-        return row[0] if row else None
+        """已预占或已完成的 Gitea 用户名；不要求 PAT 已签。"""
+        with self._session() as s:
+            return s.scalar(
+                select(OAuthAccount.gitea_username)
+                .where(
+                    OAuthAccount.user_id == user_id,
+                    OAuthAccount.gitea_username.is_not(None),
+                )
+                .limit(1)
+            )
 
     # blade-oauth(bo) 在 oauth_accounts 里的 provider 名（casdoor 兼容口，历史命名）。
     BO_PROVIDER = "casdoor"
 
     def get_provider_sub(self, user_id: str) -> str | None:
-        """返回该 user_id 在 bo(BO_PROVIDER) 下的 subject（provider_user_id）——即 bo 侧用户 id。
-        delegate 取 PAT 要用这个 sub 去问 bo，而不是 bh 内部的 user.id（两者不相等）。
-        必须按 provider 过滤：一个 user_id 可能绑多个 provider（如同时 GitHub），不限定会
-        取错别家的 subject、问 bo 查无此人。"""
-        row = self._conn.execute(
-            "SELECT provider_user_id FROM oauth_accounts WHERE user_id = ? AND provider = ? LIMIT 1",
-            (user_id, self.BO_PROVIDER),
-        ).fetchone()
-        return row[0] if row else None
+        """返回该 user_id 在 bo(BO_PROVIDER) 下的 subject（provider_user_id）。
+
+        必须按 provider 过滤：一个 user_id 可能绑多个 provider，不限定会取错。
+        """
+        with self._session() as s:
+            return s.scalar(
+                select(OAuthAccount.provider_user_id)
+                .where(
+                    OAuthAccount.user_id == user_id,
+                    OAuthAccount.provider == self.BO_PROVIDER,
+                )
+                .limit(1)
+            )
 
     def get_gitea_credentials(self, user_id: str) -> tuple[str, str] | None:
-        """完成态：username + PAT 都 ready 时返回 (username, encrypted_pat)。
-
-        一个 user_id 可能对应多个 OAuth 行（如同时绑了 Casdoor 和 GitHub）；
-        随便取一行有 Gitea 凭证的即可——provisioning 保证一个 user_id 始终
-        指向同一个 Gitea 用户。
-        """
-        row = self._conn.execute(
-            """
-            SELECT gitea_username, gitea_pat_encrypted
-            FROM oauth_accounts
-            WHERE user_id = ?
-              AND gitea_username IS NOT NULL
-              AND gitea_pat_encrypted IS NOT NULL
-            LIMIT 1
-            """,
-            (user_id,),
-        ).fetchone()
+        """完成态：username + PAT 都 ready 时返回 (username, encrypted_pat)。"""
+        with self._session() as s:
+            row = s.execute(
+                select(OAuthAccount.gitea_username, OAuthAccount.gitea_pat_encrypted)
+                .where(
+                    OAuthAccount.user_id == user_id,
+                    OAuthAccount.gitea_username.is_not(None),
+                    OAuthAccount.gitea_pat_encrypted.is_not(None),
+                )
+                .limit(1)
+            ).first()
         if not row:
             return None
         return row[0], row[1]
 
     def find_gitea_username_owner(self, gitea_username: str) -> str | None:
         """查 Gitea 用户名当前属于哪个 user_id——用于探测时排除已分配的名字。"""
-        row = self._conn.execute(
-            "SELECT user_id FROM oauth_accounts WHERE gitea_username = ? LIMIT 1",
-            (gitea_username,),
-        ).fetchone()
-        return row[0] if row else None
+        with self._session() as s:
+            return s.scalar(
+                select(OAuthAccount.user_id)
+                .where(OAuthAccount.gitea_username == gitea_username)
+                .limit(1)
+            )
 
     def _username_exists(
         self,
@@ -602,31 +619,21 @@ class UserDB:
         *,
         exclude_user_id: str | None = None,
     ) -> bool:
-        if exclude_user_id is None:
-            row = self._conn.execute(
-                "SELECT 1 FROM users WHERE username = ?",
-                (username,),
-            ).fetchone()
-        else:
-            row = self._conn.execute(
-                "SELECT 1 FROM users WHERE username = ? AND id != ?",
-                (username, exclude_user_id),
-            ).fetchone()
-        return row is not None
+        stmt = select(AuthUser.id).where(AuthUser.username == username)
+        if exclude_user_id is not None:
+            stmt = stmt.where(AuthUser.id != exclude_user_id)
+        with self._session() as s:
+            return s.scalar(stmt.limit(1)) is not None
 
 
 _user_db: UserDB | None = None
 
 
-def configure_user_db(
-    db_path: str | Path | None = None,
-    *,
-    conn: sqlite3.Connection | None = None,
-) -> UserDB:
+def configure_user_db(db_path: str | Path | None = None) -> UserDB:
     global _user_db
     if _user_db is not None:
         _user_db.close()
-    _user_db = UserDB(Path(db_path or settings.auth_db_path), conn=conn)
+    _user_db = UserDB(Path(db_path or settings.auth_db_path))
     return _user_db
 
 

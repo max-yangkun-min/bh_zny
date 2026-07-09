@@ -23,6 +23,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./
 COPY blade_hub/ ./blade_hub/
+# Alembic 迁移脚本 + 配置：PG/达梦启动时 init_db 会跑 `alembic upgrade head`
+# （_run_alembic_upgrade 按 /app/alembic.ini + /app/alembic 定位），必须进镜像。
+COPY alembic.ini ./
+COPY alembic/ ./alembic/
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除。editable 安装后源文件即运行文件，剔除后 import 恒失败（终态断言兜底）。
 RUN rm -f blade_hub/auth/dev_license_unlock.py

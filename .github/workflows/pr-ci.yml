@@ -47,3 +47,36 @@ jobs:
 
       - name: Build image
         run: docker build -t blade-hub:ci .
+
+  # 双库矩阵的 PG 侧：起 postgres service，只跑 PG 可移植性冒烟（其余测试在上面的
+  # ci job 里跑 SQLite）。SQLite 绿灯 ≠ PG 行为正确，故 PG 必须单独过一遍。
+  ci-pg:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: bh
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BLADE_HUB_TEST_PG_URL: postgresql://postgres:pw@localhost:5432/bh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: uv sync
+
+      - name: Run PG portability tests
+        run: uv run pytest tests/test_pg_portability.py -q

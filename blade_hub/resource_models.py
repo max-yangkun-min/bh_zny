@@ -32,8 +32,11 @@ class Resource(SQLModel, table=True):
             "name",
             name="uq_resources_owner_type_subtype_driver_name",
         ),
-        # 匿名模式补丁：SQLite 把 NULL 当 distinct，上面的 UNIQUE 不卡 owner=null 的重复。
-        # 用 partial unique index 单独约束"公共资源"那一片。
+        # 匿名模式补丁：NULL 被当 distinct，上面的 UNIQUE 不卡 owner=null 的重复。
+        # 用 partial unique index 单独约束"公共资源"那一片。两个方言各给一次 where：
+        # sqlite_where 给 SQLite、postgresql_where 给 PG——否则 PG 上会退化成无条件
+        # 唯一索引，把「有主人的同名资源」也误判为冲突。达梦不支持部分索引，届时
+        # 改生成列 + 普通 UNIQUE（见迁移文档）。
         sa.Index(
             "uq_resources_public_type_subtype_driver_name",
             "type",
@@ -42,6 +45,7 @@ class Resource(SQLModel, table=True):
             "name",
             unique=True,
             sqlite_where=sa.text("owner_user_id IS NULL"),
+            postgresql_where=sa.text("owner_user_id IS NULL"),
         ),
     )
 

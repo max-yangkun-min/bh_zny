@@ -58,25 +58,43 @@ def _app_version() -> str | None:
 async def lifespan(app: FastAPI):
     mode = settings.runtime_mode()
     logger.info("Starting skill registry (mode=%s)...", mode)
-    # 降级保护必须在任何 schema 写入【之前】:若数据代号比本程序新（如用旧镜像启动
-    # 了 V3 数据），先抛错拒启动，绝不让老程序碰新库 schema（Codex P2）。
-    from .migration.generation import precheck_downgrade, run_startup_generation
+    # 数据代号/降级保护是 SQLite 存量盒子专属机制（裸 sqlite3 读 auth.db.schema_meta）。
+    # 外部统一库（PG/达梦）是全新库、schema 由 Alembic 管，无历史代号可言——整体跳过，
+    # 也避免 run_startup_generation 在 PG 部署下误建一个游离的 sqlite 文件。
+    if not settings.external_db():
+        # 降级保护必须在任何 schema 写入【之前】：数据代号比本程序新则拒启动（Codex P2）。
+        from .migration.generation import precheck_downgrade, run_startup_generation
 
-    precheck_downgrade(settings.auth_db_path)
+        precheck_downgrade(settings.auth_db_path)
+
     configure_user_db(settings.auth_db_path)
-    # Resource 表（datasource / tool / kb / agent...）跑在独立的 sqlite 文件，
-    # 启动时确保 schema 存在；后期接 alembic 时改成只跑 migrations。
-    configure_database(settings.resources_db_path)
+    # Resource 表（datasource / tool / kb / agent...）的存储：默认独立 sqlite 文件，
+    # 配了 BLADE_HUB_DATABASE_URL 则走 PG/达梦（schema 由 Alembic 建）。
+    configure_database(settings.resources_db_url_or_path())
     await init_db()
-    # 数据架构代(generation)：盖初始代号 + 跑迁移链。教训——V1 没盖戳导致 V2 瞎眼，
-    # 从这版起每代都有据可查，V2→V3 自动升级。详见
-    # docs/legacy-data-migration-and-generation.md。
-    gen = run_startup_generation(
-        settings.auth_db_path,
-        legacy_present=False,  # 迁移走页面拖拽上传，启动期无固定 legacy 源
-        app_version=_app_version(),
-    )
-    logger.info("数据架构代: V%d", gen)
+
+    if not settings.external_db():
+        # 数据架构代(generation)：盖初始代号 + 跑迁移链。详见
+        # docs/legacy-data-migration-and-generation.md。
+        gen = run_startup_generation(
+            settings.auth_db_path,
+            legacy_present=False,  # 迁移走页面拖拽上传，启动期无固定 legacy 源
+            app_version=_app_version(),
+        )
+        logger.info("数据架构代: V%d", gen)
+    else:
+        logger.info("外部统一库(PG)模式：跳过 SQLite 数据代号/降级机制，schema 由 Alembic 管")
+        # 存量 sqlite 文件不会自动迁进 PG——PG 是全新库。若两者并存，提醒运维别以为
+        # 数据自动搬过来了（sqlite→PG 数据迁移是独立步骤，不在启动期做）。
+        from pathlib import Path as _P
+
+        stray = [p for p in (settings.auth_db_path, settings.resources_db_path) if _P(p).exists()]
+        if stray:
+            logger.warning(
+                "检测到存量 SQLite 文件 %s，但已配 BLADE_HUB_DATABASE_URL 走外部库——"
+                "这些 sqlite 数据【不会】自动迁移，应用将从空 PG 库起步。如需迁移请单独导数据。",
+                stray,
+            )
     if mode == "gitea":
         # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
         get_gitea_client()
@@ -134,10 +152,12 @@ if settings.runtime_mode() == "gitea":
     # 软件工厂模板：gitea-native（模板 = 专用 org 下的 template-- repo），只读展示 + 下载。
     # 仅 gitea 模式提供；本地模式只保留 skill / solution。
     app.include_router(software_factory_router, prefix="/api")
-    # 旧版(V1)数据迁移——gitea 模式下常驻（走拖拽上传备份包，不再依赖 LEGACY_DATA_PATH）。
-    from .routers.migration import router as migration_router
+    # 旧版(V1)数据迁移——拖拽上传旧 sqlite 备份包，经裸 sqlite3 写 auth.db 账本。
+    # 仅 SQLite 存量盒子需要；外部统一库(PG/达梦)是全新库、无 legacy 可迁，故不挂载。
+    if not settings.external_db():
+        from .routers.migration import router as migration_router
 
-    app.include_router(migration_router, prefix="/api")
+        app.include_router(migration_router, prefix="/api")
 else:
     app.include_router(local_skills_router, prefix="/api")
     app.include_router(local_solutions_router, prefix="/api")
@@ -172,8 +192,10 @@ async def runtime_info():
     return {
         "mode": settings.runtime_mode(),
         "auth_enabled": settings.auth_enabled(),
-        # gitea 模式下迁移入口常驻（拖拽上传备份包即可，无需配 LEGACY_DATA_PATH）。
-        "legacy_migration_enabled": settings.runtime_mode() == "gitea",
+        # gitea 模式下迁移入口常驻（拖拽上传备份包即可）。但外部库(PG)模式不挂载
+        # /api/migration（SQLite 专属），故此处必须同判据，否则前端露按钮点了 404。
+        "legacy_migration_enabled": settings.runtime_mode() == "gitea"
+        and not settings.external_db(),
         # 前端运行时配置：blade-agent 站点地址（空=隐藏编辑/对话/AI 辅助入口）。
         "blade_agent_url": settings.blade_agent_url,
         # 应用版本（= blade-hub 包版本，pyproject）。侧边栏展示，空=不显示。

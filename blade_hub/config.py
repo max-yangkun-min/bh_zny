@@ -46,6 +46,27 @@ class Settings(BaseSettings):
     # 元数据 + 凭据存储，SQLModel + aiosqlite。和 auth_db_path 分文件，
     # 避免裸 sqlite3 与 async sqlalchemy 在同一文件上抢锁/连接管理。
     resources_db_path: str = "./data/resources.db"
+
+    # ---- 统一 DATABASE_URL（迁移 PG 用）----
+    # 配了就作为 auth + resources 的 engine URL，压过 resources_db_path / auth_db_path。
+    # 当前支持：sqlite:///...（与默认等价）、postgresql://...（+asyncpg 自动补全）。
+    # 达梦（dm+dmPython://）尚未适配：dmPython 是同步驱动、不能喂 async engine，且
+    # skill_stats 的 UPSERT 目前只分 PG/SQLite——留到 Phase 5 专门适配，勿在生产直填。
+    # 留空则回退 sqlite 文件，老部署零改动。
+    database_url: str = ""
+
+    def resources_db_url_or_path(self) -> str:
+        """resources engine 的 URL/路径来源：优先 database_url，否则老 sqlite 文件。"""
+        return self.database_url.strip() or self.resources_db_path
+
+    def external_db(self) -> bool:
+        """是否是非 SQLite 的外部库（PG 等）。为真才走 Alembic、跳过 SQLite 专属的
+        数据代号/降级/裸 sqlite3 legacy 迁移机制。
+
+        注意判据是"方言非 sqlite"而非"URL 非空"：`database_url=sqlite:///...` 仍是
+        SQLite 存储，那些安全机制必须保留，不能因为配了 URL 就误关。"""
+        url = self.database_url.strip()
+        return bool(url) and not url.startswith("sqlite")
     # OAuth 配置统一由 blade-auth-client 从 YAML 读取；env 变量名跟 SDK 约定保持
     # 一致（``OAUTH_CONFIG_YAML_PATH``，无 BLADE_HUB_ 前缀）。
     oauth_config_yaml_path: str = Field(

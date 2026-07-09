@@ -72,7 +72,7 @@ async def test_future_rows_excluded_from_trend(session):
     await skill_stats.record_call(session, "org1/ppt")
     # 伪造一条未来日期的桶（时钟跳变/脏数据）
     await session.execute(
-        skill_stats.sqlite_insert(skill_stats.SkillCallDaily).values(
+        skill_stats._dialect_insert(session)(skill_stats.SkillCallDaily).values(
             skill_id="org1/ppt", day=skill_stats._day_n_ago(-5), category="", count=99
         )
     )

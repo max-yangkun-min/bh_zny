@@ -11,7 +11,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as _pg_insert
+from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .skill_stats_models import SkillCallDaily, SkillUserRecent
@@ -19,6 +20,15 @@ from .skill_stats_models import SkillCallDaily, SkillUserRecent
 logger = logging.getLogger(__name__)
 
 _TBL = SkillCallDaily.__table__
+
+
+def _dialect_insert(session: AsyncSession):
+    """按会话方言选 insert 入口。
+
+    PG 与 SQLite 的 ``on_conflict_do_update(index_elements=, set_=)`` 接口一致，
+    只需挑对 insert 构造器；``.excluded`` 两者同名。达梦届时再加分支。
+    """
+    return _pg_insert if session.bind.dialect.name == "postgresql" else _sqlite_insert
 
 
 def _now() -> datetime:
@@ -48,7 +58,7 @@ def summary_windows(window: int, base: datetime | None = None) -> dict:
 
 async def record_call(session: AsyncSession, skill_id: str, category: str = "") -> None:
     """getcontent 命中 +1。失败只记日志、绝不让计数拖垮主请求（调用方已 try 包裹）。"""
-    stmt = sqlite_insert(SkillCallDaily).values(
+    stmt = _dialect_insert(session)(SkillCallDaily).values(
         skill_id=skill_id, day=_today(), category=category or "", count=1
     )
     stmt = stmt.on_conflict_do_update(
@@ -154,7 +164,7 @@ async def record_recent(
 ) -> None:
     """记一次「最近使用」（getcontent/download 命中时调）：(user, skill) upsert last_at=now。
     失败只记日志、绝不拖垮主请求（调用方已 try 包裹）。"""
-    stmt = sqlite_insert(SkillUserRecent).values(
+    stmt = _dialect_insert(session)(SkillUserRecent).values(
         user_id=user_id,
         skill_id=skill_id,
         display_name=display_name or "",

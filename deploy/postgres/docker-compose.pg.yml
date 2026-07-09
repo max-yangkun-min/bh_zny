@@ -1,0 +1,57 @@
+# 盒子上的单实例 PostgreSQL —— 给 blade-hub（及后续 ba/bo/bos）共用。
+#
+#   docker compose -f deploy/postgres/docker-compose.pg.yml up -d
+#
+# 然后给 blade-hub 配： BLADE_HUB_DATABASE_URL=postgresql://blade:<pw>@<host>:5432/blade
+# blade-hub 启动时会自动跑 `alembic upgrade head` 建表（init_db）。
+#
+# 资源取向：盒子内存有限，参数写死而非按比例。摁住连接数是 PG 在小盒子上的第一纪律
+# （每连接≈一个进程）；多服务共盒且连接数上去后，再在前面加一个 PgBouncer。
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: blade-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-blade}
+      POSTGRES_USER: ${POSTGRES_USER:-blade}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/postgres/.env}
+      # 数据目录固定在卷的子目录，避免卷根非空导致 initdb 失败。
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - "postgres"
+      # —— 512MB 内存预算的盒子参数（按盒子实际内存调整）——
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "effective_cache_size=256MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+      # 连接数上限。BH 每进程有两套池（resources + auth），各 pool_size=5 + overflow=5，
+      # 最坏 ~20 连接/进程；再留出 alembic 锁连接、psql、多 worker/多服务余量，给到 50。
+      # 仍是小值——PG 每连接≈一个进程，别无脑放大；量真上来了在前面加 PgBouncer。
+      - "-c"
+      - "max_connections=50"
+    volumes:
+      # 持久卷——容器重启/升级不丢库。这是容器化 DB 的头号坑。
+      - blade_pg_data:/var/lib/postgresql/data
+    ports:
+      # 只对本机暴露；跨机访问改成 "0.0.0.0:5432:5432" 并配好防火墙。
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blade} -d ${POSTGRES_DB:-blade}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # 盒子上给 PG 兜个内存上限，别把整机吃满（按盒子规格调）。
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  blade_pg_data:
+    name: blade_pg_data

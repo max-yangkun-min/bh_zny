@@ -11,6 +11,8 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "blade_hub/**"
+      - "alembic.ini"
+      - "alembic/**"
       - "web/**"
   workflow_dispatch:
 

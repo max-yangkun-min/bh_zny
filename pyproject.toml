@@ -25,6 +25,11 @@ dependencies = [
     "sqlmodel>=0.0.22",
     "sqlalchemy[asyncio]>=2.0",
     "aiosqlite>=0.20",
+    "alembic>=1.13",
+    # PG 驱动：asyncpg 给应用 async engine，psycopg(v3) 给 Alembic 同步迁移。
+    # 达梦交付时再加 sqlalchemy_dm + dmPython。SQLite 仍是默认，二者不装也能跑。
+    "asyncpg>=0.29",
+    "psycopg[binary]>=3.1",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "respx>=0.21",
