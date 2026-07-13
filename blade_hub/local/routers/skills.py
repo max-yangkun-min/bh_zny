@@ -11,6 +11,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 
 from ...models import (
+    DirEntry,
+    DirListResponse,
     FileContentResponse,
     FileListResponse,
     SearchResponse,
@@ -168,6 +170,49 @@ async def delete_skill(org: str, skill_name: str):
     _check_id(skill_name, "skill_name")
     if not get_local_scanner().delete_skill(skill_name):
         raise HTTPException(status_code=404, detail="Not found")
+
+
+@router.get("/{org}/{skill_name}/tree", response_model=DirListResponse)
+async def list_skill_dir(
+    org: str,
+    skill_name: str,
+    path: str = Query("", description="目录路径；空=根。非递归，只列这一层"),
+    ref: str | None = Query(None),
+):
+    """单层目录列表——文件树懒加载用（Gitea 版同名接口的本地对应）。
+
+    ponytail: 从扁平的 list_skill_files() 切一层，不另做 fs 遍历——沿用它已有的
+    symlink / 敏感文件过滤，且 path 只参与字符串前缀匹配，不拼到文件系统路径上。
+    skill 文件数上万时这里是 O(全部文件)；真到那步再换成按目录 scandir。
+    """
+    _check_org(org)
+    _check_id(skill_name, "skill_name")
+    res = get_local_scanner().list_skill_files(skill_name)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+    prefix = path.strip("/")
+    prefix = f"{prefix}/" if prefix else ""
+    dirs: dict[str, None] = {}  # 有序去重
+    files: list[DirEntry] = []
+    for f in res.files:
+        if not f.path.startswith(prefix):
+            continue
+        rest = f.path[len(prefix) :]
+        head, sep, _ = rest.partition("/")
+        if sep:
+            dirs.setdefault(head, None)
+        else:
+            files.append(
+                DirEntry(
+                    name=head, path=f"{prefix}{head}", type="file",
+                    size=f.size, is_binary=f.is_binary,
+                )
+            )
+    entries = [
+        DirEntry(name=d, path=f"{prefix}{d}", type="dir") for d in sorted(dirs)
+    ] + sorted(files, key=lambda e: e.name)
+    return DirListResponse(entries=entries)
 
 
 @router.get("/{org}/{skill_name}/files", response_model=FileListResponse)

@@ -434,7 +434,7 @@ export default function SkillListPage() {
           <h1 className="text-2xl font-bold text-gray-50">Skill 商店</h1>
           <p className="mt-1 text-sm text-gray-400">浏览、安装并管理团队沉淀的 Skill 能力。</p>
         </div>
-        {user && !isLocal && (
+        {(user || isLocal) && (
           <div className="flex shrink-0 items-center gap-2">
             <Link
               to="/upload"
