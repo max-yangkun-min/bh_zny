@@ -43,12 +43,9 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
     summaries = []
     starred_ids = {r.id for r in starred}
     for repo in starred:
-        try:
-            topics = await session.client.get_repo_topics(
-                repo.owner_login, repo.name, token=session.token
-            )
-        except GiteaError:
-            topics = []
+        topics = await gitea_service.topics_for_listing(
+            session.client, repo, token=session.token
+        )
         summaries.append(
             gitea_service.repo_to_summary(
                 repo,

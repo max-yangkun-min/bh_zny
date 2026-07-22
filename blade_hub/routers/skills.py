@@ -600,12 +600,9 @@ async def list_skills(
 
     summaries = []
     for repo in page_repos:
-        try:
-            topics = await access.client.get_repo_topics(
-                repo.owner_login, repo.name, token=access.token
-            )
-        except GiteaError:
-            topics = []
+        topics = await gitea_service.topics_for_listing(
+            access.client, repo, token=access.token
+        )
         summary = gitea_service.repo_to_summary(
             repo,
             topics=topics,
@@ -826,12 +823,9 @@ async def search_skills(
     results: list[SearchResult] = []
     for skill_id, score in ordered:
         repo = repo_by_id[skill_id]
-        try:
-            topics = await access.client.get_repo_topics(
-                repo.owner_login, repo.name, token=access.token
-            )
-        except GiteaError:
-            topics = []
+        topics = await gitea_service.topics_for_listing(
+            access.client, repo, token=access.token
+        )
         summary = gitea_service.repo_to_summary(
             repo,
             topics=topics,

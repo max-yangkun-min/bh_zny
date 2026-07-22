@@ -448,6 +448,25 @@ async def readable_starred_skill_repos(
     return repos
 
 
+async def topics_for_listing(client, repo: GiteaRepo, *, token: str | None) -> list[str]:
+    """列表/搜索页取某个 repo 的 topics。
+
+    优先用列表响应里已经带回来的——Gitea 的 repo 列表端点本来就返回 topics，
+    而这些页面是按条渲染的，逐条再打一次 /topics 会让耗时随条数线性上涨
+    （119 条实测 ~2.2s，每条 ~18ms，全花在这次白打的往返上）。
+
+    只有响应里确实没这个字段（topics is None）才回退去捞。取不到按无 topic 处理：
+    这里全是只读展示路径，缺 topic 顶多少个徽标，不值得让整页 500。
+    写路径（如 unstar 的 locked 校验）另说，那边必须实时取且 fail-closed。
+    """
+    if repo.topics is not None:
+        return repo.topics
+    try:
+        return await client.get_repo_topics(repo.owner_login, repo.name, token=token)
+    except GiteaError:
+        return []
+
+
 def repo_to_summary(
     repo: GiteaRepo,
     *,

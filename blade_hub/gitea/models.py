@@ -58,6 +58,10 @@ class GiteaRepo(_GiteaModel):
     owner: GiteaUser | GiteaOrg | None = None
     parent: "GiteaRepo | None" = None  # fork 来源
     permissions: GiteaPermissions | None = None
+    # repo 列表端点（/orgs/{o}/repos、/user/repos 等）本来就带 topics，接住它就能
+    # 省掉列表页逐条回捞的那次请求（见 service.topics_for_listing）。用 None 而非 []
+    # 区分「这个端点没返回」和「真的没有 topic」——前者必须回退去捞，后者不必。
+    topics: list[str] | None = None
 
     @property
     def can_manage(self) -> bool:
