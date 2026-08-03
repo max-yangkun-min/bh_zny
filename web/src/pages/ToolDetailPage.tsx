@@ -26,6 +26,7 @@ import { useRuntime } from "../RuntimeContext";
 const providerStyle: Record<string, { label: string; icon: typeof Cpu }> = {
   mcp: { label: "MCP", icon: Cpu },
   http: { label: "HTTP", icon: Globe },
+  http_stream: { label: "流式接口", icon: Globe },
 };
 
 function isSecretKey(key: string): boolean {
