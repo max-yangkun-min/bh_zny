@@ -40,7 +40,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
     setSelected(t);
     setResult(null);
     setError(null);
-    if (subtype === "http" || subtype === "http_stream") {
+    if (subtype === "http") {
       setMethod((t.method || "GET").toUpperCase());
       setPath(t.path || "/");
       setQuery("");
@@ -76,13 +76,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
               body: parseJson("Body", body),
               headers: parseJson("Headers", headers),
             }
-          : subtype === "http_stream"
-            ? {
-                // 流式：url/method 固定用资源配置，只允许覆盖 body/headers
-                body: parseJson("Body", body),
-                headers: parseJson("Headers", headers),
-              }
-            : { name: selected.name, args: parseJson("Args", args) ?? {} };
+          : { name: selected.name, args: parseJson("Args", args) ?? {} };
       setResult(await invokeResourceTool(id, call));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -148,31 +142,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
               <p className="text-sm text-gray-500">从左侧选一个工具试调用</p>
             ) : (
               <div className="flex flex-1 flex-col gap-3 lg:min-h-0">
-                {subtype === "http_stream" ? (
-                  <>
-                    <p className="text-sm text-gray-300">
-                      <span className="mr-2 rounded bg-gray-800 px-1.5 py-0.5 text-xs text-gray-400">{method}</span>
-                      <span className="break-all font-mono text-xs">{path}</span>
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      预览最多读取 20 行 / 10 秒后自动断开；每行带相对到达时间（毫秒），可确认是否真在流式推送。
-                    </p>
-                    <textarea
-                      value={body}
-                      onChange={(e) => setBody(e.target.value)}
-                      rows={3}
-                      placeholder="请求体 JSON（可选，覆盖资源配置）"
-                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 font-mono text-xs text-gray-100"
-                    />
-                    <textarea
-                      value={headers}
-                      onChange={(e) => setHeaders(e.target.value)}
-                      rows={2}
-                      placeholder='请求头 JSON（可选），如 {"Authorization": "Bearer xxx"}'
-                      className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 font-mono text-xs text-gray-100"
-                    />
-                  </>
-                ) : subtype === "http" ? (
+                {subtype === "http" ? (
                   <>
                     <div className="flex gap-2">
                       <input

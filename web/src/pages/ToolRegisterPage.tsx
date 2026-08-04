@@ -1,22 +1,18 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  Activity,
   ArrowLeft,
   ArrowRight,
   Check,
   ChevronLeft,
   Cpu,
   Globe,
-  ListPlus,
-  Plus,
   Send,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { createResource } from "../api/resourceClient";
 
-type ProviderType = "http" | "http_set" | "http_stream" | "mcp";
+type ProviderType = "mcp" | "http";
 type MCPTransport = "streamable_http" | "sse";
 
 // 顺序对齐 .pen：HTTP / OpenAPI 在前、默认选中；MCP 在后。
@@ -33,18 +29,6 @@ const providerOptions: Array<{
     icon: Globe,
   },
   {
-    type: "http_set",
-    label: "接口集",
-    description: "没有 OpenAPI 文件也能用：逐个登记接口地址和参数，注册成一组可调用的接口。",
-    icon: ListPlus,
-  },
-  {
-    type: "http_stream",
-    label: "流式接口",
-    description: "登记一个持续输出内容的接口（SSE），智能体调用时输出会逐条实时展示。",
-    icon: Activity,
-  },
-  {
     type: "mcp",
     label: "MCP Tool Provider",
     description: "连接 MCP Server，自动发现其提供的工具集。",
@@ -54,37 +38,6 @@ const providerOptions: Array<{
 
 const inputClass =
   "w-full rounded-xl border border-gray-700 bg-gray-900 px-4 py-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none";
-
-// 接口集里单个接口的表单态。query 参数用「名称 | 说明 | 必填」逐行填，提交时解析。
-type EndpointForm = {
-  name: string;
-  method: string;
-  path: string;
-  description: string;
-  queryParams: string;
-  bodyExample: string;
-};
-
-const emptyEndpoint = (): EndpointForm => ({
-  name: "",
-  method: "GET",
-  path: "",
-  description: "",
-  queryParams: "",
-  bodyExample: "",
-});
-
-function parseQueryParams(text: string): Array<{ name: string; description: string; required: boolean }> {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [name = "", description = "", flag = ""] = line.split("|").map((s) => s.trim());
-      return { name, description, required: flag.includes("必填") };
-    })
-    .filter((p) => p.name);
-}
 
 export default function ToolRegisterPage() {
   const navigate = useNavigate();
@@ -106,18 +59,6 @@ export default function ToolRegisterPage() {
   const [timeout, setTimeout_] = useState(30);
   const [maxRetries, setMaxRetries] = useState(3);
 
-  // Step 3 — 接口集
-  const [endpoints, setEndpoints] = useState<EndpointForm[]>([emptyEndpoint()]);
-
-  // Step 3 — 流式接口
-  const [streamMethod, setStreamMethod] = useState("GET");
-  const [streamDuration, setStreamDuration] = useState<"bounded" | "unbounded">("bounded");
-  const [streamExpected, setStreamExpected] = useState(60);
-  const [streamParse, setStreamParse] = useState("");
-  const [streamChunkDesc, setStreamChunkDesc] = useState("");
-  const [streamHeaders, setStreamHeaders] = useState("");
-  const [streamBody, setStreamBody] = useState("");
-
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,15 +66,7 @@ export default function ToolRegisterPage() {
   const canSubmit =
     providerType === "mcp"
       ? url.trim() !== ""
-      : providerType === "http_set"
-        ? url.trim() !== "" && endpoints.some((e) => e.path.trim().startsWith("/"))
-        : providerType === "http_stream"
-          ? url.trim() !== ""
-          : url.trim() !== "" || openapiContent !== "";
-
-  function patchEndpoint(index: number, patch: Partial<EndpointForm>) {
-    setEndpoints((list) => list.map((e, i) => (i === index ? { ...e, ...patch } : e)));
-  }
+      : url.trim() !== "" || openapiContent !== "";
 
   async function handleFileUpload(file: File) {
     setOpenapiFile(file);
@@ -185,44 +118,11 @@ export default function ToolRegisterPage() {
       if (providerType === "mcp") {
         config.transport = transport;
       }
-      if (providerType === "http" || providerType === "mcp") {
-        if (timeout !== 30) config.timeout = timeout;
-        if (maxRetries !== 3) config.max_retries = maxRetries;
-      }
-
-      if (providerType === "http_set") {
-        // 后端据此生成 openapi_spec；提交的 subtype 仍是 http，下游链路完全复用
-        config.endpoints = endpoints
-          .filter((e) => e.path.trim())
-          .map((e) => ({
-            name: e.name.trim(),
-            method: e.method,
-            path: e.path.trim(),
-            description: e.description.trim(),
-            query_params: parseQueryParams(e.queryParams),
-            body_example: e.bodyExample.trim(),
-          }));
-      }
-
-      if (providerType === "http_stream") {
-        config.method = streamMethod;
-        config.duration = streamDuration;
-        if (streamDuration === "bounded") config.expected_seconds = streamExpected;
-        if (streamParse.trim()) config.parse = streamParse.trim();
-        if (streamChunkDesc.trim()) config.chunk_desc = streamChunkDesc.trim();
-        if (streamHeaders.trim()) {
-          try {
-            config.headers = JSON.parse(streamHeaders);
-          } catch {
-            throw new Error("请求头不是合法 JSON");
-          }
-        }
-        // 切回 GET 后残留的 body 不提交（GET+body 会被 curl 静默转成 POST）
-        if (streamMethod === "POST" && streamBody.trim()) config.body = streamBody.trim();
-      }
+      if (timeout !== 30) config.timeout = timeout;
+      if (maxRetries !== 3) config.max_retries = maxRetries;
 
       // If no URL but has openapi content, use a placeholder URL
-      if (providerType === "http" && !url.trim() && openapiContent) {
+      if (!url.trim() && openapiContent) {
         config.url = "http://localhost";
       }
 
@@ -235,8 +135,7 @@ export default function ToolRegisterPage() {
 
       const resource = await createResource({
         type: "tool",
-        // 接口集提交为 http（openapi_spec 由后端从 endpoints 生成）
-        subtype: providerType === "http_set" ? "http" : providerType,
+        subtype: providerType,
         name: name.trim(),
         description: description.trim(),
         tags: tagList,
@@ -442,15 +341,13 @@ export default function ToolRegisterPage() {
       {step === 3 && (
         <section className="rounded-3xl border border-gray-800 bg-gray-900 p-6 space-y-6">
           <div className="grid gap-5 md:grid-cols-2">
-            {/* URL — required for all except http-with-spec-file */}
+            {/* URL — required for MCP, optional for HTTP if uploading file */}
             <div className="md:col-span-2">
               <label className="mb-2 block text-sm font-medium text-gray-300">
-                {providerType === "http_set"
-                  ? "服务地址（各接口路径的公共前缀）"
-                  : providerType === "http_stream"
-                    ? "接口完整地址"
-                    : "URL"}{" "}
-                {providerType !== "http" && <span className="text-red-400">*</span>}
+                URL{" "}
+                {providerType === "mcp" && (
+                  <span className="text-red-400">*</span>
+                )}
               </label>
               <input
                 type="url"
@@ -459,11 +356,7 @@ export default function ToolRegisterPage() {
                 placeholder={
                   providerType === "mcp"
                     ? "https://mcp-server.example.com"
-                    : providerType === "http_set"
-                      ? "https://api.example.com"
-                      : providerType === "http_stream"
-                        ? "https://api.example.com/events"
-                        : "https://api.example.com（可选，若上传 OpenAPI 文件则无需填写）"
+                    : "https://api.example.com（可选，若上传 OpenAPI 文件则无需填写）"
                 }
                 className={inputClass}
               />
@@ -525,204 +418,38 @@ export default function ToolRegisterPage() {
             )}
           </div>
 
-          {/* 接口集：逐个登记接口 */}
-          {providerType === "http_set" && (
-            <div className="space-y-4">
-              {endpoints.map((ep, i) => (
-                <div key={i} className="rounded-2xl border border-gray-800 bg-gray-950 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-medium text-gray-300">接口 {i + 1}</p>
-                    {endpoints.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setEndpoints((list) => list.filter((_, j) => j !== i))}
-                        className="text-gray-500 hover:text-red-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-[110px_1fr_1fr]">
-                    <select
-                      value={ep.method}
-                      onChange={(e) => patchEndpoint(i, { method: e.target.value })}
-                      className={inputClass}
-                    >
-                      {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
-                        <option key={m} value={m}>{m}</option>
-                      ))}
-                    </select>
-                    <input
-                      value={ep.path}
-                      onChange={(e) => patchEndpoint(i, { path: e.target.value })}
-                      placeholder="路径，如 /orders"
-                      className={inputClass}
-                    />
-                    <input
-                      value={ep.name}
-                      onChange={(e) => patchEndpoint(i, { name: e.target.value })}
-                      placeholder="接口名称，如 查询订单"
-                      className={inputClass}
-                    />
-                  </div>
-                  <textarea
-                    value={ep.description}
-                    onChange={(e) => patchEndpoint(i, { description: e.target.value })}
-                    rows={2}
-                    placeholder="接口功能说明：做什么、什么时候用、返回什么"
-                    className={inputClass}
-                  />
-                  <textarea
-                    value={ep.queryParams}
-                    onChange={(e) => patchEndpoint(i, { queryParams: e.target.value })}
-                    rows={2}
-                    placeholder={"查询参数，每行一个：名称 | 说明 | 必填（选填）\n例如：status | 订单状态 | 必填"}
-                    className={inputClass}
-                  />
-                  {ep.method !== "GET" && (
-                    <textarea
-                      value={ep.bodyExample}
-                      onChange={(e) => patchEndpoint(i, { bodyExample: e.target.value })}
-                      rows={3}
-                      placeholder='请求体示例 JSON，如 {"sku": "A1", "count": 2}'
-                      className={`${inputClass} font-mono text-xs`}
-                    />
-                  )}
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={() => setEndpoints((list) => [...list, emptyEndpoint()])}
-                className="inline-flex items-center gap-2 rounded-xl border border-dashed border-gray-700 px-4 py-2.5 text-sm text-gray-400 hover:border-blue-500 hover:text-blue-300"
-              >
-                <Plus className="h-4 w-4" />
-                <span>再加一个接口</span>
-              </button>
-            </div>
-          )}
-
-          {/* 流式接口配置 */}
-          {providerType === "http_stream" && (
+          {/* Optional config */}
+          <div className="border-t border-gray-800 pt-5">
+            <p className="mb-4 text-sm font-medium text-gray-400">
+              可选参数
+            </p>
             <div className="grid gap-5 md:grid-cols-2">
               <div>
-                <label className="mb-2 block text-sm font-medium text-gray-300">请求方式</label>
-                <select
-                  value={streamMethod}
-                  onChange={(e) => setStreamMethod(e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="GET">GET</option>
-                  <option value="POST">POST</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-2 block text-sm font-medium text-gray-300">输出时长</label>
-                <div className="flex gap-2">
-                  <select
-                    value={streamDuration}
-                    onChange={(e) => setStreamDuration(e.target.value as "bounded" | "unbounded")}
-                    className={inputClass}
-                  >
-                    <option value="bounded">一段时间后自动结束</option>
-                    <option value="unbounded">持续输出不结束</option>
-                  </select>
-                  {streamDuration === "bounded" && (
-                    <input
-                      type="number"
-                      value={streamExpected}
-                      onChange={(e) => setStreamExpected(Number(e.target.value) || 60)}
-                      className={`${inputClass} w-28`}
-                      title="预计运行秒数"
-                    />
-                  )}
-                </div>
-                {streamDuration === "bounded" && (
-                  <p className="mt-1 text-xs text-gray-500">预计运行秒数，用于生成超时建议</p>
-                )}
-              </div>
-              {streamMethod === "POST" && (
-                <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-300">请求体 JSON</label>
-                  <textarea
-                    value={streamBody}
-                    onChange={(e) => setStreamBody(e.target.value)}
-                    rows={3}
-                    placeholder='{"query": "..."}'
-                    className={`${inputClass} font-mono text-xs`}
-                  />
-                </div>
-              )}
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-medium text-gray-300">请求头 JSON（可选）</label>
-                <textarea
-                  value={streamHeaders}
-                  onChange={(e) => setStreamHeaders(e.target.value)}
-                  rows={2}
-                  placeholder='{"Authorization": "Bearer xxx"}'
-                  className={`${inputClass} font-mono text-xs`}
-                />
-              </div>
-              <div className="md:col-span-2">
                 <label className="mb-2 block text-sm font-medium text-gray-300">
-                  逐条解析表达式（可选，jq 语法）
+                  超时时间（秒）
                 </label>
                 <input
-                  value={streamParse}
-                  onChange={(e) => setStreamParse(e.target.value)}
-                  placeholder=".delta.text"
-                  className={`${inputClass} font-mono`}
+                  type="number"
+                  value={timeout}
+                  onChange={(e) => setTimeout_(Number(e.target.value) || 30)}
+                  placeholder="30"
+                  className={inputClass}
                 />
-                <p className="mt-1 text-xs text-gray-500">
-                  填写后每条输出会先经过该表达式提取，只把有用的部分展示出来；留空则原样展示
-                </p>
               </div>
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-medium text-gray-300">输出内容说明</label>
-                <textarea
-                  value={streamChunkDesc}
-                  onChange={(e) => setStreamChunkDesc(e.target.value)}
-                  rows={2}
-                  placeholder="说明每条输出是什么，例如：每条是一段 AI 生成的增量文本"
+              <div>
+                <label className="mb-2 block text-sm font-medium text-gray-300">
+                  最大重试次数
+                </label>
+                <input
+                  type="number"
+                  value={maxRetries}
+                  onChange={(e) => setMaxRetries(Number(e.target.value) || 3)}
+                  placeholder="3"
                   className={inputClass}
                 />
               </div>
             </div>
-          )}
-
-          {/* Optional config */}
-          {(providerType === "http" || providerType === "mcp") && (
-            <div className="border-t border-gray-800 pt-5">
-              <p className="mb-4 text-sm font-medium text-gray-400">
-                可选参数
-              </p>
-              <div className="grid gap-5 md:grid-cols-2">
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-300">
-                    超时时间（秒）
-                  </label>
-                  <input
-                    type="number"
-                    value={timeout}
-                    onChange={(e) => setTimeout_(Number(e.target.value) || 30)}
-                    placeholder="30"
-                    className={inputClass}
-                  />
-                </div>
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-300">
-                    最大重试次数
-                  </label>
-                  <input
-                    type="number"
-                    value={maxRetries}
-                    onChange={(e) => setMaxRetries(Number(e.target.value) || 3)}
-                    placeholder="3"
-                    className={inputClass}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
+          </div>
 
           <div className="flex justify-between border-t border-gray-800 pt-5">
             <button

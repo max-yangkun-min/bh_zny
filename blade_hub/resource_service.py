@@ -12,8 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from .resource_models import Resource
-from .secret_keys import merge_secrets, split_secrets
-from .tool_endpoints import prepare_tool_config
+from .secret_keys import split_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +64,6 @@ async def create_resource(
     *,
     owner_user_id: str | None = None,
 ) -> Resource:
-    if request_type == "tool":
-        # 接口集/流式工具：表单编译成派生字段（openapi_spec / agent_usage），失败抛 ValueError
-        request_config = prepare_tool_config(
-            request_subtype, request_config, name=request_name, description=request_description
-        )
     config, secrets = split_secrets(request_config)
 
     resource = Resource(
@@ -185,18 +179,7 @@ async def update_resource(
     if tags is not None:
         resource.tags = ",".join(tags)
 
-    if config is None and resource.type == "tool" and (name is not None or description is not None):
-        # 只改名/描述也要刷新派生字段（openapi_spec 标题 / agent_usage 标题）。
-        # 用解密后的完整 config 重新生成再拆分，避免 headers 里的 secret 键丢失。
-        config = merge_secrets(
-            _safe_json_loads(resource.config_json), _safe_json_loads(resource.secrets_json)
-        )
-
     if config is not None:
-        if resource.type == "tool":
-            config = prepare_tool_config(
-                resource.subtype, config, name=resource.name, description=resource.description
-            )
         new_config, new_secrets = split_secrets(config)
         resource.config_json = json.dumps(new_config)
         # PUT 语义：submitted config 是新的完整副本，新 secrets 整体替换旧的。
@@ -250,11 +233,13 @@ def resource_to_response(
     让前端 / CLI 默认 text 输出能显示 "password = ***" 而非误以为字段不存在；
     JSON/JQ 消费方应用启发式 (`isSecretKey` 之类) 自行剥占位。
     """
-    config = merge_secrets(
-        _safe_json_loads(resource.config_json),
-        _safe_json_loads(resource.secrets_json),
-        placeholder=None if include_secrets else SECRET_PLACEHOLDER,
-    )
+    config = _safe_json_loads(resource.config_json)
+    secrets = _safe_json_loads(resource.secrets_json)
+    if include_secrets:
+        config.update(secrets)
+    else:
+        for key in secrets:
+            config[key] = SECRET_PLACEHOLDER
 
     tags_raw = resource.tags
     tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []

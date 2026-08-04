@@ -39,7 +39,6 @@ from ..resource_service import (
     update_resource,
 )
 from ..resource_test import probe
-from ..secret_keys import merge_secrets
 from .. import resource_tools
 
 router = APIRouter(tags=["resources"])
@@ -72,10 +71,10 @@ def _explain(exc: BaseException) -> str:
 
 
 def _decrypted_config(resource: Resource) -> dict:
-    return merge_secrets(
-        _safe_json_loads(resource.config_json),
-        _safe_json_loads(resource.secrets_json),
-    )
+    return {
+        **_safe_json_loads(resource.config_json),
+        **_safe_json_loads(resource.secrets_json),
+    }
 
 
 @router.post("/resources", response_model=ResourceResponse)

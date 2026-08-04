@@ -89,13 +89,7 @@ async def probe(config: dict[str, Any], driver: str | None = None) -> dict[str, 
 
     url = _first(config, _URL_KEYS)
     if isinstance(url, str) and url.startswith(("http://", "https://")):
-        # 带上配置里的请求头和方法：需鉴权/仅 POST 的端点（如流式工具）才不会误报黄牌
-        headers = config.get("headers")
-        headers = (
-            {str(k): str(v) for k, v in headers.items()} if isinstance(headers, dict) else None
-        )
-        method = str(config.get("method") or "GET").upper()
-        return await _probe_http(url, method=method if method in ("GET", "POST") else "GET", headers=headers)
+        return await _probe_http(url)
 
     # 显式 host(+port)；缺端口按驱动补默认端口。
     host = _first(config, _HOST_KEYS)
@@ -127,24 +121,14 @@ async def probe(config: dict[str, Any], driver: str | None = None) -> dict[str, 
     }
 
 
-async def _probe_http(
-    url: str,
-    *,
-    method: str = "GET",
-    headers: dict[str, str] | None = None,
-) -> dict[str, Any]:
+async def _probe_http(url: str) -> dict[str, Any]:
     start = time.monotonic()
     try:
         # verify=True：坏证书=连不上（与 agent/真实客户端一致，不谎报正常）。
         # 不跟随重定向：避免放大成多跳请求、也少触发目标副作用。total wait_for
         # 兜底——httpx 的分阶段 timeout 不是总时长上限。
         async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as c:
-            # 只读响应头不读 body：流式端点（SSE）body 永不结束，普通端点也够判断状态码
-            async def _head_only() -> httpx.Response:
-                async with c.stream(method, url, headers=headers) as r:
-                    return r
-
-            r = await asyncio.wait_for(_head_only(), timeout=_TIMEOUT)
+            r = await asyncio.wait_for(c.get(url), timeout=_TIMEOUT)
         if r.status_code < 400:
             return {"ok": True, "level": "ok", "message": f"HTTP {r.status_code}", "latency_ms": _ms(start)}
         # 4xx/5xx：服务有回应但回了异常码——「可达但异常」。多半是 URL 没填对（打到

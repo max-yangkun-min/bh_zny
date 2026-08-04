@@ -22,11 +22,6 @@ const providerTypeStyles: Record<string, { label: string; className: string; ico
     className: "bg-green-500/15 text-green-300 border-green-500/30",
     icon: Globe,
   },
-  http_stream: {
-    label: "流式",
-    className: "bg-purple-500/15 text-purple-300 border-purple-500/30",
-    icon: Globe,
-  },
 };
 
 function formatDate(value: string | null): string {
