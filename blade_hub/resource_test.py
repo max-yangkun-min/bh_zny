@@ -28,6 +28,16 @@ _URL_KEYS = (
 _HOST_KEYS = ("host", "hostname", "server", "address")
 _TIMEOUT = 8.0  # 单次探活总时长硬上限（秒）
 
+# 「有 HTTP 服务在正常应答，只是拒绝了这次空探活请求」的状态码：探活不带
+# body/参数/凭据，需要 JSON body 的端点（FastAPI/MCP）回 422、只收别的方法回
+# 405/406、要鉴权回 401/403。probe 只回答「连得上吗」，账号/参数级校验交给
+# agent 在 sandbox 实跑，所以这些码判绿而不是黄牌误报。
+#
+# ponytail: 只保证「有东西在按 HTTP 协议应答」——网关/WAF 也可能在上游挂掉时
+# 代回这些码，probe 分辨不了，接受这个假阳性上限。400 故意不在集合里：nginx
+# 等对畸形请求/证书问题也回 400，信号太弱，继续走黄牌。
+_ALIVE_CODES = frozenset({401, 403, 405, 406, 422})
+
 
 def _first(config: dict[str, Any], keys: tuple[str, ...]) -> Any:
     for k in keys:
@@ -131,8 +141,18 @@ async def _probe_http(url: str) -> dict[str, Any]:
             r = await asyncio.wait_for(c.get(url), timeout=_TIMEOUT)
         if r.status_code < 400:
             return {"ok": True, "level": "ok", "message": f"HTTP {r.status_code}", "latency_ms": _ms(start)}
-        # 4xx/5xx：服务有回应但回了异常码——「可达但异常」。多半是 URL 没填对（打到
-        # 网关/反代）或服务本身故障，所以不报绿、也不算彻底连不上，给 warn 提示查 URL。
+        if r.status_code in _ALIVE_CODES:
+            # 判绿，但 message 必须说清「绿在哪」：401 只证明服务在线、不证明这份
+            # 凭据能用，纯绿「连接正常」会骗人。前端在 ok 态也展示 message。
+            return {
+                "ok": True,
+                "level": "ok",
+                "message": f"HTTP {r.status_code} · 服务在线（探活未带参数/凭据，账号未验证）",
+                "latency_ms": _ms(start),
+            }
+        # 剩下的 4xx/5xx（404/5xx 为主）：服务有回应但回了异常码——「可达但异常」。多半
+        # 是 URL 没填对（打到网关/反代）或服务本身故障，所以不报绿、也不算彻底连不上，
+        # 给 warn 提示查 URL。
         return {
             "ok": False,
             "level": "warn",
@@ -178,21 +198,28 @@ if __name__ == "__main__":
         dead = await probe({"host": "127.0.0.1", "port": port})
         assert not dead["ok"] and dead["level"] == "fail", dead
 
-        # HTTP 4xx/5xx：可达但异常→warn、不绿（这是 502 报绿的修复点）
-        async def _bad_gateway(reader, writer):
-            await reader.readline()
-            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-            await writer.drain()
-            writer.close()
+        # HTTP 状态码分界线：_ALIVE_CODES（服务在线、只是拒了空探活）判绿，
+        # 其余 4xx/5xx 判 warn（502 报绿的修复点 + 400/404 信号太弱继续黄）。
+        async def _serve_code(code: int):
+            async def _h(reader, writer):
+                await reader.readline()
+                writer.write(f"HTTP/1.1 {code} X\r\nContent-Length: 0\r\n\r\n".encode())
+                await writer.drain()
+                writer.close()
 
-        hsrv = await asyncio.start_server(_bad_gateway, "127.0.0.1", 0)
-        hport = hsrv.sockets[0].getsockname()[1]
-        try:
-            warn = await probe({"url": f"http://127.0.0.1:{hport}/"})
-            assert warn["level"] == "warn" and not warn["ok"], warn
-        finally:
-            hsrv.close()
-            await hsrv.wait_closed()
+            srv = await asyncio.start_server(_h, "127.0.0.1", 0)
+            try:
+                return await probe({"url": f"http://127.0.0.1:{srv.sockets[0].getsockname()[1]}/"})
+            finally:
+                srv.close()
+                await srv.wait_closed()
+
+        for code in (401, 403, 405, 406, 422):
+            got = await _serve_code(code)
+            assert got["ok"] and got["level"] == "ok" and str(code) in got["message"], (code, got)
+        for code in (400, 404, 500, 502):
+            got = await _serve_code(code)
+            assert not got["ok"] and got["level"] == "warn", (code, got)
 
         none = await probe({"name": "x"})
         assert not none["ok"] and none["level"] == "fail" and "未解析出" in none["message"], none

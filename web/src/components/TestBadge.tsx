@@ -40,7 +40,8 @@ export function TestBadge({
       <span className={`inline-block w-2 h-2 rounded-full ${dot}`} />
       {TEST_LABEL[tone]}
       {at && <span className="text-gray-400">· {relTime(at)}</span>}
-      {tone !== "ok" && tone !== "none" && msg && (
+      {/* ok 态也展示 message：绿灯可能是「HTTP 401 服务在线但账号未验证」，藏起来会骗人 */}
+      {tone !== "none" && msg && (
         <span className="text-gray-400 truncate max-w-xs">· {msg}</span>
       )}
     </span>
