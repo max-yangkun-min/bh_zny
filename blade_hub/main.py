@@ -104,14 +104,13 @@ async def lifespan(app: FastAPI):
             await run_bootstrap()
         except Exception:
             logger.exception("bootstrap 抛出未捕获异常——继续启动")
-        # 软件工厂模板播种：把种子目录里的模板包 commit 成专用 org 下的 template-- repo，
-        # 幂等（已存在跳过）。Gitea 不可达/失败不抛，记 warning 继续启动。
+        # 软件工厂模板 org 建好（幂等，不播种任何模板）；gitea 不可达不阻塞启动。
         try:
-            from .software_factory.seed import seed_templates
+            from .software_factory.gitea_reader import ensure_org
 
-            await seed_templates()
+            await ensure_org()
         except Exception:
-            logger.exception("软件工厂模板播种抛出未捕获异常——继续启动")
+            logger.exception("创建软件工厂模板 org 失败——继续启动")
     else:
         # 本地模式：确保目录存在，提示用户在哪儿放 skill / solution
         from pathlib import Path as _Path

@@ -45,14 +45,8 @@ dev = [
 [project.scripts]
 blade-hub = "blade_hub.main:cli"
 
-# 预装的软件工厂模板是非 .py 数据文件（manifest.json / README.md）。hatchling 默认
-# 只收 VCS 跟踪的包内文件——用 force-include 显式把 presets 目录打进 wheel，保证
-# 非 editable 安装（wheel/pip install）也带预装模板，而不是启动后 catalog 为空。
 [tool.hatch.build.targets.wheel]
 packages = ["blade_hub"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"blade_hub/software_factory/presets" = "blade_hub/software_factory/presets"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

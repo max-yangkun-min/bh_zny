@@ -55,7 +55,7 @@ export default function SoftwareFactoryListPage() {
     <div>
       <PageHeader
         title="软件工厂"
-        subtitle="预置的软件工厂模板，开箱即用。"
+        subtitle="已发布的软件工厂模板，可直接下载使用。"
       />
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">

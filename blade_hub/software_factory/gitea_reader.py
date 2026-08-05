@@ -3,13 +3,18 @@
 模板 = 专用 org 下的 `template--<slug>` repo。读取一律用 admin token（所有用户只读可见，
 不做 org 成员校验）。列表/详情从 manifest.json 构建 DTO，media 按 repo 内文件真实存在裁剪，
 文件树/文本内容/下载归档复用 gitea/service 的敏感过滤与解码。
+
+唯一的写操作是 `ensure_org()`——启动期幂等建好模板 org（作者往里推 repo 就能上架）。
+放这儿是为了复用同一套 client/token/org 解析；模板 repo 本身 BH 不写。
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
+import time
 import zipfile
 from typing import Callable
 
@@ -20,9 +25,11 @@ from ..config import settings
 from ..gitea import service as gitea_service
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
+from ..local.scanner import is_safe_id
 from ..models import FileContentResponse, FileEntry, FileListResponse
 from . import (
     MANIFEST_FILENAME,
+    ORG_DISPLAY_NAME,
     from_gitea_template_repo,
     is_template_repo,
     to_gitea_template_repo,
@@ -37,8 +44,36 @@ _MEDIA_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
     ".mp4", ".webm", ".mov", ".ogg", ".mp3", ".wav",
 }
-# 下载归档的输入字节上限——种子单文件 5MB、模板包不大，100MB 足够且能兜住异常大包。
+# 下载归档的输入字节上限——模板包不大，100MB 足够且能兜住异常大包。
 _MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
+# 列表并发度 / TTL：模板是运维推的低频数据，60s 陈旧完全可接受，换掉每次请求 2N 次
+# gitea 往返。detail / files / download 不缓存（按 slug 请求，本来就只 1~2 次调用）。
+_LIST_CONCURRENCY = 8
+_LIST_TTL_SECONDS = 60.0
+_list_cache: tuple[float, str, list[TemplateSummary]] | None = None
+# 冷缓存时只让一个请求去扫 gitea，其余等它——否则 N 个并发请求各扫一遍，
+# 每个还各带一个 Semaphore(8)，并发上限直接变成 N*16。
+_refresh_lock = asyncio.Lock()
+
+
+def _cache_get() -> list[TemplateSummary] | None:
+    if _list_cache is None:
+        return None
+    ts, org, items = _list_cache
+    if org != _org() or time.monotonic() - ts > _LIST_TTL_SECONDS:
+        return None
+    return items
+
+
+def _cache_put(items: list[TemplateSummary]) -> None:
+    global _list_cache
+    _list_cache = (time.monotonic(), _org(), items)
+
+
+def reset_list_cache() -> None:
+    """测试 / 手工刷新用。"""
+    global _list_cache
+    _list_cache = None
 
 
 def _client_token() -> tuple[object | None, str]:
@@ -53,6 +88,20 @@ def _org() -> str:
     return settings.software_factory_org
 
 
+async def ensure_org() -> None:
+    """启动期建好模板 org（幂等）——作者往里推 template--<slug> repo 即可上架。"""
+    client, token = _client_token()
+    if client is None:
+        return
+    if await client.get_org(_org(), token=token) is not None:
+        return
+    await client.create_org(
+        _org(), token=token, description="官方软件工厂模板", visibility="public",
+        full_name=ORG_DISPLAY_NAME,
+    )
+    logger.info("已创建软件工厂模板 org: %s", _org())
+
+
 async def _repo_ref(client, token: str, slug: str) -> tuple[str, str] | None:
     """(repo_name, ref) 或 None（模板不存在）。"""
     repo_name = to_gitea_template_repo(slug)
@@ -65,10 +114,16 @@ async def _repo_ref(client, token: str, slug: str) -> tuple[str, str] | None:
     return repo_name, (repo.default_branch or "main")
 
 
-async def _manifest(client, token: str, repo_name: str, ref: str) -> dict | None:
+async def _manifest(
+    client, token: str, repo_name: str, ref: str, errors: list | None = None
+) -> dict | None:
     try:
         f = await client.get_file(_org(), repo_name, MANIFEST_FILENAME, ref=ref, token=token)
     except GiteaError:
+        # 读失败 ≠ 模板不存在。调用方传 errors 就记一笔，好让列表别把降级结果当权威缓存。
+        if errors is not None:
+            errors.append(repo_name)
+            logger.warning("读模板 manifest 失败 %s——本轮结果不缓存", repo_name)
         return None
     if f is None:
         return None
@@ -83,10 +138,15 @@ async def _manifest(client, token: str, repo_name: str, ref: str) -> dict | None
     return raw if isinstance(raw, dict) else None
 
 
-async def _blob_paths(client, token: str, repo_name: str, ref: str) -> set[str]:
+async def _blob_paths(
+    client, token: str, repo_name: str, ref: str, errors: list | None = None
+) -> set[str]:
     try:
         tree = await client.get_tree(_org(), repo_name, ref, token=token)
     except GiteaError:
+        if errors is not None:
+            errors.append(repo_name)
+            logger.warning("读模板文件树失败 %s——本轮结果不缓存", repo_name)
         return set()
     return {e.get("path") for e in tree if e.get("type") == "blob" and e.get("path")}
 
@@ -123,7 +183,45 @@ def _normalize_media(raw: dict, exists: Callable[[str], bool]) -> None:
     raw["cover"] = cover_path
 
 
+async def _summary(
+    client, token: str, sem: asyncio.Semaphore, repo, errors: list
+) -> TemplateSummary | None:
+    """一个模板 repo → summary。manifest 与文件树并发取（两次调用互不依赖）。"""
+    slug = from_gitea_template_repo(repo.name)
+    if not is_safe_id(slug):
+        # 作者手推的 repo 名不受控：`template--` 之类的空/非法 slug 进了列表，
+        # 详情路由反而会 400。列表阶段就挡掉，并留日志给作者排查。
+        logger.warning("忽略非法模板 repo 名 %s", repo.name)
+        return None
+    ref = repo.default_branch or "main"
+    async with sem:
+        raw, paths = await asyncio.gather(
+            _manifest(client, token, repo.name, ref, errors),
+            _blob_paths(client, token, repo.name, ref, errors),
+        )
+    if not _has_title(raw):
+        return None
+    raw["slug"] = slug
+    raw.setdefault("id", raw["slug"])
+    _normalize_media(raw, paths.__contains__)
+    try:
+        return TemplateSummary.model_validate(raw)
+    except Exception:
+        logger.exception("模板摘要校验失败 %s", repo.name)
+        return None
+
+
 async def list_templates() -> list[TemplateSummary]:
+    cached = _cache_get()
+    if cached is not None:
+        return cached
+    async with _refresh_lock:
+        # 双检——排队等锁的这段时间里，前一个请求多半已经把缓存刷好了。
+        cached = _cache_get()
+        return cached if cached is not None else await _refresh_templates()
+
+
+async def _refresh_templates() -> list[TemplateSummary]:
     client, token = _client_token()
     if client is None:
         return []
@@ -134,7 +232,7 @@ async def list_templates() -> list[TemplateSummary]:
         try:
             batch = await client.list_repos_in_org(org, token=token, page=page, limit=50)
         except GiteaNotFound:
-            return []  # org 还没建（未播种）
+            return []  # org 还在，但没建/没模板
         except GiteaError:
             logger.exception("列软件工厂 org repo 失败")
             return []
@@ -143,23 +241,20 @@ async def list_templates() -> list[TemplateSummary]:
             break
         page += 1
 
-    out: list[TemplateSummary] = []
-    for repo in repos:
-        if not is_template_repo(repo.name):
-            continue
-        ref = repo.default_branch or "main"
-        raw = await _manifest(client, token, repo.name, ref)
-        if not _has_title(raw):
-            continue
-        raw["slug"] = from_gitea_template_repo(repo.name)
-        raw.setdefault("id", raw["slug"])
-        paths = await _blob_paths(client, token, repo.name, ref)
-        _normalize_media(raw, paths.__contains__)
-        try:
-            out.append(TemplateSummary.model_validate(raw))
-        except Exception:
-            logger.exception("模板摘要校验失败 %s", repo.name)
+    # 每个模板 2 次 gitea 调用，串行的话 N 个模板 = 2N 次往返。并发跑，信号量挡住
+    # 一次性打爆 gitea 的连接池。
+    sem = asyncio.Semaphore(_LIST_CONCURRENCY)
+    errors: list[str] = []
+    results = await asyncio.gather(
+        *(_summary(client, token, sem, r, errors) for r in repos if is_template_repo(r.name))
+    )
+    out = [t for t in results if t is not None]
     out.sort(key=lambda t: (t.order, t.title))
+    if errors:
+        # 有 repo 读失败——这份目录可能少模板/少封面，别把它缓存成 60s 的权威结果。
+        logger.warning("模板列表有 %d 个 repo 读失败，本轮不缓存", len(errors))
+    else:
+        _cache_put(out)
     return out
 
 

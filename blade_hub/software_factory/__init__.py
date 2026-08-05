@@ -5,8 +5,8 @@ repo 里有一部分文件（manifest.json + 演示素材）用于指导展示�
 不涉及权限 / 组织之外的鉴权。
 
 存储：模板作为 gitea repo 存在专用 org（默认 `software-factory`）下，repo 名加前缀
-`template--<slug>`（前缀只在 gitea 侧，不暴露给前端 / id）。预热(bootstrap)时由
-`seed_templates()` 从种子目录 commit 进去；读取走 admin token，所有用户只读可见。
+`template--<slug>`（前缀只在 gitea 侧，不暴露给前端 / id）。org 和 repo 由运维/作者直接
+在 gitea 建，BH 不播种；读取走 admin token，所有用户只读可见。
 
 仅 gitea 模式提供；本地模式只保留 skill / solution。
 """

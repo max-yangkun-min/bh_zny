@@ -28,9 +28,6 @@ models/
 # Local bootstrap config (configs/presets.yaml.example is committed)
 configs/presets.yaml
 presets/
-# 软件工厂模板的种子包是包内内容，必须随源码/镜像发布（区别于顶层挂载的 presets/）
-!blade_hub/software_factory/presets/
-!blade_hub/software_factory/presets/**
 
 # 联调调试截图
 .claude/screenshots/
