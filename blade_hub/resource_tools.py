@@ -47,7 +47,7 @@ def _extra_headers(call: dict) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 def supports_tools(resource_type: str, subtype: str) -> bool:
-    return resource_type == "tool" and subtype in ("http", "mcp")
+    return resource_type == "tool" and subtype in ("http", "mcp", "http_stream")
 
 
 async def discover(subtype: str, config: dict[str, Any]) -> list[dict]:
@@ -55,6 +55,8 @@ async def discover(subtype: str, config: dict[str, Any]) -> list[dict]:
         return await _http_discover(config)
     if subtype == "mcp":
         return await _mcp_discover(config)
+    if subtype == "http_stream":
+        return _http_stream_discover(config)
     raise ValueError(f"discover 不支持 tool/{subtype}")
 
 
@@ -63,6 +65,8 @@ async def invoke(subtype: str, config: dict[str, Any], call: dict[str, Any]) -> 
         return await _http_invoke(config, call)
     if subtype == "mcp":
         return await _mcp_invoke(config, call)
+    if subtype == "http_stream":
+        return await _http_stream_invoke(config, call)
     raise ValueError(f"invoke 不支持 tool/{subtype}")
 
 
@@ -169,6 +173,100 @@ async def _http_invoke(config: dict, call: dict) -> dict:
         "ok": resp.status_code < 400,
         "status_code": resp.status_code,
         "body": resp_body,
+        "latency_ms": _ms(start),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 流式工具（SSE）：有界预览——读前几条就断开，不等流结束
+# ---------------------------------------------------------------------------
+
+_STREAM_MAX_EVENTS = 20
+_STREAM_MAX_SECONDS = 10.0
+_STREAM_MAX_BYTES = 64_000
+
+
+def _http_stream_discover(config: dict) -> list[dict]:
+    return [
+        {
+            "name": "stream",
+            "method": str(config.get("method") or "GET").upper(),
+            "path": _url(config),
+            "summary": str(config.get("chunk_desc") or "流式接口（SSE）"),
+        }
+    ]
+
+
+async def _http_stream_invoke(config: dict, call: dict) -> dict:
+    """有界流式试调用：最多读 _STREAM_MAX_EVENTS 行 / 10 秒 / 64KB 后主动断开。
+
+    返回逐行 chunk 及其相对到达时间——面板既能看内容，也能看出真在流式推送。
+    parse(jq) 在沙盒执行，这里只做原始预览。
+    上限必须是硬的：外层 asyncio.timeout 兜总时长（空行心跳/无换行字节都躲不过），
+    字节数在原始 byte 层累计（adversarial-review high）。
+    """
+    url = _url(config)
+    method = str(config.get("method") or "GET").upper()
+    headers = {"User-Agent": _UA, "Accept": "text/event-stream", **_extra_headers(call)}
+    if isinstance(config.get("headers"), dict):
+        headers = {**{str(k): str(v) for k, v in config["headers"].items()}, **headers}
+    body = call.get("body") if call.get("body") is not None else config.get("body")
+
+    start = time.monotonic()
+    chunks: list[dict] = []
+    truncated = False
+    status_code = 0
+    error_body: str | None = None
+    try:
+        async with asyncio.timeout(_STREAM_MAX_SECONDS):
+            async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as c:
+                async with c.stream(
+                    method, url,
+                    headers=headers,
+                    json=body if body is not None else None,
+                ) as resp:
+                    status_code = resp.status_code
+                    buf = b""
+                    total = 0
+                    async for raw in resp.aiter_raw():
+                        total += len(raw)
+                        buf += raw
+                        if status_code < 400:
+                            *complete, buf = buf.split(b"\n")
+                            for ln in complete:
+                                text = ln.decode("utf-8", errors="replace").strip()
+                                if text:
+                                    chunks.append({"t_ms": _ms(start), "line": text[:500]})
+                            if len(chunks) >= _STREAM_MAX_EVENTS or total > _STREAM_MAX_BYTES:
+                                truncated = True
+                                break
+                        elif total > 2000:  # 错误 body 同样限量，防持续推送绕过
+                            break
+                    if status_code >= 400:
+                        error_body = buf.decode("utf-8", errors="replace")[:2000]
+                    else:
+                        tail = buf.decode("utf-8", errors="replace").strip()
+                        if tail and not truncated:
+                            chunks.append({"t_ms": _ms(start), "line": tail[:500]})
+    except (TimeoutError, httpx.ReadTimeout):
+        # 总时长兜底触发——已建立连接就当截断预览，连响应都没有则如实报错
+        if status_code == 0:
+            raise
+        truncated = True
+    if status_code >= 400:
+        return {
+            "ok": False,
+            "status_code": status_code,
+            "chunks": [],
+            "body": error_body or "",
+            "latency_ms": _ms(start),
+        }
+    return {
+        "ok": True,
+        "status_code": status_code,
+        "chunks": chunks,
+        "truncated": truncated,
+        "note": "预览已截断（最多 20 行 / 10 秒 / 64KB），完整流由智能体在沙盒中消费" if truncated else "流已正常结束",
         "latency_ms": _ms(start),
     }
 
