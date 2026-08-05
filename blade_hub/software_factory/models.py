@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import ClassVar
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class _Base(BaseModel):
@@ -61,13 +63,32 @@ class Media(_Base):
     screenshots: list[Screenshot] = Field(default_factory=list)
 
 
-class UsageStep(_Base):
+class _LiftStr(_Base):
+    """manifest 里写成裸字符串时升级成对象，填进 LIFT_FIELD。
+
+    ["第一步", "第二步"] 这种简写在 22 个模板里很常见，不该让整个详情页因为一处
+    简写而返回 None（前端会静默退化成"没有任何素材"）。
+    """
+
+    LIFT_FIELD: ClassVar[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift(cls, value: object) -> object:
+        return {cls.LIFT_FIELD: value} if isinstance(value, str) else value
+
+
+class UsageStep(_LiftStr):
+    LIFT_FIELD = "title"
+
     step: int = 0
     title: str = ""
     description: str | None = None
 
 
-class TemplateAgent(_Base):
+class TemplateAgent(_LiftStr):
+    LIFT_FIELD = "name"
+
     key: str | None = None
     name: str = ""
     role: str | None = None
@@ -75,7 +96,9 @@ class TemplateAgent(_Base):
     default: bool = False
 
 
-class Output(_Base):
+class Output(_LiftStr):
+    LIFT_FIELD = "name"
+
     type: str | None = None
     name: str = ""
     description: str | None = None
