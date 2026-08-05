@@ -57,6 +57,7 @@ export default function ToolDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ name: "", description: "", tags: "", configJson: "" });
 
   useEffect(() => {
@@ -88,6 +89,7 @@ export default function ToolDetailPage() {
 
   async function handleEdit() {
     if (!provider) return;
+    setSavedMessage(null);
     let full = provider;
     try {
       full = await fetchResource(provider.id, { reveal: true });
@@ -108,28 +110,38 @@ export default function ToolDetailPage() {
 
   async function handleSave() {
     if (!provider) return;
+    if (!editForm.name.trim()) {
+      setError("名称不能为空");
+      return;
+    }
     setSaving(true);
     setError(null);
+    setSavedMessage(null);
     try {
-      let config: Record<string, unknown> | undefined;
-      if (editForm.configJson.trim()) {
-        try {
-          config = JSON.parse(editForm.configJson);
-        } catch {
-          setError("配置 JSON 解析失败");
+      let config: Record<string, unknown>;
+      try {
+        const parsed = editForm.configJson.trim() ? JSON.parse(editForm.configJson) : {};
+        if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") {
+          setError("配置 JSON 顶层必须是对象");
           setSaving(false);
           return;
         }
+        config = parsed as Record<string, unknown>;
+      } catch {
+        setError("配置 JSON 解析失败");
+        setSaving(false);
+        return;
       }
-      await updateResource(provider.id, {
-        name: editForm.name,
+      const updated = await updateResource(provider.id, {
+        name: editForm.name.trim(),
         description: editForm.description,
         tags: editForm.tags.split(",").map((t) => t.trim()).filter(Boolean),
         config,
       });
-      const refreshed = await fetchResource(provider.id, { reveal: showSecrets });
+      const refreshed = await fetchResource(updated.id, { reveal: showSecrets });
       setProvider(refreshed);
       setEditing(false);
+      setSavedMessage("保存成功");
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存失败");
     } finally {
@@ -190,6 +202,9 @@ export default function ToolDetailPage() {
 
       {error && (
         <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>
+      )}
+      {savedMessage && !editing && (
+        <div className="rounded-2xl border border-green-800 bg-green-950/30 px-5 py-4 text-sm text-green-200">{savedMessage}</div>
       )}
 
       <div className="flex flex-col gap-5 lg:flex-row">
