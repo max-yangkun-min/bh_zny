@@ -1,4 +1,3 @@
-import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
@@ -10,7 +9,11 @@ const apiTarget =
   `http://localhost:${process.env.BLADE_HUB_PORT ?? '8010'}`
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
+  build: {
+    target: 'chrome103',
+    cssTarget: 'chrome103',
+  },
   server: {
     port: 6173,
     proxy: {
