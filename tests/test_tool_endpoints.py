@@ -5,11 +5,24 @@ import json
 import pytest
 
 from blade_hub.tool_endpoints import (
+    coerce_stream_body,
     endpoints_to_openapi,
     prepare_tool_config,
     stream_agent_usage,
     validate_stream_config,
 )
+
+
+def test_nested_request_schema_dict_list_and_depth_limit():
+    schema = validate_stream_config({
+        "url": "http://x/events",
+        "method": "POST",
+        "request_schema": {"properties": {"profile": {"type": "dict", "properties": {"age": {"type": "integer"}, "tags": {"type": "list", "items": {"type": "string"}}}, "required": ["age"]}}, "required": ["profile"]},
+    })["request_schema"]
+    assert schema["properties"]["profile"]["properties"]["tags"]["items"]["type"] == "string"
+    assert coerce_stream_body(schema, {"profile": {"age": "7", "tags": [1, "x"]}}) == {"profile": {"age": 7, "tags": ["1", "x"]}}
+    with pytest.raises(ValueError, match="最多支持 3 层"):
+        validate_stream_config({"url": "http://x", "method": "POST", "request_schema": {"properties": {"a": {"type": "dict", "properties": {"b": {"type": "dict", "properties": {"c": {"type": "dict", "properties": {"d": {"type": "string"}}}}}}}}}})
 
 
 def _ep(**kw):

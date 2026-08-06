@@ -15,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import { createResource } from "../api/resourceClient";
+import { StreamRequestSchemaFields, buildRequestSchema, type SchemaField } from "../components/StreamRequestSchemaFields";
 
 type ProviderType = "http" | "http_set" | "http_stream" | "mcp";
 type MCPTransport = "streamable_http" | "sse";
@@ -64,6 +65,9 @@ type EndpointForm = {
   queryParams: string;
   bodyExample: string;
 };
+
+type HeaderField = { name: string; value: string };
+const emptyHeaderField = (): HeaderField => ({ name: "", value: "" });
 
 const emptyEndpoint = (): EndpointForm => ({
   name: "",
@@ -116,7 +120,12 @@ export default function ToolRegisterPage() {
   const [streamParse, setStreamParse] = useState("");
   const [streamChunkDesc, setStreamChunkDesc] = useState("");
   const [streamHeaders, setStreamHeaders] = useState("");
+  const [streamHeaderMode, setStreamHeaderMode] = useState<"json" | "table">("json");
+  const [streamHeaderFields, setStreamHeaderFields] = useState<HeaderField[]>([]);
   const [streamBody, setStreamBody] = useState("");
+  const [streamBodyMode, setStreamBodyMode] = useState<"json" | "schema">("json");
+  const [streamRequestFields, setStreamRequestFields] = useState<SchemaField[]>([]);
+  const [streamParseEnabled, setStreamParseEnabled] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -208,17 +217,17 @@ export default function ToolRegisterPage() {
         config.method = streamMethod;
         config.duration = streamDuration;
         if (streamDuration === "bounded") config.expected_seconds = streamExpected;
-        if (streamParse.trim()) config.parse = streamParse.trim();
+        if (streamParseEnabled && streamParse.trim()) config.parse = streamParse.trim();
         if (streamChunkDesc.trim()) config.chunk_desc = streamChunkDesc.trim();
-        if (streamHeaders.trim()) {
-          try {
-            config.headers = JSON.parse(streamHeaders);
-          } catch {
-            throw new Error("请求头不是合法 JSON");
-          }
+        if (streamHeaderMode === "json" && streamHeaders.trim()) {
+          try { config.headers = JSON.parse(streamHeaders); } catch { throw new Error("请求头不是合法 JSON"); }
+        } else if (streamHeaderMode === "table") {
+          const headers = Object.fromEntries(streamHeaderFields.filter((f) => f.name.trim()).map((f) => [f.name.trim(), f.value]));
+          if (Object.keys(headers).length) config.headers = headers;
         }
         // 切回 GET 后残留的 body 不提交（GET+body 会被 curl 静默转成 POST）
-        if (streamMethod === "POST" && streamBody.trim()) config.body = streamBody.trim();
+        if (streamMethod === "POST" && streamBodyMode === "json" && streamBody.trim()) config.body = streamBody.trim();
+        if (streamMethod === "POST" && streamBodyMode === "schema" && streamRequestFields.some((f) => f.name.trim())) config.request_schema = buildRequestSchema(streamRequestFields);
       }
 
       // If no URL but has openapi content, use a placeholder URL
@@ -640,41 +649,25 @@ export default function ToolRegisterPage() {
                   <p className="mt-1 text-xs text-gray-500">预计运行秒数，用于生成超时建议</p>
                 )}
               </div>
+              <div className="md:col-span-2">
+                <div className="mb-3 flex border-b border-gray-800"><button type="button" onClick={() => setStreamHeaderMode("json")} className={`border-b-2 px-4 py-2 text-sm ${streamHeaderMode === "json" ? "border-blue-400 text-blue-300" : "border-transparent text-gray-500"}`}>请求头 JSON</button><button type="button" onClick={() => setStreamHeaderMode("table")} className={`border-b-2 px-4 py-2 text-sm ${streamHeaderMode === "table" ? "border-blue-400 text-blue-300" : "border-transparent text-gray-500"}`}>请求头表格</button></div>
+                {streamHeaderMode === "json" ? <textarea value={streamHeaders} onChange={(e) => setStreamHeaders(e.target.value)} rows={4} placeholder='{"Authorization": "Bearer xxx"}' className={`${inputClass} font-mono text-xs`} /> : <div className="space-y-2 rounded-xl border border-gray-800 bg-gray-950 p-4">{streamHeaderFields.map((field, i) => <div key={i} className="flex gap-2"><input value={field.name} onChange={(e) => setStreamHeaderFields((x) => x.map((f, j) => j === i ? { ...f, name: e.target.value } : f))} placeholder="请求头名称" className={inputClass} /><input value={field.value} onChange={(e) => setStreamHeaderFields((x) => x.map((f, j) => j === i ? { ...f, value: e.target.value } : f))} placeholder="请求头值" className={inputClass} /><button type="button" onClick={() => setStreamHeaderFields((x) => x.filter((_, j) => j !== i))} className="px-2 text-gray-500 hover:text-red-300">×</button></div>)}<button type="button" onClick={() => setStreamHeaderFields((x) => [...x, emptyHeaderField()])} className="text-xs text-blue-300">+ 添加请求头</button></div>}
+              </div>
               {streamMethod === "POST" && (
                 <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-300">请求体 JSON</label>
-                  <textarea
-                    value={streamBody}
-                    onChange={(e) => setStreamBody(e.target.value)}
-                    rows={3}
-                    placeholder='{"query": "..."}'
-                    className={`${inputClass} font-mono text-xs`}
-                  />
+                  <div className="mb-3 flex border-b border-gray-800">
+                    {[{ value: "json", label: "请求体 JSON" }, { value: "schema", label: "请求体 Schema 字段" }].map((tab) => (
+                      <button key={tab.value} type="button" onClick={() => setStreamBodyMode(tab.value as "json" | "schema")} className={`border-b-2 px-4 py-2 text-sm ${streamBodyMode === tab.value ? "border-blue-400 text-blue-300" : "border-transparent text-gray-500 hover:text-gray-300"}`}>{tab.label}</button>
+                    ))}
+                  </div>
+                  {streamBodyMode === "json" ? <textarea value={streamBody} onChange={(e) => setStreamBody(e.target.value)} rows={5} placeholder='{"query": "..."}' className={`${inputClass} font-mono text-xs`} /> : <div className="rounded-xl border border-gray-800 bg-gray-950 p-4">
+                    <StreamRequestSchemaFields fields={streamRequestFields} setFields={setStreamRequestFields} />
+                  </div>}
                 </div>
               )}
               <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-medium text-gray-300">请求头 JSON（可选）</label>
-                <textarea
-                  value={streamHeaders}
-                  onChange={(e) => setStreamHeaders(e.target.value)}
-                  rows={2}
-                  placeholder='{"Authorization": "Bearer xxx"}'
-                  className={`${inputClass} font-mono text-xs`}
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="mb-2 block text-sm font-medium text-gray-300">
-                  逐条解析表达式（可选，jq 语法）
-                </label>
-                <input
-                  value={streamParse}
-                  onChange={(e) => setStreamParse(e.target.value)}
-                  placeholder=".delta.text"
-                  className={`${inputClass} font-mono`}
-                />
-                <p className="mt-1 text-xs text-gray-500">
-                  填写后每条输出会先经过该表达式提取，只把有用的部分展示出来；留空则原样展示
-                </p>
+                <label className="flex cursor-pointer items-center gap-3 text-sm font-medium text-gray-300"><button type="button" role="switch" aria-checked={streamParseEnabled} onClick={() => setStreamParseEnabled((v) => !v)} className={`relative h-5 w-9 rounded-full transition-colors ${streamParseEnabled ? "bg-blue-500" : "bg-gray-700"}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${streamParseEnabled ? "translate-x-4" : "translate-x-0.5"}`} /></button>逐条解析表达式（可选，jq 语法）</label>
+                {streamParseEnabled && <><input value={streamParse} onChange={(e) => setStreamParse(e.target.value)} placeholder=".delta.text" className={`${inputClass} mt-3 font-mono`} /><p className="mt-1 text-xs text-gray-500">填写后每条输出会先经过该表达式提取，只把有用的部分展示出来；留空则原样展示</p></>}
               </div>
               <div className="md:col-span-2">
                 <label className="mb-2 block text-sm font-medium text-gray-300">输出内容说明</label>

@@ -22,6 +22,7 @@ from typing import Any
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 _STREAM_METHODS = {"GET", "POST"}
+_SCHEMA_TYPES = {"string", "integer", "float", "dict", "list"}
 _OP_ID_RE = re.compile(r"[^a-zA-Z0-9]+")
 
 
@@ -183,15 +184,134 @@ def validate_stream_config(config: dict[str, Any]) -> dict[str, Any]:
     if method == "GET":
         # GET 带 -d 会被 curl 静默转成 POST，预览与真实调用方法就不一致了
         body = None
+    request_schema = config.get("request_schema")
+    if request_schema is not None:
+        request_schema = validate_request_schema(request_schema)
+    if method == "GET":
+        request_schema = None
     parse = str(config.get("parse") or "").strip() or None
     out = {**config, "url": url, "method": method, "duration": duration}
     out["parse"] = parse
     out["body"] = body
+    if request_schema is not None:
+        out["request_schema"] = request_schema
+    else:
+        out.pop("request_schema", None)
     if expected is not None:
         out["expected_seconds"] = expected
     else:
         out.pop("expected_seconds", None)
     return out
+
+
+def validate_request_schema(schema: Any) -> dict[str, Any]:
+    """Validate the compact request-body schema used by streaming POST tools."""
+    # Accept the form-friendly list representation as well as JSON Schema.
+    if isinstance(schema, list):
+        properties: dict[str, Any] = {}
+        required: list[str] = []
+        for raw in schema:
+            if not isinstance(raw, dict):
+                raise ValueError("request_schema 字段必须是对象")
+            name = str(raw.get("name") or "").strip()
+            if not name:
+                raise ValueError("request_schema 字段缺少名称")
+            item = {k: raw[k] for k in ("type", "description", "default", "default_value", "const", "fixed_value") if k in raw}
+            properties[name] = item
+            if raw.get("required"):
+                required.append(name)
+        schema = {"type": "object", "properties": properties, "required": required}
+    if not isinstance(schema, dict):
+        raise ValueError("request_schema 必须是对象")
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        raise ValueError("request_schema.properties 必须是对象")
+    required = schema.get("required", [])
+    if not isinstance(required, list) or any(not isinstance(x, str) for x in required):
+        raise ValueError("request_schema.required 必须是字符串数组")
+    normalized: dict[str, Any] = {"type": "object", "properties": {}, "required": list(dict.fromkeys(required))}
+    for name, raw in properties.items():
+        normalized["properties"][name.strip()] = _validate_schema_field(name, raw, depth=1)
+    unknown = set(normalized["required"]) - set(normalized["properties"])
+    if unknown:
+        raise ValueError(f"required 包含未定义字段: {', '.join(sorted(unknown))}")
+    return normalized
+
+
+def _validate_schema_field(name: Any, raw: Any, *, depth: int) -> dict[str, Any]:
+    if depth > 3:
+        raise ValueError("request_schema 最多支持 3 层嵌套")
+    if not isinstance(name, str) or not name.strip() or not isinstance(raw, dict):
+        raise ValueError("request_schema 字段必须是对象")
+    typ = str(raw.get("type") or "string").lower().replace("interger", "integer")
+    if typ not in _SCHEMA_TYPES:
+        raise ValueError(f"请求字段类型不支持: {typ}")
+    item: dict[str, Any] = {"type": typ}
+    if raw.get("default_value") is not None and "default" not in raw:
+        raw = {**raw, "default": raw["default_value"]}
+    if raw.get("fixed_value") is not None and "const" not in raw:
+        raw = {**raw, "const": raw["fixed_value"]}
+    if "enum" in raw and "const" not in raw and isinstance(raw["enum"], list) and len(raw["enum"]) == 1:
+        raw = {**raw, "const": raw["enum"][0]}
+    if "description" in raw and raw["description"] is not None:
+        item["description"] = raw["description"]
+    if typ == "dict":
+        child_properties = raw.get("properties", {})
+        child_required = raw.get("required", [])
+        if not isinstance(child_properties, dict):
+            raise ValueError(f"请求字段 {name} 的 properties 必须是对象")
+        if not isinstance(child_required, list) or any(not isinstance(x, str) for x in child_required):
+            raise ValueError(f"请求字段 {name} 的 required 必须是字符串数组")
+        item["properties"] = {str(child_name).strip(): _validate_schema_field(child_name, child_raw, depth=depth + 1) for child_name, child_raw in child_properties.items()}
+        item["required"] = list(dict.fromkeys(child_required))
+        unknown = set(item["required"]) - set(item["properties"])
+        if unknown:
+            raise ValueError(f"字段 {name} 的 required 包含未定义字段: {', '.join(sorted(unknown))}")
+    elif typ == "list" and raw.get("items") is not None:
+        item["items"] = _validate_schema_field("列表元素", raw["items"], depth=depth + 1)
+    for key in ("default", "const"):
+        if key in raw and raw[key] is not None:
+            item[key] = _coerce_schema_value(raw[key], typ, str(name), item)
+    return item
+
+
+def _coerce_schema_value(value: Any, typ: str, name: str = "字段", spec: dict[str, Any] | None = None) -> Any:
+    if typ == "string":
+        return str(value)
+    if typ == "integer":
+        if isinstance(value, bool): raise ValueError(f"{name} 必须是 integer")
+        try: return int(value)
+        except (TypeError, ValueError, OverflowError) as exc: raise ValueError(f"{name} 必须是 integer") from exc
+    if typ == "float":
+        if isinstance(value, bool): raise ValueError(f"{name} 必须是 float")
+        try: return float(value)
+        except (TypeError, ValueError, OverflowError) as exc: raise ValueError(f"{name} 必须是 float") from exc
+    if typ == "dict":
+        if not isinstance(value, dict): raise ValueError(f"{name} 必须是 dict")
+        return coerce_stream_body(spec, value) if spec else value
+    if typ == "list":
+        if not isinstance(value, list): raise ValueError(f"{name} 必须是 list")
+        item_spec = spec.get("items") if spec else None
+        return [_coerce_schema_value(item, str(item_spec.get("type") or "string"), f"{name}[{i}]", item_spec) if isinstance(item_spec, dict) else item for i, item in enumerate(value)]
+    return value
+
+
+def coerce_stream_body(schema: dict[str, Any] | None, body: Any) -> Any:
+    """Apply defaults/const and convert LLM supplied values according to schema."""
+    if not schema:
+        return body
+    values = body if isinstance(body, dict) else {}
+    result: dict[str, Any] = {}
+    for name, spec in schema.get("properties", {}).items():
+        if "const" in spec:
+            result[name] = spec["const"]
+        elif name in values:
+            result[name] = _coerce_schema_value(values[name], spec["type"], name, spec)
+        elif "default" in spec:
+            result[name] = spec["default"]
+        elif name in schema.get("required", []):
+            raise ValueError(f"缺少请求字段: {name}")
+    return result
 
 
 def _sq(text: str) -> str:
@@ -224,7 +344,9 @@ def _stream_curl(config: dict[str, Any], *, max_time: int | None, tee: bool = Fa
         # jq -R + fromjson?：非 JSON 行（如 [DONE]）静默跳过而不是让 jq 退出
         # -u / --unbuffered：保持逐 chunk 流出，否则管道攒批、前端流式感消失
         jq_program = f"fromjson? | ({parse}) // empty"
-        cmd += f" | sed -un 's/^data: *//p' | jq --unbuffered -Rrc {_sq(jq_program)}"
+        # -j / --join-output：不要为每个解析结果自动追加换行，保持文本连续输出；
+        # --unbuffered 仍确保每个结果立即刷新到下游。
+        cmd += f" | sed -un 's/^data: *//p' | jq --unbuffered -Rrj {_sq(jq_program)}"
     if tee:
         cmd += " | tee stream_output.log"
     return cmd
@@ -237,6 +359,29 @@ def stream_agent_usage(config: dict[str, Any], *, name: str = "") -> str:
     headers = list((config.get("headers") or {}).keys())
 
     lines = [f"# {name or '流式接口'} 调用说明", ""]
+    schema = config.get("request_schema")
+    if schema:
+        lines += ["## POST 请求体字段", "", "调用时请按字段类型传值（固定值不可覆盖）：", ""]
+        def add_schema_lines(properties: dict[str, Any], required: list[str], indent: int = 0) -> None:
+            for field, spec in properties.items():
+                flags = []
+                if field in required: flags.append("必填")
+                if "const" in spec: flags.append(f"固定值={spec['const']!r}")
+                elif "default" in spec: flags.append(f"默认值={spec['default']!r}")
+                prefix = "  " * indent
+                lines.append(f"{prefix}- `{field}` ({spec['type']})" + (f"：{spec.get('description', '')}" if spec.get('description') else "") + (f" [{', '.join(flags)}]" if flags else ""))
+                if spec.get("type") == "dict": add_schema_lines(spec.get("properties", {}), spec.get("required", []), indent + 1)
+                elif spec.get("type") == "list" and isinstance(spec.get("items"), dict):
+                    item = spec["items"]
+                    lines.append(f"{prefix}  - 列表元素 ({item.get('type', 'string')})")
+                    if item.get("type") == "dict": add_schema_lines(item.get("properties", {}), item.get("required", []), indent + 2)
+        add_schema_lines(schema.get("properties", {}), schema.get("required", []))
+        example = {}
+        for field, spec in schema.get("properties", {}).items():
+            if "const" in spec: example[field] = spec["const"]
+            elif "default" in spec: example[field] = spec["default"]
+            else: example[field] = {"string": "", "integer": 0, "float": 0.0, "dict": {}, "list": []}[spec["type"]]
+        lines += ["", "请求体示例：", "```json", json.dumps(example, ensure_ascii=False), "```", ""]
     if bounded:
         lines += [
             f"这是一个**长时间运行的流式接口**（SSE），预计运行约 {expected} 秒后自动结束。",
