@@ -89,6 +89,10 @@ export default function ToolDetailPage() {
 
   async function handleEdit() {
     if (!provider) return;
+    if (provider.subtype === "http_stream") {
+      navigate(`/tools/${provider.id}/edit`);
+      return;
+    }
     setSavedMessage(null);
     let full = provider;
     try {

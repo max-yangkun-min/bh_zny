@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from .tool_endpoints import coerce_stream_body, validate_request_schema
 
 _UA = "BladeHub/1.0"
 _TIMEOUT = 30.0
@@ -187,14 +188,15 @@ _STREAM_MAX_BYTES = 64_000
 
 
 def _http_stream_discover(config: dict) -> list[dict]:
-    return [
-        {
+    item = {
             "name": "stream",
             "method": str(config.get("method") or "GET").upper(),
             "path": _url(config),
             "summary": str(config.get("chunk_desc") or "流式接口（SSE）"),
         }
-    ]
+    if isinstance(config.get("request_schema"), dict):
+        item["request_schema"] = config["request_schema"]
+    return [item]
 
 
 async def _http_stream_invoke(config: dict, call: dict) -> dict:
@@ -210,7 +212,12 @@ async def _http_stream_invoke(config: dict, call: dict) -> dict:
     headers = {"User-Agent": _UA, "Accept": "text/event-stream", **_extra_headers(call)}
     if isinstance(config.get("headers"), dict):
         headers = {**{str(k): str(v) for k, v in config["headers"].items()}, **headers}
-    body = call.get("body") if call.get("body") is not None else config.get("body")
+    body = call.get("body") if call.get("body") is not None else call.get("args")
+    if body is None:
+        body = config.get("body")
+    schema = config.get("request_schema")
+    if isinstance(schema, dict):
+        body = coerce_stream_body(schema, body)
 
     start = time.monotonic()
     chunks: list[dict] = []

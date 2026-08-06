@@ -157,6 +157,7 @@ export function ResourceToolPanel({ id, subtype }: { id: number; subtype: string
                     <p className="text-xs text-gray-500">
                       预览最多读取 20 行 / 10 秒后自动断开；每行带相对到达时间（毫秒），可确认是否真在流式推送。
                     </p>
+                    {selected.request_schema != null && <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg border border-gray-800 bg-gray-950 p-2 text-xs text-gray-500">{JSON.stringify(selected.request_schema, null, 2)}</pre>}
                     <textarea
                       value={body}
                       onChange={(e) => setBody(e.target.value)}

@@ -16,6 +16,7 @@ import LoginPage from "./pages/LoginPage";
 import ToolDetailPage from "./pages/ToolDetailPage";
 import ToolListPage from "./pages/ToolListPage";
 import ToolRegisterPage from "./pages/ToolRegisterPage";
+import StreamToolEditPage from "./pages/StreamToolEditPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import OAuthCallbackPage from "./pages/OAuthCallbackPage";
 import SkillDetailPage from "./pages/SkillDetailPage";
@@ -57,6 +58,7 @@ export default function App() {
           <Route path="/software-factory/:slug" element={<SoftwareFactoryDetailPage />} />
           <Route path="/tools" element={<ToolListPage />} />
           <Route path="/tools/register" element={<ToolRegisterPage />} />
+          <Route path="/tools/:id/edit" element={<StreamToolEditPage />} />
           <Route path="/tools/:id" element={<ToolDetailPage />} />
           <Route path="/knowledge-bases" element={<KnowledgeBaseListPage />} />
           <Route path="/knowledge-bases/register" element={<KnowledgeBaseRegisterPage />} />
