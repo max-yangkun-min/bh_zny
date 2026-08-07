@@ -33,7 +33,11 @@ dependencies = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "respx>=0.21",
-    "mcp>=1.28.0",
+    # 上界必须留着：mcp 2.0 把 streamablehttp_client 改名成 streamable_http_client，
+    # 并去掉了 headers/timeout 参数（改成传 httpx2 客户端）。resource_tools.py 还是 1.x
+    # 写法，装上 2.x 会在注册 MCP server、discover 工具时 ImportError。
+    # 镜像用 pip install -e . 构建、不读 uv.lock，所以只能靠这里的上界挡住。
+    "mcp>=1.28.0,<2",
     "jinja2>=3.1.6",
 ]
 
