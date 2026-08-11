@@ -58,6 +58,7 @@ export interface DiscoveredTool {
   method?: string;
   path?: string;
   input_schema?: unknown;
+  request_schema?: unknown;
 }
 
 export type ResourceDetail = ResourceItem;
