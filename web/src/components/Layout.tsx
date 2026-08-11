@@ -26,16 +26,29 @@ import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
 
-const NAV = [
+const NAV: {
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  end?: boolean;
+  beta?: boolean;
+}[] = [
   { to: "/", label: "首页", icon: LayoutDashboard, end: true },
   { to: "/skills", label: "Skill 商店", icon: Store },
   { to: "/solutions", label: "解决方案", icon: LayoutGrid },
   { to: "/data-sources", label: "数据源", icon: Database },
   { to: "/software-factory", label: "软件工厂", icon: Factory },
   { to: "/tools", label: "工具", icon: Wrench },
-  { to: "/knowledge-bases", label: "知识库", icon: BookOpen },
-  { to: "/agents", label: "智能体", icon: Bot },
+  { to: "/knowledge-bases", label: "知识库", icon: BookOpen, beta: true },
+  { to: "/agents", label: "智能体", icon: Bot, beta: true },
 ];
+
+// beta 徽标：贴着菜单项右上角
+const BetaBadge = () => (
+  <span className="ml-auto self-start rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] leading-4 font-medium text-amber-400 light:border-amber-400/50 light:bg-amber-50 light:text-amber-600">
+    Beta
+  </span>
+);
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
@@ -110,7 +123,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
         {/* Nav（可滚动，挤不下底部控件时不会被裁切） */}
         <nav className="flex-1 overflow-y-auto flex flex-col gap-0.5 px-2 py-2.5">
-          {navItems.map(({ to, label, icon: Icon, end }) => (
+          {navItems.map(({ to, label, icon: Icon, end, beta }) => (
             <NavLink
               key={to}
               to={to}
@@ -119,6 +132,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             >
               <Icon className="w-[17px] h-[17px] shrink-0" />
               <span>{label}</span>
+              {beta ? <BetaBadge /> : null}
             </NavLink>
           ))}
 
@@ -253,7 +267,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
         {mobileOpen && (
           <nav className="sm:hidden border-b border-gray-800 bg-gray-900 light:bg-white px-2 py-2 flex flex-col gap-0.5">
-            {navItems.map(({ to, label, icon: Icon, end }) => (
+            {navItems.map(({ to, label, icon: Icon, end, beta }) => (
               <NavLink
                 key={to}
                 to={to}
@@ -263,6 +277,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               >
                 <Icon className="w-[17px] h-[17px] shrink-0" />
                 <span>{label}</span>
+                {beta ? <BetaBadge /> : null}
               </NavLink>
             ))}
             {authEnabled && user && (
