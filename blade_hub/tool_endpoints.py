@@ -140,9 +140,14 @@ def endpoints_to_openapi(
             if not isinstance(example, (dict, list)):
                 # 裸标量（123 / "abc"）虽是合法 JSON，但既不像请求体，也没法生成有意义的 schema
                 raise ValueError(f"第 {i + 1} 个接口的请求体示例必须是 JSON 对象或数组")
-            body_type = "array" if isinstance(example, list) else "object"
+            if isinstance(example, list):
+                # OpenAPI 3.0 要求 array 必须带 items；按首元素推断，空数组给空 Schema Object
+                items: dict[str, Any] = {"type": "object"} if example and isinstance(example[0], dict) else {}
+                body_schema: dict[str, Any] = {"type": "array", "items": items}
+            else:
+                body_schema = {"type": "object"}
             op["requestBody"] = {
-                "content": {"application/json": {"schema": {"type": body_type}, "example": example}}
+                "content": {"application/json": {"schema": body_schema, "example": example}}
             }
 
         if method.lower() in paths.setdefault(path, {}):

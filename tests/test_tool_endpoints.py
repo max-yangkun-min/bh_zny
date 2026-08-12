@@ -99,8 +99,13 @@ def test_endpoints_to_openapi_array_body_gets_array_schema():
     ep = _ep(method="POST", body_example='[{"sku": "A1"}]')
     spec = endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[ep])
     body = spec["paths"]["/orders"]["post"]["requestBody"]["content"]["application/json"]
-    assert body["schema"] == {"type": "array"}
+    assert body["schema"] == {"type": "array", "items": {"type": "object"}}
     assert body["example"] == [{"sku": "A1"}]
+    # 空数组：items 必须存在（OpenAPI 3.0 要求），给空 Schema Object
+    ep2 = _ep(method="POST", body_example="[]")
+    spec2 = endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[ep2])
+    body2 = spec2["paths"]["/orders"]["post"]["requestBody"]["content"]["application/json"]
+    assert body2["schema"] == {"type": "array", "items": {}}
 
 
 def test_endpoints_to_openapi_rejects_duplicate_and_empty():
