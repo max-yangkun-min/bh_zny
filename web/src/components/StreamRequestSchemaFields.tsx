@@ -10,6 +10,7 @@ export type SchemaField = {
   children: SchemaField[];
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const emptySchemaField = (): SchemaField => ({
   name: "", description: "", type: "string", fixed: "", defaultValue: "", required: false, children: [],
 });
@@ -55,6 +56,7 @@ function buildProperties(fields: SchemaField[]): { properties: Record<string, un
   return { properties, required };
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function buildRequestSchema(fields: SchemaField[]): Record<string, unknown> {
   const nested = buildProperties(fields);
   return { type: "object", properties: nested.properties, required: nested.required };
