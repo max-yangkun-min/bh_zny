@@ -90,6 +90,43 @@ function parseQueryParams(text: string): Array<{ name: string; description: stri
     .filter((p) => p.name);
 }
 
+// 用户把整段 JSON 对象贴进「查询参数」框时，失焦自动转成「名称 | 说明」行；
+// 转不了原样保留，后端还有参数名校验兜底。
+function jsonToParamLines(text: string): string {
+  const t = text.trim();
+  if (!t.startsWith("{")) return text;
+  try {
+    const obj: unknown = JSON.parse(t);
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return text;
+    const entries = Object.entries(obj as Record<string, unknown>);
+    // key 带行格式的分隔符（| 或换行）时放弃转换，交给后端校验拒掉，
+    // 否则会静默劈出错误的参数名——正是本功能要消灭的问题
+    if (entries.some(([k]) => /[|\r\n]/.test(k))) return text;
+    return entries
+      .map(([k, v]) => {
+        // 说明里的 | 和换行会破坏行格式，规范化成全角逗号/空格
+        const desc =
+          typeof v === "string" ? v.replace(/[|\r\n]+/g, "，").replace(/\s+/g, " ").trim() : "";
+        return desc ? `${k} | ${desc}` : k;
+      })
+      .join("\n");
+  } catch {
+    return text;
+  }
+}
+
+// 请求体示例的即时校验提示；后端同样会拒，这里只是提前亮出来
+function bodyExampleProblem(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  try {
+    const v: unknown = JSON.parse(t);
+    return typeof v === "object" && v !== null ? null : "需为 JSON 对象或数组";
+  } catch {
+    return "不是合法 JSON";
+  }
+}
+
 export default function ToolRegisterPage() {
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
@@ -209,7 +246,8 @@ export default function ToolRegisterPage() {
             path: e.path.trim(),
             description: e.description.trim(),
             query_params: parseQueryParams(e.queryParams),
-            body_example: e.bodyExample.trim(),
+            // GET 的请求体框是隐藏的，残留草稿不提交，避免报一个页面上看不见的字段错
+            body_example: e.method === "GET" ? "" : e.bodyExample.trim(),
           }));
       }
 
@@ -584,18 +622,29 @@ export default function ToolRegisterPage() {
                   <textarea
                     value={ep.queryParams}
                     onChange={(e) => patchEndpoint(i, { queryParams: e.target.value })}
+                    onBlur={(e) => {
+                      const converted = jsonToParamLines(e.target.value);
+                      if (converted !== e.target.value) patchEndpoint(i, { queryParams: converted });
+                    }}
                     rows={2}
                     placeholder={"查询参数，每行一个：名称 | 说明 | 必填（选填）\n例如：status | 订单状态 | 必填"}
                     className={inputClass}
                   />
                   {ep.method !== "GET" && (
-                    <textarea
-                      value={ep.bodyExample}
-                      onChange={(e) => patchEndpoint(i, { bodyExample: e.target.value })}
-                      rows={3}
-                      placeholder='请求体示例 JSON，如 {"sku": "A1", "count": 2}'
-                      className={`${inputClass} font-mono text-xs`}
-                    />
+                    <div>
+                      <textarea
+                        value={ep.bodyExample}
+                        onChange={(e) => patchEndpoint(i, { bodyExample: e.target.value })}
+                        rows={3}
+                        placeholder='请求体示例 JSON，如 {"sku": "A1", "count": 2}'
+                        className={`${inputClass} font-mono text-xs`}
+                      />
+                      {bodyExampleProblem(ep.bodyExample) && (
+                        <p className="mt-1 text-xs text-red-400">
+                          请求体示例{bodyExampleProblem(ep.bodyExample)}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               ))}

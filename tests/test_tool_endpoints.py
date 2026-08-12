@@ -64,11 +64,48 @@ def test_endpoints_to_openapi_basic():
         (_ep(method="TRACE"), "method 无效"),
         (_ep(path="orders"), "以 / 开头"),
         (_ep(body_example="{oops"), "不是合法 JSON"),
+        # 裸标量是合法 JSON 但既不像请求体也生成不了有意义的 schema
+        (_ep(body_example="123"), "JSON 对象或数组"),
+        # NaN/Infinity 是 python json 方言，不能写进 spec
+        (_ep(body_example='{"price": NaN}'), "非标准 JSON"),
+        # 把 JSON 粘进查询参数框劈出的垃圾参数名
+        (_ep(query_params=[{"name": "{"}]), "查询参数名不合法"),
+        (_ep(query_params=[{"name": '"status": "x",'}]), "查询参数名不合法"),
+        # 纯标点（粘贴 JSON 数组劈出的 [ / ]）也拦
+        (_ep(query_params=[{"name": "["}]), "查询参数名不合法"),
     ],
 )
 def test_endpoints_to_openapi_rejects(bad, msg):
     with pytest.raises(ValueError, match=msg):
         endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[bad])
+
+
+def test_endpoints_to_openapi_allows_real_world_param_names():
+    # OData 的 $filter、方括号、点号、中文都是真实存在的参数名，不发明封闭白名单
+    ep = _ep(
+        query_params=[
+            {"name": "filter[status]", "required": True},
+            {"name": "page.size"},
+            {"name": "$filter"},
+            {"name": "搜索词"},
+        ]
+    )
+    spec = endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[ep])
+    names = [p["name"] for p in spec["paths"]["/orders"]["get"]["parameters"]]
+    assert names == ["filter[status]", "page.size", "$filter", "搜索词"]
+
+
+def test_endpoints_to_openapi_array_body_gets_array_schema():
+    ep = _ep(method="POST", body_example='[{"sku": "A1"}]')
+    spec = endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[ep])
+    body = spec["paths"]["/orders"]["post"]["requestBody"]["content"]["application/json"]
+    assert body["schema"] == {"type": "array", "items": {"type": "object"}}
+    assert body["example"] == [{"sku": "A1"}]
+    # 空数组：items 必须存在（OpenAPI 3.0 要求），给空 Schema Object
+    ep2 = _ep(method="POST", body_example="[]")
+    spec2 = endpoints_to_openapi(title="t", description="", base_url="http://x", endpoints=[ep2])
+    body2 = spec2["paths"]["/orders"]["post"]["requestBody"]["content"]["application/json"]
+    assert body2["schema"] == {"type": "array", "items": {}}
 
 
 def test_endpoints_to_openapi_rejects_duplicate_and_empty():

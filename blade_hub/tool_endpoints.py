@@ -21,6 +21,10 @@ import re
 from typing import Any
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+# 查询参数名不做封闭白名单（$filter/中文都合法），只挡 JSON 粘贴的特征字符，
+# 并要求至少含一个词字符（\w 含 CJK），把 `{`、`[]`、`"status": "x",` 这类碎片拦下
+_QUERY_PARAM_FORBIDDEN_RE = re.compile(r'[\s{}",:]')
+_WORD_CHAR_RE = re.compile(r"\w")
 _STREAM_METHODS = {"GET", "POST"}
 _SCHEMA_TYPES = {"string", "integer", "float", "dict", "list"}
 _OP_ID_RE = re.compile(r"[^a-zA-Z0-9]+")
@@ -49,6 +53,10 @@ def prepare_tool_config(subtype: str, config: dict[str, Any], *, name: str = "",
 # ---------------------------------------------------------------------------
 # 接口集 → OpenAPI
 # ---------------------------------------------------------------------------
+
+
+def _reject_json_constant(const: str) -> Any:
+    raise ValueError(f"请求体示例包含非标准 JSON 值: {const}")
 
 
 def _op_id(method: str, path: str) -> str:
@@ -101,9 +109,16 @@ def endpoints_to_openapi(
         for p in raw_params:
             if not isinstance(p, dict) or not str(p.get("name") or "").strip():
                 continue
+            pname = str(p["name"]).strip()
+            if _QUERY_PARAM_FORBIDDEN_RE.search(pname) or not _WORD_CHAR_RE.search(pname):
+                # 最常见的来源是把整段 JSON 粘进了「查询参数」框，逐行劈出 { 、"key": ... 这类名字
+                raise ValueError(
+                    f"第 {i + 1} 个接口的查询参数名不合法: {pname!r}——"
+                    "请按「名称 | 说明 | 必填」每行一个填写，不要粘贴 JSON"
+                )
             params.append(
                 {
-                    "name": str(p["name"]).strip(),
+                    "name": pname,
                     "in": "query",
                     "required": bool(p.get("required")),
                     "description": str(p.get("description") or ""),
@@ -118,11 +133,21 @@ def endpoints_to_openapi(
             raise ValueError(f"第 {i + 1} 个接口的请求体示例必须是字符串")
         if isinstance(body_example, str) and body_example.strip():
             try:
-                example: Any = json.loads(body_example)
+                # parse_constant：NaN/Infinity 是 python json 的方言，写进 spec 会让严格消费方解析失败
+                example: Any = json.loads(body_example, parse_constant=_reject_json_constant)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"第 {i + 1} 个接口的请求体示例不是合法 JSON: {exc}") from exc
+            if not isinstance(example, (dict, list)):
+                # 裸标量（123 / "abc"）虽是合法 JSON，但既不像请求体，也没法生成有意义的 schema
+                raise ValueError(f"第 {i + 1} 个接口的请求体示例必须是 JSON 对象或数组")
+            if isinstance(example, list):
+                # OpenAPI 3.0 要求 array 必须带 items；按首元素推断，空数组给空 Schema Object
+                items: dict[str, Any] = {"type": "object"} if example and isinstance(example[0], dict) else {}
+                body_schema: dict[str, Any] = {"type": "array", "items": items}
+            else:
+                body_schema = {"type": "object"}
             op["requestBody"] = {
-                "content": {"application/json": {"schema": {"type": "object"}, "example": example}}
+                "content": {"application/json": {"schema": body_schema, "example": example}}
             }
 
         if method.lower() in paths.setdefault(path, {}):
