@@ -1,0 +1,268 @@
+"""Gitea 访问上下文 + 仓库列举 / 写入——skill、solution、软件工厂模板共用。
+
+原先长在 `routers/skills.py` 里，只有 skill 用。抽出来是因为模板要的是**同一套**
+「用调用者自己的 PAT 问 Gitea，让 Gitea 判权」——各写一份必然分叉。
+
+本模块不含任何资源类型语义：repo 前缀（`skill--` / `solution--` / `template--`）过滤、
+DTO 映射一律留给调用方。这里只回答三件事——你是谁、你带什么 token、你能列到哪些 repo。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Request
+
+from ..auth.db import User, get_user_db
+from ..auth.deps import _resolve_current_user
+from ..config import settings
+from . import service as gitea_service
+from .client import GiteaClient
+from .crypto import decrypt_pat
+from .errors import GiteaError, GiteaNotFound
+from .models import GiteaRepo
+from .runtime import get_gitea_client
+
+logger = logging.getLogger(__name__)
+
+_MAX_LIST_PAGES = 40
+_LIST_PAGE_SIZE = 50
+
+
+@dataclass(frozen=True, slots=True)
+class SkillsAccess:
+    """访问上下文：要么是登录用户带自己的 PAT，要么匿名带 admin token。"""
+
+    client: GiteaClient
+    token: str
+    user: User | None
+    gitea_username: str | None  # None = 匿名，或已登录但 PAT 未配发
+    is_admin: bool = False       # 平台管理员（bo is_admin claim）
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self.user is not None
+
+    @property
+    def can_write(self) -> bool:
+        """能不能代表这个人写 Gitea。
+
+        **写守卫和 DTO 里的"能管理吗"必须共用这一个判据。** 分开写就会漏掉
+        「已登录但 PAT 未配发」这一类：那种请求会降级用 admin token，而 Gitea 对
+        admin token 会把每个 repo 的 `permissions.admin` 都报成 true——直接照抄那个
+        位，未登录/未配发的人就会看到分享、删除入口，点了必然 401。
+        """
+        return self.user is not None and self.gitea_username is not None
+
+
+async def get_skills_access(request: Request) -> SkillsAccess:
+    client = get_gitea_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="存储后端未配置")
+
+    user = await _resolve_current_user(request)
+    # 平台管理员标记：bo 的 is_admin claim。**必须在 _resolve_current_user 之后读**——
+    # 是它把 blade_auth_claims 挂到 request.state 的（本地/无 auth 模式视为 admin）。
+    claims = getattr(request.state, "blade_auth_claims", None)
+    is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
+
+    if user is not None:
+        # delegate 模式：每次问 bo 要当前 PAT（bo 权威，撤销/重签即时生效）。
+        # 用 OAuth sub（= bo 侧用户 id）去问 bo，而非 bh 内部 user.id（两者不相等）。
+        sub = get_user_db().get_provider_sub(user.id) if settings.delegate_pat_to_bo() else None
+        if sub:
+            from ..auth.gitea_provisioning import (
+                GiteaAccessRevoked,
+                fetch_gitea_pat_from_bo,
+            )
+
+            try:
+                username, pat = await fetch_gitea_pat_from_bo(sub)
+                return SkillsAccess(client, pat, user, username, is_admin)
+            except GiteaAccessRevoked as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail="您的 Gitea 访问已被管理员撤销，请联系运维。",
+                ) from exc
+            except HTTPException:
+                raise
+            except Exception:
+                logger.warning("向 bo 取 PAT 失败 user=%s，回退本地缓存", user.id)
+
+        creds = get_user_db().get_gitea_credentials(user.id)
+        if creds is not None:
+            username, encrypted = creds
+            try:
+                pat = decrypt_pat(encrypted)
+            except Exception:
+                logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
+            else:
+                return SkillsAccess(client, pat, user, username, is_admin)
+        logger.warning("用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id)
+
+    if not settings.gitea_admin_token:
+        raise HTTPException(
+            status_code=503, detail="后端管理凭证未配置——无法处理匿名/未配发请求"
+        )
+    return SkillsAccess(client, settings.gitea_admin_token, None, None, is_admin)
+
+
+async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)) -> SkillsAccess:
+    """写路径要求真实登录用户（带 PAT），admin token 不允许代写。"""
+    if not access.can_write:
+        raise HTTPException(status_code=401, detail="登录后才能执行此操作")
+    return access
+
+
+# ---------------------------------------------------------------------------
+# 仓库列举
+# ---------------------------------------------------------------------------
+
+
+async def paginate(fetch) -> list:
+    """把一个 `async (page, limit) -> list[repo]` 的取数函数翻页拉完（带上限）。"""
+    out: list = []
+    for page in range(1, _MAX_LIST_PAGES + 1):
+        try:
+            chunk = await fetch(page, _LIST_PAGE_SIZE)
+        except GiteaNotFound:
+            raise
+        except GiteaError:
+            logger.exception("翻页拉 repo 失败 page=%d", page)
+            break
+        out.extend(chunk)
+        if len(chunk) < _LIST_PAGE_SIZE:
+            break
+    return out
+
+
+async def fetch_repos_for_listing(
+    access: SkillsAccess, *, org: str | None, preset_orgs: Sequence[str]
+) -> list:
+    """按 access 模式拉可见 repo（全部翻页拉完）。
+
+    ``preset_orgs`` 必填、无默认值：这份「所有人都能看到的 org」清单按资源类型不同，
+    给错了就会互相白扫、甚至把别的资源的 org 露进选择器。强制调用方明确给出。
+
+    注意不在 Gitea 侧按 limit 截断——一个命名空间里混着多种类型的 repo，必须翻全，
+    调用方再按自己的前缀过滤，否则 total / 分页会错。
+    """
+    if org is not None:
+        # 个人 namespace（= 当前用户）用 list_user_repos；不要用 list_my_repos
+        # （后者返回"自有 + 协作 + 所有 org 可见"，会把别处的 repo 混进"我的"）
+        if gitea_service.is_user_namespace(org, access.gitea_username):
+            return await paginate(
+                lambda p, n: access.client.list_user_repos(org, token=access.token, page=p, limit=n)
+            )
+        try:
+            return await paginate(
+                lambda p, n: access.client.list_repos_in_org(org, token=access.token, page=p, limit=n)
+            )
+        except GiteaNotFound:
+            try:
+                return await paginate(
+                    lambda p, n: access.client.list_user_repos(org, token=access.token, page=p, limit=n)
+                )
+            except GiteaNotFound:
+                return []
+
+    all_repos: list = []
+    seen_ids: set[int] = set()
+
+    def _extend(repos) -> None:
+        for r in repos:
+            if r.id not in seen_ids:
+                seen_ids.add(r.id)
+                all_repos.append(r)
+
+    for preset in preset_orgs:
+        try:
+            _extend(await paginate(
+                lambda p, n, _o=preset: access.client.list_repos_in_org(_o, token=access.token, page=p, limit=n)
+            ))
+        except GiteaError:
+            logger.exception("列 preset org %s 失败", preset)
+            continue
+
+    if access.is_authenticated:
+        _extend(await paginate(
+            lambda p, n: access.client.list_my_repos(token=access.token, page=p, limit=n)
+        ))
+
+    return all_repos
+
+
+async def repos_from_shares(
+    access: SkillsAccess, rows: Sequence[tuple[str, str]]
+) -> list[GiteaRepo]:
+    """按点对点分享记录取 repo。``rows`` = ``(owner, gitea_repo_name)``。
+
+    只返回当前身份仍读得到的——失权 / 被删的自动剔除（自愈）。分享可见性必须由 BH 的
+    分享表驱动：Gitea 的 `/user/repos` 不返回"我是协作者"的 repo。
+    """
+    if not access.is_authenticated:
+        return []
+    out: list[GiteaRepo] = []
+    for owner, repo_name in rows:
+        try:
+            repo = await access.client.get_repo(owner, repo_name, token=access.token)
+        except GiteaError:
+            repo = None
+        if repo is not None:
+            out.append(repo)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 仓库写入
+# ---------------------------------------------------------------------------
+
+
+async def sync_files_to_branch(
+    access: SkillsAccess,
+    *,
+    owner: str,
+    repo_name: str,
+    files: dict[str, bytes],
+    branch: str = "main",
+    message: str,
+) -> str | None:
+    """把一组文件同步进工作分支（一次 commit），让分支内容恰好等于 files。
+
+    返回新 commit 的 sha；内容无变化时返回 None。调用方已保证 repo 存在 + 有写权限。
+    """
+    current_tree = await access.client.get_tree(owner, repo_name, branch, token=access.token)
+    ops = gitea_service.build_sync_operations(current_tree, files)
+    if not ops:
+        return None
+    try:
+        result = await access.client.batch_contents(
+            owner, repo_name, files=ops, message=message, branch=branch, token=access.token,
+        )
+    except GiteaError as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=403, detail="无权写入该仓库")
+        logger.exception("批量写内容失败 %s/%s", owner, repo_name)
+        raise HTTPException(status_code=500, detail="内容写入失败")
+    return ((result.get("commit") or {}).get("sha")) or None
+
+
+async def rollback_repo(access: SkillsAccess, owner: str, repo_name: str) -> None:
+    """删掉刚建但首次上传失败的 repo。先用用户 PAT；删不动（org 下可能无删权）再用
+    admin token 兜底，避免留下占名孤儿。"""
+    try:
+        await access.client.delete_repo(owner, repo_name, token=access.token)
+        return
+    except GiteaError:
+        logger.warning("用户 PAT 回滚删 repo 失败，尝试 admin %s/%s", owner, repo_name)
+    if settings.gitea_admin_token:
+        try:
+            await access.client.delete_repo(
+                owner, repo_name, token=settings.gitea_admin_token
+            )
+            return
+        except GiteaError:
+            pass
+    logger.exception("回滚删除 repo 失败 %s/%s", owner, repo_name)

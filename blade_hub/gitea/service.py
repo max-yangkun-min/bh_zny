@@ -132,21 +132,54 @@ def _load_presets_config() -> dict:
     return data
 
 
-def preset_org_names() -> list[str]:
-    """preset org 名单，按 yaml 中出现顺序——影响 /skills/orgs 排序。"""
-    cfg = _load_presets_config()
-    orgs = cfg.get("preset_orgs") or []
-    names: list[str] = []
-    for item in orgs:
+def _preset_org_entries() -> list[tuple[str, dict]]:
+    """[(org 名, 该 org 的 yaml 条目)]，按出现顺序。纯字符串条目补成空 dict。"""
+    out: list[tuple[str, dict]] = []
+    for item in _load_presets_config().get("preset_orgs") or []:
         if isinstance(item, str):
-            names.append(item)
+            out.append((item, {}))
         elif isinstance(item, dict) and item.get("name"):
-            names.append(str(item["name"]))
-    return names
+            out.append((str(item["name"]), item))
+    return out
+
+
+def preset_org_prefix(org: str) -> str:
+    """该 preset org 存放哪类资源——用 repo 名前缀表达。
+
+    默认 `skill--`（skill 与 solution 同住这批默认 org，靠各自前缀区分）。软件工厂
+    模板 org 在 presets.yaml 里声明 ``repo_prefix: template--``，于是同一套 bootstrap
+    既能灌预置 skill、也能灌预置模板。
+    """
+    for name, entry in _preset_org_entries():
+        if name == org:
+            return str(entry.get("repo_prefix") or SKILL_REPO_PREFIX)
+    return SKILL_REPO_PREFIX
+
+
+def preset_org_names(prefix: str) -> list[str]:
+    """存放 ``prefix`` 这类资源的 preset org，按 yaml 出现顺序（影响展示排序）。
+
+    **prefix 必填、没有"全部"这个默认值**——历史上这里给过无过滤默认值，结果每个
+    调用方都悄悄拿到了别的资源类型的 org：新用户首登把预置模板全 star 进"已安装"、
+    solution 列表白扫模板目录、skill 的 org 选择器里冒出空的模板 org。签名强制表态，
+    这一类问题就写不出来。
+
+    要"所有 preset org"（例如匿名白名单，与资源类型无关）请用 `all_preset_orgs()`。
+
+    ⚠️ 不要拿 SOLUTION_REPO_PREFIX 来调这个函数：solution 没有专属 preset org，
+    它散在默认那批里，按 `solution--` 过滤会返回空列表、让 solution 全部消失。
+    solution 应当用 `SKILL_REPO_PREFIX`（= 通用预置 org）。
+    """
+    return [name for name, _ in _preset_org_entries() if preset_org_prefix(name) == prefix]
+
+
+def all_preset_orgs() -> list[str]:
+    """所有 preset org，不分资源类型。只给"与类型无关"的判断用（如匿名白名单）。"""
+    return [name for name, _ in _preset_org_entries()]
 
 
 def is_preset_org(org: str) -> bool:
-    return org in preset_org_names()
+    return org in all_preset_orgs()
 
 
 @lru_cache(maxsize=1)

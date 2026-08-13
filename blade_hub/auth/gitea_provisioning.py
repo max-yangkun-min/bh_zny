@@ -375,21 +375,22 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
     if client is None:
         return
 
-    from ..gitea.service import preset_org_names
-    from ..solutions import is_solution_repo
+    from ..gitea.service import SKILL_REPO_PREFIX, is_skill_repo, preset_org_names
 
     try:
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
-        for org in preset_org_names():
+        # 只扫 skill 的预置 org——模板 org 里一个 skill 都没有
+        for org in preset_org_names(SKILL_REPO_PREFIX):
             page = 1
             while True:
                 repos = await client.list_repos_in_org(org, token=token, page=page, limit=50)
                 if not repos:
                     break
                 for repo in repos:
-                    # preset 预装只针对 skill;solution(solution-- 仓库)必须用户自己
-                    # 显式安装(star),不随首登自动装,否则新用户一上来就一堆"已安装"方案。
-                    if is_solution_repo(repo.name):
+                    # 预装只针对 skill。正向按前缀过滤：顺带挡掉 solution--（必须
+                    # 用户自己显式安装，否则新用户一上来一堆"已安装"方案）和
+                    # template--（万一混进 skill org）。
+                    if not is_skill_repo(repo.name):
                         continue
                     await client.star_repo(org, repo.name, token=token)
                 if len(repos) < 50:

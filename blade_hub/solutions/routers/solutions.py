@@ -237,7 +237,9 @@ async def _fetch_solution_repos(
         else:
             # preset org + 用户自己看得到的（个人 + 加入的 org）。不带 preset 的话登录用户
             # 看不到种子 solutions，反而比匿名还少（Codex P2 反馈）。
-            for preset in gitea_service.preset_org_names():
+            # solution 没有专属 preset org，散在通用那批里（靠 solution-- 前缀区分）。
+            # 按 SOLUTION_REPO_PREFIX 过滤会返回空列表、让 solution 全消失。
+            for preset in gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX):
                 page = 1
                 while page <= _MAX_LIST_PAGES:
                     batch = await access.client.list_repos_in_org(
@@ -301,7 +303,9 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
     """solution 的可见 org——和 skill 那侧同源（preset + 用户加入的 + 自己 namespace）。
     前端 SolutionListPage / SolutionUploadPage 用它做归属选项。
     """
-    preset = list(gitea_service.preset_org_names())
+    # 这里是「把 preset org 从用户可写空间里剔掉」的排除集，与资源类型无关——
+    # 模板 org 也该留在里面，否则它的成员会在 solution 归属下拉里看到它。
+    preset = list(gitea_service.all_preset_orgs())
     display_by_slug: dict[str, str] = {}
     user_orgs_names: list[str] = []
     if access.is_authenticated:

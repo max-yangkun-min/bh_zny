@@ -57,7 +57,7 @@ async def _all_repos(client, token: str) -> list:
 
 
 async def reset_presets(client, token: str, *, apply: bool) -> None:
-    preset_orgs = gitea_service.preset_org_names()
+    preset_orgs = gitea_service.all_preset_orgs()
     if not preset_orgs:
         logger.info("[presets] presets.yaml 没有 preset_orgs，跳过")
         return
@@ -84,7 +84,7 @@ async def reset_presets(client, token: str, *, apply: bool) -> None:
 
 async def reset_user_junk(client, token: str, *, apply: bool) -> None:
     """删掉所有 owner 不是 preset org 的 repo（用户 fork/自建的测试垃圾）。"""
-    preset = set(gitea_service.preset_org_names())
+    preset = set(gitea_service.all_preset_orgs())
     repos = await _all_repos(client, token)
     victims = [r for r in repos if r.owner_login not in preset]
     if not victims:
