@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from urllib.parse import quote
@@ -53,8 +54,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/software-factory", tags=["software-factory"])
 
-# owner / slug 合法性：跟 Gitea 一致（字母数字 . _ -）
-_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+# owner 合法性：跟 Gitea 的 AlphaDashDot 一致（ASCII 字母数字 . _ -）。
+# re.ASCII 不能省——默认 `\w` 认 Unicode，会放过 `a模板` 这种 Gitea 建不出来的名字。
+# slug 用包级的 is_valid_slug()（同一套规则，列表准入也用它）。
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$", re.ASCII)
 
 # 模板要带演示素材（封面/截图/视频），比 skill 的 50MB 宽。
 #
@@ -73,6 +76,14 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 # batch_contents 按累计字节切片、分多次 commit（代价：一次上传变多个 commit、
 # 不再原子），见 issue #234。不要靠「把这个数调大」来解决问题。
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+
+def _no_store(access: SkillsAccess) -> dict[str, str]:
+    """登录态读到的可能是私有模板——必须挡住共享代理/CDN 把它缓存给下一个访客。
+
+    匿名请求只可能读到预置 org 下的公开内容，可以照常缓存。
+    """
+    return {"Cache-Control": "private, no-store"} if access.is_authenticated else {}
+
 
 def _check_ref(owner: str, slug: str, access: SkillsAccess) -> None:
     """校验 owner/slug 形状，并对匿名请求做 preset org 白名单。
@@ -114,8 +125,7 @@ async def list_templates(
 
     这三项正好是 Gitea 用调用者 PAT 直接能回答的，BH 不往结果里注入任何东西。
     """
-    if access.is_authenticated:
-        response.headers["Cache-Control"] = "private, no-store"
+    response.headers.update(_no_store(access))
 
     visible = await fetch_repos_for_listing(access, org=None, preset_orgs=_preset_orgs())
     items = await reader.summaries(access, [r for r in visible if is_template_repo(r.name)])
@@ -125,8 +135,14 @@ async def list_templates(
 
 
 @router.get("/{owner}/{slug}", response_model=TemplateDetail)
-async def get_template(owner: str, slug: str, access: SkillsAccess = Depends(get_skills_access)):
+async def get_template(
+    response: Response,
+    owner: str,
+    slug: str,
+    access: SkillsAccess = Depends(get_skills_access),
+):
     _check_ref(owner, slug, access)
+    response.headers.update(_no_store(access))
     detail = await reader.detail(access, owner, slug)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Template not found: {owner}/{slug}")
@@ -135,9 +151,13 @@ async def get_template(owner: str, slug: str, access: SkillsAccess = Depends(get
 
 @router.get("/{owner}/{slug}/files", response_model=FileListResponse)
 async def list_template_files(
-    owner: str, slug: str, access: SkillsAccess = Depends(get_skills_access)
+    response: Response,
+    owner: str,
+    slug: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _check_ref(owner, slug, access)
+    response.headers.update(_no_store(access))
     res = await reader.list_files(access, owner, slug)
     if res is None:
         raise HTTPException(status_code=404, detail=f"Template not found: {owner}/{slug}")
@@ -146,9 +166,14 @@ async def list_template_files(
 
 @router.get("/{owner}/{slug}/files/{file_path:path}", response_model=FileContentResponse)
 async def get_template_file(
-    owner: str, slug: str, file_path: str, access: SkillsAccess = Depends(get_skills_access)
+    response: Response,
+    owner: str,
+    slug: str,
+    file_path: str,
+    access: SkillsAccess = Depends(get_skills_access),
 ):
     _check_ref(owner, slug, access)
+    response.headers.update(_no_store(access))
     safe = reader.safe_rel_path(file_path)
     if safe is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -213,7 +238,7 @@ async def get_template_media(
         await upstream.close()
         raise HTTPException(status_code=413, detail="Media too large")
 
-    passthru = {"X-Content-Type-Options": "nosniff"}
+    passthru = {"X-Content-Type-Options": "nosniff", **_no_store(access)}
     for k in ("content-range", "accept-ranges", "content-length"):
         if k in upstream.headers:
             passthru[k] = upstream.headers[k]
@@ -236,7 +261,10 @@ async def download_template(
     return Response(
         content=blob,
         media_type="application/zip",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '.zip')}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(slug + '.zip')}",
+            **_no_store(access),
+        },
     )
 
 
@@ -334,9 +362,12 @@ async def create_template(
             access, owner=owner, repo_name=repo_name, files=files,
             branch="main", message="publish template content",
         )
-    except Exception:
-        # 首次上传失败 → 删掉刚建的仓库，否则 slug 被占且用户无法从 bh 清理
-        await rollback_repo(access, owner, repo_name)
+    except BaseException:
+        # 必须是 BaseException：客户端断开会让这个任务收到 CancelledError，而它不是
+        # Exception 的子类——只 catch Exception 的话，取消会绕过回滚，留下一个空仓库。
+        # 那个仓库对 reader 不可见（没有 manifest），用户再传同名 slug 只会撞 409。
+        # 回滚本身要 shield 起来，否则它自己也会被同一个取消打断。
+        await asyncio.shield(rollback_repo(access, owner, repo_name))
         raise
     reader.reset_caches()
     return UploadResponse(id=f"{owner}/{slug}", version="main", message="created")

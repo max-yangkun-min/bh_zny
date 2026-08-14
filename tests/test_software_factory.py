@@ -430,3 +430,15 @@ def test_anonymous_read_allowlists_are_resource_specific(presets):
     # is_any_preset_org 只回答「是不是用户自己的 org」这个第三类问题
     assert gitea_service.is_any_preset_org("software-factory")
     assert not gitea_service.is_any_preset_org("alice")
+
+
+def test_slug_validator_rejects_non_ascii():
+    """默认的 `\w` 认 Unicode——`a模板` 会被判合法、原样送去建仓库，被 Gitea 拒掉
+    之后还以「重名冲突」的面目报给用户。必须 re.ASCII。"""
+    from blade_hub.software_factory import is_valid_slug
+
+    assert is_valid_slug("react-dashboard")
+    assert is_valid_slug("a.b_c-1")
+    assert not is_valid_slug("a模板")
+    assert not is_valid_slug("aé")
+    assert not is_valid_slug("_demo")

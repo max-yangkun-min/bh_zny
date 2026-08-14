@@ -26,7 +26,9 @@ _logger = logging.getLogger(__name__)
 # 对外 slug 的合法形状——与 Gitea 的 repo 名规则一致（字母数字开头，其后字母数字
 # . _ -）。**列表准入和路由校验必须共用它**：两边各写一套的话，会出现
 # 「列表里列得出、点进去 400」这种最难查的不一致。
-_SLUG_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+# re.ASCII 是必须的：默认 `\w` 认 Unicode，`a模板` 这种会被判合法，之后原样送去
+# 建仓库，被 Gitea 拒掉再以「重名冲突」的面目报给用户——错得还很误导。
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$", re.ASCII)
 
 TEMPLATE_REPO_PREFIX = "template--"
 MANIFEST_FILENAME = "manifest.json"

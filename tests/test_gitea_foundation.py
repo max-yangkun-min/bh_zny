@@ -205,3 +205,24 @@ async def test_cancelling_one_waiter_does_not_abort_the_others():
 
     assert await leader == "v"
     assert await asyncio.wait_for(survivor, timeout=1) == "v"
+
+
+async def test_clear_invalidates_loads_already_in_flight():
+    """clear() 之前就启动的回源不许写回缓存——否则「删掉再重建同名资源」时，旧内容
+    会被一个在途的旧回源重新填上，继续端出整整一个 TTL。"""
+    cache: TtlCache[str, str] = TtlCache(ttl_seconds=60, max_entries=8)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await release.wait()
+        return "old", True
+
+    task = asyncio.create_task(cache.get_or_load("k", slow))
+    await started.wait()
+    cache.clear()          # 模板被删除 / 重建
+    release.set()
+
+    assert await task == "old"      # 本次请求照常拿到结果
+    assert cache.peek("k") is None  # 但它没有污染清空后的缓存

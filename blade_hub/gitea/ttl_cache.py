@@ -37,11 +37,19 @@ class TtlCache(Generic[K, V]):
         self._max = max_entries
         self._entries: dict[K, tuple[float, V]] = {}
         self._inflight: dict[K, asyncio.Future] = {}
+        # 失效代数：clear() 递增它，在途的回源结果如果诞生于上一代就不许写回。
+        self._generation = 0
 
     def clear(self) -> None:
-        """测试 / 手工刷新用。in-flight 也清掉——测试间事件循环会换。"""
+        """清空缓存。
+
+        只清 entries 是不够的：clear() 之前就启动的回源仍在跑，它稍后会 put() 回来，
+        把刚清掉的缓存重新填上。删除模板后立刻重建同名 slug 时，key 里是分支名而不是
+        commit sha，于是旧 manifest 会被继续端出整整一个 TTL。递增代数把那些结果作废。
+        """
         self._entries.clear()
         self._inflight.clear()
+        self._generation += 1
 
     def _lookup(self, key: K) -> object:
         """命中返回值本身（可能是 None），未命中/过期返回 _MISS。"""
@@ -87,6 +95,7 @@ class TtlCache(Generic[K, V]):
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         self._inflight[key] = fut
+        generation = self._generation
         try:
             value, cacheable = await loader()
         except BaseException:
@@ -98,7 +107,10 @@ class TtlCache(Generic[K, V]):
             # 注意：value 为 None 时也要存——那代表"查过了、确实没有"，
             # 不存的话这个 key 会被反复回源。是否值得缓存由 loader 用
             # cacheable 表态，不由值是不是 None 决定。
-            if cacheable:
+            # generation 变了说明期间有人 clear 过：这份结果属于旧世界，只交给本次
+            # 请求用，不许写回缓存——否则删除后立刻重建同名 slug 时，旧 manifest 会被
+            # 一个「clear 之前就已启动」的回源重新填回来，继续端出整整一个 TTL。
+            if cacheable and generation == self._generation:
                 self.put(key, value)
             if not fut.done():
                 fut.set_result(value)
