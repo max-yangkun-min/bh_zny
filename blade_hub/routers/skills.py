@@ -17,25 +17,29 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.db import User, get_user_db
-from ..auth.deps import _resolve_current_user
+from ..auth.db import get_user_db
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
-from ..gitea.client import GiteaClient
-from ..gitea.crypto import decrypt_pat
+from ..gitea.access import (
+    SkillsAccess,
+    fetch_repos_for_listing,
+    get_skills_access,
+    repos_from_shares,
+    require_skills_write,
+    rollback_repo as _rollback_repo,
+    sync_files_to_branch,
+)
 from ..gitea.errors import GiteaError, GiteaNotFound
-from ..gitea.runtime import get_gitea_client
+from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
 from ..skill_share_models import SkillShare
@@ -97,92 +101,8 @@ def _validate_repo_dir_path(dir_path: str) -> str:
     return _validate_repo_file_path(dir_path)
 
 
-# ---------------------------------------------------------------------------
-# 鉴权 / 访问上下文
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class SkillsAccess:
-    """skill 路由的访问上下文：要么是登录用户带自己的 PAT，要么匿名带 admin token。
-
-    匿名上下文下，service 层会把可见 org 限制到 preset_orgs，避免泄漏。
-    """
-
-    client: GiteaClient
-    token: str
-    user: User | None
-    gitea_username: str | None  # None = 匿名或 PAT 未配发
-    is_admin: bool = False       # 平台管理员（bo is_admin claim）；跨 org 全量视图 + 删除越权用
-
-    @property
-    def is_authenticated(self) -> bool:
-        return self.user is not None
-
-
-async def get_skills_access(request: Request) -> SkillsAccess:
-    client = get_gitea_client()
-    if client is None:
-        raise HTTPException(
-            status_code=503, detail="存储后端未配置"
-        )
-
-    user = await _resolve_current_user(request)
-    # 平台管理员标记：bo 的 is_admin claim。**必须在 _resolve_current_user 之后读**——
-    # 是它把 blade_auth_claims 挂到 request.state 的（本地/无 auth 模式视为 admin，与 require_admin 一致）。
-    claims = getattr(request.state, "blade_auth_claims", None)
-    is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
-
-    if user is not None:
-        # delegate 模式：每次问 bo 要当前 PAT（bo 权威，撤销/重签即时生效），不吃本地陈旧缓存。
-        # 用 OAuth sub（= bo 侧用户 id）去问 bo，而非 bh 内部 user.id（两者不相等）。
-        sub = get_user_db().get_provider_sub(user.id) if settings.delegate_pat_to_bo() else None
-        if sub:
-            from ..auth.gitea_provisioning import (
-                GiteaAccessRevoked,
-                fetch_gitea_pat_from_bo,
-            )
-
-            try:
-                username, pat = await fetch_gitea_pat_from_bo(sub)
-                return SkillsAccess(client, pat, user, username, is_admin)
-            except GiteaAccessRevoked as exc:
-                raise HTTPException(
-                    status_code=403,
-                    detail="您的 Gitea 访问已被管理员撤销，请联系运维。",
-                ) from exc
-            except HTTPException:
-                raise
-            except Exception:
-                logger.warning("向 bo 取 PAT 失败 user=%s，回退本地缓存", user.id)
-
-        creds = get_user_db().get_gitea_credentials(user.id)
-        if creds is not None:
-            username, encrypted = creds
-            try:
-                pat = decrypt_pat(encrypted)
-            except Exception:
-                logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
-            else:
-                return SkillsAccess(client, pat, user, username, is_admin)
-        # 已登录但 PAT 尚未配发——降级走 admin token，只能看 preset
-        logger.warning(
-            "用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id
-        )
-
-    if not settings.gitea_admin_token:
-        raise HTTPException(
-            status_code=503,
-            detail="后端管理凭证未配置——无法处理匿名/未配发请求",
-        )
-    return SkillsAccess(client, settings.gitea_admin_token, None, None, is_admin)
-
-
-async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)) -> SkillsAccess:
-    """写路径要求真实登录用户（带 PAT），admin token 不允许代写。"""
-    if not access.is_authenticated or access.gitea_username is None:
-        raise HTTPException(status_code=401, detail="登录后才能执行此操作")
-    return access
+# 访问上下文（SkillsAccess / get_skills_access / require_skills_write）与仓库
+# 列举、写入、回滚都在 ../gitea/access.py——solution 与软件工厂模板复用同一套。
 
 
 # 版本/tag 名：字母数字 . _ -（Gitea tag 允许更多，但收紧到安全集）
@@ -211,25 +131,6 @@ async def _list_all_tags(
     return tags
 
 
-async def _rollback_repo(access: SkillsAccess, owner: str, repo_name: str) -> None:
-    """删掉刚建但首次上传失败的 repo。先用用户 PAT；删不动（org 下可能无删权）
-    再用 admin token 兜底，避免留下占名孤儿。"""
-    try:
-        await access.client.delete_repo(owner, repo_name, token=access.token)
-        return
-    except GiteaError:
-        logger.warning("用户 PAT 回滚删 repo 失败，尝试 admin %s/%s", owner, repo_name)
-    if settings.gitea_admin_token:
-        try:
-            await access.client.delete_repo(
-                owner, repo_name, token=settings.gitea_admin_token
-            )
-            return
-        except GiteaError:
-            pass
-    logger.exception("回滚删除 repo 失败 %s/%s", owner, repo_name)
-
-
 async def _sync_skill_to_branch(
     access: SkillsAccess,
     *,
@@ -255,21 +156,10 @@ async def _sync_skill_to_branch(
     if "SKILL.md" not in new_files:
         raise HTTPException(status_code=400, detail="zip 里缺 SKILL.md")
 
-    current_tree = await access.client.get_tree(org, repo_name, branch, token=access.token)
-    ops = gitea_service.build_sync_operations(current_tree, new_files)
-    if not ops:
-        return None
-    try:
-        result = await access.client.batch_contents(
-            org, repo_name, files=ops,
-            message=message, branch=branch, token=access.token,
-        )
-    except GiteaError as exc:
-        if exc.status_code == 403:
-            raise HTTPException(status_code=403, detail="无权上传该 skill")
-        logger.exception("批量写内容失败 %s/%s", org, repo_name)
-        raise HTTPException(status_code=500, detail="内容写入失败")
-    return ((result.get("commit") or {}).get("sha")) or None
+    return await sync_files_to_branch(
+        access, owner=org, repo_name=repo_name, files=new_files,
+        branch=branch, message=message,
+    )
 
 
 async def _upload_version(
@@ -315,12 +205,16 @@ async def _upload_version(
 
 
 def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
-    """匿名访问时，只允许 preset_orgs 下的 repo。登录用户不受此限制——
-    Gitea PAT 会真实判定。
+    """匿名访问时只放行 **skill 的** preset org。登录用户不受此限制——Gitea PAT
+    会真实判定。
+
+    必须按资源类型判，不能用「任意预置 org」：模板的预置 org 里可能躺着一个私有的
+    skill-- 仓库（维护者直接 git push 的），放行之后匿名请求走 admin token，就能
+    把它读出来。
     """
     if access.is_authenticated:
         return
-    if gitea_service.is_preset_org(org):
+    if org in _skill_presets():
         return
     raise HTTPException(status_code=404, detail=f"Org not found: {org}")
 
@@ -378,6 +272,12 @@ def _not_installed_zip(skill_id: str, top_dir: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+def _skill_presets() -> list[str]:
+    """skill 的预置 org。模板 org（repo_prefix: template--）下一个 skill 都没有，
+    扫它是白翻页，露到 org 选择器里更是干扰。"""
+    return gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)
+
+
 @router.get("/orgs")
 async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     """可见 org + 渲染元数据。
@@ -385,7 +285,11 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     - 匿名：只列 preset orgs。
     - 登录：preset orgs + 用户加入的 Gitea orgs + 自己的 namespace。
     """
-    preset = list(gitea_service.preset_org_names())
+    preset = _skill_presets()
+    # 「展示成 preset 的那批」按资源类型分（上面），但「不许用户往里建的那批」与
+    # 资源类型无关——模板的 preset org 也是预置空间。两者用同一份会出岔子：用户若
+    # 是模板 org 的成员，它就会以 can_author=true 出现在归属下拉里，而建仓路由用
+    # is_reserved_org() 一律 403。选择器给出的选项必须都是真能用的。
     # org slug → 展示名（full_name，可中文）。preset 各 get_org 拉一次；登录用户
     # 参与的 org 从 list_my_orgs 一把拿到。
     display_by_slug: dict[str, str] = {}
@@ -393,7 +297,13 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     if access.is_authenticated:
         try:
             my_orgs = await access.client.list_my_orgs(token=access.token)
-            user_orgs_names = [o.username for o in my_orgs if o.username not in preset]
+            # 必须用 is_reserved_org（casefold），不能拿集合做逐字比较：配置里写
+            # software-factory 而 Gitea 规范化成 Software-Factory 时，逐字比较放行，
+            # 于是它带着 can_author=true 进了归属下拉，而建仓路由用的 casefold 判据
+            # 会一律 403——选择器给出的选项必须都是真能用的。
+            user_orgs_names = [
+                o.username for o in my_orgs if not is_reserved_org(o.username)
+            ]
             for o in my_orgs:
                 if o.full_name:
                     display_by_slug[o.username] = o.full_name
@@ -436,7 +346,7 @@ async def list_categories(access: SkillsAccess = Depends(get_skills_access)):
 
     分类存在 repo 的 website 字段，list 响应自带，零额外调用。
     """
-    repos = await _fetch_repos_for_listing(access, org=None)
+    repos = await fetch_repos_for_listing(access, org=None, preset_orgs=_skill_presets())
     cats: list[str] = []
     seen: set[str] = set()
     for repo in repos:
@@ -452,86 +362,11 @@ async def list_categories(access: SkillsAccess = Depends(get_skills_access)):
 
 # 翻页拉取的安全上限——避免极端情况下无限翻页。混存非 skill repo 后必须翻全
 # 才能保证 skill 不被前几页的非 skill repo 挤掉。
-_MAX_LIST_PAGES = 40
-_LIST_PAGE_SIZE = 50
-
-
-async def _paginate(fetch) -> list:
-    """把一个 `async (page, limit) -> list[repo]` 的取数函数翻页拉完（带上限）。"""
-    out: list = []
-    for page in range(1, _MAX_LIST_PAGES + 1):
-        try:
-            chunk = await fetch(page, _LIST_PAGE_SIZE)
-        except GiteaNotFound:
-            raise
-        except GiteaError:
-            logger.exception("翻页拉 repo 失败 page=%d", page)
-            break
-        out.extend(chunk)
-        if len(chunk) < _LIST_PAGE_SIZE:
-            break
-    return out
-
-
-async def _fetch_repos_for_listing(
-    access: SkillsAccess, *, org: str | None
-) -> list:
-    """根据 access 模式选合适的 endpoint 拉 repo 列表（全部翻页拉完）。
-
-    注意：Gitea 混存非 skill repo，所以这里**不在 Gitea 侧按 limit 截断**——必须
-    把命名空间下的 repo 翻全，调用方再过滤 skill-- 前缀，否则 total/分页会错。
-    """
-    if org is not None:
-        # 个人 namespace（= 当前用户）用 list_user_repos；不要用 list_my_repos
-        # （后者返回"自有 + 协作 + 所有 org 可见"，会把别处的 skill 混进"我的"）
-        if gitea_service.is_user_namespace(org, access.gitea_username):
-            return await _paginate(
-                lambda p, l: access.client.list_user_repos(org, token=access.token, page=p, limit=l)
-            )
-        try:
-            return await _paginate(
-                lambda p, l: access.client.list_repos_in_org(org, token=access.token, page=p, limit=l)
-            )
-        except GiteaNotFound:
-            try:
-                return await _paginate(
-                    lambda p, l: access.client.list_user_repos(org, token=access.token, page=p, limit=l)
-                )
-            except GiteaNotFound:
-                return []
-
-    # org 未指定——先列 preset orgs（所有用户都能看到），再追加登录用户自己
-    # 能访问的额外 repo（own / collab / team），按 repo.id 去重。
-    all_repos = []
-    seen_ids: set[int] = set()
-
-    def _extend(repos) -> None:
-        for r in repos:
-            if r.id not in seen_ids:
-                seen_ids.add(r.id)
-                all_repos.append(r)
-
-    for preset in gitea_service.preset_org_names():
-        try:
-            _extend(await _paginate(
-                lambda p, l, _o=preset: access.client.list_repos_in_org(_o, token=access.token, page=p, limit=l)
-            ))
-        except GiteaError:
-            logger.exception("列 preset org %s 失败", preset)
-            continue
-
-    if access.is_authenticated:
-        _extend(await _paginate(
-            lambda p, l: access.client.list_my_repos(token=access.token, page=p, limit=l)
-        ))
-
-    return all_repos
-
-
 async def _shared_to_me_repos(access: SkillsAccess, session: AsyncSession) -> list[tuple]:
-    """当前用户被点对点分享的 skill repo（按 skill_shares 表驱动可见性——Gitea
-    /user/repos 不返回协作者 repo）。返回 (repo, sharer_bh_username) 列表，仅当前仍
-    可读、仍是 skill repo 的；失权/被删的自动剔除（自愈）。"""
+    """当前用户被点对点分享的 skill repo。返回 (repo, 分享者 bh 用户名)。
+
+    可见性由 skill_shares 表驱动——Gitea 的 /user/repos 不返回协作者 repo。
+    """
     if not access.is_authenticated or access.user is None:
         return []
     rows = (
@@ -539,17 +374,17 @@ async def _shared_to_me_repos(access: SkillsAccess, session: AsyncSession) -> li
             select(SkillShare).where(SkillShare.recipient_user_id == access.user.id)
         )
     ).all()
+    by_repo = {
+        (r.skill_org, gitea_service.to_gitea_repo(r.skill_name)): r.sharer_user_id
+        for r in rows
+    }
     udb = get_user_db()
     out: list[tuple] = []
-    for row in rows:
-        repo_name = gitea_service.to_gitea_repo(row.skill_name)
-        try:
-            repo = await access.client.get_repo(row.skill_org, repo_name, token=access.token)
-        except GiteaError:
-            repo = None
-        if repo is None or not gitea_service.is_skill_repo(repo.name):
+    for repo in await repos_from_shares(access, list(by_repo)):
+        if not gitea_service.is_skill_repo(repo.name):
             continue
-        sharer = udb.get_by_id(row.sharer_user_id)
+        sharer_uid = by_repo.get((repo.owner_login, repo.name))
+        sharer = udb.get_by_id(sharer_uid) if sharer_uid else None
         out.append((repo, sharer.username if sharer else None))
     return out
 
@@ -570,7 +405,7 @@ async def list_skills(
         _validate_path_component(org, "org")
         _enforce_anonymous_org_allowlist(org, access)
 
-    all_repos = await _fetch_repos_for_listing(access, org=org)
+    all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=_skill_presets())
     # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
     all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
 
@@ -652,7 +487,9 @@ async def create_skill(
     if in_org:
         _validate_path_component(target_org, "org")
         # preset org 由运维铺设，不让普通用户往里建
-        if gitea_service.is_preset_org(target_org):
+        # 写侧用「平台保留」这个与资源类型无关的判据：模板的预置 org 同样不许
+        # 用户往里建 skill。
+        if is_reserved_org(target_org):
             raise HTTPException(status_code=403, detail="不能在预置组织下新建 skill")
     owner = target_org if in_org else access.gitea_username
 
@@ -767,7 +604,7 @@ async def search_skills(
             access.client, token=access.token
         )
     else:
-        repos = await _fetch_repos_for_listing(access, org=None)
+        repos = await fetch_repos_for_listing(access, org=None, preset_orgs=_skill_presets())
         # 分享给我的也纳入浏览搜索候选集
         seen_ids = {r.id for r in repos}
         for repo, _sharer in await _shared_to_me_repos(access, session):
@@ -1262,7 +1099,7 @@ async def fork_skill(
     if in_org:
         _validate_path_component(target_org, "target_org")
         # preset org 由运维铺设，不让普通用户往里 fork（与 create_skill 一致）
-        if gitea_service.is_preset_org(target_org):
+        if is_reserved_org(target_org):
             raise HTTPException(status_code=403, detail="不能 fork 到预置组织")
         # 先验「能否在该 org 建 repo」——维护者 write team 不含建 repo 权，仅 owner 默认有
         try:

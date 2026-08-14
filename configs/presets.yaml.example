@@ -13,6 +13,9 @@
 #   - 展示名可中文：org 用 full_name，skill 用 repo description / SKILL.md name
 #   - skill repo 实际名会自动加 `skill--` 前缀（bh 对外剥掉），slug 由 display_name
 #     转拼音得到（也可显式给 name 指定 ascii slug）
+#   - org 可声明 `repo_prefix` 改前缀，表示这个 org 存放哪类资源。软件工厂模板用
+#     `template--`，因此与 skill / solution 共用同一套 bootstrap，而两边的列表又
+#     互不干扰（各取各的 preset org）
 
 preset_orgs:
   # 预置 skill 全收进一个"精选"org。slug=featured（ASCII），展示名走 full_name。
@@ -33,3 +36,22 @@ preset_orgs:
       - name: empty-skill
         description: 占位 skill
         topics: [preset]
+
+  # 软件工厂模板的"精选区"。除 repo_prefix 外与上面完全同构：模板仓库里放
+  # manifest.json + 演示素材，bh 的 /api/software-factory 只认 template-- 前缀。
+  #
+  # 这个 org 必须在这里声明，否则匿名与非成员看不到任何预置模板。未声明时 bh 会暂时
+  # 回退到 BLADE_HUB_SOFTWARE_FACTORY_ORG 的配置值并打一条 warning——那只是升级兜底，
+  # 不要长期依赖。
+  #
+  # 模板种子的单文件上限是 50MB（skill 是 5MB，装不下演示视频）。超限不会像 skill 那样
+  # 跳过，而是整个仓库回滚——少了视频的模板在界面上跟"本来就没视频"一样，宁可不上架
+  # 也不铺一个残缺的出去。
+  - name: software-factory
+    full_name: 软件工厂模板
+    description: 官方软件工厂模板
+    visibility: public
+    repo_prefix: template--
+    seed_repos:
+      - name: react-dashboard
+        source_dir: ./presets/templates/react-dashboard

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ..auth.deps import GiteaSession, require_gitea_session
 from ..gitea import service as gitea_service
+from ..reserved_orgs import is_reserved_org
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..user_identity import bh_username_to_gitea as _bh_username_to_gitea
 from ..user_identity import gitea_username_to_bh as _gitea_username_to_bh
@@ -80,6 +81,11 @@ async def create_org(
         slug = raw_name
         full_name = ""
     slug = _validate_org_name(slug)
+    # 保留命名空间不许被占。预置 org（含软件工厂模板的兜底 org）对匿名可见且由
+    # admin token 服务——被抢注之后，占用者直接 git push 进去的内容就会以
+    # 「官方预置」的身份出现在所有未登录访客面前。堵上传路由不够，得堵建 org。
+    if is_reserved_org(slug):
+        raise HTTPException(status_code=409, detail=f"该组织名为平台保留：{slug}")
 
     try:
         org = await session.client.create_org(

@@ -59,13 +59,18 @@ async def test_seed_pushes_all_files_in_one_commit(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_seed_rolls_back_when_no_valid_files(tmp_path: Path):
+async def test_seed_never_creates_a_repo_without_valid_files(tmp_path: Path):
+    """种子先读齐再建仓：没有有效文件时压根不创建，也就没有要回滚的东西。
+
+    早先是先建仓、发现不对再删。那个顺序的问题在于删除失败时会留下一个空仓库，而它
+    会被下次 bootstrap 的"已存在跳过"永久卡住，源头修好也不会自愈。
+    """
     (tmp_path / "._SKILL.md").write_bytes(b"\x00")  # 全被过滤
     client = _fake_client()
 
     assert await _seed(client, tmp_path) is False
+    client.create_repo_in_org.assert_not_awaited()
     client.batch_contents.assert_not_awaited()
-    client.delete_repo.assert_awaited_once()  # 回滚删空 repo
 
 
 @pytest.mark.asyncio
@@ -76,3 +81,18 @@ async def test_seed_rolls_back_on_batch_error(tmp_path: Path):
 
     assert await _seed(client, tmp_path) is False
     client.delete_repo.assert_awaited_once()  # 回滚
+
+
+@pytest.mark.asyncio
+async def test_seed_refuses_when_aggregate_size_exceeds_budget(tmp_path: Path, monkeypatch):
+    """单文件上限挡不住「几个各自合规的大文件」——种子会被完整读进内存，再加一份
+    base64 副本，两份叠加发生在启动期。总量必须单独设闸。"""
+    import blade_hub.bootstrap as bs
+
+    monkeypatch.setattr(bs, "_MAX_SEED_TOTAL_BYTES", 3000)
+    for i in range(4):
+        (tmp_path / f"asset{i}.bin").write_bytes(b"x" * 1000)  # 每个都远低于单文件上限
+    client = _fake_client()
+
+    assert await _seed(client, tmp_path) is False
+    client.create_repo_in_org.assert_not_awaited()

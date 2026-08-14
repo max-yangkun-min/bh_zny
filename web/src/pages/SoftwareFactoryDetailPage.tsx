@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import type { ReactNode } from "react";
 import {
   ArrowLeft,
@@ -16,12 +16,14 @@ import {
   ListChecks,
   PackageCheck,
   Target,
+  Trash2,
   X,
   Zap,
 } from "lucide-react";
 import type { FileEntry } from "../api/types";
 import FileViewer from "../components/FileViewer";
 import {
+  deleteTemplate,
   downloadTemplateZip,
   fetchTemplateDetail,
   fetchTemplateFile,
@@ -34,7 +36,9 @@ import { categoryStyle, difficultyLabel } from "./softwareFactoryShared";
 type Tab = "overview" | "files";
 
 export default function SoftwareFactoryDetailPage() {
-  const { slug = "" } = useParams<{ slug: string }>();
+  const { owner = "", slug = "" } = useParams<{ owner: string; slug: string }>();
+  // 模板 id = `<owner>/<slug>`；api 层统一收整个 id 再逐段 encode。
+  const templateId = `${owner}/${slug}`;
   const [detail, setDetail] = useState<TemplateDetail | null>(null);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,12 +48,14 @@ export default function SoftwareFactoryDetailPage() {
   const [fileContent, setFileContent] = useState<{ content: string; language: string } | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
 
   const load = useCallback(async () => {
     try {
       const [d, f] = await Promise.all([
-        fetchTemplateDetail(slug),
-        fetchTemplateFiles(slug).catch(() => ({ files: [] as FileEntry[] })),
+        fetchTemplateDetail(templateId),
+        fetchTemplateFiles(templateId).catch(() => ({ files: [] as FileEntry[] })),
       ]);
       setDetail(d);
       setFiles(f.files);
@@ -58,7 +64,7 @@ export default function SoftwareFactoryDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [slug]);
+  }, [templateId]);
 
   useEffect(() => {
     void load();
@@ -70,7 +76,7 @@ export default function SoftwareFactoryDetailPage() {
     setFileError(null);
     if (!selectedFile) return;
     let alive = true;
-    fetchTemplateFile(slug, selectedFile)
+    fetchTemplateFile(templateId, selectedFile)
       .then((res) => {
         if (alive) setFileContent({ content: res.content, language: res.language });
       })
@@ -80,13 +86,13 @@ export default function SoftwareFactoryDetailPage() {
     return () => {
       alive = false;
     };
-  }, [slug, selectedFile]);
+  }, [templateId, selectedFile]);
 
   const handleDownload = async () => {
     if (downloading || !detail) return;
     setDownloading(true);
     try {
-      const blob = await downloadTemplateZip(detail.slug);
+      const blob = await downloadTemplateZip(detail.id);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -99,6 +105,20 @@ export default function SoftwareFactoryDetailPage() {
       // 静默
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (deleting || !detail) return;
+    if (!window.confirm(`删除模板「${detail.title}」？会删掉对应的 gitea 仓库，不可恢复。`)) return;
+    setDeleting(true);
+    try {
+      await deleteTemplate(detail.id);
+      navigate("/software-factory");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -149,13 +169,25 @@ export default function SoftwareFactoryDetailPage() {
             {headerMeta && <p className="mt-2 text-xs text-gray-500">{headerMeta}</p>}
           </div>
         </div>
-        <button
-          onClick={handleDownload}
-          disabled={downloading}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
-        >
-          <Download className="h-4 w-4" /> {downloading ? "下载中…" : "下载 zip"}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {/* 删除只对有管理权的人显示；后端仍会再判一次 */}
+          {detail.can_admin && (
+            <button
+              onClick={handleDelete}
+              disabled={deleting}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-300 transition-colors hover:border-red-500/60 hover:text-red-400 disabled:opacity-60"
+            >
+              <Trash2 className="h-4 w-4" /> {deleting ? "删除中…" : "删除"}
+            </button>
+          )}
+          <button
+            onClick={handleDownload}
+            disabled={downloading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+          >
+            <Download className="h-4 w-4" /> {downloading ? "下载中…" : "下载 zip"}
+          </button>
+        </div>
       </div>
 
       {/* 标签页 */}
@@ -210,8 +242,8 @@ function BackLink() {
 function Overview({ detail, color }: { detail: TemplateDetail; color: string }) {
   const meta = detail.meta;
   const video = detail.media.demo_video;
-  const videoSrc = video?.path ? mediaUrl(detail.slug, video.path) : null;
-  const posterSrc = video?.poster ? mediaUrl(detail.slug, video.poster) : undefined;
+  const videoSrc = video?.path ? mediaUrl(detail.id, video.path) : null;
+  const posterSrc = video?.poster ? mediaUrl(detail.id, video.poster) : undefined;
   const screenshots = detail.media.screenshots.filter((s) => s.path);
   const [lightbox, setLightbox] = useState<string | null>(null);
 
@@ -249,7 +281,7 @@ function Overview({ detail, color }: { detail: TemplateDetail; color: string }) 
             {screenshots.length > 0 && (
               <div className="mt-4 grid grid-cols-3 gap-2.5">
                 {screenshots.map((s, i) => {
-                  const src = mediaUrl(detail.slug, s.path as string);
+                  const src = mediaUrl(detail.id, s.path as string);
                   return (
                     <button
                       key={i}
@@ -260,7 +292,7 @@ function Overview({ detail, color }: { detail: TemplateDetail; color: string }) 
                         src={src}
                         alt={s.title ?? ""}
                         loading="lazy"
-                        className="h-20 w-full rounded-lg border border-gray-800 object-cover transition-colors group-hover:border-blue-500/60"
+                        className="aspect-video w-full rounded-lg border border-gray-800 bg-gray-950 object-cover transition-colors group-hover:border-blue-500/60"
                       />
                       {s.title && (
                         <span className="truncate text-center text-[11px] text-gray-500">

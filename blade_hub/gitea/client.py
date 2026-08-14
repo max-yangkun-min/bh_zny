@@ -40,6 +40,11 @@ def _qp(path: str) -> str:
     return "/".join(_q(seg) for seg in stripped.split("/"))
 
 
+# 文件树翻页：单页上限 1000（Gitea 上限），最多翻 20 页 = 2 万条目。
+_TREE_PAGE_SIZE = 1000
+_MAX_TREE_PAGES = 20
+
+
 class GiteaClient:
     """长生命周期客户端。在 FastAPI lifespan 中创建一次，应用退出时 close。"""
 
@@ -637,25 +642,40 @@ class GiteaClient:
     async def get_tree(
         self, owner: str, repo: str, ref: str, *, token: str
     ) -> list[dict[str, Any]]:
-        """recursive 列出 ref 下全部条目。返回 [{path, type, sha, size}]。
+        """recursive 列出 ref 下**全部**条目（翻页拉完）。返回 [{path, type, sha, size}]。
+
+        必须翻页：单页上限 1000，而 recursive 结果里连目录条目一起算——几百个文件
+        分散在若干层目录下就可能超。调用方（比如按文件树判断素材是否存在）拿到截断
+        的结果会把后面的路径当成「不存在」，静默裁掉真实存在的素材。
 
         ref 不存在（404）或空 repo 尚无该分支（Gitea 返回 400 "sha not found"）
         都视为空 tree 返回 []——新建 repo 首次上传时 main 还不存在。
         """
-        try:
-            data = await self._request(
-                "GET",
-                f"/repos/{_q(owner)}/{_q(repo)}/git/trees/{_q(ref)}",
-                token=token,
-                params={"recursive": "true", "page": 1, "limit": 1000},
-            )
-        except GiteaNotFound:
-            return []
-        except GiteaError as exc:
-            if exc.status_code == 400 and "sha not found" in str(exc).lower():
+        out: list[dict[str, Any]] = []
+        page = 1
+        while page <= _MAX_TREE_PAGES:
+            try:
+                data = await self._request(
+                    "GET",
+                    f"/repos/{_q(owner)}/{_q(repo)}/git/trees/{_q(ref)}",
+                    token=token,
+                    params={"recursive": "true", "page": page, "limit": _TREE_PAGE_SIZE},
+                )
+            except GiteaNotFound:
                 return []
-            raise
-        return list((data or {}).get("tree") or [])
+            except GiteaError as exc:
+                if exc.status_code == 400 and "sha not found" in str(exc).lower():
+                    return []
+                raise
+            chunk = list((data or {}).get("tree") or [])
+            out.extend(chunk)
+            if len(chunk) < _TREE_PAGE_SIZE:
+                return out
+            page += 1
+        logger.warning(
+            "仓库 %s/%s 的文件树超过 %d 条，已截断", owner, repo, len(out)
+        )
+        return out
 
     def archive_url(self, owner: str, repo: str, ref: str, *, fmt: str = "zip") -> str:
         """构造下载归档的 URL——前端可直接 302 跳转过去。"""

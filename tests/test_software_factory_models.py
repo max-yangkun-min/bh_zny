@@ -4,7 +4,7 @@
 TemplateDetail 校验失败、详情接口返回 None，前端静默退化成"没有任何素材"。
 """
 
-from blade_hub.software_factory.models import TemplateDetail
+from blade_hub.software_factory.manifest import TemplateDetail
 
 
 def test_detail_accepts_plain_string_lists():

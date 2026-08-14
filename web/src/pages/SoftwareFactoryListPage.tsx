@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Download, LayoutTemplate, Search } from "lucide-react";
+import { Download, LayoutTemplate, Search, Upload } from "lucide-react";
 import PageHeader from "../components/PageHeader";
 import {
+  TEMPLATE_PAGE_SIZE,
   downloadTemplateZip,
   fetchTemplates,
   mediaUrl,
@@ -10,10 +11,11 @@ import {
 } from "../api/softwareFactory";
 import { categoryStyle, metaLine } from "./softwareFactoryShared";
 
-// 目前软件工厂下只有一种类型：模板。类型筛选先按「全部 / 模板」占位，后续加类型再扩。
-const TYPE_TABS = [
+// 来源筛选。列表返回「当前用户可见的全部模板」= 预置精选 + 自己的 + 所在组织的；
+// 「我的」只留自己空间下的那批。
+const SOURCE_TABS = [
   { id: "all", label: "全部" },
-  { id: "template", label: "模板" },
+  { id: "mine", label: "我的" },
 ] as const;
 
 export default function SoftwareFactoryListPage() {
@@ -21,13 +23,24 @@ export default function SoftwareFactoryListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [typeTab, setTypeTab] = useState<(typeof TYPE_TABS)[number]["id"]>("all");
+  const [sourceTab, setSourceTab] = useState<(typeof SOURCE_TABS)[number]["id"]>("all");
+  // total 是候选仓库数（含读不出内容、最终不展示的），所以是否还有下一页只能看 offset，
+  // 不能拿已加载条数比 total——否则遇到一个坏 manifest 就再也翻不动了。
+  const [total, setTotal] = useState(0);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // 翻页失败不能复用首屏的 error：那个 error 一置上，整个网格和「加载更多」都会被
+  // 隐藏，用户既丢了已经加载出来的结果，也没了重试的入口，只能刷新整页。
+  const [moreError, setMoreError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     fetchTemplates()
       .then((res) => {
-        if (alive) setItems(res.templates);
+        if (!alive) return;
+        setItems(res.templates);
+        setTotal(res.total);
+        setNextOffset(TEMPLATE_PAGE_SIZE);
       })
       .catch((err) => {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -40,16 +53,34 @@ export default function SoftwareFactoryListPage() {
     };
   }, []);
 
+  const hasMore = nextOffset < total;
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const res = await fetchTemplates(nextOffset);
+      setItems((prev) => [...prev, ...res.templates]);
+      setTotal(res.total);
+      setNextOffset((prev) => prev + TEMPLATE_PAGE_SIZE);
+    } catch (err) {
+      setMoreError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((t) => {
+      if (sourceTab === "mine" && !t.is_mine) return false;
       if (!q) return true;
       const hay = [t.title, t.summary, t.category.label, ...t.meta.tags]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [items, query]);
+  }, [items, query, sourceTab]);
 
   return (
     <div>
@@ -60,17 +91,20 @@ export default function SoftwareFactoryListPage() {
 
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          {TYPE_TABS.map((tab) => {
-            const active = typeTab === tab.id;
+          {SOURCE_TABS.map((tab) => {
+            const active = sourceTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setTypeTab(tab.id)}
+                onClick={() => setSourceTab(tab.id)}
+                aria-pressed={active}
+                // 与 skill / solution 列表的筛选按钮同款：选中淡色底 + 同色字，
+                // 未选中只有文字。实心 bg-blue-600 在暗色下过亮，跟全站不是一路。
                 className={
-                  "rounded-xl px-4 py-2 text-sm font-medium transition-colors " +
+                  "shrink-0 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors " +
                   (active
-                    ? "bg-blue-600 text-white"
-                    : "border border-gray-800 bg-gray-900 text-gray-400 hover:text-gray-200")
+                    ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
+                    : "text-gray-300 hover:bg-gray-800 hover:text-gray-50")
                 }
               >
                 {tab.label}
@@ -78,14 +112,22 @@ export default function SoftwareFactoryListPage() {
             );
           })}
         </div>
-        <div className="relative w-72 max-w-full">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索模板…"
-            className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-9 pr-3 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
-          />
+        <div className="flex flex-1 items-center justify-end gap-2.5">
+          <div className="relative w-72 max-w-full">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索模板…"
+              className="w-full rounded-lg border border-gray-800 bg-gray-900 py-2 pl-9 pr-3 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+          <Link
+            to="/software-factory/upload"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+          >
+            <Upload className="h-4 w-4" /> 上传模板
+          </Link>
         </div>
       </div>
 
@@ -104,8 +146,25 @@ export default function SoftwareFactoryListPage() {
       {!loading && !error && filtered.length > 0 && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((t) => (
-            <TemplateCard key={t.slug} template={t} />
+            <TemplateCard key={t.id} template={t} />
           ))}
+        </div>
+      )}
+
+      {/* 还没加载完时如实说明：上面的搜索与筛选只作用于已加载的这些。 */}
+      {!loading && !error && hasMore && (
+        <div className="mt-6 flex flex-col items-center gap-2">
+          <button
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="rounded-lg border border-gray-800 px-4 py-2 text-sm text-gray-300 transition-colors hover:border-gray-700 hover:text-gray-100 disabled:opacity-50"
+          >
+            {loadingMore ? "加载中…" : moreError ? "重试" : "加载更多"}
+          </button>
+          {moreError && <p className="text-xs text-red-400">加载失败：{moreError}</p>}
+          <p className="text-xs text-gray-500">
+            已加载 {items.length} / 共 {total} 个，搜索与筛选仅作用于已加载的模板
+          </p>
         </div>
       )}
     </div>
@@ -123,7 +182,7 @@ function TemplateCard({ template }: { template: TemplateSummary }) {
     if (downloading) return;
     setDownloading(true);
     try {
-      const blob = await downloadTemplateZip(template.slug);
+      const blob = await downloadTemplateZip(template.id);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -144,7 +203,7 @@ function TemplateCard({ template }: { template: TemplateSummary }) {
 
   return (
     <Link
-      to={`/software-factory/${encodeURIComponent(template.slug)}`}
+      to={`/software-factory/${encodeURIComponent(template.owner)}/${encodeURIComponent(template.slug)}`}
       className="group flex flex-col overflow-hidden rounded-xl border border-gray-700 bg-gray-900 transition-colors hover:border-blue-500/60"
     >
       {/* 封面：有真实封面图则显图，否则回退分类色渐变 + 居中图标；左上「模板」类型标 */}
@@ -155,7 +214,7 @@ function TemplateCard({ template }: { template: TemplateSummary }) {
         {showCover ? (
           <>
             <img
-              src={mediaUrl(template.slug, template.cover as string)}
+              src={mediaUrl(template.id, template.cover as string)}
               alt=""
               className="absolute inset-0 h-full w-full object-cover"
               onError={() => setCoverFailed(true)}

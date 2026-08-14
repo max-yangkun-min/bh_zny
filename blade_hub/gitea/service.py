@@ -132,21 +132,65 @@ def _load_presets_config() -> dict:
     return data
 
 
-def preset_org_names() -> list[str]:
-    """preset org 名单，按 yaml 中出现顺序——影响 /skills/orgs 排序。"""
-    cfg = _load_presets_config()
-    orgs = cfg.get("preset_orgs") or []
-    names: list[str] = []
-    for item in orgs:
+def _preset_org_entries() -> list[tuple[str, dict]]:
+    """[(org 名, 该 org 的 yaml 条目)]，按出现顺序。纯字符串条目补成空 dict。"""
+    out: list[tuple[str, dict]] = []
+    for item in _load_presets_config().get("preset_orgs") or []:
         if isinstance(item, str):
-            names.append(item)
+            out.append((item, {}))
         elif isinstance(item, dict) and item.get("name"):
-            names.append(str(item["name"]))
-    return names
+            out.append((str(item["name"]), item))
+    return out
 
 
-def is_preset_org(org: str) -> bool:
-    return org in preset_org_names()
+def preset_org_prefix(org: str) -> str:
+    """该 preset org 存放哪类资源——用 repo 名前缀表达。
+
+    默认 `skill--`（skill 与 solution 同住这批默认 org，靠各自前缀区分）。软件工厂
+    模板 org 在 presets.yaml 里声明 ``repo_prefix: template--``，于是同一套 bootstrap
+    既能灌预置 skill、也能灌预置模板。
+    """
+    for name, entry in _preset_org_entries():
+        if name == org:
+            return str(entry.get("repo_prefix") or SKILL_REPO_PREFIX)
+    return SKILL_REPO_PREFIX
+
+
+def preset_org_names(prefix: str) -> list[str]:
+    """存放 ``prefix`` 这类资源的 preset org，按 yaml 出现顺序（影响展示排序）。
+
+    **prefix 必填、没有"全部"这个默认值**——历史上这里给过无过滤默认值，结果每个
+    调用方都悄悄拿到了别的资源类型的 org：新用户首登把预置模板全 star 进"已安装"、
+    solution 列表白扫模板目录、skill 的 org 选择器里冒出空的模板 org。签名强制表态，
+    这一类问题就写不出来。
+
+    要"所有 preset org"（例如匿名白名单，与资源类型无关）请用 `all_preset_orgs()`。
+
+    ⚠️ 不要拿 SOLUTION_REPO_PREFIX 来调这个函数：solution 没有专属 preset org，
+    它散在默认那批里，按 `solution--` 过滤会返回空列表、让 solution 全部消失。
+    solution 应当用 `SKILL_REPO_PREFIX`（= 通用预置 org）。
+    """
+    return [name for name, _ in _preset_org_entries() if preset_org_prefix(name) == prefix]
+
+
+def all_preset_orgs() -> list[str]:
+    """所有 preset org，不分资源类型。只给"与类型无关"的判断用（如匿名白名单）。"""
+    return [name for name, _ in _preset_org_entries()]
+
+
+def is_any_preset_org(org: str) -> bool:
+    """这个 org 是不是**任意一类**资源的预置 org。
+
+    名字里的 any 是刻意的。它回答不了「匿名能不能读这个 org」——那个问题必须**按
+    资源类型**回答：模板的预置 org 里可能躺着一个私有的 skill-- 仓库（维护者直接
+    git push 进去的），拿本函数当 skill 的匿名白名单，那个私有仓库就会被 admin
+    token 端给未登录访客。
+
+    - 「匿名能读吗」→ 用本资源自己的 `preset_org_names(prefix)`
+    - 「这名字是不是平台保留的」→ 用 `reserved_orgs.is_reserved_org()`
+    - 「这 org 是不是用户自己的」→ 才是本函数
+    """
+    return org in all_preset_orgs()
 
 
 @lru_cache(maxsize=1)
@@ -180,7 +224,7 @@ def preset_skill_rank() -> dict[tuple[str, str], int]:
                     continue
             else:
                 continue
-            key = (str(org_name), to_gitea_repo(slug))
+            key = (str(org_name), preset_org_prefix(str(org_name)) + slug)
             if key not in rank:  # 撞名时以首次出现为准
                 rank[key] = counter
                 counter += 1
@@ -487,7 +531,7 @@ def repo_to_summary(
     if starred_repo_ids is not None:
         is_installed = repo.id in starred_repo_ids
 
-    is_user_owned_org = not is_preset_org(owner_login)
+    is_user_owned_org = not is_any_preset_org(owner_login)
     org_is_mine = is_user_namespace(owner_login, gitea_username)
 
     # 约定：repo.description = "中文名" 或 "中文名\n一句话简介"。首行作列表标题
@@ -620,7 +664,7 @@ def view_to_detail(
     # latest = release tag 如有；否则 default branch 名
     latest = release_tag or view.repo.default_branch
 
-    is_user_owned_org = not is_preset_org(owner_login)
+    is_user_owned_org = not is_any_preset_org(owner_login)
 
     # 中文展示名跟列表一致：repo.description 首行；缺失回退拼音 slug。详情页标题用它，
     # 而不是 SKILL.md frontmatter 里的英文/拼音 name（那个会露出拼音 slug）。
@@ -909,9 +953,14 @@ class UploadError(ValueError):
     """zip 解包/校验失败——路由映射成 400。"""
 
 
-def unpack_skill_zip(data: bytes) -> dict[str, bytes]:
-    """解一个 skill zip → {相对路径: 内容}。带安全约束:
+def unpack_skill_zip(
+    data: bytes, *, max_bytes: int = MAX_UPLOAD_TOTAL_BYTES
+) -> dict[str, bytes]:
+    """解一个上传 zip → {相对路径: 内容}。带安全约束:
     拒 path traversal/绝对路径、跳常见 noise、限文件数 + 解压总大小。
+
+    ``max_bytes`` 同时约束单文件与解压总量。skill 用默认 50MB；软件工厂模板要带
+    演示素材，用自己的更大上限——只改路由层的检查没用，这里会二次拦下。
     """
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
@@ -936,10 +985,10 @@ def unpack_skill_zip(data: bytes) -> dict[str, bytes]:
             raise UploadError(f"非法路径: {name}")
         if any(p in _UPLOAD_IGNORE_PARTS for p in parts):
             continue
-        if info.file_size > MAX_UPLOAD_TOTAL_BYTES:
+        if info.file_size > max_bytes:
             raise UploadError(f"文件过大: {rel}")
         total += info.file_size
-        if total > MAX_UPLOAD_TOTAL_BYTES:
+        if total > max_bytes:
             raise UploadError("解压总大小超限")
         if len(out) >= MAX_UPLOAD_FILES:
             raise UploadError(f"文件数超过 {MAX_UPLOAD_FILES}")
