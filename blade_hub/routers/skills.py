@@ -281,6 +281,11 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     - 登录：preset orgs + 用户加入的 Gitea orgs + 自己的 namespace。
     """
     preset = _skill_presets()
+    # 「展示成 preset 的那批」按资源类型分（上面），但「不许用户往里建的那批」与
+    # 资源类型无关——模板的 preset org 也是预置空间。两者用同一份会出岔子：用户若
+    # 是模板 org 的成员，它就会以 can_author=true 出现在归属下拉里，而建仓路由用
+    # is_preset_org() 一律 403。选择器给出的选项必须都是真能用的。
+    reserved = set(gitea_service.all_preset_orgs())
     # org slug → 展示名（full_name，可中文）。preset 各 get_org 拉一次；登录用户
     # 参与的 org 从 list_my_orgs 一把拿到。
     display_by_slug: dict[str, str] = {}
@@ -288,7 +293,7 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     if access.is_authenticated:
         try:
             my_orgs = await access.client.list_my_orgs(token=access.token)
-            user_orgs_names = [o.username for o in my_orgs if o.username not in preset]
+            user_orgs_names = [o.username for o in my_orgs if o.username not in reserved]
             for o in my_orgs:
                 if o.full_name:
                     display_by_slug[o.username] = o.full_name

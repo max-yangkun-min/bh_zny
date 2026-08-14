@@ -66,6 +66,11 @@ _MAX_SEED_FILE_BYTES = 5 * 1024 * 1024  # 5 MB，skill 是纯文本资产，够�
 # 非 skill 的预置资源（软件工厂模板）带封面/截图/演示视频，5MB 装不下一段视频。
 # 仍有上限：种子是一次 batch_contents 全量 base64 推上去的。
 _MAX_MEDIA_SEED_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
+# 单仓库种子的**总量**上限。单文件上限挡不住「几个各自合规的大视频」——种子会被
+# 完整读进内存，再生成一份 base64 副本（约 1.33 倍），两份叠加就是几百 MB，而这
+# 一切发生在启动期。何况内容最终是一次 batch_contents 单个 JSON 推上去的，比这
+# 更大 gitea 那头也接不住。
+_MAX_SEED_TOTAL_BYTES = 80 * 1024 * 1024  # 80 MB
 
 
 def _skill_md_description(source_dir: Path) -> str:
@@ -241,14 +246,21 @@ async def _ensure_repo_with_seed(
     files: list[dict[str, str]] = []
     has_tools_file = False
     if source_dir is not None:
+        raw_files: dict[str, bytes] = {}
+        total = 0
         try:
-            raw_files = dict(
-                _iter_repo_files(
-                    source_dir, max_file_bytes=max_file_bytes, strict=strict_file_size
-                )
-            )
+            for rel_path, raw in _iter_repo_files(
+                source_dir, max_file_bytes=max_file_bytes, strict=strict_file_size
+            ):
+                total += len(raw)
+                if total > _MAX_SEED_TOTAL_BYTES:
+                    raise SeedFileTooLarge(
+                        f"种子总量超限 {source_dir}"
+                        f" ({total} > {_MAX_SEED_TOTAL_BYTES} bytes)"
+                    )
+                raw_files[rel_path] = raw
         except SeedFileTooLarge:
-            logger.exception("preset repo %s/%s 种子文件超限，不创建", org, name)
+            logger.exception("preset repo %s/%s 种子超限，不创建", org, name)
             return False
         if not raw_files:
             # 全是 ._*/.DS_Store/超大文件等被过滤掉了——建出来会是个空壳
@@ -271,6 +283,8 @@ async def _ensure_repo_with_seed(
             }
             for rel_path, raw in sorted(raw_files.items())
         ]
+        # 原始字节到这里就没用了；不放手的话内存峰值是「原始 + base64」两份叠加。
+        raw_files.clear()
 
     # 创建 repo——auto_init=False 让我们自己推第一个 commit
     auto_init = source_dir is None

@@ -81,3 +81,18 @@ async def test_seed_rolls_back_on_batch_error(tmp_path: Path):
 
     assert await _seed(client, tmp_path) is False
     client.delete_repo.assert_awaited_once()  # 回滚
+
+
+@pytest.mark.asyncio
+async def test_seed_refuses_when_aggregate_size_exceeds_budget(tmp_path: Path, monkeypatch):
+    """单文件上限挡不住「几个各自合规的大文件」——种子会被完整读进内存，再加一份
+    base64 副本，两份叠加发生在启动期。总量必须单独设闸。"""
+    import blade_hub.bootstrap as bs
+
+    monkeypatch.setattr(bs, "_MAX_SEED_TOTAL_BYTES", 3000)
+    for i in range(4):
+        (tmp_path / f"asset{i}.bin").write_bytes(b"x" * 1000)  # 每个都远低于单文件上限
+    client = _fake_client()
+
+    assert await _seed(client, tmp_path) is False
+    client.create_repo_in_org.assert_not_awaited()
