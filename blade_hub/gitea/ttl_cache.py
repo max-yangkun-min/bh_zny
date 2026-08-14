@@ -79,7 +79,10 @@ class TtlCache(Generic[K, V]):
 
         inflight = self._inflight.get(key)
         if inflight is not None:
-            return await inflight  # 已经有人在回源，搭它的车
+            # shield 是必须的：直接 await 这个共享 future 时，任何一个搭车者被取消
+            # （比如客户端断开）都会把取消传进 future 本身，于是**其他所有**搭车者
+            # 跟着被取消——尽管 loader 还在跑、而且很可能会成功。
+            return await asyncio.shield(inflight)
 
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()

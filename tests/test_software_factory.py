@@ -361,3 +361,45 @@ def test_reserved_org_check_is_case_insensitive(presets):
     assert is_reserved_org("Software-Factory")
     assert is_reserved_org("SOFTWARE-FACTORY")
     assert not is_reserved_org("software-factory-2")
+
+
+async def test_detail_only_fields_stay_out_of_the_cache(client, monkeypatch):
+    """详情走 cached=False，所以缓存里存详情字段纯属浪费——而 creation 还是个不受
+    schema 约束的 dict，作者能往里塞近 1MB 的嵌套 JSON。"""
+    async def with_creation(url, *, token, max_bytes):
+        client.calls += 1
+        return json.dumps({
+            "title": "t",
+            "creation": {"blob": "x" * 50_000},
+            "usage_steps": ["一步"],
+        }).encode()
+
+    monkeypatch.setattr(reader.transfer, "fetch_bounded", with_creation)
+    await reader.summaries(_access(client), _repos(1))
+
+    cached = list(reader._manifests._entries.values())[0][1]
+    assert "creation" not in cached
+    assert "usage_steps" not in cached
+    assert cached["title"] == "t"
+
+
+def test_media_normalization_matches_the_serving_whitelist():
+    """接口宣称的素材必须真能被 /media 服务出去，否则界面上是裂图——比不显示更糟。"""
+    from blade_hub.software_factory.manifest import normalize_media
+
+    raw = {
+        "media": {
+            "cover": {"path": "media/cover.svg"},          # 存在，但扩展名不在白名单
+            "screenshots": [
+                {"path": "media/a.png"},                    # 好的
+                {"path": "media/b.svg"},                    # 存在但服务不出去
+                {"path": "media/missing.png"},              # 白名单内但不存在
+            ],
+        }
+    }
+    present = {"media/cover.svg", "media/a.png", "media/b.svg"}
+    normalize_media(raw, present.__contains__)
+
+    assert raw["cover"] is None                              # svg 封面被裁掉
+    assert "cover" not in raw["media"]
+    assert [s["path"] for s in raw["media"]["screenshots"]] == ["media/a.png"]

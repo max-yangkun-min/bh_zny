@@ -78,6 +78,34 @@ def to_slug(repo_name: str) -> str | None:
     return repo_name[len(TEMPLATE_REPO_PREFIX):] or None
 
 
+# 能被 /media 端点服务的扩展名。白名单挡掉 .svg / .html / .js 等能在同源执行脚本
+# 的类型（防存储型 XSS）。**manifest 裁剪与素材路由必须共用它**：只在路由侧判的话，
+# 接口会宣称一个打不开的素材，界面上就是一张裂图，而不是设计好的优雅降级。
+MEDIA_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+    ".mp4", ".webm", ".mov", ".ogg", ".mp3", ".wav",
+}
+
+
+def safe_rel_path(rel: str) -> str | None:
+    """规范化仓库内相对路径；非法（空 / 绝对 / 含 `..` 段 / 敏感文件）返回 None。"""
+    from ..gitea import service as gitea_service
+
+    rel = (rel or "").strip().lstrip("/")
+    if not rel or any(seg in ("", ".", "..") for seg in rel.split("/")):
+        return None
+    return None if gitea_service.is_sensitive_archive_path(rel) else rel
+
+
+def is_servable_media(path: str) -> bool:
+    """这个相对路径能不能作为素材被服务出去（路径安全 + 扩展名白名单）。"""
+    safe = safe_rel_path(path)
+    if safe is None:
+        return False
+    ext = ("." + safe.rsplit(".", 1)[-1].lower()) if "." in safe else ""
+    return ext in MEDIA_EXTS
+
+
 def is_valid_slug(slug: str) -> bool:
     """这个对外 slug 能不能被路由接受。列表与路由共用，见 _SLUG_RE 注释。"""
     return bool(slug) and bool(_SLUG_RE.match(slug))

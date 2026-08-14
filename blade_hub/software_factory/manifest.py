@@ -17,7 +17,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import MANIFEST_FILENAME
+from . import MANIFEST_FILENAME, is_servable_media
 
 # 单个 manifest.json 的大小上限。正常就几 KB；不设闸的话，一个畸形模板能让我们把
 # 上百 MB 解析成 dict 并长期驻留在缓存里。
@@ -199,34 +199,38 @@ def parse_upload(files: dict[str, bytes]) -> dict:
 
 
 def normalize_media(raw: dict, exists: Callable[[str], bool]) -> None:
-    """按素材文件是否真实存在裁剪 media，并回填 summary 用的 cover。
+    """裁掉服务不出去的素材，并回填 summary 用的 cover。就地修改。
 
-    就地修改。作者可以在 manifest 里写一个并不存在的封面/视频路径，展示层不该因此
-    渲染出裂图或点不动的播放器。
+    判据是「**存在** 且 **能被 /media 端点服务**」——两个条件缺一不可，而且必须
+    与路由用的是同一个（`is_servable_media`）。只判存在的话，作者写一个 .svg 封面
+    会被接口如实宣称，前端去请求却拿到 404，界面上是一张裂图——比直接不显示更糟。
     """
+    def usable(path: str) -> bool:
+        return exists(path) and is_servable_media(path)
+
     media = raw.get("media")
     cover_path = None
     if isinstance(media, dict):
         cov = media.get("cover")
         if isinstance(cov, dict):
             p = cov.get("path")
-            if isinstance(p, str) and exists(p):
+            if isinstance(p, str) and usable(p):
                 cover_path = p
             else:
                 media.pop("cover", None)
         video = media.get("demo_video")
         if isinstance(video, dict):
             p = video.get("path")
-            if not (isinstance(p, str) and exists(p)):
+            if not (isinstance(p, str) and usable(p)):
                 media.pop("demo_video", None)
             elif video.get("poster") and not (
-                isinstance(video.get("poster"), str) and exists(video["poster"])
+                isinstance(video.get("poster"), str) and usable(video["poster"])
             ):
                 video.pop("poster", None)
         shots = media.get("screenshots")
         if isinstance(shots, list):
             media["screenshots"] = [
                 s for s in shots
-                if isinstance(s, dict) and isinstance(s.get("path"), str) and exists(s["path"])
+                if isinstance(s, dict) and isinstance(s.get("path"), str) and usable(s["path"])
             ]
     raw["cover"] = cover_path

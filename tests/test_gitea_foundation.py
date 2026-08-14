@@ -182,3 +182,26 @@ async def test_cache_stores_negative_results():
     assert await cache.get_or_load("k", absent) is None
     assert await cache.get_or_load("k", absent) is None
     assert calls == 1
+
+
+async def test_cancelling_one_waiter_does_not_abort_the_others():
+    """搭车者被取消（比如客户端断开）不该把共享 future 一起取消，否则会连累所有
+    其他等待者——而 loader 明明还在跑、而且很可能会成功。"""
+    cache: TtlCache[str, str] = TtlCache(ttl_seconds=60, max_entries=8)
+    started = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await asyncio.sleep(0.05)
+        return "v", True
+
+    leader = asyncio.create_task(cache.get_or_load("k", slow))
+    await started.wait()
+    doomed = asyncio.create_task(cache.get_or_load("k", slow))
+    survivor = asyncio.create_task(cache.get_or_load("k", slow))
+    await asyncio.sleep(0)  # 让两个搭车者都挂上去
+
+    doomed.cancel()
+
+    assert await leader == "v"
+    assert await asyncio.wait_for(survivor, timeout=1) == "v"

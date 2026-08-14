@@ -26,8 +26,10 @@ from ..gitea.ttl_cache import TtlCache
 from ..models import FileEntry, FileListResponse
 from . import (
     MANIFEST_FILENAME,
+    is_servable_media,
     is_template_repo,
     is_valid_slug,
+    safe_rel_path,
     to_repo_name,
     to_slug,
 )
@@ -40,13 +42,6 @@ from .manifest import (
 )
 
 logger = logging.getLogger(__name__)
-
-# /media 只服务图片 / 视频 / 音频——白名单挡掉 .svg / .html / .js 等能在同源执行脚本
-# 的类型（防存储型 XSS）。其它文件走 /files（文本）或 /download（整包）。
-MEDIA_EXTS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
-    ".mp4", ".webm", ".mov", ".ogg", ".mp3", ".wav",
-}
 
 # 归档下载：压缩输入与解压输出各有一道闸。只卡压缩尺寸挡不住高压缩比的 zip bomb；
 # 只卡解压尺寸则在读入阶段就已经把内存吃掉了。
@@ -61,10 +56,11 @@ _list_sem: asyncio.Semaphore | None = None
 
 # key = (owner, repo_name, ref)。ref 进 key 是为了内容变更后自然失效。
 #
-# 条目数上限要按**最坏内存**来定，不是拍个好看的数：manifest 单个上限 1MB，缓存里
-# 存的又是解析后的 Python 对象（比 JSON 文本还占地方）。所以先把未知字段裁掉（见
-# _load_content 末尾），再把条目数压到 64——否则一个用户推 256 个各带 1MB 未知字段
-# 的模板，一次列表请求就能把几百 MB 钉在缓存里。
+# 缓存里**只放列表卡片要用的字段**（TemplateSummary）。详情走的是 cached=False，
+# 所以 description / usage_steps / agents / outputs、尤其是无界的 creation dict
+# 存进来纯属浪费——而且 creation 的形状不受 schema 约束，作者可以塞进近 1MB 的
+# 深层嵌套 JSON，64 条就是几百 MB 的 Python 对象图。
+# 条目数上限按**最坏内存**倒推，不是拍个好看的数。
 _MANIFEST_CACHE_ENTRIES = 64
 _manifests: TtlCache[tuple[str, str, str], dict] = TtlCache(
     ttl_seconds=60.0, max_entries=_MANIFEST_CACHE_ENTRIES
@@ -137,7 +133,7 @@ async def _read_manifest(access: SkillsAccess, owner: str, repo: str, ref: str) 
         return None
 
 
-async def _load_content(
+async def _load_raw(
     access: SkillsAccess, owner: str, repo: str, ref: str
 ) -> tuple[dict | None, bool]:
     """取 manifest + 文件树并裁剪 media。返回 ``(内容, 是否可缓存)``。
@@ -167,23 +163,33 @@ async def _load_content(
     raw["id"] = f"{owner}/{slug}"
     normalize_media(raw, paths.__contains__)
 
-    # 只留 schema 里有的字段再交出去。manifest 是用户可控的，`extra="ignore"` 只
-    # 让响应模型忽略未知字段，**不影响这个 raw dict**——不裁的话，作者塞进来的大块
-    # 无用字段会原样进缓存并长期驻留。裁完之后条目大小由 schema 形状定，可预期。
+    return raw, not degraded
+
+
+async def _load_summary(
+    access: SkillsAccess, owner: str, repo: str, ref: str
+) -> tuple[dict | None, bool]:
+    """给缓存用的投影：只留列表卡片要的字段。
+
+    裁剪有两个作用——把用户可控的未知字段挡在缓存外（`extra="ignore"` 只作用于
+    模型，不影响 raw dict），以及甩掉只有详情才用、其中 creation 还是无界 dict
+    的那几个字段。
+    """
+    raw, cacheable = await _load_raw(access, owner, repo, ref)
+    if raw is None:
+        return None, cacheable
     try:
-        trimmed = TemplateDetail.model_validate(raw).model_dump()
+        return TemplateSummary.model_validate(raw).model_dump(), cacheable
     except Exception:
         logger.exception("模板 manifest 不符合 schema %s/%s", owner, repo)
         return None, True  # 稳定事实：这份 manifest 用不了
-    return trimmed, not degraded
 
 
-async def _content(access: SkillsAccess, owner: str, repo: str, ref: str, *, cached: bool) -> dict | None:
-    if not cached:
-        raw, _ = await _load_content(access, owner, repo, ref)
-        return raw
+async def _summary_content(
+    access: SkillsAccess, owner: str, repo: str, ref: str
+) -> dict | None:
     return await _manifests.get_or_load(
-        (owner, repo, ref), lambda: _load_content(access, owner, repo, ref)
+        (owner, repo, ref), lambda: _load_summary(access, owner, repo, ref)
     )
 
 
@@ -200,8 +206,8 @@ async def summaries(access: SkillsAccess, repos: list[GiteaRepo]) -> list[Templa
             logger.warning("忽略非法模板仓库名 %s/%s", repo.owner_login, repo.name)
             return None
         async with sem:
-            raw = await _content(
-                access, repo.owner_login, repo.name, repo.default_branch or "main", cached=True
+            raw = await _summary_content(
+                access, repo.owner_login, repo.name, repo.default_branch or "main"
             )
         if raw is None:
             return None
@@ -229,10 +235,9 @@ async def detail(access: SkillsAccess, owner: str, slug: str) -> TemplateDetail 
     repo = await _repo(access, owner, slug)
     if repo is None:
         return None
-    # 详情不吃缓存：进详情页的人就是要看最新内容，一次两跳可接受。
-    raw = await _content(
-        access, owner, repo.name, repo.default_branch or "main", cached=False
-    )
+    # 详情不吃缓存：进详情页的人就是要看最新内容，一次两跳可接受。也正因如此，
+    # 缓存里没必要存详情字段。
+    raw, _ = await _load_raw(access, owner, repo.name, repo.default_branch or "main")
     if raw is None:
         return None
     try:
@@ -267,24 +272,13 @@ async def list_files(access: SkillsAccess, owner: str, slug: str) -> FileListRes
     return FileListResponse(files=files)
 
 
-def safe_rel_path(rel: str) -> str | None:
-    """规范化仓库内相对路径；非法（空 / 绝对 / 含 `..` 段 / 敏感文件）返回 None。"""
-    rel = (rel or "").strip().lstrip("/")
-    if not rel or any(seg in ("", ".", "..") for seg in rel.split("/")):
-        return None
-    return None if gitea_service.is_sensitive_archive_path(rel) else rel
-
-
 async def media_url(access: SkillsAccess, owner: str, slug: str, rel: str) -> str | None:
     """素材的上游直链；路径非法 / 扩展名不在白名单 / 仓库不可见都返回 None。"""
     repo = await _repo(access, owner, slug)
     if repo is None:
         return None
     safe = safe_rel_path(rel)
-    if safe is None:
-        return None
-    ext = ("." + safe.rsplit(".", 1)[-1].lower()) if "." in safe else ""
-    if ext not in MEDIA_EXTS:
+    if safe is None or not is_servable_media(safe):
         return None
     return access.client.media_url(
         owner, repo.name, safe, ref=repo.default_branch or "main"
