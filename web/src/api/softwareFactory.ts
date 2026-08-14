@@ -131,31 +131,19 @@ async function mutate(url: string, init: RequestInit, failMsg: string): Promise<
 
 // ---- 读 ----
 /** 服务端每页上限（后端 `limit` 的 le）。请求超过这个数会被 FastAPI 直接 422。 */
-const PAGE_SIZE = 200;
-/** 兜底页数。列表页要在本地做搜索和「全部/我的」筛选，必须拿到完整集合。 */
-const MAX_PAGES = 25;
+export const TEMPLATE_PAGE_SIZE = 200;
 
-/** 取当前身份可见的全部模板——按服务端页大小翻页后合并。
+/** 取一页模板。
  *
- * 注意 `total` 数的是候选仓库数，不是本页真实条数：manifest 缺失/不合格的会被服务端
- * 静默跳过，所以某页可能少于 PAGE_SIZE 条。翻页只能按 offset 推进，不能拿累计条数判停。
+ * 只取一页、由用户点「加载更多」推进，不在进页面时自动把所有页拉完：服务端每一条摘要
+ * 都要回源读 manifest + 文件树，自动拉全等于把「单次请求的工作量上限」拆成 N 次请求绕
+ * 过去，进一次页面仍可能打出上千次 Gitea 调用、并反复冲掉 64 条的服务端缓存。
+ *
+ * 调用方翻页时**按 offset 推进，不要拿累计条数判停**：`total` 数的是候选仓库数，
+ * manifest 缺失/不合格的会被服务端静默跳过，某页真实条数可能少于 TEMPLATE_PAGE_SIZE。
  */
-export async function fetchTemplates(): Promise<TemplateListResponse> {
-  const templates: TemplateSummary[] = [];
-  let total = 0;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const offset = page * PAGE_SIZE;
-    const res = await cachedGet<TemplateListResponse>(
-      `${BASE}?offset=${offset}&limit=${PAGE_SIZE}`,
-    );
-    templates.push(...res.templates);
-    total = res.total;
-    if (offset + PAGE_SIZE >= total) break;
-    if (page === MAX_PAGES - 1) {
-      console.warn(`模板超过 ${MAX_PAGES * PAGE_SIZE} 个，列表只加载了前若干页`);
-    }
-  }
-  return { templates, total, offset: 0, limit: templates.length };
+export function fetchTemplates(offset = 0): Promise<TemplateListResponse> {
+  return cachedGet(`${BASE}?offset=${offset}&limit=${TEMPLATE_PAGE_SIZE}`);
 }
 export function fetchTemplateDetail(id: string): Promise<TemplateDetail> {
   return cachedGet(`${BASE}/${encId(id)}`);

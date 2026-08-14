@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Download, LayoutTemplate, Search, Upload } from "lucide-react";
 import PageHeader from "../components/PageHeader";
 import {
+  TEMPLATE_PAGE_SIZE,
   downloadTemplateZip,
   fetchTemplates,
   mediaUrl,
@@ -23,12 +24,20 @@ export default function SoftwareFactoryListPage() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sourceTab, setSourceTab] = useState<(typeof SOURCE_TABS)[number]["id"]>("all");
+  // total 是候选仓库数（含读不出内容、最终不展示的），所以是否还有下一页只能看 offset，
+  // 不能拿已加载条数比 total——否则遇到一个坏 manifest 就再也翻不动了。
+  const [total, setTotal] = useState(0);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let alive = true;
     fetchTemplates()
       .then((res) => {
-        if (alive) setItems(res.templates);
+        if (!alive) return;
+        setItems(res.templates);
+        setTotal(res.total);
+        setNextOffset(TEMPLATE_PAGE_SIZE);
       })
       .catch((err) => {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -40,6 +49,22 @@ export default function SoftwareFactoryListPage() {
       alive = false;
     };
   }, []);
+
+  const hasMore = nextOffset < total;
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const res = await fetchTemplates(nextOffset);
+      setItems((prev) => [...prev, ...res.templates]);
+      setTotal(res.total);
+      setNextOffset((prev) => prev + TEMPLATE_PAGE_SIZE);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -119,6 +144,22 @@ export default function SoftwareFactoryListPage() {
           {filtered.map((t) => (
             <TemplateCard key={t.id} template={t} />
           ))}
+        </div>
+      )}
+
+      {/* 还没加载完时如实说明：上面的搜索与筛选只作用于已加载的这些。 */}
+      {!loading && !error && hasMore && (
+        <div className="mt-6 flex flex-col items-center gap-2">
+          <button
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="rounded-lg border border-gray-800 px-4 py-2 text-sm text-gray-300 transition-colors hover:border-gray-700 hover:text-gray-100 disabled:opacity-50"
+          >
+            {loadingMore ? "加载中…" : "加载更多"}
+          </button>
+          <p className="text-xs text-gray-500">
+            已加载 {items.length} / 共 {total} 个，搜索与筛选仅作用于已加载的模板
+          </p>
         </div>
       )}
     </div>
