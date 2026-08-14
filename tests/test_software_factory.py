@@ -16,6 +16,7 @@ from blade_hub.gitea.errors import GiteaError
 from blade_hub.gitea.models import GiteaPermissions, GiteaRepo
 from blade_hub.software_factory import preset_orgs, reader
 from blade_hub.software_factory.manifest import ManifestError, parse_upload
+from blade_hub.software_factory.router import _page
 
 OWNER = "software-factory"
 
@@ -433,7 +434,7 @@ def test_anonymous_read_allowlists_are_resource_specific(presets):
 
 
 def test_slug_validator_rejects_non_ascii():
-    """默认的 `\w` 认 Unicode——`a模板` 会被判合法、原样送去建仓库，被 Gitea 拒掉
+    r"""默认的 `\w` 认 Unicode——`a模板` 会被判合法、原样送去建仓库，被 Gitea 拒掉
     之后还以「重名冲突」的面目报给用户。必须 re.ASCII。"""
     from blade_hub.software_factory import is_valid_slug
 
@@ -442,3 +443,47 @@ def test_slug_validator_rejects_non_ascii():
     assert not is_valid_slug("a模板")
     assert not is_valid_slug("aé")
     assert not is_valid_slug("_demo")
+
+
+# ---------------------------------------------------------------------------
+# 列表：一次请求要读多少、要留多少，都得有闸
+# ---------------------------------------------------------------------------
+
+
+def test_list_slices_candidates_before_reading_any_content():
+    """先分页再读内容。反过来的话 limit=1 也会把可见仓库全读一遍。"""
+    others = [
+        GiteaRepo(
+            id=900 + i,
+            name=f"template--z{i:02d}",
+            full_name=f"bob/template--z{i:02d}",
+            owner={"id": 9, "login": "bob"},
+            permissions=GiteaPermissions(admin=True),
+        )
+        for i in range(50)
+    ]
+    noise = GiteaRepo(
+        id=1, name="skill--x", full_name="bob/skill--x", owner={"id": 9, "login": "bob"}
+    )
+    page, total = _page(
+        [*others, noise, *_repos(30)], offset=0, limit=5, presets={OWNER}
+    )
+
+    assert len(page) == 5                      # 读的就是这 5 个，不是 80 个
+    assert total == 80                         # 但 total 仍是候选总数
+    assert all(r.owner_login == OWNER for r in page)   # 预置组织排前面，精选落第一页
+    assert all(r.name.startswith("template--") for r in page)
+
+
+def test_summary_fields_have_hard_bounds():
+    """1MB 的 manifest 上限只管一次解析多大，管不住缓存里留下多少。"""
+    with pytest.raises(ManifestError, match="meta.tags"):
+        parse_upload(_zip_files({"title": "x", "meta": {"tags": ["t"] * 500}}))
+    with pytest.raises(ManifestError, match="summary"):
+        parse_upload(_zip_files({"title": "x", "summary": "很长" * 5000}))
+    with pytest.raises(ManifestError, match="title"):
+        parse_upload(_zip_files({"title": "标" * 500}))
+    # 正常模板离这些上限很远
+    assert parse_upload(
+        _zip_files({"title": "正常", "summary": "一句话", "meta": {"tags": ["a", "b"]}})
+    )["title"] == "正常"

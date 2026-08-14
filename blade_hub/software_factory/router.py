@@ -38,6 +38,7 @@ from ..gitea.access import (
     sync_files_to_branch,
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
+from ..gitea.models import GiteaRepo
 from ..models import FileContentResponse, FileListResponse, UploadResponse
 from ..reserved_orgs import is_reserved_org
 from . import (
@@ -114,11 +115,35 @@ def _check_ref(owner: str, slug: str, access: SkillsAccess) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _page(
+    repos: list[GiteaRepo], *, offset: int, limit: int, presets: set[str]
+) -> tuple[list[GiteaRepo], int]:
+    """筛出模板仓库并切出本页——**必须在读取内容之前**。
+
+    每个模板的摘要都要回源读一次 manifest 再读一次文件树。先全量读、再对结果切片的话，
+    `limit=1` 也会把当前身份可见的仓库全读一遍（仓库列表本身允许到 2000 个），而
+    manifest 缓存只有 64 条，下一次请求还得从头再来一遍。
+
+    代价：真正的排序键（manifest 里的 `order`）在读之前不可知，只能按仓库属性排。预置
+    组织整体排在前面，保证精选模板落在第一页；页内仍按 `order` 排（见 reader.summaries）。
+    """
+    candidates = [r for r in repos if is_template_repo(r.name)]
+    candidates.sort(
+        key=lambda r: (
+            r.owner_login.casefold() not in presets,
+            r.owner_login.casefold(),
+            r.name.casefold(),
+        )
+    )
+    return candidates[offset : offset + limit], len(candidates)
+
+
 @router.get("", response_model=TemplateListResponse)
 async def list_templates(
     response: Response,
     offset: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=1000),
+    # 上限不是分页习惯问题：limit 直接决定本次请求要回源读多少个仓库。
+    limit: int = Query(100, ge=1, le=200),
     access: SkillsAccess = Depends(get_skills_access),
 ):
     """当前身份可见的模板：预置精选 + 自己的 + 所在组织的。
@@ -127,10 +152,16 @@ async def list_templates(
     """
     response.headers.update(_no_store(access))
 
-    visible = await fetch_repos_for_listing(access, org=None, preset_orgs=_preset_orgs())
-    items = await reader.summaries(access, [r for r in visible if is_template_repo(r.name)])
+    presets = _preset_orgs()
+    visible = await fetch_repos_for_listing(access, org=None, preset_orgs=presets)
+    page, total = _page(
+        visible, offset=offset, limit=limit, presets={p.casefold() for p in presets}
+    )
+    # total 数的是候选仓库，不是最终能展示的条数——manifest 缺失/不合格的会在读取时被
+    # 静默跳过，所以某一页返回的条数可能少于 limit。这是先分页换来的：要精确到"能展示
+    # 的条数"就得把所有仓库都读一遍，正是上面要避免的事。
     return TemplateListResponse(
-        templates=items[offset : offset + limit], total=len(items), offset=offset, limit=limit
+        templates=await reader.summaries(access, page), total=total, offset=offset, limit=limit
     )
 
 

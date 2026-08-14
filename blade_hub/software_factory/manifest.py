@@ -13,15 +13,30 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from . import MANIFEST_FILENAME, is_servable_media
 
 # 单个 manifest.json 的大小上限。正常就几 KB；不设闸的话，一个畸形模板能让我们把
 # 上百 MB 解析成 dict 并长期驻留在缓存里。
 MAX_MANIFEST_BYTES = 1024 * 1024
+
+# 每个字段自己的闸。上面那道 1MB 只管**一次解析**有多大，管不住**留下多少**：摘要会被
+# 投影后放进缓存（64 条），作者直接推一份合法但把 tags 灌成几万条、summary 写满 1MB 的
+# manifest，就能在 worker 里留下几百 MB 常驻对象。字段级上限让"合法"本身有边界。
+# 正常模板离这些数字很远——真撞上就是异常内容，宁可不列出来（与 schema 不合格同样处理）。
+_Line = Annotated[str, StringConstraints(max_length=200)]
+_Text = Annotated[str, StringConstraints(max_length=2000)]
+_MAX_ITEMS = 50
 
 
 class ManifestError(ValueError):
@@ -33,23 +48,23 @@ class _Base(BaseModel):
 
 
 class Category(_Base):
-    id: str = "custom"
-    label: str = "自定义"
+    id: _Line = "custom"
+    label: _Line = "自定义"
 
 
 class Badge(_Base):
-    text: str | None = None
-    color: str | None = None
+    text: _Line | None = None
+    color: _Line | None = None
 
 
 class Meta(_Base):
-    stack: list[str] = Field(default_factory=list)
-    fit: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-    difficulty: str | None = None
+    stack: list[_Line] = Field(default_factory=list, max_length=_MAX_ITEMS)
+    fit: list[_Line] = Field(default_factory=list, max_length=_MAX_ITEMS)
+    tags: list[_Line] = Field(default_factory=list, max_length=_MAX_ITEMS)
+    difficulty: _Line | None = None
     estimated_minutes: int | None = None
-    author: str | None = None
-    updated_at: str | None = None
+    author: _Line | None = None
+    updated_at: _Line | None = None
 
 
 class CoverImage(_Base):
@@ -131,13 +146,13 @@ class TemplateSummary(_Base):
     # 因人而异，绝不进内容缓存（见 reader.viewer_fields）
     is_mine: bool = False
     can_admin: bool = False
-    title: str = ""
-    summary: str = ""
+    title: _Line = ""
+    summary: _Text = ""
     category: Category = Field(default_factory=Category)
     badge: Badge | None = None
     meta: Meta = Field(default_factory=Meta)
     # 封面图的包内相对路径——仅当文件真实存在时才填，缺失则前端回退渐变占位。
-    cover: str | None = None
+    cover: _Line | None = None
     # 列表排序用（越小越靠前）；manifest 可不填，默认沉底、再按标题稳定排序。
     order: int = 999
 
