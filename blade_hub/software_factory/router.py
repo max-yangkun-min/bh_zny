@@ -193,6 +193,14 @@ async def get_template_media(
         await upstream.close()
         raise HTTPException(status_code=404, detail="Media not found")
 
+    # 上游声明的长度超过上限就直接拒，别开流。body() 到上限会停，但那时响应头里
+    # 的 Content-Length 已经发出去了——客户端拿到一个「成功但提前结束」的响应，
+    # 表现是视频播到一半坏掉或浏览器报网络错误，比明确的 413 难查得多。
+    declared = upstream.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > reader.MAX_MEDIA_BYTES:
+        await upstream.close()
+        raise HTTPException(status_code=413, detail="Media too large")
+
     passthru = {"X-Content-Type-Options": "nosniff"}
     for k in ("content-range", "accept-ranges", "content-length"):
         if k in upstream.headers:
@@ -263,6 +271,10 @@ async def create_template(
         manifest = parse_upload(files)
     except ManifestError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    # 原始 zip 到这里就没用了。它和解压后的 files、以及后面 build_sync_operations
+    # 生成的 base64 会同时活着——不放手的话一次 100MB 上传的内存峰值是它的三倍多。
+    del zip_bytes
 
     slug = _slug_for(manifest)
     repo_name = to_repo_name(slug)
