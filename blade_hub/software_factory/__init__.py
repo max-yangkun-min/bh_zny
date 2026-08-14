@@ -18,8 +18,42 @@ id 一律是 `<owner>/<slug>`。
 仅 gitea 模式提供；本地模式只保留 skill / solution。
 """
 
+import logging
+
+_logger = logging.getLogger(__name__)
+
 TEMPLATE_REPO_PREFIX = "template--"
 MANIFEST_FILENAME = "manifest.json"
+
+_warned_legacy_org = False
+
+
+def preset_orgs() -> list[str]:
+    """模板的预置 org：presets.yaml 里声明 ``repo_prefix: template--`` 的那些。
+
+    一个都没声明时回退到 ``settings.software_factory_org``——本改动之前模板固定住在
+    那个 org 里，运维升级时若没同步改配置，存量目录会对匿名与非成员静默消失。
+    **兜底必须读配置值而不是写死默认名**，否则自定义过该配置的环境照样全丢。
+    运维显式声明后兜底自动失效。
+    """
+    global _warned_legacy_org
+    from ..config import settings
+    from ..gitea import service as gitea_service
+
+    orgs = gitea_service.preset_org_names(TEMPLATE_REPO_PREFIX)
+    if orgs:
+        return orgs
+    legacy = (settings.software_factory_org or "").strip()
+    if not legacy:
+        return []
+    if not _warned_legacy_org:
+        _warned_legacy_org = True
+        _logger.warning(
+            "presets.yaml 未声明任何 repo_prefix: %s 的 org，暂回退到 %r。"
+            "请在 presets.yaml 里显式声明模板 org。",
+            TEMPLATE_REPO_PREFIX, legacy,
+        )
+    return [legacy]
 
 
 def to_repo_name(slug: str) -> str:

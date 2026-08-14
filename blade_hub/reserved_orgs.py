@@ -1,0 +1,28 @@
+"""平台保留的 org 名——普通用户既不许创建、也不许往里放东西。
+
+**为什么单独一个模块**：这个问题在同一个 PR 里错了三次，每次都是"只在一处判对了"：
+
+1. 模板上传守卫只查 presets.yaml 声明的 org，漏了兜底 org；
+2. `/skills/orgs` 的可写集合按资源类型过滤，把模板 preset org 漏成了"用户自己的 org"；
+3. `POST /api/orgs` 压根没判，于是抢注 → 直接 git push → 内容以"官方预置"身份对匿名可见。
+
+根因是同一个判断散在三处、各自演化。凡是要回答「这个 org 名是不是平台的」，都必须
+调这里，不要在调用点重新拼一遍集合。
+
+保留集 = presets.yaml 里声明的全部 preset org（与资源类型无关）＋ 软件工厂模板的兜底
+org（presets.yaml 未声明模板 org 时才存在，它同样对匿名可见，所以同样必须保留）。
+"""
+
+from __future__ import annotations
+
+from .gitea import service as gitea_service
+from .software_factory import preset_orgs as _template_preset_orgs
+
+
+def reserved_org_names() -> set[str]:
+    """平台保留的 org 名集合。"""
+    return set(gitea_service.all_preset_orgs()) | set(_template_preset_orgs())
+
+
+def is_reserved_org(name: str) -> bool:
+    return name in reserved_org_names()

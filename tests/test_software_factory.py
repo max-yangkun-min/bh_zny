@@ -14,7 +14,7 @@ from blade_hub.gitea import service as gitea_service
 from blade_hub.gitea.access import SkillsAccess
 from blade_hub.gitea.errors import GiteaError
 from blade_hub.gitea.models import GiteaPermissions, GiteaRepo
-from blade_hub.software_factory import reader, router
+from blade_hub.software_factory import preset_orgs, reader
 from blade_hub.software_factory.manifest import ManifestError, parse_upload
 
 OWNER = "software-factory"
@@ -212,15 +212,16 @@ def test_template_orgs_fall_back_to_the_configured_legacy_org(tmp_path, monkeypa
     monkeypatch.setattr(settings, "presets_yaml_path", str(empty))
     monkeypatch.setattr(settings, "software_factory_org", "my-custom-templates")
     gitea_service.reset_presets_cache()
-    monkeypatch.setattr(router, "_warned_legacy_org", False)
+    import blade_hub.software_factory as sf
 
-    assert router._preset_orgs() == ["my-custom-templates"]
+    monkeypatch.setattr(sf, "_warned_legacy_org", False)
+    assert preset_orgs() == ["my-custom-templates"]
     gitea_service.reset_presets_cache()
 
 
 def test_declared_template_org_disables_the_fallback(presets, monkeypatch):
     monkeypatch.setattr(settings, "software_factory_org", "my-custom-templates")
-    assert router._preset_orgs() == ["software-factory"]
+    assert preset_orgs() == ["software-factory"]
 
 
 # ---------------------------------------------------------------------------
@@ -292,3 +293,31 @@ async def test_repos_without_a_usable_manifest_are_cached_as_absent(client, monk
     calls = client.calls
     assert await reader.summaries(_access(client), _repos(1)) == []
     assert client.calls == calls  # 第二次没有再回源
+
+
+def test_reserved_orgs_cover_both_declared_and_fallback(presets):
+    """「这个 org 名是不是平台的」必须只有一个答案——建 org、上传守卫、归属选择器
+    三处共用它。分开算已经错过三次。"""
+    from blade_hub.reserved_orgs import is_reserved_org, reserved_org_names
+
+    assert reserved_org_names() == {"featured", "software-factory"}
+    assert is_reserved_org("featured")          # skill 的预置 org
+    assert is_reserved_org("software-factory")  # 模板的预置 org
+    assert not is_reserved_org("alice")
+
+
+def test_reserved_orgs_include_the_legacy_fallback(tmp_path, monkeypatch):
+    """兜底 org 同样对匿名可见（走 admin token），所以同样不许被占——否则抢注者
+    直接 git push 进去的内容就会以「官方预置」的身份出现在未登录访客面前。"""
+    import blade_hub.software_factory as sf
+    from blade_hub.reserved_orgs import is_reserved_org
+
+    empty = tmp_path / "presets.yaml"
+    empty.write_text("preset_orgs: []\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "presets_yaml_path", str(empty))
+    monkeypatch.setattr(settings, "software_factory_org", "my-custom-templates")
+    monkeypatch.setattr(sf, "_warned_legacy_org", False)
+    gitea_service.reset_presets_cache()
+
+    assert is_reserved_org("my-custom-templates")
+    gitea_service.reset_presets_cache()

@@ -38,7 +38,13 @@ from ..gitea.access import (
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..models import FileContentResponse, FileListResponse, UploadResponse
-from . import TEMPLATE_REPO_PREFIX, is_template_repo, to_repo_name
+from ..reserved_orgs import is_reserved_org
+from . import (
+    TEMPLATE_REPO_PREFIX,
+    is_template_repo,
+    preset_orgs as _preset_orgs,
+    to_repo_name,
+)
 from . import reader
 from .manifest import ManifestError, TemplateDetail, TemplateListResponse, parse_upload
 
@@ -54,35 +60,6 @@ _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 # （sync_files_to_branch → batch_contents），再往上多半是超时或 OOM 而不是成功。
 # 真要更大就得把 batch_contents 按累计字节切片、分多次 commit。
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-
-_warned_legacy_org = False
-
-
-def _preset_orgs() -> list[str]:
-    """模板的预置 org。
-
-    presets.yaml 里声明 ``repo_prefix: template--`` 的那些。一个都没声明时回退到
-    `settings.software_factory_org`——这个改动之前模板固定住在那个 org 里，若运维
-    升级时没同步改配置，存量目录会对匿名与非成员**静默消失**（列表空、详情 404、
-    日志无线索）。**兜底必须读配置值而不是写死默认名**，否则自定义过该配置的环境
-    照样全丢。运维显式声明后兜底自动失效。
-    """
-    global _warned_legacy_org
-    orgs = gitea_service.preset_org_names(TEMPLATE_REPO_PREFIX)
-    if orgs:
-        return orgs
-    legacy = (settings.software_factory_org or "").strip()
-    if not legacy:
-        return []
-    if not _warned_legacy_org:
-        _warned_legacy_org = True
-        logger.warning(
-            "presets.yaml 未声明任何 repo_prefix: %s 的 org，暂回退到 %r。"
-            "请在 presets.yaml 里显式声明模板 org。",
-            TEMPLATE_REPO_PREFIX, legacy,
-        )
-    return [legacy]
-
 
 def _check_ref(owner: str, slug: str, access: SkillsAccess) -> None:
     """校验 owner/slug 形状，并对匿名请求做 preset org 白名单。
@@ -289,10 +266,9 @@ async def create_template(
     if in_org:
         if not _SAFE_NAME_RE.match(target_org):
             raise HTTPException(status_code=400, detail="Invalid org")
-        # 兜底 org 也要算进来：它对匿名可见（走 admin token），而 v2 不再在启动期
-        # 建它——不挡的话，谁都能先通过 /api/orgs 抢注这个名字、往里传私有模板，
-        # 内容就会以「官方预置」的身份出现在所有未登录访客面前。
-        if gitea_service.is_preset_org(target_org) or target_org in _preset_orgs():
+        # 保留命名空间统一由 reserved_orgs 回答——建 org、上传、归属选择器三处
+        # 必须是同一个答案，分开写已经错过三次。
+        if is_reserved_org(target_org):
             raise HTTPException(status_code=403, detail="不能在预置组织下新建模板")
     owner = target_org if in_org else access.gitea_username
 
