@@ -39,7 +39,7 @@ from ..gitea.access import (
     sync_files_to_branch,
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
-from ..reserved_orgs import is_reserved_org, reserved_org_names
+from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
 from ..skill_share_models import SkillShare
@@ -290,7 +290,6 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     # 资源类型无关——模板的 preset org 也是预置空间。两者用同一份会出岔子：用户若
     # 是模板 org 的成员，它就会以 can_author=true 出现在归属下拉里，而建仓路由用
     # is_reserved_org() 一律 403。选择器给出的选项必须都是真能用的。
-    reserved = reserved_org_names()
     # org slug → 展示名（full_name，可中文）。preset 各 get_org 拉一次；登录用户
     # 参与的 org 从 list_my_orgs 一把拿到。
     display_by_slug: dict[str, str] = {}
@@ -298,7 +297,13 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     if access.is_authenticated:
         try:
             my_orgs = await access.client.list_my_orgs(token=access.token)
-            user_orgs_names = [o.username for o in my_orgs if o.username not in reserved]
+            # 必须用 is_reserved_org（casefold），不能拿集合做逐字比较：配置里写
+            # software-factory 而 Gitea 规范化成 Software-Factory 时，逐字比较放行，
+            # 于是它带着 can_author=true 进了归属下拉，而建仓路由用的 casefold 判据
+            # 会一律 403——选择器给出的选项必须都是真能用的。
+            user_orgs_names = [
+                o.username for o in my_orgs if not is_reserved_org(o.username)
+            ]
             for o in my_orgs:
                 if o.full_name:
                     display_by_slug[o.username] = o.full_name

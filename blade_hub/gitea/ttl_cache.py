@@ -116,4 +116,9 @@ class TtlCache(Generic[K, V]):
                 fut.set_result(value)
             return value
         finally:
-            self._inflight.pop(key, None)
+            # 只摘掉**自己**那把。clear() 会把登记清空，随后的请求可能已经为同一个 key
+            # 装上了新的 future；无条件 pop 会把那把新的摘掉，于是后续请求各自另起一轮
+            # 回源——single-flight 恰好在缓存被失效（上传/删除）时失灵，整个列表的
+            # manifest/tree 请求成倍放大。
+            if self._inflight.get(key) is fut:
+                self._inflight.pop(key, None)

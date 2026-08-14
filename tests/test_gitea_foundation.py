@@ -226,3 +226,48 @@ async def test_clear_invalidates_loads_already_in_flight():
 
     assert await task == "old"      # 本次请求照常拿到结果
     assert cache.peek("k") is None  # 但它没有污染清空后的缓存
+
+
+async def test_clear_does_not_break_single_flight_for_the_next_load():
+    """clear() 之后新装上的 future 不能被旧 loader 的收尾摘掉。
+
+    摘错了的话，single-flight 恰好在缓存被失效（上传/删除）时失灵——后续每个请求
+    各自另起一轮回源，整个列表的上游请求成倍放大。
+    """
+    cache: TtlCache[str, str] = TtlCache(ttl_seconds=60, max_entries=8)
+    old_started = asyncio.Event()
+    old_release = asyncio.Event()
+    new_started = asyncio.Event()
+    new_release = asyncio.Event()
+    loads = 0
+
+    async def old():
+        await old_release.wait()
+        return "old", True
+
+    async def new():
+        nonlocal loads
+        loads += 1
+        new_started.set()
+        await new_release.wait()
+        return "new", True
+
+    old_task = asyncio.create_task(cache.get_or_load("k", old))
+    await asyncio.sleep(0)
+    old_started.set()
+
+    cache.clear()                                     # 上传/删除导致失效
+    new_task = asyncio.create_task(cache.get_or_load("k", new))
+    await new_started.wait()
+
+    old_release.set()                                 # 旧 loader 现在才收尾
+    await old_task
+
+    # 旧 loader 收尾后，新的那把仍该在登记里——后来者应当搭车而不是另起一轮
+    follower = asyncio.create_task(cache.get_or_load("k", new))
+    await asyncio.sleep(0)
+    new_release.set()
+
+    assert await new_task == "new"
+    assert await follower == "new"
+    assert loads == 1
