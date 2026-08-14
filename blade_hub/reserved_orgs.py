@@ -20,9 +20,16 @@ from .software_factory import preset_orgs as _template_preset_orgs
 
 
 def reserved_org_names() -> set[str]:
-    """平台保留的 org 名集合。"""
+    """平台保留的 org 名集合（原样大小写，供展示/日志）。"""
     return set(gitea_service.all_preset_orgs()) | set(_template_preset_orgs())
 
 
 def is_reserved_org(name: str) -> bool:
-    return name in reserved_org_names()
+    """判定必须**大小写不敏感**。
+
+    Gitea 解析 org 名时不区分大小写：保留名是 `software-factory` 时，用户建一个
+    `Software-Factory` 能通过逐字比较，但匿名请求用小写的 preset owner 去问，
+    Gitea 会解析到同一个 org——于是抢注照旧成立，只是换了个大小写。
+    """
+    folded = name.casefold()
+    return any(reserved.casefold() == folded for reserved in reserved_org_names())

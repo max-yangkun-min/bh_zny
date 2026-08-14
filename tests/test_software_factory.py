@@ -321,3 +321,43 @@ def test_reserved_orgs_include_the_legacy_fallback(tmp_path, monkeypatch):
 
     assert is_reserved_org("my-custom-templates")
     gitea_service.reset_presets_cache()
+
+
+async def test_unknown_manifest_fields_are_not_cached(client, monkeypatch):
+    """manifest 是用户可控的，extra="ignore" 只让响应模型忽略未知字段，不影响我们
+    缓存的那个 dict。不裁的话，作者塞进来的大块无用字段会原样长期驻留。"""
+    async def bloated(url, *, token, max_bytes):
+        client.calls += 1
+        return json.dumps({"title": "t", "junk": "x" * 50_000}).encode()
+
+    monkeypatch.setattr(reader.transfer, "fetch_bounded", bloated)
+    await reader.summaries(_access(client), _repos(1))
+
+    cached = list(reader._manifests._entries.values())[0][1]
+    assert "junk" not in cached
+    assert cached["title"] == "t"
+
+
+async def test_listed_slugs_are_all_openable(client, monkeypatch):
+    """列表准入与路由校验必须同一套：`template--_demo` 早先能列出来，点进去却一律
+    400——列得出但打不开是最难查的一种不一致。"""
+    from blade_hub.software_factory import is_valid_slug
+
+    bad = GiteaRepo(
+        id=99,
+        name="template--_demo",
+        full_name=f"{OWNER}/template--_demo",
+        owner={"id": 1, "login": OWNER},
+    )
+    assert not is_valid_slug("_demo")
+    assert await reader.summaries(_access(client), [bad]) == []
+
+
+def test_reserved_org_check_is_case_insensitive(presets):
+    """Gitea 解析 org 名不区分大小写——逐字比较的话，建个 Software-Factory 就绕过去了。"""
+    from blade_hub.reserved_orgs import is_reserved_org
+
+    assert is_reserved_org("software-factory")
+    assert is_reserved_org("Software-Factory")
+    assert is_reserved_org("SOFTWARE-FACTORY")
+    assert not is_reserved_org("software-factory-2")

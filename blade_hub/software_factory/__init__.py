@@ -19,8 +19,14 @@ id 一律是 `<owner>/<slug>`。
 """
 
 import logging
+import re
 
 _logger = logging.getLogger(__name__)
+
+# 对外 slug 的合法形状——与 Gitea 的 repo 名规则一致（字母数字开头，其后字母数字
+# . _ -）。**列表准入和路由校验必须共用它**：两边各写一套的话，会出现
+# 「列表里列得出、点进去 400」这种最难查的不一致。
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 
 TEMPLATE_REPO_PREFIX = "template--"
 MANIFEST_FILENAME = "manifest.json"
@@ -70,6 +76,11 @@ def to_slug(repo_name: str) -> str | None:
     if not repo_name.startswith(TEMPLATE_REPO_PREFIX):
         return None
     return repo_name[len(TEMPLATE_REPO_PREFIX):] or None
+
+
+def is_valid_slug(slug: str) -> bool:
+    """这个对外 slug 能不能被路由接受。列表与路由共用，见 _SLUG_RE 注释。"""
+    return bool(slug) and bool(_SLUG_RE.match(slug))
 
 
 def is_template_repo(repo_name: str) -> bool:

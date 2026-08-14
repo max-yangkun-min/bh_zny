@@ -42,6 +42,7 @@ from ..reserved_orgs import is_reserved_org
 from . import (
     TEMPLATE_REPO_PREFIX,
     is_template_repo,
+    is_valid_slug,
     preset_orgs as _preset_orgs,
     to_repo_name,
 )
@@ -70,14 +71,18 @@ def _check_ref(owner: str, slug: str, access: SkillsAccess) -> None:
     """
     if not _SAFE_NAME_RE.match(owner or ""):
         raise HTTPException(status_code=400, detail="Invalid owner")
-    if not _SAFE_NAME_RE.match(slug or ""):
+    if not is_valid_slug(slug or ""):
         raise HTTPException(status_code=400, detail="Invalid template slug")
     # slug 是对外名，不该带前缀；否则 to_repo_name 会 alias 到别的仓库
     if slug.startswith(TEMPLATE_REPO_PREFIX):
         raise HTTPException(
             status_code=400, detail=f"slug must not start with {TEMPLATE_REPO_PREFIX}"
         )
-    if not access.is_authenticated and owner not in _preset_orgs():
+    # 与 is_reserved_org 一样按 casefold 比：Gitea 解析 org 名不区分大小写。
+    folded = owner.casefold()
+    if not access.is_authenticated and not any(
+        p.casefold() == folded for p in _preset_orgs()
+    ):
         raise HTTPException(status_code=404, detail=f"Template not found: {owner}/{slug}")
 
 

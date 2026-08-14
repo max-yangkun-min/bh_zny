@@ -23,9 +23,14 @@ from ..gitea.access import SkillsAccess
 from ..gitea.errors import GiteaError
 from ..gitea.models import GiteaRepo
 from ..gitea.ttl_cache import TtlCache
-from ..local.scanner import is_safe_id
 from ..models import FileEntry, FileListResponse
-from . import MANIFEST_FILENAME, is_template_repo, to_repo_name, to_slug
+from . import (
+    MANIFEST_FILENAME,
+    is_template_repo,
+    is_valid_slug,
+    to_repo_name,
+    to_slug,
+)
 from .manifest import (
     MAX_MANIFEST_BYTES,
     TemplateDetail,
@@ -55,8 +60,14 @@ _LIST_CONCURRENCY = 8
 _list_sem: asyncio.Semaphore | None = None
 
 # key = (owner, repo_name, ref)。ref 进 key 是为了内容变更后自然失效。
+#
+# 条目数上限要按**最坏内存**来定，不是拍个好看的数：manifest 单个上限 1MB，缓存里
+# 存的又是解析后的 Python 对象（比 JSON 文本还占地方）。所以先把未知字段裁掉（见
+# _load_content 末尾），再把条目数压到 64——否则一个用户推 256 个各带 1MB 未知字段
+# 的模板，一次列表请求就能把几百 MB 钉在缓存里。
+_MANIFEST_CACHE_ENTRIES = 64
 _manifests: TtlCache[tuple[str, str, str], dict] = TtlCache(
-    ttl_seconds=60.0, max_entries=256
+    ttl_seconds=60.0, max_entries=_MANIFEST_CACHE_ENTRIES
 )
 
 
@@ -155,7 +166,16 @@ async def _load_content(
     raw["slug"] = slug
     raw["id"] = f"{owner}/{slug}"
     normalize_media(raw, paths.__contains__)
-    return raw, not degraded
+
+    # 只留 schema 里有的字段再交出去。manifest 是用户可控的，`extra="ignore"` 只
+    # 让响应模型忽略未知字段，**不影响这个 raw dict**——不裁的话，作者塞进来的大块
+    # 无用字段会原样进缓存并长期驻留。裁完之后条目大小由 schema 形状定，可预期。
+    try:
+        trimmed = TemplateDetail.model_validate(raw).model_dump()
+    except Exception:
+        logger.exception("模板 manifest 不符合 schema %s/%s", owner, repo)
+        return None, True  # 稳定事实：这份 manifest 用不了
+    return trimmed, not degraded
 
 
 async def _content(access: SkillsAccess, owner: str, repo: str, ref: str, *, cached: bool) -> dict | None:
@@ -173,9 +193,10 @@ async def summaries(access: SkillsAccess, repos: list[GiteaRepo]) -> list[Templa
 
     async def one(repo: GiteaRepo) -> TemplateSummary | None:
         slug = to_slug(repo.name)
-        if not slug or not is_safe_id(slug):
-            # 作者手推的仓库名不受控：`template--` 这种空/非法 slug 混进列表，点进去
-            # 反而会 400。列表阶段就挡掉，留日志给作者排查。
+        if not slug or not is_valid_slug(slug):
+            # 作者手推的仓库名不受控。这里用的必须是**路由那一套**校验器：早先这里
+            # 用的是更宽松的 is_safe_id，于是 `template--_demo` 能列出来、点进去却
+            # 一律 400——列得出但打不开是最难查的一种不一致。
             logger.warning("忽略非法模板仓库名 %s/%s", repo.owner_login, repo.name)
             return None
         async with sem:
