@@ -403,3 +403,30 @@ def test_media_normalization_matches_the_serving_whitelist():
     assert raw["cover"] is None                              # svg 封面被裁掉
     assert "cover" not in raw["media"]
     assert [s["path"] for s in raw["media"]["screenshots"]] == ["media/a.png"]
+
+
+def test_anonymous_read_allowlists_are_resource_specific(presets):
+    """读白名单必须按资源类型分，写/保留判据才与类型无关。
+
+    合并成一个的话：模板的预置 org 里若躺着一个私有的 skill-- 仓库（维护者直接
+    git push 进去的），skill 的匿名白名单会放行该 org，请求随后走 admin token，
+    私有仓库就被端给了未登录访客。
+    """
+    from blade_hub.reserved_orgs import is_reserved_org
+
+    skill_readable = gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)
+    template_readable = gitea_service.preset_org_names("template--")
+
+    # 读：各看各的
+    assert skill_readable == ["featured"]
+    assert template_readable == ["software-factory"]
+    assert "software-factory" not in skill_readable
+    assert "featured" not in template_readable
+
+    # 写/保留：两个都算平台的
+    assert is_reserved_org("featured")
+    assert is_reserved_org("software-factory")
+
+    # is_any_preset_org 只回答「是不是用户自己的 org」这个第三类问题
+    assert gitea_service.is_any_preset_org("software-factory")
+    assert not gitea_service.is_any_preset_org("alice")

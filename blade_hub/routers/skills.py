@@ -39,7 +39,7 @@ from ..gitea.access import (
     sync_files_to_branch,
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
-from ..reserved_orgs import reserved_org_names
+from ..reserved_orgs import is_reserved_org, reserved_org_names
 from ..search import bm25 as bm25_search
 from .. import skill_stats
 from ..skill_share_models import SkillShare
@@ -205,12 +205,16 @@ async def _upload_version(
 
 
 def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
-    """匿名访问时，只允许 preset_orgs 下的 repo。登录用户不受此限制——
-    Gitea PAT 会真实判定。
+    """匿名访问时只放行 **skill 的** preset org。登录用户不受此限制——Gitea PAT
+    会真实判定。
+
+    必须按资源类型判，不能用「任意预置 org」：模板的预置 org 里可能躺着一个私有的
+    skill-- 仓库（维护者直接 git push 的），放行之后匿名请求走 admin token，就能
+    把它读出来。
     """
     if access.is_authenticated:
         return
-    if gitea_service.is_preset_org(org):
+    if org in _skill_presets():
         return
     raise HTTPException(status_code=404, detail=f"Org not found: {org}")
 
@@ -285,7 +289,7 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     # 「展示成 preset 的那批」按资源类型分（上面），但「不许用户往里建的那批」与
     # 资源类型无关——模板的 preset org 也是预置空间。两者用同一份会出岔子：用户若
     # 是模板 org 的成员，它就会以 can_author=true 出现在归属下拉里，而建仓路由用
-    # is_preset_org() 一律 403。选择器给出的选项必须都是真能用的。
+    # is_reserved_org() 一律 403。选择器给出的选项必须都是真能用的。
     reserved = reserved_org_names()
     # org slug → 展示名（full_name，可中文）。preset 各 get_org 拉一次；登录用户
     # 参与的 org 从 list_my_orgs 一把拿到。
@@ -478,7 +482,9 @@ async def create_skill(
     if in_org:
         _validate_path_component(target_org, "org")
         # preset org 由运维铺设，不让普通用户往里建
-        if gitea_service.is_preset_org(target_org):
+        # 写侧用「平台保留」这个与资源类型无关的判据：模板的预置 org 同样不许
+        # 用户往里建 skill。
+        if is_reserved_org(target_org):
             raise HTTPException(status_code=403, detail="不能在预置组织下新建 skill")
     owner = target_org if in_org else access.gitea_username
 
@@ -1088,7 +1094,7 @@ async def fork_skill(
     if in_org:
         _validate_path_component(target_org, "target_org")
         # preset org 由运维铺设，不让普通用户往里 fork（与 create_skill 一致）
-        if gitea_service.is_preset_org(target_org):
+        if is_reserved_org(target_org):
             raise HTTPException(status_code=403, detail="不能 fork 到预置组织")
         # 先验「能否在该 org 建 repo」——维护者 write team 不含建 repo 权，仅 owner 默认有
         try:

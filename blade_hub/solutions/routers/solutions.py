@@ -29,6 +29,7 @@ from fastapi import (
 
 from ...config import settings
 from ...gitea import service as gitea_service
+from ...reserved_orgs import is_reserved_org
 from ...gitea.errors import GiteaError, GiteaNotFound
 from ...models import FileContentResponse, FileEntry, FileListResponse
 from ...auth.db import get_user_db
@@ -286,9 +287,14 @@ async def _fetch_solution_repos(
 
 
 def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
+    """匿名只放行通用预置 org（solution 与 skill 同住那批）。
+
+    不能用「任意预置 org」：模板的预置 org 里可能有私有的 solution-- 仓库，放行后
+    匿名走 admin token 就读得到。
+    """
     if access.is_authenticated:
         return
-    if gitea_service.is_preset_org(org):
+    if org in gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX):
         return
     raise HTTPException(status_code=404, detail=f"Org not found: {org}")
 
@@ -528,7 +534,8 @@ async def upload_solution(
 
     in_org = org != access.gitea_username
     if in_org:
-        if gitea_service.is_preset_org(org):
+        # 写侧用与资源类型无关的「平台保留」判据
+        if is_reserved_org(org):
             raise HTTPException(status_code=403, detail="不能在预置组织下新建 solution")
 
     existing = await access.client.get_repo(org, repo_name, token=access.token)
@@ -864,7 +871,10 @@ async def get_solution_logo(
     headers = {
         # 非 preset org / 私有仓 logo 走用户鉴权,标 private 不让中间层/CDN 公共缓存。
         "Cache-Control": (
-            "public, max-age=300" if gitea_service.is_preset_org(org) else "private, max-age=60"
+            # 只有通用预置 org 的 logo 才是真正公开可缓存的；模板 org 不是
+            "public, max-age=300"
+            if org in gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)
+            else "private, max-age=60"
         ),
         "X-Content-Type-Options": "nosniff",
     }
