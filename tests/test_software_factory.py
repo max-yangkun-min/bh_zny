@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import io
 import json
 import zipfile
@@ -14,7 +13,7 @@ from blade_hub.config import settings
 from blade_hub.gitea import service as gitea_service
 from blade_hub.gitea.access import SkillsAccess
 from blade_hub.gitea.errors import GiteaError
-from blade_hub.gitea.models import GiteaContent, GiteaPermissions, GiteaRepo
+from blade_hub.gitea.models import GiteaPermissions, GiteaRepo
 from blade_hub.software_factory import reader, router
 from blade_hub.software_factory.manifest import ManifestError, parse_upload
 
@@ -83,21 +82,24 @@ def _repos(count: int, *, admin: bool = False) -> list[GiteaRepo]:
 
 
 class FakeClient:
+    """只实现 reader 真正用到的那几个方法。
+
+    manifest 走的是 `media_url` + `transfer.fetch_bounded`（原始字节 + 有界读），
+    不是 Contents API——这正是"读用户内容只有一个有界入口"的体现，fake 也照这个来。
+    """
+
     def __init__(self):
         self.calls = 0
+        self.fail_tree = False
 
-    async def get_file(self, owner, repo, path, *, ref, token):
-        self.calls += 1
-        await asyncio.sleep(0)
-        body = json.dumps({"title": f"模板 {repo}"}).encode()
-        return GiteaContent(
-            name=path, path=path, size=len(body), encoding="base64",
-            content=base64.b64encode(body).decode(),
-        )
+    def media_url(self, owner, repo, path, *, ref=None):
+        return f"http://fake/{owner}/{repo}/{path}"
 
     async def get_tree(self, owner, repo, ref, *, token):
         self.calls += 1
         await asyncio.sleep(0)
+        if self.fail_tree:
+            raise GiteaError(502, "boom")
         return [{"type": "blob", "path": "manifest.json"}]
 
 
@@ -106,9 +108,18 @@ def _access(client, *, user=True, username: str | None = "alice") -> SkillsAcces
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     reader.reset_caches()
-    yield FakeClient()
+    fake = FakeClient()
+
+    async def fake_fetch(url, *, token, max_bytes):
+        fake.calls += 1
+        await asyncio.sleep(0)
+        repo = url.rsplit("/", 2)[-2]
+        return json.dumps({"title": f"模板 {repo}"}).encode()
+
+    monkeypatch.setattr(reader.transfer, "fetch_bounded", fake_fetch)
+    yield fake
     reader.reset_caches()
 
 
@@ -151,16 +162,13 @@ async def test_concurrent_cold_misses_hit_gitea_once(client):
     assert client.calls == 6  # 3 个仓库 × 2 次调用，而不是 ×10
 
 
-async def test_degraded_read_is_served_but_not_cached(client, monkeypatch):
+async def test_degraded_read_is_served_but_not_cached(client):
     """文件树读失败时仍要展示（只是可能少素材），但不能缓存成 60s 的权威值。"""
-    async def boom(*a, **kw):
-        raise GiteaError(502, "boom")
-
-    monkeypatch.setattr(client, "get_tree", boom)
+    client.fail_tree = True
     first = await reader.summaries(_access(client), _repos(1))
     assert len(first) == 1  # 没有整条消失
 
-    monkeypatch.undo()
+    client.fail_tree = False
     calls = client.calls
     await reader.summaries(_access(client), _repos(1))
     assert client.calls > calls  # 重新回源，说明没被缓存
@@ -249,3 +257,21 @@ def _done(value):
     fut: asyncio.Future = asyncio.get_event_loop().create_future()
     fut.set_result(value)
     return fut
+
+
+async def test_oversized_manifest_is_refused_before_parsing(client, monkeypatch):
+    """作者可以绕过上传接口、直接 git push 一个巨大的 manifest.json。有界读必须在
+    解析之前把它挡下，而不是先收完再判——收完的时候内存已经吃进去了。"""
+    from blade_hub.gitea import transfer
+
+    seen: dict[str, int] = {}
+
+    async def huge(url, *, token, max_bytes):
+        seen["max_bytes"] = max_bytes
+        raise transfer.UpstreamTooLarge(f"> {max_bytes}")
+
+    monkeypatch.setattr(reader.transfer, "fetch_bounded", huge)
+    items = await reader.summaries(_access(client), _repos(1))
+
+    assert items == []  # 读不出 manifest 的模板不进列表
+    assert seen["max_bytes"] == 1024 * 1024  # 用的是 manifest 的上限，不是归档那个

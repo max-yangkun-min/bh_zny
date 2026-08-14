@@ -26,7 +26,13 @@ from ..gitea.ttl_cache import TtlCache
 from ..local.scanner import is_safe_id
 from ..models import FileEntry, FileListResponse
 from . import MANIFEST_FILENAME, is_template_repo, to_repo_name, to_slug
-from .manifest import TemplateDetail, TemplateSummary, loads, normalize_media
+from .manifest import (
+    MAX_MANIFEST_BYTES,
+    TemplateDetail,
+    TemplateSummary,
+    loads,
+    normalize_media,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,19 +88,39 @@ def viewer_fields(access: SkillsAccess, repo: GiteaRepo) -> dict:
     }
 
 
+async def read_file_bounded(
+    access: SkillsAccess, owner: str, repo: str, ref: str, path: str, *, max_bytes: int
+) -> bytes | None:
+    """读仓库内一个文件的原始字节，带上限。找不到返回 None，读失败抛 GiteaError。
+
+    **不用 Contents API**：那条路会把整个文件 base64 内联进 JSON 响应，client 先把
+    响应体收完、再 JSON 解码，之后才轮到我们检查大小——检查时内存早就吃进去了。
+    仓库内容是用户可控的（还能绕过上传上限直接 git push），所以走 `/media/` 原始
+    字节端点 + 有界流式读。
+    """
+    url = access.client.media_url(owner, repo, path, ref=ref)
+    try:
+        return await transfer.fetch_bounded(url, token=access.token, max_bytes=max_bytes)
+    except transfer.UpstreamTooLarge:
+        logger.warning("仓库文件超过 %d 字节，拒绝读取 %s/%s:%s", max_bytes, owner, repo, path)
+        return None
+    except transfer.UpstreamStatus as exc:
+        if exc.status == 404:
+            return None
+        raise GiteaError(exc.status, f"读文件失败 {path}") from exc
+    except transfer.UpstreamUnavailable as exc:
+        raise GiteaError(502, f"读文件失败 {path}") from exc
+
+
 async def _read_manifest(access: SkillsAccess, owner: str, repo: str, ref: str) -> dict | None:
-    """manifest.json → dict。读失败/过大/非法都返回 None（调用方按"这个模板不可用"处理）。"""
-    try:
-        f = await access.client.get_file(owner, repo, MANIFEST_FILENAME, ref=ref, token=access.token)
-    except GiteaError:
-        raise  # 让上层区分"读失败"和"没有 manifest"
-    if f is None:
-        return None
-    text = gitea_service.decode_file_text(f)
-    if text is None:
+    """manifest.json → dict。读失败抛 GiteaError；过大/非法/不存在返回 None。"""
+    raw = await read_file_bounded(
+        access, owner, repo, ref, MANIFEST_FILENAME, max_bytes=MAX_MANIFEST_BYTES
+    )
+    if raw is None:
         return None
     try:
-        return loads(text.encode("utf-8"))
+        return loads(raw)
     except Exception as exc:
         logger.warning("模板 manifest 不可用 %s/%s: %s", owner, repo, exc)
         return None

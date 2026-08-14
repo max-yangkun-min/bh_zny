@@ -164,17 +164,19 @@ async def get_template_file(
     if repo is None:
         raise HTTPException(status_code=404, detail="File not found")
     try:
-        f = await access.client.get_file(
-            owner, repo.name, safe, ref=repo.default_branch or "main", token=access.token
+        raw = await reader.read_file_bounded(
+            access, owner, repo.name, repo.default_branch or "main", safe,
+            max_bytes=settings.max_file_read_bytes,
         )
     except GiteaError:
         raise HTTPException(status_code=404, detail="File not found")
-    if f is None:
-        raise HTTPException(status_code=404, detail="File not found")
-    if f.size and f.size > settings.max_file_read_bytes:
-        raise HTTPException(status_code=413, detail=f"File too large ({f.size} bytes)")
-    text = gitea_service.decode_file_text(f)
-    if text is None:
+    if raw is None:
+        # 不存在与超限都落在这里。超限时给 413 更准，但那需要先知道大小——而
+        # 「先知道大小」正是要避免的那次全量读。宁可信息少一点。
+        raise HTTPException(status_code=404, detail="File not found or too large")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="File is not valid UTF-8 text")
     return FileContentResponse(path=safe, content=text, language=gitea_service.file_language(safe))
 
@@ -261,7 +263,10 @@ async def create_template(
     建仓权限，否则 Gitea 403）。预置 org 不让普通用户往里建。
     """
     assert access.gitea_username is not None
-    zip_bytes = await file.read()
+    # 只读到「上限 + 1」字节：`await file.read()` 会把整个上传体一次性 materialize
+    # 进内存，之后再判大小就晚了——几个超大请求就能吃干一个 worker。多读的那 1 字节
+    # 用来区分「正好等于上限」和「超了」。
+    zip_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
     if len(zip_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail=f"上传文件过大（上限 {limit_mb}MB）")
@@ -284,7 +289,10 @@ async def create_template(
     if in_org:
         if not _SAFE_NAME_RE.match(target_org):
             raise HTTPException(status_code=400, detail="Invalid org")
-        if gitea_service.is_preset_org(target_org):
+        # 兜底 org 也要算进来：它对匿名可见（走 admin token），而 v2 不再在启动期
+        # 建它——不挡的话，谁都能先通过 /api/orgs 抢注这个名字、往里传私有模板，
+        # 内容就会以「官方预置」的身份出现在所有未登录访客面前。
+        if gitea_service.is_preset_org(target_org) or target_org in _preset_orgs():
             raise HTTPException(status_code=403, detail="不能在预置组织下新建模板")
     owner = target_org if in_org else access.gitea_username
 
