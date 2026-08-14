@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 K = TypeVar("K", bound=Hashable)
 V = TypeVar("V")
 
+# 「没这条」与「这条的值就是 None」必须分得开。loader 可以明确地说"这个 key 查过了、
+# 确实没有可用内容"（比如仓库里根本没有合法 manifest）——那是个稳定事实，值得缓存；
+# 用 None 表示"未命中"就会让这类 key 每次请求都重新回源一遍。
+_MISS = object()
+
 
 class TtlCache(Generic[K, V]):
     def __init__(self, *, ttl_seconds: float, max_entries: int):
@@ -38,13 +43,19 @@ class TtlCache(Generic[K, V]):
         self._entries.clear()
         self._inflight.clear()
 
-    def peek(self, key: K) -> V | None:
+    def _lookup(self, key: K) -> object:
+        """命中返回值本身（可能是 None），未命中/过期返回 _MISS。"""
         hit = self._entries.get(key)
         if hit is None or time.monotonic() - hit[0] > self._ttl:
-            return None
+            return _MISS
         return hit[1]
 
-    def put(self, key: K, value: V) -> None:
+    def peek(self, key: K) -> V | None:
+        """便捷读法：分不清"没有"和"值是 None"，只给不在乎这个区别的调用方用。"""
+        found = self._lookup(key)
+        return None if found is _MISS else found  # type: ignore[return-value]
+
+    def put(self, key: K, value: V | None) -> None:
         now = time.monotonic()
         # 顺手清过期：否则再也不会被访问的 key 会一直占着名额
         for stale in [k for k, (ts, _) in self._entries.items() if now - ts > self._ttl]:
@@ -62,9 +73,9 @@ class TtlCache(Generic[K, V]):
         ``loader`` 返回 ``(值, 是否可缓存)``——读取降级（少了一部分内容）时仍要把结果
         交给本次请求用，但不能当成 TTL 内的权威值。
         """
-        hit = self.peek(key)
-        if hit is not None:
-            return hit
+        found = self._lookup(key)
+        if found is not _MISS:
+            return found  # type: ignore[return-value]
 
         inflight = self._inflight.get(key)
         if inflight is not None:
@@ -81,7 +92,10 @@ class TtlCache(Generic[K, V]):
                 fut.set_result(None)
             raise
         else:
-            if value is not None and cacheable:
+            # 注意：value 为 None 时也要存——那代表"查过了、确实没有"，
+            # 不存的话这个 key 会被反复回源。是否值得缓存由 loader 用
+            # cacheable 表态，不由值是不是 None 决定。
+            if cacheable:
                 self.put(key, value)
             if not fut.done():
                 fut.set_result(value)

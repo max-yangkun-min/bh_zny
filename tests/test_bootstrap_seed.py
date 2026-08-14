@@ -59,13 +59,18 @@ async def test_seed_pushes_all_files_in_one_commit(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_seed_rolls_back_when_no_valid_files(tmp_path: Path):
+async def test_seed_never_creates_a_repo_without_valid_files(tmp_path: Path):
+    """种子先读齐再建仓：没有有效文件时压根不创建，也就没有要回滚的东西。
+
+    早先是先建仓、发现不对再删。那个顺序的问题在于删除失败时会留下一个空仓库，而它
+    会被下次 bootstrap 的"已存在跳过"永久卡住，源头修好也不会自愈。
+    """
     (tmp_path / "._SKILL.md").write_bytes(b"\x00")  # 全被过滤
     client = _fake_client()
 
     assert await _seed(client, tmp_path) is False
+    client.create_repo_in_org.assert_not_awaited()
     client.batch_contents.assert_not_awaited()
-    client.delete_repo.assert_awaited_once()  # 回滚删空 repo
 
 
 @pytest.mark.asyncio

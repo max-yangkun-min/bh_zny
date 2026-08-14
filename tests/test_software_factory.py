@@ -275,3 +275,20 @@ async def test_oversized_manifest_is_refused_before_parsing(client, monkeypatch)
 
     assert items == []  # 读不出 manifest 的模板不进列表
     assert seen["max_bytes"] == 1024 * 1024  # 用的是 manifest 的上限，不是归档那个
+
+
+async def test_repos_without_a_usable_manifest_are_cached_as_absent(client, monkeypatch):
+    """「查过了、确实没有可用 manifest」是个稳定事实，必须缓存下来。
+
+    否则一个塞满畸形仓库的 org 会让每次列表请求都把它们重读一遍——每个仓库最多
+    传满 manifest 上限。"""
+    async def no_manifest(url, *, token, max_bytes):
+        client.calls += 1
+        return json.dumps({"summary": "没有 title"}).encode()
+
+    monkeypatch.setattr(reader.transfer, "fetch_bounded", no_manifest)
+
+    assert await reader.summaries(_access(client), _repos(1)) == []
+    calls = client.calls
+    assert await reader.summaries(_access(client), _repos(1)) == []
+    assert client.calls == calls  # 第二次没有再回源

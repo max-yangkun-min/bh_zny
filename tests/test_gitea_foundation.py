@@ -166,3 +166,19 @@ async def test_cache_waiters_do_not_hang_when_loader_raises():
 def test_can_write_requires_both_user_and_pat(user, gitea_username, expected):
     access = SkillsAccess(object(), "tok", user, gitea_username)  # type: ignore[arg-type]
     assert access.can_write is expected
+
+
+async def test_cache_stores_negative_results():
+    """loader 说"查过了、确实没有"时也要缓存——用 None 表示未命中会让这类 key
+    每次都回源。"""
+    cache: TtlCache[str, str] = TtlCache(ttl_seconds=60, max_entries=8)
+    calls = 0
+
+    async def absent():
+        nonlocal calls
+        calls += 1
+        return None, True
+
+    assert await cache.get_or_load("k", absent) is None
+    assert await cache.get_or_load("k", absent) is None
+    assert calls == 1
