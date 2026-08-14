@@ -57,9 +57,21 @@ router = APIRouter(prefix="/software-factory", tags=["software-factory"])
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 
 # 模板要带演示素材（封面/截图/视频），比 skill 的 50MB 宽。
-# ponytail: 100MB 是拍的天花板——内容是一次性 base64 塞进单个 JSON POST 给 gitea 的
-# （sync_files_to_branch → batch_contents），再往上多半是超时或 OOM 而不是成功。
-# 真要更大就得把 batch_contents 按累计字节切片、分多次 commit。
+#
+# ⚠️ 这个数是**产品定的，不是实现能轻松兑现的**。内容一次性 base64 塞进单个 JSON
+# POST 给 gitea（sync_files_to_branch → batch_contents），一次满额上传的内存峰值
+# 大致是：
+#
+#     解压后的 files dict   ≤100MB
+#     build_sync_operations 生成的 base64   ~133MB
+#     httpx 序列化请求体      ~133MB
+#     ------------------------------------------
+#     合计                   350MB+（原始 zip 已在解包后 del 掉）
+#
+# 也就是说：**小内存 worker 上一次满额上传就可能 OOM，并发几个更容易触发。**
+# 已知并接受——模板上传是低频操作，且当前部署是单机。真撞上了，升级路径是把
+# batch_contents 按累计字节切片、分多次 commit（代价：一次上传变多个 commit、
+# 不再原子），见 issue #234。不要靠「把这个数调大」来解决问题。
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 def _check_ref(owner: str, slug: str, access: SkillsAccess) -> None:
