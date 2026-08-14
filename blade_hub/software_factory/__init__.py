@@ -1,30 +1,42 @@
-"""软件工厂模板中心（gitea-native，只读）。
+"""软件工厂模板中心（gitea-native）。
 
-「软件工厂模板」是另一种 repo：结构上和 skill / solution 一样是一个 gitea repo，只不过
-repo 里有一部分文件（manifest.json + 演示素材）用于指导展示。当前只做**只读展示 + 下载**，
-不涉及权限 / 组织之外的鉴权。
+模板和 skill / solution 一样就是一个 gitea repo，只不过 repo 里有一份 `manifest.json`
+和一批演示素材用于展示。repo 名带 `template--` 前缀，前缀只活在 gitea 一侧——对外
+id 一律是 `<owner>/<slug>`。
 
-存储：模板作为 gitea repo 存在专用 org（默认 `software-factory`）下，repo 名加前缀
-`template--<slug>`（前缀只在 gitea 侧，不暴露给前端 / id）。org 和 repo 由运维/作者直接
-在 gitea 建，BH 不播种；读取走 admin token，所有用户只读可见。
+可见性与 skill 同源，由 Gitea 真实判定，三种来源：
+
+- **预置精选**：presets.yaml 里声明 ``repo_prefix: template--`` 的 preset org，
+  启动期 bootstrap 灌入，所有人（含匿名）可见；
+- **个人空间**：用户自己传的，仅本人可见（仓库建成 private）；
+- **组织空间**：org 成员可见。
+
+**不做点对点分享**——「给别人用」走组织。分享要在 BH 表与 gitea 协作者两个存储之间
+维护一个派生标记，是并发问题的唯一来源；而模板是一次性拿走的脚手架，不像 skill 那样
+需要"装了长期用、作者更新自动同步"。真有需求再单独做。
 
 仅 gitea 模式提供；本地模式只保留 skill / solution。
 """
 
 TEMPLATE_REPO_PREFIX = "template--"
 MANIFEST_FILENAME = "manifest.json"
-ORG_DISPLAY_NAME = "软件工厂模板"
 
 
-def to_gitea_template_repo(slug: str) -> str:
+def to_repo_name(slug: str) -> str:
+    """对外 slug → gitea repo 名。
+
+    **不做幂等**：外部 slug 不该自带前缀（路由层已拒绝），否则 `owner/template--x`
+    会被 alias 到本应暴露为 `owner/x` 的仓库——边界泄漏。
+    """
     return f"{TEMPLATE_REPO_PREFIX}{slug}"
 
 
-def from_gitea_template_repo(repo_name: str) -> str:
-    if repo_name.startswith(TEMPLATE_REPO_PREFIX):
-        return repo_name[len(TEMPLATE_REPO_PREFIX):]
-    return repo_name
+def to_slug(repo_name: str) -> str | None:
+    """gitea repo 名 → 对外 slug。非模板仓库 / 空后缀返回 None。"""
+    if not repo_name.startswith(TEMPLATE_REPO_PREFIX):
+        return None
+    return repo_name[len(TEMPLATE_REPO_PREFIX):] or None
 
 
 def is_template_repo(repo_name: str) -> bool:
-    return repo_name.startswith(TEMPLATE_REPO_PREFIX)
+    return to_slug(repo_name) is not None

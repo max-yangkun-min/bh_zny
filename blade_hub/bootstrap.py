@@ -44,11 +44,12 @@ from .gitea.errors import GiteaError, GiteaNotFound
 from .gitea.runtime import get_gitea_client
 from .gitea.service import (
     SKILL_FILENAME,
+    SKILL_REPO_PREFIX,
     TOOLS_FILENAME,
     TOPIC_HAS_TOOLS,
     pinyin_slug,
+    preset_org_prefix,
     reset_presets_cache,
-    to_gitea_repo,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,10 @@ _IGNORE_SUFFIXES = (".pyc", ".pyo")
 
 # 单个种子文件上限——超过的跳过并 log warning；避免把意外大文件
 # base64 一次性塞进 JSON body 撑爆内存
-_MAX_SEED_FILE_BYTES = 5 * 1024 * 1024  # 5 MB
+_MAX_SEED_FILE_BYTES = 5 * 1024 * 1024  # 5 MB，skill 是纯文本资产，够用
+# 非 skill 的预置资源（软件工厂模板）带封面/截图/演示视频，5MB 装不下一段视频。
+# 仍有上限：种子是一次 batch_contents 全量 base64 推上去的。
+_MAX_MEDIA_SEED_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
 def _skill_md_description(source_dir: Path) -> str:
@@ -100,8 +104,25 @@ def _load_presets() -> dict[str, Any]:
     return data
 
 
-def _iter_repo_files(source_dir: Path):
-    """yield (relative_path_str, bytes)，跳过常见 noise + 超大文件。"""
+class SeedFileTooLarge(RuntimeError):
+    """种子里有超限文件，且该资源类型不接受"少几个文件照样上架"。"""
+
+
+def _iter_repo_files(
+    source_dir: Path,
+    *,
+    max_file_bytes: int = _MAX_SEED_FILE_BYTES,
+    strict: bool = False,
+):
+    """yield (relative_path_str, bytes)，跳过常见 noise + 超大文件。
+
+    ``strict`` 决定超限时是跳过还是抛错：
+    - skill（非 strict）：跳过 + 告警。文本资产少一个大文件肉眼可见，也不该因此
+      阻断启动。
+    - 模板（strict）：抛错 → 调用方回滚删仓库。少了视频的模板是**双重静默**——
+      bootstrap 报成功，reader 又因文件不存在把 media 引用裁掉，界面上跟"本来就
+      没有视频"完全一样，没人会发现。宁可不上架也不铺残缺模板。
+    """
     if not source_dir.is_dir():
         return
     for path in sorted(source_dir.rglob("*")):
@@ -120,10 +141,14 @@ def _iter_repo_files(source_dir: Path):
         except OSError:
             logger.exception("stat 种子文件失败 %s", path)
             continue
-        if size > _MAX_SEED_FILE_BYTES:
+        if size > max_file_bytes:
+            if strict:
+                raise SeedFileTooLarge(
+                    f"种子文件过大 {path} ({size} bytes > {max_file_bytes})"
+                )
             logger.warning(
-                "跳过过大种子文件 %s (%d bytes > %d)",
-                path, size, _MAX_SEED_FILE_BYTES,
+                "跳过过大种子文件 %s (%d bytes > %d)——该仓库内容将是不完整的",
+                path, size, max_file_bytes,
             )
             continue
         rel = path.relative_to(source_dir).as_posix()
@@ -171,6 +196,8 @@ async def _ensure_repo_with_seed(
     topics: list[str],
     source_dir: Path | None,
     category: str = "",
+    max_file_bytes: int = _MAX_SEED_FILE_BYTES,
+    strict_file_size: bool = False,
 ) -> bool:
     """返回 True = 本次新建并 push 了种子内容；False = 已存在跳过。
 
@@ -211,14 +238,20 @@ async def _ensure_repo_with_seed(
     has_tools_file = False
     if source_dir is not None:
         files = []
-        for rel_path, raw in _iter_repo_files(source_dir):
-            if rel_path == TOOLS_FILENAME:
-                has_tools_file = True
-            files.append({
-                "operation": "create",
-                "path": rel_path,
-                "content": base64.b64encode(raw).decode("ascii"),
-            })
+        try:
+            for rel_path, raw in _iter_repo_files(
+                source_dir, max_file_bytes=max_file_bytes, strict=strict_file_size
+            ):
+                if rel_path == TOOLS_FILENAME:
+                    has_tools_file = True
+                files.append({
+                    "operation": "create",
+                    "path": rel_path,
+                    "content": base64.b64encode(raw).decode("ascii"),
+                })
+        except SeedFileTooLarge:
+            logger.exception("preset repo %s/%s 种子文件超限，回滚", org, name)
+            files = []
         if not files:
             # source_dir 声明了却没有任何有效文件（全是 ._*/.DS_Store/超大文件等被过滤），
             # auto_init=False 的 repo 会是空壳；标记失败走下面回滚，否则空 repo 会被
@@ -338,8 +371,9 @@ async def run_bootstrap() -> dict[str, Any]:
             else:
                 logger.warning("seed_repo 缺 name/display_name，跳过：%r", repo_entry)
                 continue
-            # 实际 Gitea repo 名带 skill-- 前缀
-            gitea_repo_name = to_gitea_repo(slug)
+            # 实际 Gitea repo 名带前缀；默认 skill--，模板 org 声明 template--
+            org_prefix = preset_org_prefix(name)
+            gitea_repo_name = org_prefix + slug
             # 同批次撞名：两个不同 display_name 可能转出同一 slug（如纯标点→skill），
             # 后者会被当"已存在"静默跳过——这里显式告警，避免悄悄丢 seed
             if gitea_repo_name in seen_repo_names:
@@ -369,6 +403,13 @@ async def run_bootstrap() -> dict[str, Any]:
                     topics=list(repo_entry.get("topics") or []),
                     source_dir=source_dir,
                     category=repo_entry.get("category") or "",
+                    max_file_bytes=(
+                        _MAX_SEED_FILE_BYTES
+                        if org_prefix == SKILL_REPO_PREFIX
+                        else _MAX_MEDIA_SEED_FILE_BYTES
+                    ),
+                    # 非 skill 资源缺素材看不出来，超限就整体失败
+                    strict_file_size=org_prefix != SKILL_REPO_PREFIX,
                 )
             except GiteaError:
                 continue

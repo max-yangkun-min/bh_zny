@@ -4,6 +4,7 @@ import { fetchMe, fetchProviders, logout as requestLogout } from "./api/authClie
 import { useRuntime } from "./RuntimeContext";
 import { clearClientCache } from "./api/client";
 import { clearSolutionCache } from "./api/solutionClient";
+import { clearTemplateCache } from "./api/softwareFactory";
 import {
   ApiError,
   clearLegacyAuthStorage,
@@ -65,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearLegacyAuthStorage();
     clearClientCache();
     clearSolutionCache();
+    clearTemplateCache();
     setUser(null);
     setError(nextError);
   }, []);
@@ -104,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const completeLogin = useCallback(async (): Promise<void> => {
     clearClientCache();
     clearSolutionCache();
+    clearTemplateCache();
     const sessionUser = await refreshSession();
     if (!sessionUser) {
       throw new Error("登录态尚未建立，请重试。");

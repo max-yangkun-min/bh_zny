@@ -23,6 +23,7 @@ import SkillDetailPage from "./pages/SkillDetailPage";
 import SkillListPage from "./pages/SkillListPage";
 import SoftwareFactoryDetailPage from "./pages/SoftwareFactoryDetailPage";
 import SoftwareFactoryListPage from "./pages/SoftwareFactoryListPage";
+import SoftwareFactoryUploadPage from "./pages/SoftwareFactoryUploadPage";
 import SolutionDetailPage from "./pages/SolutionDetailPage";
 import SolutionListPage from "./pages/SolutionListPage";
 import SolutionUploadPage from "./pages/SolutionUploadPage";
@@ -55,7 +56,8 @@ export default function App() {
           <Route path="/data-sources/register" element={<DataSourceRegisterPage />} />
           <Route path="/data-sources/:id" element={<DataSourceDetailPage />} />
           <Route path="/software-factory" element={<SoftwareFactoryListPage />} />
-          <Route path="/software-factory/:slug" element={<SoftwareFactoryDetailPage />} />
+          <Route path="/software-factory/upload" element={<SoftwareFactoryUploadPage />} />
+          <Route path="/software-factory/:owner/:slug" element={<SoftwareFactoryDetailPage />} />
           <Route path="/tools" element={<ToolListPage />} />
           <Route path="/tools/register" element={<ToolRegisterPage />} />
           <Route path="/tools/:id/edit" element={<StreamToolEditPage />} />

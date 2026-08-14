@@ -213,7 +213,7 @@ def preset_skill_rank() -> dict[tuple[str, str], int]:
                     continue
             else:
                 continue
-            key = (str(org_name), to_gitea_repo(slug))
+            key = (str(org_name), preset_org_prefix(str(org_name)) + slug)
             if key not in rank:  # 撞名时以首次出现为准
                 rank[key] = counter
                 counter += 1
@@ -942,9 +942,14 @@ class UploadError(ValueError):
     """zip 解包/校验失败——路由映射成 400。"""
 
 
-def unpack_skill_zip(data: bytes) -> dict[str, bytes]:
-    """解一个 skill zip → {相对路径: 内容}。带安全约束:
+def unpack_skill_zip(
+    data: bytes, *, max_bytes: int = MAX_UPLOAD_TOTAL_BYTES
+) -> dict[str, bytes]:
+    """解一个上传 zip → {相对路径: 内容}。带安全约束:
     拒 path traversal/绝对路径、跳常见 noise、限文件数 + 解压总大小。
+
+    ``max_bytes`` 同时约束单文件与解压总量。skill 用默认 50MB；软件工厂模板要带
+    演示素材，用自己的更大上限——只改路由层的检查没用，这里会二次拦下。
     """
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
@@ -969,10 +974,10 @@ def unpack_skill_zip(data: bytes) -> dict[str, bytes]:
             raise UploadError(f"非法路径: {name}")
         if any(p in _UPLOAD_IGNORE_PARTS for p in parts):
             continue
-        if info.file_size > MAX_UPLOAD_TOTAL_BYTES:
+        if info.file_size > max_bytes:
             raise UploadError(f"文件过大: {rel}")
         total += info.file_size
-        if total > MAX_UPLOAD_TOTAL_BYTES:
+        if total > max_bytes:
             raise UploadError("解压总大小超限")
         if len(out) >= MAX_UPLOAD_FILES:
             raise UploadError(f"文件数超过 {MAX_UPLOAD_FILES}")
