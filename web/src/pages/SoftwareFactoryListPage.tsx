@@ -29,6 +29,9 @@ export default function SoftwareFactoryListPage() {
   const [total, setTotal] = useState(0);
   const [nextOffset, setNextOffset] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 翻页失败不能复用首屏的 error：那个 error 一置上，整个网格和「加载更多」都会被
+  // 隐藏，用户既丢了已经加载出来的结果，也没了重试的入口，只能刷新整页。
+  const [moreError, setMoreError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -54,13 +57,14 @@ export default function SoftwareFactoryListPage() {
 
   async function loadMore() {
     setLoadingMore(true);
+    setMoreError(null);
     try {
       const res = await fetchTemplates(nextOffset);
       setItems((prev) => [...prev, ...res.templates]);
       setTotal(res.total);
       setNextOffset((prev) => prev + TEMPLATE_PAGE_SIZE);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setMoreError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoadingMore(false);
     }
@@ -155,8 +159,9 @@ export default function SoftwareFactoryListPage() {
             disabled={loadingMore}
             className="rounded-lg border border-gray-800 px-4 py-2 text-sm text-gray-300 transition-colors hover:border-gray-700 hover:text-gray-100 disabled:opacity-50"
           >
-            {loadingMore ? "加载中…" : "加载更多"}
+            {loadingMore ? "加载中…" : moreError ? "重试" : "加载更多"}
           </button>
+          {moreError && <p className="text-xs text-red-400">加载失败：{moreError}</p>}
           <p className="text-xs text-gray-500">
             已加载 {items.length} / 共 {total} 个，搜索与筛选仅作用于已加载的模板
           </p>
