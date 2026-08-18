@@ -73,7 +73,8 @@ class SourceCreateBosFile(BaseModel):
 
 
 class SharesIn(BaseModel):
-    recipient_user_ids: list[str] = Field(min_length=1)
+    # bh 用户名或用户 id 都行：先按用户名查，查不到当 id。
+    recipients: list[str] = Field(min_length=1)
 
 
 class KBEvent(BaseModel):

@@ -1,0 +1,377 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import {
+  ArrowLeft,
+  BookOpen,
+  ExternalLink,
+  FolderSync,
+  Loader2,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  Users,
+} from "lucide-react";
+import {
+  addKbShares,
+  deleteKb,
+  deleteKbDocument,
+  deleteKbSource,
+  getKb,
+  listKbDocuments,
+  reindexKbDocument,
+  removeKbShare,
+  searchKb,
+  updateKb,
+  uploadKbFiles,
+  type KbDetail,
+  type KbDocument,
+  type KbHit,
+} from "../api/kbClient";
+import { useAuth } from "../AuthContext";
+import { useRuntime } from "../RuntimeContext";
+import { useConfirm } from "../components/useConfirm";
+import { headerActionClass } from "../components/PageHeader";
+
+const STATUS: Record<KbDocument["status"], { label: string; cls: string }> = {
+  pending: { label: "排队中", cls: "text-amber-300 bg-amber-500/10 border-amber-500/30" },
+  indexing: { label: "索引中", cls: "text-sky-300 bg-sky-500/10 border-sky-500/30" },
+  ready: { label: "已索引", cls: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30" },
+  failed: { label: "失败", cls: "text-red-300 bg-red-500/10 border-red-500/30" },
+};
+
+function fmtSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export default function KbDetailPage() {
+  const { id } = useParams();
+  const kbId = Number(id);
+  const navigate = useNavigate();
+  const { authEnabled, user } = useAuth();
+  const { bladeAgentUrl } = useRuntime();
+  const { confirm, dialog } = useConfirm();
+
+  const [kb, setKb] = useState<KbDetail | null>(null);
+  const [docs, setDocs] = useState<KbDocument[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<KbHit[] | null>(null);
+  const [took, setTook] = useState(0);
+  const [searching, setSearching] = useState(false);
+
+  const [shareName, setShareName] = useState("");
+  const [shareErr, setShareErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [d, ds] = await Promise.all([getKb(kbId), listKbDocuments(kbId)]);
+      setKb(d);
+      setDocs(ds);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载失败");
+    }
+  }, [kbId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // 有排队/索引中的文档时轮询
+  const busy = docs.some((d) => d.status === "pending" || d.status === "indexing");
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => void load(), 2000);
+    return () => clearInterval(t);
+  }, [busy, load]);
+
+  const canEdit = !!kb && (!authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id);
+
+  const onUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      await uploadKbFiles(kbId, Array.from(files));
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "上传失败");
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const onSearch = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!q.trim()) return;
+    setSearching(true);
+    try {
+      const r = await searchKb(kbId, q.trim(), 8);
+      setHits(r.hits);
+      setTook(r.took_ms);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "检索失败");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const onDelete = async () => {
+    if (!kb) return;
+    if (!(await confirm({ title: "删除知识库", message: `删除「${kb.name}」及其全部索引？此操作不可恢复。`, danger: true, confirmText: "删除" }))) return;
+    await deleteKb(kbId);
+    navigate("/kb");
+  };
+
+  const onShare = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!shareName.trim()) return;
+    setShareErr(null);
+    try {
+      await addKbShares(kbId, [shareName.trim()]);
+      setShareName("");
+      await load();
+    } catch (err) {
+      setShareErr(err instanceof Error ? err.message : "分享失败");
+    }
+  };
+
+  const askUrl = bladeAgentUrl ? `${bladeAgentUrl.replace(/\/$/, "")}/?kb=${kbId}` : null;
+
+  if (error && !kb) {
+    return (
+      <div className="space-y-4">
+        <Link to="/kb" className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
+          <ArrowLeft className="h-4 w-4" /> 返回
+        </Link>
+        <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>
+      </div>
+    );
+  }
+  if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
+
+  return (
+    <div className="space-y-6">
+      {dialog}
+      <Link to="/kb" className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
+        <ArrowLeft className="h-4 w-4" /> 全部知识库
+      </Link>
+
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-200">
+            <BookOpen className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-semibold text-gray-50">{kb.name}</h1>
+            <p className="text-sm text-gray-400">{kb.description || "暂无描述"}</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {askUrl && (
+            <a href={askUrl} target="_blank" rel="noreferrer" className={headerActionClass}>
+              <ExternalLink className="h-4 w-4" />
+              <span>去智能助手提问</span>
+            </a>
+          )}
+          {canEdit && (
+            <>
+              <input ref={fileRef} type="file" multiple className="hidden" accept=".pdf,.docx,.md,.txt,.html,.htm,.csv,.json,.yaml,.yml,.log,.rst" onChange={(e) => void onUpload(e.target.files)} />
+              <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={headerActionClass}>
+                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                <span>上传文件</span>
+              </button>
+              <button type="button" onClick={() => void onDelete()} className="inline-flex items-center gap-1.5 rounded-lg border border-red-800/60 px-3 py-2 text-sm text-red-300 hover:bg-red-950/40">
+                <Trash2 className="h-4 w-4" /> 删除
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-3 text-sm text-red-200">{error}</div>}
+
+      {/* 状态 + 来源 */}
+      <div className="grid gap-4 md:grid-cols-3">
+        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
+          <p className="text-xs uppercase tracking-wide text-gray-500">索引状态</p>
+          <div className="mt-2 flex flex-wrap gap-2 text-sm">
+            {(["ready", "pending", "indexing", "failed"] as const).map((s) => (
+              <span key={s} className={`rounded-full border px-2.5 py-0.5 text-xs ${STATUS[s].cls}`}>
+                {STATUS[s].label} {kb.status[s] ?? 0}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
+          <p className="text-xs uppercase tracking-wide text-gray-500">来源</p>
+          {kb.sources.length === 0 ? (
+            <p className="mt-2 text-sm text-gray-500">还没有来源——上传文件，或在 Blade OS 文件管理器右键「加入知识库」</p>
+          ) : (
+            <ul className="mt-2 space-y-1.5 text-sm">
+              {kb.sources.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5 text-gray-300">
+                    {s.type === "bos_file" ? <FolderSync className="h-4 w-4 shrink-0 text-sky-400" /> : <Upload className="h-4 w-4 shrink-0 text-gray-400" />}
+                    <span className="truncate">{s.type === "bos_file" ? `OS 文件夹 ${s.root_path}` : "手动上传"}</span>
+                    <span className="text-xs text-gray-500">({s.doc_count})</span>
+                  </span>
+                  {canEdit && s.type === "bos_file" && (
+                    <button
+                      type="button"
+                      title="解绑（停止同步并删除该来源的索引）"
+                      onClick={async () => {
+                        if (await confirm({ message: `解绑文件夹「${s.root_path}」？其索引会被删除。`, danger: true, confirmText: "解绑" })) {
+                          await deleteKbSource(kbId, s.id);
+                          await load();
+                        }
+                      }}
+                      className="text-gray-500 hover:text-red-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
+          <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-gray-500">
+            <Users className="h-3.5 w-3.5" /> 分享
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {kb.visibility === "public" && <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-300">公共</span>}
+            {kb.shares.length === 0 && kb.visibility !== "public" && <span className="text-sm text-gray-500">仅自己可见</span>}
+            {kb.shares.map((u) => (
+              <span key={u} className="inline-flex items-center gap-1 rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs text-gray-300">
+                {u}
+                {canEdit && (
+                  <button type="button" onClick={async () => { await removeKbShare(kbId, u); await load(); }} className="text-gray-500 hover:text-red-300">
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          {canEdit && authEnabled && (
+            <form onSubmit={onShare} className="mt-2 flex gap-2">
+              <input value={shareName} onChange={(e) => setShareName(e.target.value)} placeholder="输入用户名分享" className="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-gray-100 outline-none focus:border-sky-500" />
+              <button type="submit" className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-200 hover:bg-gray-800">添加</button>
+            </form>
+          )}
+          {canEdit && (
+            <label className="mt-2 flex items-center gap-2 text-xs text-gray-400">
+              <input
+                type="checkbox"
+                checked={kb.visibility === "public"}
+                onChange={async (e) => {
+                  await updateKb(kbId, { visibility: e.target.checked ? "public" : kb.shares.length ? "shared" : "private" });
+                  await load();
+                }}
+              />
+              对所有人公开
+            </label>
+          )}
+          {shareErr && <p className="mt-1 text-xs text-red-300">{shareErr}</p>}
+        </div>
+      </div>
+
+      {/* 测一下 */}
+      <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
+        <form onSubmit={onSearch} className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-gray-500" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="测一下：输入问题看会检索到什么" className="w-full rounded-lg border border-gray-700 bg-gray-950 py-2 pl-9 pr-3 text-sm text-gray-100 outline-none focus:border-sky-500" />
+          </div>
+          <button type="submit" disabled={searching || !q.trim()} className={headerActionClass}>
+            {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+            <span>检索</span>
+          </button>
+        </form>
+        {hits && (
+          <div className="mt-3 space-y-2">
+            <p className="text-xs text-gray-500">
+              {hits.length} 条命中 · {took} ms
+            </p>
+            {hits.map((h, i) => (
+              <div key={h.chunk_id} className="rounded-xl border border-gray-800 bg-gray-950 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs text-gray-400">
+                  <span className="truncate">
+                    [{i + 1}] {h.title}
+                    {h.meta.page ? ` · 第 ${h.meta.page} 页` : ""}
+                    {h.meta.heading ? ` · ${h.meta.heading}` : ""}
+                  </span>
+                  <span className="shrink-0">
+                    {h.rerank != null ? `rerank ${h.rerank.toFixed(2)}` : `score ${h.score.toFixed(3)}`}
+                    {h.preview_url && (
+                      <a href={h.preview_url} target="_blank" rel="noreferrer" className="ml-2 text-sky-400 hover:underline">
+                        预览
+                      </a>
+                    )}
+                  </span>
+                </div>
+                <p className="mt-1.5 whitespace-pre-wrap text-sm leading-6 text-gray-200">{h.text}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 文档表 */}
+      <div className="overflow-hidden rounded-2xl border border-gray-800">
+        <table className="w-full text-sm">
+          <thead className="bg-gray-900 text-left text-xs uppercase tracking-wide text-gray-500">
+            <tr>
+              <th className="px-4 py-2">文档</th>
+              <th className="px-4 py-2">大小</th>
+              <th className="px-4 py-2">切片</th>
+              <th className="px-4 py-2">状态</th>
+              {canEdit && <th className="px-4 py-2 text-right">操作</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-800 bg-gray-950">
+            {docs.length === 0 && (
+              <tr>
+                <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
+                  暂无文档
+                </td>
+              </tr>
+            )}
+            {docs.map((d) => (
+              <tr key={d.id}>
+                <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.path}>
+                  {d.path}
+                </td>
+                <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
+                <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
+                <td className="px-4 py-2">
+                  <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
+                    {STATUS[d.status].label}
+                  </span>
+                  {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
+                </td>
+                {canEdit && (
+                  <td className="px-4 py-2 text-right">
+                    <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
+                      <RefreshCw className="h-4 w-4" />
+                    </button>
+                    <button type="button" title="删除" onClick={async () => { if (await confirm({ message: `删除文档「${d.path}」的索引？`, danger: true, confirmText: "删除" })) { await deleteKbDocument(kbId, d.id); await load(); } }} className="text-gray-500 hover:text-red-300">
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

@@ -14,7 +14,6 @@ import type { ResourceItem } from "../api/resourceTypes";
 const RES_BASE: Record<string, string> = {
   datasource: "/data-sources",
   tool: "/tools",
-  knowledgebase: "/knowledge-bases",
   agent: "/agents",
 };
 

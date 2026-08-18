@@ -56,6 +56,32 @@ def _require_edit(kb: dict, user_id: str | None) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
 
 
+def _resolve_user_id(name_or_id: str) -> str | None:
+    """bh 用户名 → id；不是用户名就当 id（须存在）。auth 关着时原样接受。"""
+    if not settings.auth_enabled():
+        return name_or_id
+    from ..auth.db import get_user_db
+
+    udb = get_user_db()
+    uid = udb.find_user_id_by_username(name_or_id)
+    if uid:
+        return uid
+    return name_or_id if udb.get_by_id(name_or_id) else None
+
+
+def _display_names(user_ids: list[str]) -> list[str]:
+    if not settings.auth_enabled():
+        return user_ids
+    from ..auth.db import get_user_db
+
+    udb = get_user_db()
+    out = []
+    for uid in user_ids:
+        u = udb.get_by_id(uid)
+        out.append(u.username if u else uid)
+    return out
+
+
 def _bos_public_base(request: Request) -> str:
     base = settings.blade_os_public_base_url.strip() or settings.blade_os_base_url.strip()
     if not base:
@@ -143,7 +169,7 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(optional_user
         **{**kb, "doc_count": me.get("doc_count", 0), "ready_count": me.get("ready_count", 0)},
         sources=[SourceOut(**s) for s in sources],
         status=counts,
-        shares=[s["recipient_user_id"] for s in shares],
+        shares=_display_names([s["recipient_user_id"] for s in shares]),
     )
 
 
@@ -188,17 +214,27 @@ async def add_shares(kb_id: int, body: SharesIn, user_id: str | None = Depends(r
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     store = get_store()
-    await asyncio.to_thread(store.add_shares, kb_id, body.recipient_user_ids, user_id or "")
+    ids: list[str] = []
+    for r in body.recipients:
+        r = r.strip()
+        if not r:
+            continue
+        uid = _resolve_user_id(r)
+        if uid is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"用户不存在: {r}")
+        ids.append(uid)
+    await asyncio.to_thread(store.add_shares, kb_id, ids, user_id or "")
     if kb["visibility"] == "private":
         await asyncio.to_thread(store.update_collection, kb_id, visibility="shared")
     return None
 
 
-@router.delete("/{kb_id}/shares/{recipient_id}", status_code=204)
-async def remove_share(kb_id: int, recipient_id: str, user_id: str | None = Depends(require_write_access)):
+@router.delete("/{kb_id}/shares/{recipient}", status_code=204)
+async def remove_share(kb_id: int, recipient: str, user_id: str | None = Depends(require_write_access)):
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    await asyncio.to_thread(get_store().remove_share, kb_id, recipient_id)
+    uid = _resolve_user_id(recipient) or recipient
+    await asyncio.to_thread(get_store().remove_share, kb_id, uid)
     return None
 
 

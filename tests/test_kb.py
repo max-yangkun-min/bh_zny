@@ -187,9 +187,11 @@ async def test_upload_index_search_and_permissions(api):
     # bob 无权搜到
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []
     # 分享给 bob 后可见可搜、不可改
-    r = await c.post(f"/api/kb/{kb_id}/shares", json={"recipient_user_ids": ["bob-sub"]}, headers=api["alice"])
+    r = await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["bob"]}, headers=api["alice"])
     assert r.status_code == 204
-    assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()["visibility"] == "shared"
+    detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
+    assert detail["visibility"] == "shared" and detail["shares"] == ["bob"]
+    assert (await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["nobody"]}, headers=api["alice"])).status_code == 404
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"]
     assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 403
     assert (await c.delete(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 403
