@@ -12,7 +12,7 @@
 | 文件同步 | **bos 订阅推送**：用户在 bos 右键"加入知识库"时建立订阅；之后 bos 在文件变更时用 client_credentials 服务票推 bh。授权锚在订阅上，不锚在用户 token 上 → **bo 零改动** |
 | 引擎 | **SQLite 原生**：FTS5（BM25，jieba 预分词）+ sqlite-vec，单个共用 `kb.db`（WAL），列隔离；`KBIndex` 接口留 PG（tsvector + pgvector）实现 |
 | 写并发 | HTTP 里只写元数据小事务（`busy_timeout`）；切片/embedding/写 chunk 走**单 writer 后台队列**，分批 commit，按用户轮转 |
-| Embedding | 默认本地进程内 `bge-base-zh-v1.5`（fastembed/ONNX，CPU），镜像预置权重；可切 OpenAI-compatible 外部端点；v1 就上 `bge-reranker-base` |
+| Embedding | 默认本地进程内 `bge-small-zh-v1.5`（fastembed/ONNX，CPU；fastembed 内置中文模型仅 small 与 jina-v2-base-zh，bge-base 需走外部端点），镜像预置权重；可切 OpenAI-compatible 外部端点；v1 就上 `bge-reranker-base` |
 | 涉及项目 | bh 大 / ba 中 / bos 中（前后端）/ bo 0 / bd 配置 |
 
 ## 1. 角色与边界
@@ -141,7 +141,7 @@ worker：拉内容 → 解析(markitdown/pypdf/docx/md/txt/html) → 切片(按�
 - 单进程内一个 writer 协程；embedding 调用可并发。SQLite 连接 `journal_mode=WAL, busy_timeout=5000`。
 - 公平：队列按 owner 轮转，一个人的大导入不饿死别人。
 - `KBIndex` 接口：`upsert_chunks(doc_id, chunks, embeddings)` / `delete_doc(doc_id)` / `search(kb_ids, q_tokens, q_vec, k)`；v1 只实现 `SqliteKBIndex`。
-- Embedding：`EMBEDDING_PROVIDER=local|openai_compatible`，local 默认 `bge-base-zh-v1.5`（fastembed，权重随镜像），外部填 `EMBEDDING_BASE_URL/MODEL`。Rerank：`RERANK_ENABLED=true`，`bge-reranker-base`。
+- Embedding：`EMBEDDING_PROVIDER=local|openai_compatible|none`，local 默认 `BAAI/bge-small-zh-v1.5`（fastembed，权重随镜像；升级选 `jinaai/jina-embeddings-v2-base-zh`），外部填 `EMBEDDING_BASE_URL/MODEL`。Rerank：`RERANK_ENABLED=true`，`BAAI/bge-reranker-base`。换 embedding 模型 = 删 kb.db 重建（全库一个向量维度）。
 
 ## 5. bos 侧
 
@@ -177,7 +177,7 @@ GET    /api/v1/files/internal/download?token=…    一次性签名链接（或�
 ## 7. 部署（bd / compose）
 
 - bh 新增 env：`KB_DB_PATH`（默认 `./data/kb.db`）、`EMBEDDING_PROVIDER`、`EMBEDDING_MODEL`、`EMBEDDING_BASE_URL`、`RERANK_ENABLED`。
-- bh 镜像预置 `bge-base-zh-v1.5` + `bge-reranker-base` 权重（离线盒子）；`pip` 增 `sqlite-vec fastembed jieba markitdown`。
+- bh 镜像预置 `bge-small-zh-v1.5` + `bge-reranker-base` 权重（`FASTEMBED_CACHE_PATH=/app/models`）；`pip` 增 `sqlite-vec pypdf`，optional `kb-local=[fastembed]`。
 - bo：注册 blade-os → skill-registry 的 client_credentials 受众；skill-registry 的 `exchange_audiences` 含 blade-os（换票用）。
 - bos：`services[]` 无新增（引擎在 bh 进程内）。
 

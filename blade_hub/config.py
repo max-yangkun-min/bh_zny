@@ -145,10 +145,11 @@ class Settings(BaseSettings):
     # embedding：local=进程内 fastembed(bge)，openai_compatible=外部 /v1/embeddings，
     # none=只用 BM25（无模型的盒子也能跑，只是没有语义召回）。
     embedding_provider: str = "local"
-    embedding_model: str = "BAAI/bge-base-zh-v1.5"
+    # fastembed 内置的中文模型只有 bge-small-zh-v1.5（95MB, 512 维）和 jinaai/jina-embeddings-v2-base-zh
+    # （base 量级, 768 维, 8k 上下文）。要 bge-base/large 走 openai_compatible 接外部端点。
+    embedding_model: str = "BAAI/bge-small-zh-v1.5"
     embedding_base_url: str = ""  # openai_compatible 用，例 http://vllm:8000/v1
     embedding_api_key: str = ""
-    embedding_dim: int = 0  # 0=首次调用时探测
     rerank_enabled: bool = True
     rerank_model: str = "BAAI/bge-reranker-base"
     # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
