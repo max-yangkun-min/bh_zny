@@ -32,6 +32,7 @@ export interface KbDocument {
   id: number;
   kb_id: number;
   source_id: number;
+  reindexable: boolean;
   path: string;
   title: string;
   mtime: number;
@@ -89,8 +90,8 @@ export const reindexKbDocument = (id: number, docId: number) =>
   fetchJSON<{ ok: boolean }>(`${BASE}/${id}/documents/${docId}/reindex`, { method: "POST" });
 export const deleteKbSource = (id: number, sourceId: number) =>
   fetchJSON<void>(`${BASE}/${id}/sources/${sourceId}`, { method: "DELETE" });
-export const addKbShares = (id: number, recipientUserIds: string[]) =>
-  fetchJSON<void>(`${BASE}/${id}/shares`, json({ recipient_user_ids: recipientUserIds }));
+export const addKbShares = (id: number, recipients: string[]) =>
+  fetchJSON<void>(`${BASE}/${id}/shares`, json({ recipients }));
 export const removeKbShare = (id: number, uid: string) =>
   fetchJSON<void>(`${BASE}/${id}/shares/${encodeURIComponent(uid)}`, { method: "DELETE" });
 export const searchKb = (id: number, q: string, topK = 8) =>

@@ -359,9 +359,9 @@ export default function KbDetailPage() {
                 </td>
                 {canEdit && (
                   <td className="px-4 py-2 text-right">
-                    <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
+                    {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
                       <RefreshCw className="h-4 w-4" />
-                    </button>
+                    </button>}
                     <button type="button" title="删除" onClick={async () => { if (await confirm({ message: `删除文档「${d.path}」的索引？`, danger: true, confirmText: "删除" })) { await deleteKbDocument(kbId, d.id); await load(); } }} className="text-gray-500 hover:text-red-300">
                       <Trash2 className="h-4 w-4" />
                     </button>

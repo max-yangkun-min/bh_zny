@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 
 from ..auth.deps import optional_user_id_strict_token, require_write_access
 from ..config import settings
+
 from .deps import Caller, require_service, user_or_service
 from .embedding import get_embedder, get_reranker, NoneEmbedder
 from .parse import SUPPORTED_EXT
@@ -37,6 +38,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/kb", tags=["kb"])
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+async def kb_reader(request: Request) -> str | None:
+    """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
+    uid = await optional_user_id_strict_token(request)
+    if uid is None and settings.auth_enabled():
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unauthorized")
+    return uid
+
 
 
 # ---------------------------------------------------------------- helpers
@@ -119,7 +127,7 @@ def _hit_out(h: Hit, bos_base: str, rerank: float | None = None) -> HitOut:
 
 # ---------------------------------------------------------------- collections
 @router.get("", response_model=list[CollectionOut])
-async def list_collections(user_id: str | None = Depends(optional_user_id_strict_token)):
+async def list_collections(user_id: str | None = Depends(kb_reader)):
     rows = await asyncio.to_thread(get_store().list_collections, user_id)
     return [CollectionOut(**r) for r in rows]
 
@@ -145,19 +153,19 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
 @router.get("/sources/lookup")
 async def lookup_sources(
     paths: str = Query(..., description="逗号分隔的路径"),
-    user_id: str | None = Depends(optional_user_id_strict_token),
+    user_id: str | None = Depends(kb_reader),
 ):
     items = [p for p in paths.split(",") if p]
     return await asyncio.to_thread(get_store().lookup_paths, user_id, items)
 
 
 @router.post("/search", response_model=SearchOut)
-async def search_all(body: SearchIn, request: Request, user_id: str | None = Depends(optional_user_id_strict_token)):
+async def search_all(body: SearchIn, request: Request, user_id: str | None = Depends(kb_reader)):
     return await _search(body, request, user_id, kb_id=None)
 
 
 @router.get("/{kb_id}", response_model=CollectionDetail)
-async def get_collection(kb_id: int, user_id: str | None = Depends(optional_user_id_strict_token)):
+async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
     kb = await _get_kb_or_404(kb_id, user_id)
     store = get_store()
     sources = await asyncio.to_thread(store.list_sources, kb_id)
@@ -191,7 +199,7 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
 
 
 @router.get("/{kb_id}/status")
-async def kb_status(kb_id: int, user_id: str | None = Depends(optional_user_id_strict_token)):
+async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader)):
     await _get_kb_or_404(kb_id, user_id)
     counts = await asyncio.to_thread(get_store().status_counts, kb_id)
     return {"documents": counts, "vector_enabled": get_store().vector_enabled}
@@ -201,11 +209,11 @@ async def kb_status(kb_id: int, user_id: str | None = Depends(optional_user_id_s
 async def list_documents(
     kb_id: int,
     status_: str | None = Query(default=None, alias="status"),
-    user_id: str | None = Depends(optional_user_id_strict_token),
+    user_id: str | None = Depends(kb_reader),
 ):
     await _get_kb_or_404(kb_id, user_id)
     rows = await asyncio.to_thread(get_store().list_documents, kb_id, status=status_)
-    return [DocumentOut(**r) for r in rows]
+    return [DocumentOut(**r, reindexable=bool(r["content_url"])) for r in rows]
 
 
 # ---------------------------------------------------------------- shares
@@ -297,23 +305,24 @@ async def upload_files(
             mtime=int(time.time()),
             size=len(data),
             local_path=str(local),
+            force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
         )
         out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
     get_indexer().kick()
-    return [DocumentOut(**d) for d in out]
+    return [DocumentOut(**d, reindexable=False) for d in out]
 
 
 @router.delete("/{kb_id}/sources/{source_id}", status_code=204)
-async def delete_source(kb_id: int, source_id: int, caller: Caller = Depends(user_or_service)):
-    kb = await _get_kb_or_404(kb_id, caller.user_id)
-    if not caller.is_service:
-        _require_edit(kb, caller.user_id)
+async def delete_source(kb_id: int, source_id: int, user_id: str | None = Depends(require_write_access)):
+    """用户解绑来源。服务侧（bos）请走 by-subscription 端点，只能动自己订阅对应的来源。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
     store = get_store()
     src = await asyncio.to_thread(store.get_source, source_id)
     if not src or src["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "来源不存在")
     await asyncio.to_thread(store.delete_source, source_id)
-    if src["type"] == "bos_file" and src["bos_subscription_id"] and not caller.is_service:
+    if src["type"] == "bos_file" and src["bos_subscription_id"]:
         await notify_bos_unsubscribe([src["bos_subscription_id"]])
     return None
 
@@ -351,7 +360,7 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
     if not doc["content_url"] and not doc["local_path"]:
-        raise HTTPException(status.HTTP_409_CONFLICT, "该文档没有可重新拉取的来源（上传文件已消费）")
+        raise HTTPException(status.HTTP_409_CONFLICT, "上传的文件索引后不保留原件，无法重新索引；请重新上传")
     await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()
     return {"ok": True}
@@ -400,7 +409,7 @@ async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(r
 # ---------------------------------------------------------------- search
 @router.post("/{kb_id}/search", response_model=SearchOut)
 async def search_one(
-    kb_id: int, body: SearchIn, request: Request, user_id: str | None = Depends(optional_user_id_strict_token)
+    kb_id: int, body: SearchIn, request: Request, user_id: str | None = Depends(kb_reader)
 ):
     await _get_kb_or_404(kb_id, user_id)
     return await _search(body, request, user_id, kb_id=kb_id)

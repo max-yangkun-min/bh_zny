@@ -92,6 +92,33 @@ def test_store_replace_search_delete(tmp_path):
     s.close()
 
 
+def test_store_like_escape_and_cas(tmp_path):
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u", name="K")
+    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="x")
+    a, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100%/a.md", title="a", mtime=1, size=1)
+    b, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100x/b.md", title="b", mtime=1, size=1)
+    assert s.delete_document_by_path(src["id"], "docs/100%")
+    assert s.get_document(a) is None and s.get_document(b) is not None
+    # CAS：索引期间来了新事件（mtime 变、回到 pending）→ 旧结果放弃
+    snap = s.claim(b)
+    assert snap and snap["status"] == "indexing"
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100x/b.md", title="b", mtime=2, size=1)
+    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "旧内容")], None, snapshot=snap) is False
+    assert s.get_document(b)["status"] == "pending"
+    # 正常路径写入 + ready
+    snap = s.claim(b)
+    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "新内容")], None, snapshot=snap) is True
+    s.mark_ready(b, "h")
+    assert s.get_document(b)["status"] == "ready"
+    # 分享全撤 → shared 回 private
+    s.update_collection(kb["id"], visibility="shared")
+    s.add_shares(kb["id"], ["v"], "u")
+    s.remove_share(kb["id"], "v")
+    assert s.get_collection(kb["id"])["visibility"] == "private"
+    s.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")
@@ -162,6 +189,9 @@ async def test_upload_index_search_and_permissions(api):
     kb_id = r.json()["id"]
     # 同名冲突
     assert (await c.post("/api/kb", json={"name": "季度报告库"}, headers=api["alice"])).status_code == 409
+    # 开了鉴权：匿名 401（不能看全部）
+    assert (await c.get("/api/kb")).status_code == 401
+    assert (await c.post("/api/kb/search", json={"q": "x"})).status_code == 401
     # bob 看不见
     assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
     assert (await c.get("/api/kb", headers=api["bob"])).json() == []
@@ -176,6 +206,14 @@ async def test_upload_index_search_and_permissions(api):
     await api["drain"]()
     st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()
     assert st["documents"]["ready"] == 2 and st["vector_enabled"] is True
+    # 同名再传（同大小同秒）也覆盖
+    files2 = [("files", ("skill.txt", "技能注册流程分为四步：编写清单、本地自测、提交审核、灰度上架。审核在两个工作日内完成。".encode(), "text/plain"))]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files2, headers=api["alice"])
+    assert r.status_code == 202 and r.json()[0]["status"] == "pending"
+    await api["drain"]()
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert len(docs) == 2 and all(d["status"] == "ready" and d["reindexable"] is False for d in docs)
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/reindex", headers=api["alice"])).status_code == 409
     # 检索
     r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率为什么下降", "top_k": 3}, headers=api["alice"])
     assert r.status_code == 200, r.text
@@ -247,6 +285,9 @@ async def test_bos_events_flow(api, monkeypatch):
     ev3 = {"subscription_id": "sub-1", "events": [{"op": "delete", "path": "文档/周报/w1-final.md"}]}
     assert (await c.post(f"/api/kb/{kb_id}/events", json=ev3, headers=api["svc"])).json()["accepted"] == 1
     assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"] == []
+    # 服务票不能走通用 delete_source（只能按自己的 subscription 解绑）
+    sid = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"][0]["id"]
+    assert (await c.delete(f"/api/kb/{kb_id}/sources/{sid}", headers=api["svc"])).status_code in (401, 403, 404)
     # bos 撤订阅 → 服务票按 subscription_id 解绑（幂等）
     assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["alice"])).status_code == 403
     assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["svc"])).status_code == 204

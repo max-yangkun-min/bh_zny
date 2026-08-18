@@ -10,16 +10,19 @@ import asyncio
 import hashlib
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from ..config import settings
 from .chunk import chunk_pages
-from .embedding import safe_embed
+from .embedding import get_embedder, safe_embed
 from .parse import UnsupportedFile, parse_bytes
 from .store import KBStore
 
 logger = logging.getLogger(__name__)
+
+_MAX_FETCH_BYTES = 50 * 1024 * 1024
 
 _store: KBStore | None = None
 _indexer: "Indexer | None" = None
@@ -107,47 +110,74 @@ class Indexer:
     async def _fetch(self, doc: dict) -> bytes:
         if doc.get("local_path"):
             p = Path(doc["local_path"])
-            data = await asyncio.to_thread(p.read_bytes)
-            return data
+            return await asyncio.to_thread(p.read_bytes)
         url = doc.get("content_url") or ""
         if not url:
             raise RuntimeError("文档没有可拉取的内容来源")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise RuntimeError(f"content_url 非法: {url[:80]}")
         headers = {}
-        if settings.blade_os_service_token and settings.blade_os_base_url and url.startswith(
-            settings.blade_os_base_url.rstrip("/")
+        # 只有 origin 完全等于配置的 bos 地址才带 bos 服务票（防 host 前缀伪造把票送到别处）。
+        bos = urlsplit(settings.blade_os_base_url.strip()) if settings.blade_os_base_url.strip() else None
+        if (
+            settings.blade_os_service_token
+            and bos is not None
+            and (parts.scheme, parts.netloc.lower()) == (bos.scheme, bos.netloc.lower())
         ):
             headers["Authorization"] = f"Bearer {settings.blade_os_service_token}"
-        async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout * 4, follow_redirects=True) as c:
-            resp = await c.get(url, headers=headers)
-            resp.raise_for_status()
-            return resp.content
+        # 不跟随重定向（避免跳到别的 origin 带票/内网探测），流式读并封顶。
+        async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout * 4, follow_redirects=False) as c:
+            async with c.stream("GET", url, headers=headers) as resp:
+                resp.raise_for_status()
+                buf = bytearray()
+                async for part in resp.aiter_bytes():
+                    buf.extend(part)
+                    if len(buf) > _MAX_FETCH_BYTES:
+                        raise RuntimeError("内容超过 50MB 上限")
+                return bytes(buf)
 
     async def process(self, doc: dict) -> None:
         doc_id = int(doc["id"])
         kb_id = int(doc["kb_id"])
-        await asyncio.to_thread(self.store.set_document_status, doc_id, "indexing")
+        snap = await asyncio.to_thread(self.store.claim, doc_id)
+        if snap is None:
+            return  # 已被别的循环/事件改走
         try:
-            data = await self._fetch(doc)
+            data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
-            pages = await asyncio.to_thread(parse_bytes, doc["path"], data)
+            pages = await asyncio.to_thread(parse_bytes, snap["path"], data)
             chunks = chunk_pages(pages)
             vecs = None
             if chunks:
                 vecs = await safe_embed([c.text for c in chunks])
                 if vecs and not self.store.ensure_vec_dim(len(vecs[0])):
                     vecs = None
-            await asyncio.to_thread(self.store.replace_chunks, doc_id, kb_id, chunks, vecs)
+            written = await asyncio.to_thread(
+                self.store.replace_chunks,
+                doc_id,
+                kb_id,
+                chunks,
+                vecs,
+                snapshot=snap,
+                embedding_model=get_embedder().name if vecs else "",
+            )
+            if not written:
+                logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
+                return
             await asyncio.to_thread(self.store.mark_ready, doc_id, content_hash)
-            logger.info("kb: 文档 %s 索引完成，%d 块", doc["path"], len(chunks))
+            logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], len(chunks))
         except UnsupportedFile as exc:
-            await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", str(exc))
+            await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", str(exc), only_if_indexing=True)
         except Exception as exc:
-            logger.warning("kb: 文档 %s 索引失败: %s", doc.get("path"), exc)
-            await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", f"{type(exc).__name__}: {exc}")
+            logger.warning("kb: 文档 %s 索引失败: %s", snap.get("path"), exc)
+            await asyncio.to_thread(
+                self.store.set_document_status, doc_id, "failed", f"{type(exc).__name__}: {exc}", only_if_indexing=True
+            )
         finally:
-            if doc.get("local_path"):
+            if snap.get("local_path"):
                 try:
-                    Path(doc["local_path"]).unlink(missing_ok=True)
+                    Path(snap["local_path"]).unlink(missing_ok=True)
                 except OSError:
                     pass
 

@@ -32,6 +32,10 @@ _RRF_K = 60
 _TOKEN_RE = re.compile(r"[\w一-鿿]+")
 
 
+def _like_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -149,10 +153,14 @@ END;
 """
 
 
+SCHEMA_VERSION = 1
+
+
 class KBStore:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._lock = threading.RLock()
+        self._local = threading.local()  # 每线程一条读连接（to_thread 线程池有界）
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._w = self._connect()
@@ -160,6 +168,9 @@ class KBStore:
         with self._lock:
             self._w.executescript(_SCHEMA)
             self._w.commit()
+        with self._lock:
+            if self._get_meta("schema_version") is None:
+                self._set_meta("schema_version", str(SCHEMA_VERSION))
         self._vec_dim = int(self._get_meta("vec_dim") or 0)
         if self._vec_ok and self._vec_dim:
             self._ensure_vec_table(self._vec_dim)
@@ -189,17 +200,20 @@ class KBStore:
             return False
 
     def _read(self) -> sqlite3.Connection:
-        # :memory: 只有一个连接能看到数据；文件库每次开新读连接（WAL 并发读）。
+        # :memory: 只有一个连接能看到数据（仅测试/单线程用）；文件库每线程复用一条读连接。
         if self.path == ":memory:":
             return self._w
-        conn = self._connect()
-        if self._vec_ok:
-            self._load_vec(conn)
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            if self._vec_ok:
+                self._load_vec(conn)
+            self._local.conn = conn
         return conn
 
     def _close_read(self, conn: sqlite3.Connection) -> None:
-        if conn is not self._w:
-            conn.close()
+        # 线程级复用，不关；close() 时统一处理不了别的线程的连接——进程退出回收即可。
+        return None
 
     @property
     def vector_enabled(self) -> bool:
@@ -340,6 +354,11 @@ class KBStore:
     def remove_share(self, kb_id: int, recipient_id: str) -> None:
         with self._lock:
             self._w.execute("DELETE FROM kb_shares WHERE kb_id=? AND recipient_user_id=?", (kb_id, recipient_id))
+            self._w.execute(
+                "UPDATE kb_collections SET visibility='private' WHERE id=? AND visibility='shared'"
+                " AND NOT EXISTS (SELECT 1 FROM kb_shares WHERE kb_id=?)",
+                (kb_id, kb_id),
+            )
 
     def list_shares(self, kb_id: int) -> list[dict]:
         conn = self._read()
@@ -450,14 +469,21 @@ class KBStore:
         content_url: str = "",
         local_path: str = "",
         content_hash: str = "",
+        force: bool = False,
     ) -> tuple[int, bool]:
-        """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）。"""
+        """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
             row = self._w.execute(
                 "SELECT id, mtime, size, status FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
             ).fetchone()
             now = _now()
-            if row and row["mtime"] == mtime and row["size"] == size and row["status"] in ("ready", "pending", "indexing"):
+            if (
+                row
+                and not force
+                and row["mtime"] == mtime
+                and row["size"] == size
+                and row["status"] in ("ready", "pending", "indexing")
+            ):
                 return int(row["id"]), False
             if row:
                 self._w.execute(
@@ -489,8 +515,8 @@ class KBStore:
             if not row:
                 # 目录删除：删前缀下全部
                 rows = self._w.execute(
-                    "SELECT id FROM kb_documents WHERE source_id=? AND path LIKE ?",
-                    (source_id, path.rstrip("/") + "/%"),
+                    "SELECT id FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
+                    (source_id, _like_escape(path.rstrip("/")) + "/%"),
                 ).fetchall()
                 if not rows:
                     return False
@@ -548,19 +574,36 @@ class KBStore:
         finally:
             self._close_read(conn)
 
+    def claim(self, doc_id: int) -> dict | None:
+        """pending → indexing（原子）。返回快照（含 mtime/size/updated_at）供完成时 CAS；已被别人改走返回 None。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='indexing', updated_at=? WHERE id=? AND status='pending'",
+                (_now(), doc_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = self._w.execute("SELECT * FROM kb_documents WHERE id=?", (doc_id,)).fetchone()
+            return dict(row) if row else None
+
+    def _still_claimed(self, snap: dict) -> bool:
+        row = self._w.execute("SELECT status, mtime, size FROM kb_documents WHERE id=?", (snap["id"],)).fetchone()
+        return bool(row and row["status"] == "indexing" and row["mtime"] == snap["mtime"] and row["size"] == snap["size"])
+
     def mark_ready(self, doc_id: int, content_hash: str) -> None:
         with self._lock:
             self._w.execute(
-                "UPDATE kb_documents SET content_hash=?, status='ready', error='', updated_at=? WHERE id=?",
+                "UPDATE kb_documents SET content_hash=?, status='ready', error='', local_path='', updated_at=?"
+                " WHERE id=? AND status='indexing'",
                 (content_hash, _now(), doc_id),
             )
 
-    def set_document_status(self, doc_id: int, status: str, error: str = "") -> None:
+    def set_document_status(self, doc_id: int, status: str, error: str = "", *, only_if_indexing: bool = False) -> None:
         with self._lock:
-            self._w.execute(
-                "UPDATE kb_documents SET status=?, error=?, updated_at=? WHERE id=?",
-                (status, error[:2000], _now(), doc_id),
-            )
+            sql = "UPDATE kb_documents SET status=?, error=?, updated_at=? WHERE id=?"
+            if only_if_indexing:
+                sql += " AND status='indexing'"
+            self._w.execute(sql, (status, error[:2000], _now(), doc_id))
 
     def next_pending(self, exclude_owner_ids: Sequence[str] = ()) -> dict | None:
         """按 owner 轮转取一份待索引文档：先跳过刚服务过的 owner，没别人再回头。"""
@@ -604,43 +647,45 @@ class KBStore:
         chunks: Sequence[ChunkIn],
         embeddings: Sequence[Sequence[float]] | None,
         *,
-        batch: int = 300,
-    ) -> int:
-        """一份文档的切片整体替换：删旧 → 分批插新（每批一个事务，给读者/别人的小写让路）。
+        snapshot: dict | None = None,
+        embedding_model: str = "",
+    ) -> bool:
+        """一份文档的切片整体替换：删旧 + 插新在**一个事务**里（读者要么看到旧的、要么看到新的）。
 
-        文档级 status 由调用方维护；中间态对读者可见的只是"该文档暂时少几块"。"""
+        snapshot 给了就做 CAS：文档在索引期间又被新事件改回 pending / 换了 mtime → 放弃写入返回 False，
+        让下一轮拿新内容重做（避免旧内容覆盖新内容）。"""
         if embeddings is not None and len(embeddings) != len(chunks):
             raise ValueError("embeddings/chunks 数量不一致")
         with self._lock:
-            self._w.execute("BEGIN")
+            self._w.execute("BEGIN IMMEDIATE")
             try:
+                if snapshot is not None and not self._still_claimed(snapshot):
+                    self._w.execute("ROLLBACK")
+                    return False
                 self._delete_doc_index(doc_id)
+                for i, ch in enumerate(chunks):
+                    cur = self._w.execute(
+                        "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,meta_json) VALUES(?,?,?,?,?,?)",
+                        (kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), json.dumps(ch.meta, ensure_ascii=False)),
+                    )
+                    if embeddings is not None and self.vector_enabled:
+                        self._w.execute(
+                            "INSERT INTO kb_chunks_vec(rowid,kb_id,embedding) VALUES(?,?,?)",
+                            (cur.lastrowid, kb_id, sqlite_vec.serialize_float32(list(embeddings[i]))),
+                        )
+                self._w.execute(
+                    "UPDATE kb_documents SET chunk_count=?, updated_at=? WHERE id=?", (len(chunks), _now(), doc_id)
+                )
+                if embeddings is not None and embedding_model:
+                    self._w.execute(
+                        "UPDATE kb_collections SET embedding_model=?, embedding_dim=? WHERE id=? AND embedding_model=''",
+                        (embedding_model, len(embeddings[0]) if embeddings else 0, kb_id),
+                    )
                 self._w.execute("COMMIT")
             except Exception:
                 self._w.execute("ROLLBACK")
                 raise
-            for start in range(0, len(chunks), batch):
-                part = chunks[start : start + batch]
-                self._w.execute("BEGIN")
-                try:
-                    for i, ch in enumerate(part):
-                        cur = self._w.execute(
-                            "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,meta_json) VALUES(?,?,?,?,?,?)",
-                            (kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), json.dumps(ch.meta, ensure_ascii=False)),
-                        )
-                        if embeddings is not None and self.vector_enabled:
-                            self._w.execute(
-                                "INSERT INTO kb_chunks_vec(rowid,kb_id,embedding) VALUES(?,?,?)",
-                                (cur.lastrowid, kb_id, sqlite_vec.serialize_float32(list(embeddings[start + i]))),
-                            )
-                    self._w.execute("COMMIT")
-                except Exception:
-                    self._w.execute("ROLLBACK")
-                    raise
-            self._w.execute(
-                "UPDATE kb_documents SET chunk_count=?, updated_at=? WHERE id=?", (len(chunks), _now(), doc_id)
-            )
-        return len(chunks)
+        return True
 
     # ----------------------------------------------------------------- search
     def search(
@@ -658,6 +703,10 @@ class KBStore:
         """BM25 ∪ 向量 → RRF。返回按融合分降序的 top_k（rerank 在上层做，所以这里可多给）。"""
         if not kb_ids:
             return []
+        if query_vec is not None and len(query_vec) != self._vec_dim:
+            query_vec = None  # 换了 embedding 模型/维度：不查向量，只 BM25（不炸）
+        if doc_ids or path_prefix:
+            candidates = max(candidates, 300)  # 过滤在候选之后做，放宽候选避免漏掉
         conn = self._read()
         try:
             q = ",".join("?" * len(kb_ids))

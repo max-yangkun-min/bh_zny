@@ -50,13 +50,13 @@ kb_chunks_fts    FTS5(text_tokens, content='')      -- jieba 预分词空格串�
 kb_chunks_vec    vec0(embedding float[dim], kb_id integer partition key)   -- sqlite-vec
 ```
 
-- 元数据和索引同库同事务：文件覆盖 = `DELETE doc 的 chunks/fts/vec + INSERT`，一个事务，无中间态。
+- 元数据和索引同库同事务：文件覆盖 = `DELETE doc 的 chunks/fts/vec + INSERT`，一个事务，无中间态；worker 完成时对 `status/mtime/size` 做 CAS，索引期间被新事件改过就放弃本次结果等下一轮（旧内容不会盖新内容）。
 - `embedding_model/dim` 落在 collection 上；换模型 = 该库全量重建。
 - 权限判定一句 SQL：可见库 = `owner=me OR visibility=public OR kb_id IN (shares where recipient=me)`。
 
 ## 3. bh 接口契约（`/api/kb`）
 
-鉴权：用户接口走现有用户 Bearer/session；`/events` 与 `/sources` 的 bos 回调走 bo `client_credentials` 服务票（`typ=service`, `sub=client:blade-os`）。
+鉴权：用户接口走现有用户 Bearer/session（auth 开着时读接口也必须登录，匿名 401；auth 关着=本地模式全可见）；`/events`、`/sources`(bos_file)、`/sources/by-subscription/*` 的 bos 回调走 bo `client_credentials` 服务票（`typ=service`, `sub=client:blade-os`，client 需在 `kb_trusted_service_clients`）。服务票不能走通用 `DELETE /sources/{sid}`（只能按自己的 subscription 解绑）。`content_url` 只在 origin 精确等于 `blade_os_base_url` 时附带 bos 服务票，不跟随重定向，50MB 封顶。
 
 ### 3.1 库管理
 ```
