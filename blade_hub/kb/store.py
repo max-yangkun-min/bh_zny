@@ -1,0 +1,728 @@
+"""kb.db：元数据 + FTS5 + sqlite-vec，同库同事务。
+
+裸 ``sqlite3``（不走 SQLModel/Alembic）：需要 ``load_extension`` 装 sqlite-vec、FTS5
+虚表和触发器，ORM 只会碍事。所有方法是同步的，router/pipeline 用 ``asyncio.to_thread``
+调；写走一把进程锁 + 一条常驻连接（SQLite 本来就单写者），读每次开新连接（WAL 不阻塞）。
+
+# ponytail: 单文件单 writer；写吞吐真成瓶颈时换 PG(tsvector+pgvector) 实现，不拆文件。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import jieba
+
+logger = logging.getLogger(__name__)
+
+try:  # 没装 sqlite-vec 也能跑：只用 BM25。
+    import sqlite_vec  # type: ignore
+except Exception:  # pragma: no cover - 环境相关
+    sqlite_vec = None
+
+_RRF_K = 60
+_TOKEN_RE = re.compile(r"[\w一-鿿]+")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def tokenize(text: str) -> str:
+    """jieba 搜索模式分词 → 空格串，喂 FTS5 unicode61。中英统一小写，去标点。"""
+    toks = [t.lower() for t in jieba.lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
+    return " ".join(toks)
+
+
+def fts_query(text: str) -> str:
+    """查询串：每个 token 加引号、OR 连接（召回优先，排序交给 bm25/RRF）。"""
+    toks = [t for t in tokenize(text).split() if t]
+    if not toks:
+        return ""
+    return " OR ".join(f'"{t}"' for t in dict.fromkeys(toks))
+
+
+@dataclass
+class Hit:
+    chunk_id: int
+    kb_id: int
+    kb_name: str
+    doc_id: int
+    title: str
+    path: str
+    text: str
+    meta: dict[str, Any]
+    score: float
+    bm25: float | None = None
+    vector: float | None = None
+    source_type: str = ""
+
+
+@dataclass
+class ChunkIn:
+    ord: int
+    text: str
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_collections(
+  id INTEGER PRIMARY KEY,
+  owner_user_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'private',
+  embedding_model TEXT NOT NULL DEFAULT '',
+  embedding_dim INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_collections_owner_name
+  ON kb_collections(COALESCE(owner_user_id, ''), name);
+CREATE TABLE IF NOT EXISTS kb_shares(
+  kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
+  recipient_user_id TEXT NOT NULL,
+  sharer_user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(kb_id, recipient_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_shares_recipient ON kb_shares(recipient_user_id);
+CREATE TABLE IF NOT EXISTS kb_sources(
+  id INTEGER PRIMARY KEY,
+  kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  root_path TEXT NOT NULL DEFAULT '',
+  bos_subscription_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  last_event_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_sources_kb ON kb_sources(kb_id);
+CREATE INDEX IF NOT EXISTS idx_kb_sources_sub ON kb_sources(bos_subscription_id);
+CREATE TABLE IF NOT EXISTS kb_documents(
+  id INTEGER PRIMARY KEY,
+  kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
+  source_id INTEGER NOT NULL REFERENCES kb_sources(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  mtime INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  error TEXT NOT NULL DEFAULT '',
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  content_url TEXT NOT NULL DEFAULT '',
+  local_path TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  UNIQUE(source_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_documents_kb_status ON kb_documents(kb_id, status);
+CREATE TABLE IF NOT EXISTS kb_chunks(
+  id INTEGER PRIMARY KEY,
+  kb_id INTEGER NOT NULL,
+  doc_id INTEGER NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  tokens TEXT NOT NULL,
+  meta_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb ON kb_chunks(kb_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
+  tokens, content='kb_chunks', content_rowid='id', tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
+  INSERT INTO kb_chunks_fts(rowid, tokens) VALUES (new.id, new.tokens);
+END;
+CREATE TRIGGER IF NOT EXISTS kb_chunks_ad AFTER DELETE ON kb_chunks BEGIN
+  INSERT INTO kb_chunks_fts(kb_chunks_fts, rowid, tokens) VALUES ('delete', old.id, old.tokens);
+END;
+"""
+
+
+class KBStore:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        self._lock = threading.RLock()
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._w = self._connect()
+        self._vec_ok = self._load_vec(self._w)
+        with self._lock:
+            self._w.executescript(_SCHEMA)
+            self._w.commit()
+        self._vec_dim = int(self._get_meta("vec_dim") or 0)
+        if self._vec_ok and self._vec_dim:
+            self._ensure_vec_table(self._vec_dim)
+
+    # ------------------------------------------------------------------ conn
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        if self.path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    @staticmethod
+    def _load_vec(conn: sqlite3.Connection) -> bool:
+        if sqlite_vec is None:
+            logger.warning("sqlite-vec 未安装：知识库只有 BM25 检索")
+            return False
+        try:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            return True
+        except Exception as exc:  # pragma: no cover
+            logger.warning("sqlite-vec 加载失败(%s)：知识库只有 BM25 检索", exc)
+            return False
+
+    def _read(self) -> sqlite3.Connection:
+        # :memory: 只有一个连接能看到数据；文件库每次开新读连接（WAL 并发读）。
+        if self.path == ":memory:":
+            return self._w
+        conn = self._connect()
+        if self._vec_ok:
+            self._load_vec(conn)
+        return conn
+
+    def _close_read(self, conn: sqlite3.Connection) -> None:
+        if conn is not self._w:
+            conn.close()
+
+    @property
+    def vector_enabled(self) -> bool:
+        return self._vec_ok and self._vec_dim > 0
+
+    def _get_meta(self, key: str) -> str | None:
+        row = self._w.execute("SELECT value FROM kb_meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self._w.execute(
+            "INSERT INTO kb_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+    def _ensure_vec_table(self, dim: int) -> None:
+        self._w.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_vec USING vec0("
+            f"kb_id integer partition key, embedding float[{dim}])"
+        )
+
+    def ensure_vec_dim(self, dim: int) -> bool:
+        """首次拿到 embedding 维度时建 vec 表。维度与已建表不符 → False（向量禁用，只 BM25）。
+
+        # ponytail: 全库一个维度；换模型=删 kb.db 重建或等 PG 版。"""
+        if not self._vec_ok or dim <= 0:
+            return False
+        with self._lock:
+            if self._vec_dim == 0:
+                self._ensure_vec_table(dim)
+                self._set_meta("vec_dim", str(dim))
+                self._vec_dim = dim
+                return True
+            if self._vec_dim != dim:
+                logger.error("embedding 维度 %d 与 kb.db 已有 %d 不符：向量检索禁用", dim, self._vec_dim)
+                return False
+            return True
+
+    # ------------------------------------------------------------ collections
+    def create_collection(
+        self, *, owner_user_id: str | None, name: str, description: str = "", visibility: str = "private"
+    ) -> dict:
+        now = _now()
+        with self._lock:
+            cur = self._w.execute(
+                "INSERT INTO kb_collections(owner_user_id,name,description,visibility,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (owner_user_id, name.strip(), description, visibility, now, now),
+            )
+        return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
+
+    def get_collection(self, kb_id: int) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute("SELECT * FROM kb_collections WHERE id=?", (kb_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def update_collection(self, kb_id: int, **fields: Any) -> dict | None:
+        allowed = {k: v for k, v in fields.items() if k in {"name", "description", "visibility"} and v is not None}
+        if not allowed:
+            return self.get_collection(kb_id)
+        allowed["updated_at"] = _now()
+        sets = ", ".join(f"{k}=?" for k in allowed)
+        with self._lock:
+            self._w.execute(f"UPDATE kb_collections SET {sets} WHERE id=?", (*allowed.values(), kb_id))
+        return self.get_collection(kb_id)
+
+    def delete_collection(self, kb_id: int) -> list[str]:
+        """级联删；返回需要通知 bos 撤销的 subscription_id 列表。"""
+        with self._lock:
+            subs = [
+                r["bos_subscription_id"]
+                for r in self._w.execute(
+                    "SELECT bos_subscription_id FROM kb_sources WHERE kb_id=? AND type='bos_file'", (kb_id,)
+                )
+                if r["bos_subscription_id"]
+            ]
+            self._w.execute("BEGIN")
+            try:
+                if self.vector_enabled:
+                    self._w.execute("DELETE FROM kb_chunks_vec WHERE kb_id=?", (kb_id,))
+                self._w.execute("DELETE FROM kb_chunks WHERE kb_id=?", (kb_id,))
+                self._w.execute("DELETE FROM kb_collections WHERE id=?", (kb_id,))
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
+        return subs
+
+    def visible_kb_ids(self, user_id: str | None) -> list[int]:
+        """可见 = 自己的 + 公共 + 分享给我的。匿名（auth 关）：全部。"""
+        conn = self._read()
+        try:
+            if user_id is None:
+                rows = conn.execute("SELECT id FROM kb_collections").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM kb_collections WHERE owner_user_id=? OR owner_user_id IS NULL"
+                    " OR visibility='public' OR id IN (SELECT kb_id FROM kb_shares WHERE recipient_user_id=?)",
+                    (user_id, user_id),
+                ).fetchall()
+            return [int(r["id"]) for r in rows]
+        finally:
+            self._close_read(conn)
+
+    def list_collections(self, user_id: str | None) -> list[dict]:
+        ids = self.visible_kb_ids(user_id)
+        if not ids:
+            return []
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"SELECT c.*, "
+                f"(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id) AS doc_count, "
+                f"(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id AND d.status='ready') AS ready_count "
+                f"FROM kb_collections c WHERE c.id IN ({q}) ORDER BY c.updated_at DESC",
+                ids,
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            self._close_read(conn)
+
+    def can_edit(self, kb: dict, user_id: str | None) -> bool:
+        return user_id is None or kb["owner_user_id"] is None or kb["owner_user_id"] == user_id
+
+    # ----------------------------------------------------------------- shares
+    def add_shares(self, kb_id: int, recipient_ids: Iterable[str], sharer_id: str) -> None:
+        now = _now()
+        with self._lock:
+            self._w.executemany(
+                "INSERT OR IGNORE INTO kb_shares(kb_id,recipient_user_id,sharer_user_id,created_at) VALUES(?,?,?,?)",
+                [(kb_id, r, sharer_id, now) for r in recipient_ids],
+            )
+
+    def remove_share(self, kb_id: int, recipient_id: str) -> None:
+        with self._lock:
+            self._w.execute("DELETE FROM kb_shares WHERE kb_id=? AND recipient_user_id=?", (kb_id, recipient_id))
+
+    def list_shares(self, kb_id: int) -> list[dict]:
+        conn = self._read()
+        try:
+            return [dict(r) for r in conn.execute("SELECT * FROM kb_shares WHERE kb_id=?", (kb_id,))]
+        finally:
+            self._close_read(conn)
+
+    # ---------------------------------------------------------------- sources
+    def add_source(self, kb_id: int, *, type: str, root_path: str = "", subscription_id: str = "") -> dict:
+        with self._lock:
+            cur = self._w.execute(
+                "INSERT INTO kb_sources(kb_id,type,root_path,bos_subscription_id,created_at) VALUES(?,?,?,?,?)",
+                (kb_id, type, root_path, subscription_id, _now()),
+            )
+        return self.get_source(int(cur.lastrowid))  # type: ignore[arg-type]
+
+    def get_source(self, source_id: int) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute("SELECT * FROM kb_sources WHERE id=?", (source_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def find_source_by_subscription(self, kb_id: int, subscription_id: str) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT * FROM kb_sources WHERE kb_id=? AND bos_subscription_id=? AND status='active'",
+                (kb_id, subscription_id),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_sources(self, kb_id: int) -> list[dict]:
+        conn = self._read()
+        try:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT s.*, (SELECT COUNT(*) FROM kb_documents d WHERE d.source_id=s.id) AS doc_count"
+                    " FROM kb_sources s WHERE s.kb_id=? ORDER BY s.id",
+                    (kb_id,),
+                )
+            ]
+        finally:
+            self._close_read(conn)
+
+    def delete_source(self, source_id: int) -> None:
+        with self._lock:
+            self._w.execute("BEGIN")
+            try:
+                doc_ids = [
+                    r["id"] for r in self._w.execute("SELECT id FROM kb_documents WHERE source_id=?", (source_id,))
+                ]
+                for did in doc_ids:
+                    self._delete_doc_index(did)
+                self._w.execute("DELETE FROM kb_sources WHERE id=?", (source_id,))
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
+
+    def touch_source(self, source_id: int) -> None:
+        with self._lock:
+            self._w.execute("UPDATE kb_sources SET last_event_at=? WHERE id=?", (_now(), source_id))
+
+    def lookup_paths(self, user_id: str | None, paths: Sequence[str]) -> dict[str, list[dict]]:
+        """哪些 path 已在（我可见的库的）bos_file 来源里：精确文档命中或落在 root_path 下。"""
+        ids = self.visible_kb_ids(user_id)
+        out: dict[str, list[dict]] = {}
+        if not ids or not paths:
+            return out
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(ids))
+            srcs = conn.execute(
+                f"SELECT s.id, s.kb_id, s.root_path, c.name AS kb_name FROM kb_sources s"
+                f" JOIN kb_collections c ON c.id=s.kb_id"
+                f" WHERE s.type='bos_file' AND s.status='active' AND s.kb_id IN ({q})",
+                ids,
+            ).fetchall()
+            for p in paths:
+                norm = p.strip("/")
+                hits = []
+                for s in srcs:
+                    root = s["root_path"].strip("/")
+                    if norm == root or norm.startswith(root + "/") or root == "":
+                        hits.append({"kb_id": s["kb_id"], "kb_name": s["kb_name"], "source_id": s["id"]})
+                if hits:
+                    out[p] = hits
+            return out
+        finally:
+            self._close_read(conn)
+
+    # -------------------------------------------------------------- documents
+    def upsert_document(
+        self,
+        *,
+        kb_id: int,
+        source_id: int,
+        path: str,
+        title: str,
+        mtime: int,
+        size: int,
+        content_url: str = "",
+        local_path: str = "",
+        content_hash: str = "",
+    ) -> tuple[int, bool]:
+        """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）。"""
+        with self._lock:
+            row = self._w.execute(
+                "SELECT id, mtime, size, status FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
+            ).fetchone()
+            now = _now()
+            if row and row["mtime"] == mtime and row["size"] == size and row["status"] in ("ready", "pending", "indexing"):
+                return int(row["id"]), False
+            if row:
+                self._w.execute(
+                    "UPDATE kb_documents SET title=?, mtime=?, size=?, content_url=?, local_path=?, content_hash=?,"
+                    " status='pending', error='', updated_at=? WHERE id=?",
+                    (title, mtime, size, content_url, local_path, content_hash, now, row["id"]),
+                )
+                return int(row["id"]), True
+            cur = self._w.execute(
+                "INSERT INTO kb_documents(kb_id,source_id,path,title,mtime,size,content_url,local_path,content_hash,"
+                "status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?)",
+                (kb_id, source_id, path, title, mtime, size, content_url, local_path, content_hash, now),
+            )
+            return int(cur.lastrowid), True  # type: ignore[arg-type]
+
+    def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE source_id=? AND path=?",
+                (new_path, Path(new_path).name, _now(), source_id, old_path),
+            )
+            return cur.rowcount > 0
+
+    def delete_document_by_path(self, source_id: int, path: str) -> bool:
+        with self._lock:
+            row = self._w.execute(
+                "SELECT id FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
+            ).fetchone()
+            if not row:
+                # 目录删除：删前缀下全部
+                rows = self._w.execute(
+                    "SELECT id FROM kb_documents WHERE source_id=? AND path LIKE ?",
+                    (source_id, path.rstrip("/") + "/%"),
+                ).fetchall()
+                if not rows:
+                    return False
+                self._w.execute("BEGIN")
+                try:
+                    for r in rows:
+                        self._delete_doc_index(int(r["id"]))
+                        self._w.execute("DELETE FROM kb_documents WHERE id=?", (r["id"],))
+                    self._w.execute("COMMIT")
+                except Exception:
+                    self._w.execute("ROLLBACK")
+                    raise
+                return True
+            self._w.execute("BEGIN")
+            try:
+                self._delete_doc_index(int(row["id"]))
+                self._w.execute("DELETE FROM kb_documents WHERE id=?", (row["id"],))
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
+            return True
+
+    def get_document(self, doc_id: int) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute("SELECT * FROM kb_documents WHERE id=?", (doc_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_documents(self, kb_id: int, *, status: str | None = None, limit: int = 200) -> list[dict]:
+        conn = self._read()
+        try:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM kb_documents WHERE kb_id=? AND status=? ORDER BY updated_at DESC LIMIT ?",
+                    (kb_id, status, limit),
+                )
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM kb_documents WHERE kb_id=? ORDER BY updated_at DESC LIMIT ?", (kb_id, limit)
+                )
+            return [dict(r) for r in rows]
+        finally:
+            self._close_read(conn)
+
+    def status_counts(self, kb_id: int) -> dict[str, int]:
+        conn = self._read()
+        try:
+            out = {"pending": 0, "indexing": 0, "ready": 0, "failed": 0}
+            for r in conn.execute("SELECT status, COUNT(*) AS n FROM kb_documents WHERE kb_id=? GROUP BY status", (kb_id,)):
+                out[r["status"]] = int(r["n"])
+            return out
+        finally:
+            self._close_read(conn)
+
+    def mark_ready(self, doc_id: int, content_hash: str) -> None:
+        with self._lock:
+            self._w.execute(
+                "UPDATE kb_documents SET content_hash=?, status='ready', error='', updated_at=? WHERE id=?",
+                (content_hash, _now(), doc_id),
+            )
+
+    def set_document_status(self, doc_id: int, status: str, error: str = "") -> None:
+        with self._lock:
+            self._w.execute(
+                "UPDATE kb_documents SET status=?, error=?, updated_at=? WHERE id=?",
+                (status, error[:2000], _now(), doc_id),
+            )
+
+    def next_pending(self, exclude_owner_ids: Sequence[str] = ()) -> dict | None:
+        """按 owner 轮转取一份待索引文档：先跳过刚服务过的 owner，没别人再回头。"""
+        conn = self._read()
+        try:
+            base = (
+                "SELECT d.*, c.owner_user_id FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id"
+                " WHERE d.status='pending'"
+            )
+            if exclude_owner_ids:
+                q = ",".join("?" * len(exclude_owner_ids))
+                row = conn.execute(
+                    base + f" AND COALESCE(c.owner_user_id,'') NOT IN ({q}) ORDER BY d.updated_at LIMIT 1",
+                    list(exclude_owner_ids),
+                ).fetchone()
+                if row:
+                    return dict(row)
+            row = conn.execute(base + " ORDER BY d.updated_at LIMIT 1").fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def reset_stuck_indexing(self) -> int:
+        """进程重启后把上次没做完的 indexing 打回 pending。"""
+        with self._lock:
+            cur = self._w.execute("UPDATE kb_documents SET status='pending' WHERE status='indexing'")
+            return cur.rowcount
+
+    # ----------------------------------------------------------------- chunks
+    def _delete_doc_index(self, doc_id: int) -> None:
+        if self.vector_enabled:
+            self._w.execute(
+                "DELETE FROM kb_chunks_vec WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id=?)", (doc_id,)
+            )
+        self._w.execute("DELETE FROM kb_chunks WHERE doc_id=?", (doc_id,))
+
+    def replace_chunks(
+        self,
+        doc_id: int,
+        kb_id: int,
+        chunks: Sequence[ChunkIn],
+        embeddings: Sequence[Sequence[float]] | None,
+        *,
+        batch: int = 300,
+    ) -> int:
+        """一份文档的切片整体替换：删旧 → 分批插新（每批一个事务，给读者/别人的小写让路）。
+
+        文档级 status 由调用方维护；中间态对读者可见的只是"该文档暂时少几块"。"""
+        if embeddings is not None and len(embeddings) != len(chunks):
+            raise ValueError("embeddings/chunks 数量不一致")
+        with self._lock:
+            self._w.execute("BEGIN")
+            try:
+                self._delete_doc_index(doc_id)
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
+            for start in range(0, len(chunks), batch):
+                part = chunks[start : start + batch]
+                self._w.execute("BEGIN")
+                try:
+                    for i, ch in enumerate(part):
+                        cur = self._w.execute(
+                            "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,meta_json) VALUES(?,?,?,?,?,?)",
+                            (kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), json.dumps(ch.meta, ensure_ascii=False)),
+                        )
+                        if embeddings is not None and self.vector_enabled:
+                            self._w.execute(
+                                "INSERT INTO kb_chunks_vec(rowid,kb_id,embedding) VALUES(?,?,?)",
+                                (cur.lastrowid, kb_id, sqlite_vec.serialize_float32(list(embeddings[start + i]))),
+                            )
+                    self._w.execute("COMMIT")
+                except Exception:
+                    self._w.execute("ROLLBACK")
+                    raise
+            self._w.execute(
+                "UPDATE kb_documents SET chunk_count=?, updated_at=? WHERE id=?", (len(chunks), _now(), doc_id)
+            )
+        return len(chunks)
+
+    # ----------------------------------------------------------------- search
+    def search(
+        self,
+        *,
+        kb_ids: Sequence[int],
+        query: str,
+        query_vec: Sequence[float] | None,
+        top_k: int = 8,
+        mode: str = "hybrid",
+        candidates: int = 30,
+        doc_ids: Sequence[int] | None = None,
+        path_prefix: str = "",
+    ) -> list[Hit]:
+        """BM25 ∪ 向量 → RRF。返回按融合分降序的 top_k（rerank 在上层做，所以这里可多给）。"""
+        if not kb_ids:
+            return []
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(kb_ids))
+            bm25: dict[int, float] = {}
+            vec: dict[int, float] = {}
+            if mode in ("hybrid", "bm25"):
+                fq = fts_query(query)
+                if fq:
+                    rows = conn.execute(
+                        f"SELECT c.id AS id, bm25(kb_chunks_fts) AS s FROM kb_chunks_fts"
+                        f" JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid"
+                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) ORDER BY s LIMIT ?",
+                        (fq, *kb_ids, candidates),
+                    ).fetchall()
+                    bm25 = {int(r["id"]): float(r["s"]) for r in rows}
+            if mode in ("hybrid", "vector") and query_vec is not None and self.vector_enabled:
+                rows = conn.execute(
+                    f"SELECT rowid, distance FROM kb_chunks_vec WHERE embedding MATCH ? AND k=? AND kb_id IN ({q})",
+                    (sqlite_vec.serialize_float32(list(query_vec)), candidates, *kb_ids),
+                ).fetchall()
+                vec = {int(r["rowid"]): float(r["distance"]) for r in rows}
+            fused: dict[int, float] = {}
+            for rank, cid in enumerate(sorted(bm25, key=bm25.get)):  # bm25 越小越好（负数）
+                fused[cid] = fused.get(cid, 0.0) + 1.0 / (_RRF_K + rank + 1)
+            for rank, cid in enumerate(sorted(vec, key=vec.get)):  # 距离越小越好
+                fused[cid] = fused.get(cid, 0.0) + 1.0 / (_RRF_K + rank + 1)
+            if not fused:
+                return []
+            ids = list(fused)
+            qq = ",".join("?" * len(ids))
+            rows = conn.execute(
+                f"SELECT ch.id, ch.kb_id, ch.doc_id, ch.text, ch.meta_json, d.title, d.path, c.name AS kb_name,"
+                f" s.type AS source_type FROM kb_chunks ch"
+                f" JOIN kb_documents d ON d.id=ch.doc_id JOIN kb_collections c ON c.id=ch.kb_id"
+                f" JOIN kb_sources s ON s.id=d.source_id WHERE ch.id IN ({qq})",
+                ids,
+            ).fetchall()
+            hits: list[Hit] = []
+            for r in rows:
+                if doc_ids and r["doc_id"] not in doc_ids:
+                    continue
+                if path_prefix and not r["path"].startswith(path_prefix):
+                    continue
+                cid = int(r["id"])
+                hits.append(
+                    Hit(
+                        chunk_id=cid,
+                        kb_id=int(r["kb_id"]),
+                        kb_name=r["kb_name"],
+                        doc_id=int(r["doc_id"]),
+                        title=r["title"],
+                        path=r["path"],
+                        text=r["text"],
+                        meta=json.loads(r["meta_json"] or "{}"),
+                        score=fused[cid],
+                        bm25=bm25.get(cid),
+                        vector=(1.0 - vec[cid] / 2.0) if cid in vec else None,  # 余弦距离→相似度粗略映射
+                        source_type=r["source_type"],
+                    )
+                )
+            hits.sort(key=lambda h: h.score, reverse=True)
+            return hits[:top_k]
+        finally:
+            self._close_read(conn)
+
+    def close(self) -> None:
+        with self._lock:
+            self._w.close()

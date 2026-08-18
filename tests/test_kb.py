@@ -1,0 +1,270 @@
+"""知识库子系统：store 单元 + /api/kb 端到端（mock auth、fake embedding、同步驱动索引）。"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from pathlib import Path
+
+import httpx
+import pytest
+from httpx import ASGITransport
+
+from blade_hub.config import settings
+from blade_hub.kb import embedding as emb_mod
+from blade_hub.kb import pipeline
+from blade_hub.kb.chunk import chunk_pages
+from blade_hub.kb.parse import parse_bytes
+from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
+from tests.auth_helpers import install_mock_auth
+
+
+class HashEmbedder:
+    """确定性 8 维假向量：同词相近。够验证向量路径通不通。"""
+
+    name = "hash-8"
+
+    async def embed(self, texts):
+        out = []
+        for t in texts:
+            v = [0.0] * 8
+            for tok in tokenize(t).split():
+                h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
+                v[h % 8] += 1.0
+            n = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / n for x in v])
+        return out
+
+
+# ------------------------------------------------------------------ 纯函数
+def test_tokenize_and_fts_query_chinese():
+    q = fts_query("Q2 毛利率为什么下降")
+    assert '"毛利率"' in q and " OR " in q
+    assert tokenize("Hello World") == "hello world"
+
+
+def test_parse_and_chunk_markdown_pages():
+    text = "# 标题一\n\n" + "第一段。" * 30 + "\n\n## 小节\n\n" + "第二段。" * 200
+    pages = parse_bytes("a.md", text.encode())
+    chunks = chunk_pages(pages, target=300, overlap=30)
+    assert len(chunks) >= 3
+    assert chunks[0].meta.get("heading") == "标题一"
+    assert all(len(c.text) <= 500 for c in chunks)
+
+
+def test_parse_docx_via_zip(tmp_path):
+    import zipfile
+
+    p = tmp_path / "x.docx"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>你好</w:t></w:r><w:r><w:t>世界</w:t></w:r></w:p></w:body></w:document>",
+        )
+    assert parse_bytes("x.docx", p.read_bytes()) == [(None, "你好世界")]
+
+
+# ------------------------------------------------------------------ store
+def test_store_replace_search_delete(tmp_path):
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub1")
+    doc_id, changed = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)
+    assert changed
+    assert s.ensure_vec_dim(4)
+    s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率下降 原材料涨价"), ChunkIn(1, "技能注册流程")], [[1, 0, 0, 0], [0, 1, 0, 0]])
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=[1, 0, 0, 0])
+    assert hits[0].text.startswith("毛利率")
+    # 幂等：同 mtime/size 不重排
+    assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)[1] is False
+    # 覆盖：mtime 变 → pending
+    assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=2, size=1)[1] is True
+    # 可见性
+    assert s.visible_kb_ids("u2") == []
+    s.add_shares(kb["id"], ["u2"], "u1")
+    assert s.visible_kb_ids("u2") == [kb["id"]]
+    assert s.lookup_paths("u1", ["docs/x.pdf", "other/y"]) == {"docs/x.pdf": [{"kb_id": kb["id"], "kb_name": "库", "source_id": src["id"]}]}
+    # 目录删除
+    assert s.delete_document_by_path(src["id"], "docs")
+    assert s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25") == []
+    assert s.delete_collection(kb["id"]) == ["sub1"]
+    s.close()
+
+
+def test_store_round_robin_owner(tmp_path):
+    s = KBStore(tmp_path / "kb.db")
+    a = s.create_collection(owner_user_id="a", name="A")
+    b = s.create_collection(owner_user_id="b", name="B")
+    sa = s.add_source(a["id"], type="upload")
+    sb = s.add_source(b["id"], type="upload")
+    for i in range(3):
+        s.upsert_document(kb_id=a["id"], source_id=sa["id"], path=f"a{i}", title="", mtime=1, size=1)
+    s.upsert_document(kb_id=b["id"], source_id=sb["id"], path="b0", title="", mtime=1, size=1)
+    first = s.next_pending()
+    assert first["owner_user_id"] == "a"
+    assert s.next_pending(["a"])["owner_user_id"] == "b"
+    s.close()
+
+
+# ------------------------------------------------------------------ API
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    from blade_hub.auth.db import configure_user_db, get_user_db
+    from blade_hub.main import app
+
+    monkeypatch.setattr(settings, "gitea_base_url", "http://gitea.test")  # gitea 模式才开 auth
+    monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
+    monkeypatch.setattr(settings, "kb_upload_dir", str(tmp_path / "up"))
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+    monkeypatch.setattr(settings, "blade_os_base_url", "")
+    monkeypatch.setattr(settings, "blade_os_public_base_url", "http://bos.test")
+    configure_user_db(tmp_path / "auth.db")
+    store = pipeline.configure_store(str(tmp_path / "kb.db"))
+    pipeline.reset_indexer()
+    emb_mod.set_embedder(HashEmbedder())
+    emb_mod.set_reranker(None)
+    _, header_for = install_mock_auth(monkeypatch)
+    udb = get_user_db()
+    alice = udb.ensure_local_user_from_claims("alice-sub", "alice", None)
+    bob = udb.ensure_local_user_from_claims("bob-sub", "bob", None)
+
+    import blade_hub.auth.deps as deps_module
+
+    # 服务票：sub=client:blade-os
+    svc_auth = deps_module.get_auth()
+    svc_auth._verifier.register("svc-token", {"sub": "client:blade-os"})
+    svc_auth._verifier.register("svc-bad", {"sub": "client:evil"})
+
+    async def drain():
+        idx = pipeline.Indexer(store)
+        while (doc := store.next_pending()) is not None:
+            await idx.process(doc)
+
+    client = httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    yield {
+        "c": client,
+        "alice": header_for(alice),
+        "bob": header_for(bob),
+        "svc": {"Authorization": "Bearer svc-token"},
+        "svc_bad": {"Authorization": "Bearer svc-bad"},
+        "store": store,
+        "drain": drain,
+        "alice_id": alice.id,
+    }
+    emb_mod.set_embedder(None)
+
+
+async def test_upload_index_search_and_permissions(api):
+    c = api["c"]
+    r = await c.post("/api/kb", json={"name": "季度报告库"}, headers=api["alice"])
+    assert r.status_code == 201, r.text
+    kb_id = r.json()["id"]
+    # 同名冲突
+    assert (await c.post("/api/kb", json={"name": "季度报告库"}, headers=api["alice"])).status_code == 409
+    # bob 看不见
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
+    assert (await c.get("/api/kb", headers=api["bob"])).json() == []
+    # 上传两份
+    files = [
+        ("files", ("q2.md", "# Q2 经营分析\n\n毛利率环比下降 2.3 个百分点，主因原材料涨价。".encode(), "text/markdown")),
+        ("files", ("skill.txt", "技能注册流程分为四步：编写清单、本地自测、提交审核、灰度上架。".encode(), "text/plain")),
+    ]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    assert r.status_code == 202, r.text
+    assert {d["status"] for d in r.json()} == {"pending"}
+    await api["drain"]()
+    st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()
+    assert st["documents"]["ready"] == 2 and st["vector_enabled"] is True
+    # 检索
+    r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率为什么下降", "top_k": 3}, headers=api["alice"])
+    assert r.status_code == 200, r.text
+    hits = r.json()["hits"]
+    assert hits and hits[0]["title"] == "q2.md" and hits[0]["preview_url"] is None  # upload 来源无 bos 预览
+    # 跨库搜（不指定 kb）
+    r = await c.post("/api/kb/search", json={"q": "技能 注册"}, headers=api["alice"])
+    assert r.json()["hits"][0]["title"] == "skill.txt"
+    # bob 无权搜到
+    assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []
+    # 分享给 bob 后可见可搜、不可改
+    r = await c.post(f"/api/kb/{kb_id}/shares", json={"recipient_user_ids": ["bob-sub"]}, headers=api["alice"])
+    assert r.status_code == 204
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()["visibility"] == "shared"
+    assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"]
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 403
+    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 403
+    # 删库
+    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["alice"])).status_code == 204
+    assert (await c.get("/api/kb", headers=api["alice"])).json() == []
+
+
+async def test_bos_events_flow(api, monkeypatch):
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "周报库"}, headers=api["alice"])).json()["id"]
+    # 服务票建 bos_file 来源（需 owner_user_id）
+    body = {"type": "bos_file", "root_path": "文档/周报", "subscription_id": "sub-1"}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 422
+    body["owner_user_id"] = "bob-sub"
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 404  # bob 看不见
+    body["owner_user_id"] = api["alice_id"]
+    r = await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])
+    assert r.status_code == 201, r.text
+    # 幂等
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
+    # 不受信服务 / 用户票不能推事件
+    ev = {"subscription_id": "sub-1", "events": [{"op": "upsert", "path": "文档/周报/w1.md", "mtime": 10, "size": 3, "content_url": "http://bos.internal/dl?token=t1"}]}
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc_bad"])).status_code == 403
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["alice"])).status_code == 403
+    assert (await c.post(f"/api/kb/{kb_id}/events", json={**ev, "subscription_id": "nope"}, headers=api["svc"])).status_code == 404
+    r = await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])
+    assert r.status_code == 202 and r.json() == {"accepted": 1, "queued": 1}
+    # 重复推同 mtime → 不重排
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])).json()["queued"] == 0
+    # 图片跳过
+    ev_img = {"subscription_id": "sub-1", "events": [{"op": "upsert", "path": "文档/周报/p.png", "mtime": 1, "size": 1}]}
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev_img, headers=api["svc"])).json()["accepted"] == 0
+
+    # 索引：mock 掉 content_url 拉取
+    async def fake_fetch(self, doc):
+        assert doc["content_url"].endswith("t1")
+        return "本周完成知识库设计评审。".encode()
+
+    monkeypatch.setattr(pipeline.Indexer, "_fetch", fake_fetch)
+    await api["drain"]()
+    r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])
+    hit = r.json()["hits"][0]
+    assert hit["path"] == "文档/周报/w1.md"
+    assert hit["preview_url"].startswith("http://bos.test/#open-app?id=file-preview&path=")
+    # lookup 角标
+    r = await c.get("/api/kb/sources/lookup", params={"paths": "文档/周报/w1.md,别的/x"}, headers=api["alice"])
+    assert list(r.json()) == ["文档/周报/w1.md"]
+    # rename + delete
+    ev2 = {"subscription_id": "sub-1", "events": [{"op": "rename", "old_path": "文档/周报/w1.md", "path": "文档/周报/w1-final.md"}]}
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev2, headers=api["svc"])).json()["accepted"] == 1
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"][0]["path"] == "文档/周报/w1-final.md"
+    ev3 = {"subscription_id": "sub-1", "events": [{"op": "delete", "path": "文档/周报/w1-final.md"}]}
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev3, headers=api["svc"])).json()["accepted"] == 1
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"] == []
+    # 删库通知 bos（记录调用）
+    called = []
+
+    async def fake_notify(ids):
+        called.extend(ids)
+
+    monkeypatch.setattr("blade_hub.kb.router.notify_bos_unsubscribe", fake_notify)
+    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["alice"])).status_code == 204
+    assert called == ["sub-1"]
+
+
+async def test_unsupported_upload_and_failed_doc(api):
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.exe", b"\x00\x01", "application/octet-stream"))], headers=api["alice"])
+    assert r.status_code == 415
+    # 无扩展名的二进制 → 索引失败但不炸
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("blob", b"\x00\x01\x02" * 100, "application/octet-stream"))], headers=api["alice"])
+    assert r.status_code == 202
+    await api["drain"]()
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert docs[0]["status"] == "failed" and "不支持" in docs[0]["error"]
+    assert not list(Path(settings.kb_upload_dir).iterdir())  # 暂存文件已清

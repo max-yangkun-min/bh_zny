@@ -1,0 +1,415 @@
+"""/api/kb —— 契约见 docs/knowledge-base-design.md §3。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+
+from ..auth.deps import optional_user_id_strict_token, require_write_access
+from ..config import settings
+from .deps import Caller, require_service, user_or_service
+from .embedding import get_embedder, get_reranker, NoneEmbedder
+from .parse import SUPPORTED_EXT
+from .pipeline import get_indexer, get_store, notify_bos_unsubscribe
+from .schemas import (
+    CollectionCreate,
+    CollectionDetail,
+    CollectionOut,
+    CollectionUpdate,
+    DocumentOut,
+    HitOut,
+    KBEventsIn,
+    SearchIn,
+    SearchOut,
+    SharesIn,
+    SourceCreateBosFile,
+    SourceOut,
+)
+from .store import Hit
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/kb", tags=["kb"])
+
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+
+# ---------------------------------------------------------------- helpers
+async def _get_kb_or_404(kb_id: int, user_id: str | None, *, anonymous_ok: bool = True) -> dict:
+    store = get_store()
+    kb = await asyncio.to_thread(store.get_collection, kb_id)
+    if kb is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
+    visible = await asyncio.to_thread(store.visible_kb_ids, user_id)
+    if kb_id not in visible:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
+    return kb
+
+
+def _require_edit(kb: dict, user_id: str | None) -> None:
+    if not get_store().can_edit(kb, user_id):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
+
+
+def _bos_public_base(request: Request) -> str:
+    base = settings.blade_os_public_base_url.strip() or settings.blade_os_base_url.strip()
+    if not base:
+        return ""
+    return base.rstrip("/")
+
+
+def _preview_url(hit: Hit, bos_base: str) -> str | None:
+    if hit.source_type != "bos_file" or not bos_base:
+        return None
+    url = f"{bos_base}/#open-app?id=file-preview&path={quote(hit.path, safe='')}"
+    page = hit.meta.get("page")
+    if page:
+        url += f"&page={page}"
+    return url
+
+
+def _hit_out(h: Hit, bos_base: str, rerank: float | None = None) -> HitOut:
+    return HitOut(
+        chunk_id=h.chunk_id,
+        kb_id=h.kb_id,
+        kb_name=h.kb_name,
+        doc_id=h.doc_id,
+        title=h.title,
+        path=h.path,
+        score=h.score,
+        bm25=h.bm25,
+        vector=h.vector,
+        rerank=rerank,
+        text=h.text,
+        meta=h.meta,
+        preview_url=_preview_url(h, bos_base),
+    )
+
+
+# ---------------------------------------------------------------- collections
+@router.get("", response_model=list[CollectionOut])
+async def list_collections(user_id: str | None = Depends(optional_user_id_strict_token)):
+    rows = await asyncio.to_thread(get_store().list_collections, user_id)
+    return [CollectionOut(**r) for r in rows]
+
+
+@router.post("", response_model=CollectionOut, status_code=201)
+async def create_collection(body: CollectionCreate, user_id: str | None = Depends(require_write_access)):
+    store = get_store()
+    try:
+        row = await asyncio.to_thread(
+            store.create_collection,
+            owner_user_id=user_id,
+            name=body.name,
+            description=body.description,
+            visibility=body.visibility,
+        )
+    except Exception as exc:  # UNIQUE
+        if "UNIQUE" in str(exc):
+            raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
+        raise
+    return CollectionOut(**row)
+
+
+@router.get("/sources/lookup")
+async def lookup_sources(
+    paths: str = Query(..., description="逗号分隔的路径"),
+    user_id: str | None = Depends(optional_user_id_strict_token),
+):
+    items = [p for p in paths.split(",") if p]
+    return await asyncio.to_thread(get_store().lookup_paths, user_id, items)
+
+
+@router.post("/search", response_model=SearchOut)
+async def search_all(body: SearchIn, request: Request, user_id: str | None = Depends(optional_user_id_strict_token)):
+    return await _search(body, request, user_id, kb_id=None)
+
+
+@router.get("/{kb_id}", response_model=CollectionDetail)
+async def get_collection(kb_id: int, user_id: str | None = Depends(optional_user_id_strict_token)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    store = get_store()
+    sources = await asyncio.to_thread(store.list_sources, kb_id)
+    counts = await asyncio.to_thread(store.status_counts, kb_id)
+    shares = await asyncio.to_thread(store.list_shares, kb_id)
+    listing = await asyncio.to_thread(store.list_collections, user_id)
+    me = next((r for r in listing if r["id"] == kb_id), kb)
+    return CollectionDetail(
+        **{**kb, "doc_count": me.get("doc_count", 0), "ready_count": me.get("ready_count", 0)},
+        sources=[SourceOut(**s) for s in sources],
+        status=counts,
+        shares=[s["recipient_user_id"] for s in shares],
+    )
+
+
+@router.patch("/{kb_id}", response_model=CollectionOut)
+async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    row = await asyncio.to_thread(get_store().update_collection, kb_id, **body.model_dump(exclude_none=True))
+    return CollectionOut(**row)  # type: ignore[arg-type]
+
+
+@router.delete("/{kb_id}", status_code=204)
+async def delete_collection(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    subs = await asyncio.to_thread(get_store().delete_collection, kb_id)
+    await notify_bos_unsubscribe(subs)
+    return None
+
+
+@router.get("/{kb_id}/status")
+async def kb_status(kb_id: int, user_id: str | None = Depends(optional_user_id_strict_token)):
+    await _get_kb_or_404(kb_id, user_id)
+    counts = await asyncio.to_thread(get_store().status_counts, kb_id)
+    return {"documents": counts, "vector_enabled": get_store().vector_enabled}
+
+
+@router.get("/{kb_id}/documents", response_model=list[DocumentOut])
+async def list_documents(
+    kb_id: int,
+    status_: str | None = Query(default=None, alias="status"),
+    user_id: str | None = Depends(optional_user_id_strict_token),
+):
+    await _get_kb_or_404(kb_id, user_id)
+    rows = await asyncio.to_thread(get_store().list_documents, kb_id, status=status_)
+    return [DocumentOut(**r) for r in rows]
+
+
+# ---------------------------------------------------------------- shares
+@router.post("/{kb_id}/shares", status_code=204)
+async def add_shares(kb_id: int, body: SharesIn, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    store = get_store()
+    await asyncio.to_thread(store.add_shares, kb_id, body.recipient_user_ids, user_id or "")
+    if kb["visibility"] == "private":
+        await asyncio.to_thread(store.update_collection, kb_id, visibility="shared")
+    return None
+
+
+@router.delete("/{kb_id}/shares/{recipient_id}", status_code=204)
+async def remove_share(kb_id: int, recipient_id: str, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    await asyncio.to_thread(get_store().remove_share, kb_id, recipient_id)
+    return None
+
+
+# ---------------------------------------------------------------- sources
+@router.post("/{kb_id}/sources", response_model=SourceOut, status_code=201)
+async def add_bos_source(kb_id: int, body: SourceCreateBosFile, caller: Caller = Depends(user_or_service)):
+    """bos_file 来源：bos 建完订阅后调（服务票 + owner_user_id），或用户票直接调。"""
+    user_id = body.owner_user_id if caller.is_service else caller.user_id
+    if caller.is_service and not body.owner_user_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "服务票调用需带 owner_user_id")
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    store = get_store()
+    existing = await asyncio.to_thread(store.find_source_by_subscription, kb_id, body.subscription_id)
+    if existing:
+        return SourceOut(**{**existing, "doc_count": 0})
+    row = await asyncio.to_thread(
+        store.add_source, kb_id, type="bos_file", root_path=body.root_path, subscription_id=body.subscription_id
+    )
+    return SourceOut(**{**row, "doc_count": 0})
+
+
+async def _upload_source(kb_id: int) -> dict:
+    store = get_store()
+    for s in await asyncio.to_thread(store.list_sources, kb_id):
+        if s["type"] == "upload":
+            return s
+    return await asyncio.to_thread(store.add_source, kb_id, type="upload")
+
+
+@router.post("/{kb_id}/upload", response_model=list[DocumentOut], status_code=202)
+async def upload_files(
+    kb_id: int,
+    files: list[UploadFile] = File(...),
+    user_id: str | None = Depends(require_write_access),
+):
+    """无 bos 时的兜底：直接传文件进库。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    src = await _upload_source(kb_id)
+    store = get_store()
+    updir = Path(settings.kb_upload_dir)
+    updir.mkdir(parents=True, exist_ok=True)
+    out: list[dict] = []
+    for f in files:
+        name = PurePosixPath(f.filename or "file").name
+        if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
+        data = await f.read()
+        if len(data) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{name} 超过 50MB")
+        local = updir / f"{uuid.uuid4().hex}_{name}"
+        await asyncio.to_thread(local.write_bytes, data)
+        doc_id, _ = await asyncio.to_thread(
+            store.upsert_document,
+            kb_id=kb_id,
+            source_id=src["id"],
+            path=name,
+            title=name,
+            mtime=int(time.time()),
+            size=len(data),
+            local_path=str(local),
+        )
+        out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
+    get_indexer().kick()
+    return [DocumentOut(**d) for d in out]
+
+
+@router.delete("/{kb_id}/sources/{source_id}", status_code=204)
+async def delete_source(kb_id: int, source_id: int, caller: Caller = Depends(user_or_service)):
+    kb = await _get_kb_or_404(kb_id, caller.user_id)
+    if not caller.is_service:
+        _require_edit(kb, caller.user_id)
+    store = get_store()
+    src = await asyncio.to_thread(store.get_source, source_id)
+    if not src or src["kb_id"] != kb_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "来源不存在")
+    await asyncio.to_thread(store.delete_source, source_id)
+    if src["type"] == "bos_file" and src["bos_subscription_id"] and not caller.is_service:
+        await notify_bos_unsubscribe([src["bos_subscription_id"]])
+    return None
+
+
+@router.delete("/{kb_id}/documents/{doc_id}", status_code=204)
+async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    store = get_store()
+    doc = await asyncio.to_thread(store.get_document, doc_id)
+    if not doc or doc["kb_id"] != kb_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
+    await asyncio.to_thread(store.delete_document_by_path, doc["source_id"], doc["path"])
+    return None
+
+
+@router.post("/{kb_id}/documents/{doc_id}/reindex", status_code=202)
+async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    store = get_store()
+    doc = await asyncio.to_thread(store.get_document, doc_id)
+    if not doc or doc["kb_id"] != kb_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
+    if not doc["content_url"] and not doc["local_path"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "该文档没有可重新拉取的来源（上传文件已消费）")
+    await asyncio.to_thread(store.set_document_status, doc_id, "pending")
+    get_indexer().kick()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- events (bos → bh)
+@router.post("/{kb_id}/events", status_code=202)
+async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(require_service)):
+    store = get_store()
+    kb = await asyncio.to_thread(store.get_collection, kb_id)
+    if kb is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
+    src = await asyncio.to_thread(store.find_source_by_subscription, kb_id, body.subscription_id)
+    if src is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "订阅不存在或已撤销")
+    accepted = 0
+    queued = 0
+    for ev in body.events:
+        if ev.op == "upsert":
+            if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
+                continue  # 图片/压缩包等直接跳过，不算错
+            _, changed = await asyncio.to_thread(
+                store.upsert_document,
+                kb_id=kb_id,
+                source_id=src["id"],
+                path=ev.path,
+                title=PurePosixPath(ev.path).name,
+                mtime=ev.mtime,
+                size=ev.size,
+                content_url=ev.content_url,
+            )
+            accepted += 1
+            queued += int(changed)
+        elif ev.op == "delete":
+            if await asyncio.to_thread(store.delete_document_by_path, src["id"], ev.path):
+                accepted += 1
+        elif ev.op == "rename":
+            if ev.old_path and await asyncio.to_thread(store.rename_document, src["id"], ev.old_path, ev.path):
+                accepted += 1
+    await asyncio.to_thread(store.touch_source, src["id"])
+    if queued:
+        get_indexer().kick()
+    return {"accepted": accepted, "queued": queued}
+
+
+# ---------------------------------------------------------------- search
+@router.post("/{kb_id}/search", response_model=SearchOut)
+async def search_one(
+    kb_id: int, body: SearchIn, request: Request, user_id: str | None = Depends(optional_user_id_strict_token)
+):
+    await _get_kb_or_404(kb_id, user_id)
+    return await _search(body, request, user_id, kb_id=kb_id)
+
+
+async def _search(body: SearchIn, request: Request, user_id: str | None, *, kb_id: int | None) -> SearchOut:
+    t0 = time.perf_counter()
+    store = get_store()
+    visible = set(await asyncio.to_thread(store.visible_kb_ids, user_id))
+    if kb_id is not None:
+        ids = [kb_id]
+    elif body.kb_ids:
+        ids = [i for i in body.kb_ids if i in visible]
+    else:
+        ids = sorted(visible)
+    if not ids:
+        return SearchOut(took_ms=0, hits=[])
+
+    qvec = None
+    if body.mode != "bm25" and store.vector_enabled:
+        emb = get_embedder()
+        if not isinstance(emb, NoneEmbedder):
+            try:
+                vecs = await emb.embed([body.q])
+                qvec = vecs[0] if vecs else None
+            except Exception as exc:
+                logger.warning("kb: 查询 embedding 失败，退化 BM25: %s", exc)
+    mode = body.mode
+    if mode == "vector" and qvec is None:
+        mode = "bm25"
+
+    want = max(body.top_k * 3, 20) if body.rerank else body.top_k
+    hits = await asyncio.to_thread(
+        store.search,
+        kb_ids=ids,
+        query=body.q,
+        query_vec=qvec,
+        top_k=want,
+        mode=mode,
+        doc_ids=body.filters.doc_ids or None,
+        path_prefix=body.filters.path_prefix,
+    )
+    scores: list[float | None] = [None] * len(hits)
+    if body.rerank and hits:
+        rr = get_reranker()
+        if rr is not None:
+            try:
+                s = await rr.rerank(body.q, [h.text for h in hits])
+                order = sorted(range(len(hits)), key=lambda i: s[i], reverse=True)
+                hits = [hits[i] for i in order]
+                scores = [s[i] for i in order]
+            except Exception as exc:
+                logger.warning("kb: rerank 失败，按融合分返回: %s", exc)
+    hits = hits[: body.top_k]
+    scores = scores[: body.top_k]
+    bos_base = _bos_public_base(request)
+    return SearchOut(
+        took_ms=int((time.perf_counter() - t0) * 1000),
+        hits=[_hit_out(h, bos_base, scores[i]) for i, h in enumerate(hits)],
+    )

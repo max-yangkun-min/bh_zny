@@ -136,6 +136,25 @@ class Settings(BaseSettings):
     def blade_os_enabled(self) -> bool:
         return bool(self.blade_os_base_url.strip())
 
+    # ---- 知识库（docs/knowledge-base-design.md） ----
+    # 独立 SQLite 文件：元数据 + FTS5 + sqlite-vec 同库同事务。v1 即使主库走 PG，
+    # kb 仍是本地 sqlite（sqlite-vec 只能在 sqlite 里跑；PG 版 KBIndex 留待有客户要）。
+    kb_db_path: str = "./data/kb.db"
+    # 上传来源的原文件暂存目录（索引完即删）。
+    kb_upload_dir: str = "./data/kb_uploads"
+    # embedding：local=进程内 fastembed(bge)，openai_compatible=外部 /v1/embeddings，
+    # none=只用 BM25（无模型的盒子也能跑，只是没有语义召回）。
+    embedding_provider: str = "local"
+    embedding_model: str = "BAAI/bge-base-zh-v1.5"
+    embedding_base_url: str = ""  # openai_compatible 用，例 http://vllm:8000/v1
+    embedding_api_key: str = ""
+    embedding_dim: int = 0  # 0=首次调用时探测
+    rerank_enabled: bool = True
+    rerank_model: str = "BAAI/bge-reranker-base"
+    # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
+    # client_id，token 里 sub=client:<id>）。逗号分隔。
+    kb_trusted_service_clients: str = "blade-os"
+
     # ---- 本地模式 ----
     # `gitea_base_url` 未配时 fallback 到本地文件夹后端——一个 root 下挂
     # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、
