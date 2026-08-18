@@ -318,6 +318,18 @@ async def delete_source(kb_id: int, source_id: int, caller: Caller = Depends(use
     return None
 
 
+@router.delete("/{kb_id}/sources/by-subscription/{subscription_id}", status_code=204)
+async def delete_source_by_subscription(
+    kb_id: int, subscription_id: str, caller: Caller = Depends(require_service)
+):
+    """bos 侧用户撤订阅 → 通知 bh 解绑该来源（服务票）。找不到也 204（幂等）。"""
+    store = get_store()
+    src = await asyncio.to_thread(store.find_source_by_subscription, kb_id, subscription_id)
+    if src is not None:
+        await asyncio.to_thread(store.delete_source, src["id"])
+    return None
+
+
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=204)
 async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends(require_write_access)):
     kb = await _get_kb_or_404(kb_id, user_id)

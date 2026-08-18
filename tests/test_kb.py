@@ -247,6 +247,13 @@ async def test_bos_events_flow(api, monkeypatch):
     ev3 = {"subscription_id": "sub-1", "events": [{"op": "delete", "path": "文档/周报/w1-final.md"}]}
     assert (await c.post(f"/api/kb/{kb_id}/events", json=ev3, headers=api["svc"])).json()["accepted"] == 1
     assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"] == []
+    # bos 撤订阅 → 服务票按 subscription_id 解绑（幂等）
+    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["alice"])).status_code == 403
+    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["svc"])).status_code == 204
+    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["svc"])).status_code == 204
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"] == []
+    # 重新建来源以测删库通知
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
     # 删库通知 bos（记录调用）
     called = []
 

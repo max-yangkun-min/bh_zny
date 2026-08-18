@@ -73,6 +73,7 @@ POST   /api/kb/{id}/shares            {recipient_user_ids[]}   /  DELETE /api/kb
 POST   /api/kb/{id}/sources           {type:"bos_file", root_path, subscription_id}   ← bos 右键流程调用（用户票）
                                       {type:"upload"} + multipart files               ← 无 bos 时的兜底
 DELETE /api/kb/{id}/sources/{sid}     解绑；bos_file 类型同时通知 bos 撤订阅
+DELETE /api/kb/{id}/sources/by-subscription/{subscription_id}   bos 用户撤订阅后回调 bh（服务票，幂等）
 POST   /api/kb/{id}/sources/{sid}/resync   手动全量对账（用户在线，走换票拉 bos 列表）
 ```
 
