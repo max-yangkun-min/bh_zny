@@ -420,7 +420,8 @@ async def _search(body: SearchIn, request: Request, user_id: str | None, *, kb_i
     if mode == "vector" and qvec is None:
         mode = "bm25"
 
-    want = max(body.top_k * 3, 20) if body.rerank else body.top_k
+    do_rerank = body.rerank and get_reranker() is not None
+    want = max(body.top_k * 2, 10) if do_rerank else body.top_k
     hits = await asyncio.to_thread(
         store.search,
         kb_ids=ids,
@@ -432,7 +433,7 @@ async def _search(body: SearchIn, request: Request, user_id: str | None, *, kb_i
         path_prefix=body.filters.path_prefix,
     )
     scores: list[float | None] = [None] * len(hits)
-    if body.rerank and hits:
+    if do_rerank and hits:
         rr = get_reranker()
         if rr is not None:
             try:

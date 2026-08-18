@@ -34,8 +34,8 @@ RUN pip install --no-cache-dir -e ".[kb-local]"
 # 知识库本地 embedding/rerank 权重预置进镜像（离线盒子拉不到 HuggingFace）。
 # 模型名与 config.py 默认值一致；改默认模型要同步改这里。
 ENV FASTEMBED_CACHE_PATH=/app/models
-RUN python -c "from fastembed import TextEmbedding; from fastembed.rerank.cross_encoder import TextCrossEncoder; \
-    TextEmbedding('BAAI/bge-small-zh-v1.5'); TextCrossEncoder('BAAI/bge-reranker-base')"
+# 只预置 embedding；reranker(bge-reranker-base, 1.1GB) 默认关、不进镜像，开 RERANK_ENABLED 的部署自备权重。
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-zh-v1.5')"
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言旁路模块既无源文件
 # 也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
 RUN python -c "import blade_hub.auth.license" && \

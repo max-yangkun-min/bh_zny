@@ -718,7 +718,8 @@ class KBStore:
                         source_type=r["source_type"],
                     )
                 )
-            hits.sort(key=lambda h: h.score, reverse=True)
+            # RRF 分粗（大量并列），并列时用向量相似度、再用 bm25 破平
+            hits.sort(key=lambda h: (h.score, h.vector or 0.0, -(h.bm25 or 0.0)), reverse=True)
             return hits[:top_k]
         finally:
             self._close_read(conn)

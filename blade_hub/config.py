@@ -150,7 +150,10 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
     embedding_base_url: str = ""  # openai_compatible 用，例 http://vllm:8000/v1
     embedding_api_key: str = ""
-    rerank_enabled: bool = True
+    # rerank 默认关：bge-reranker-base 在纯 CPU 上实测约 1s/对（20 候选 = 20s+），首次加载 60s+，
+    # 交互检索扛不住。有 GPU / 更快 CPU 的盒子再打开；关着时按 BM25+向量 RRF 融合分排序。
+    # ponytail: 想默认开需要更小的中文 reranker，fastembed 目前没有。
+    rerank_enabled: bool = False
     rerank_model: str = "BAAI/bge-reranker-base"
     # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
     # client_id，token 里 sub=client:<id>）。逗号分隔。
