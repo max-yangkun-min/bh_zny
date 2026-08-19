@@ -18,6 +18,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,27 @@ SERVICE_NAMES = ("os", "hub", "agent", "oauth", "llmGateway", "gitea", "tile")
 DEFAULT_ENDPOINTS_FILE = "/etc/blade/endpoints.json"
 
 _SERVICE_ENV_RE = re.compile(r"BLADE_SERVICE_[A-Z0-9_]+_URL")
+
+# 显式写成这些值才允许用内部表投影公开表；其余（含未设置、拼错）一律按生产处理。
+_DEV_ENVS = {"dev", "development", "local", "test"}
+
+
+def _normalize(raw: str) -> str:
+    """把表里的值规整成可用地址，非法值一律当「未配置」。
+
+    只检查非空是不够的：``auth.example.com``（漏 scheme）能通过非空检查，却在
+    下游拼接/跳转时表现成坏链，或让调用方回退到内部地址。边界上校验，坏值当场
+    变成「未配置」。
+    """
+    value = (raw or "").strip().rstrip("/")
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        logger.warning("忽略非法地址 %r——必须是带 scheme 与 host 的绝对 http(s) URL", raw)
+        return ""
+    return value
+
 
 _dev_projection_warned = False
 
@@ -82,7 +104,7 @@ def _check_name(name: str) -> None:
 def optional_service_url(name: str) -> str | None:
     """内部地址，未配返回 None（调用方把相关功能报「未配置」）。"""
     _check_name(name)
-    return (os.environ.get(_env_key(name)) or "").strip().rstrip("/") or None
+    return _normalize(os.environ.get(_env_key(name)) or "") or None
 
 
 def service_url(name: str) -> str:
@@ -98,16 +120,22 @@ def service_url(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _is_production() -> bool:
-    return os.environ.get("BLADE_ENV", "").strip().lower() == "production"
+def _dev_projection_allowed() -> bool:
+    """能否用内部表投影出公开表。
+
+    **显式 opt-in，默认关闭**：只有 ``BLADE_ENV`` 明确写了开发类环境才允许。
+    未设置、拼错（prod / online）一律视为生产——这条判据把关的是「内部地址会不会
+    被发到浏览器」，不能让漏配一个环境变量就把它打开。
+    """
+    return os.environ.get("BLADE_ENV", "").strip().lower() in _DEV_ENVS
 
 
 def load_public_endpoints() -> dict[str, str]:
     """浏览器可见的公开表。``/config.json`` 直出这份内容。
 
-    生产环境只认文件：缺文件即空表（相关入口一律「未配置」），**禁止**用内部表投影——
-    内部地址会被原样发到浏览器。非生产缺文件时投影内部表并打一行 dev 警告，
-    让本地开发不必维护第二份配置。
+    缺文件时**默认不投影**（fail closed）：只有 ``BLADE_ENV`` 显式是
+    dev/development/local/test 才允许用内部表顶替，并打一行开发警告——内部地址
+    会被原样发到浏览器，这个开关不能靠「没写 production」来打开。
     """
     global _dev_projection_warned
 
@@ -127,14 +155,18 @@ def load_public_endpoints() -> dict[str, str]:
             return {}
         # 只认非空字符串：部署器渲染出的 null/false 是「未配置」，str() 会把它们
         # 变成 "None"/"False" 这种非空假地址，前端据此显示入口、后端据此生成坏链。
-        return {
-            k: v.strip().rstrip("/")
-            for k, v in services.items()
-            if k in SERVICE_NAMES and isinstance(v, str) and v.strip()
-        }
+        out: dict[str, str] = {}
+        for k, v in services.items():
+            if k in SERVICE_NAMES and isinstance(v, str) and (url := _normalize(v)):
+                out[k] = url
+        return out
 
-    if _is_production():
-        logger.warning("公开服务表 %s 不存在；所有用户可见地址按未配置处理", path)
+    if not _dev_projection_allowed():
+        logger.warning(
+            "公开服务表 %s 不存在；所有用户可见地址按未配置处理"
+            "（本地开发想用内部表顶替，设 BLADE_ENV=dev）",
+            path,
+        )
         return {}
 
     projected = {n: u for n in SERVICE_NAMES if (u := optional_service_url(n))}

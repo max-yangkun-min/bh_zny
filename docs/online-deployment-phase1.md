@@ -35,12 +35,17 @@
 
 服务名全展开：`os` `hub` `agent` `oauth` `llmGateway` `gitea` `tile`。
 
-非生产且公开表文件缺失时，从内部表投影出公开表并打一行 dev 警告；`BLADE_ENV=production`
-下绝不投影（缺文件 = 公开地址一律未配置）。
+公开表文件缺失时**默认不投影**（fail closed）：只有 `BLADE_ENV` 显式写成
+`dev`/`development`/`local`/`test` 才允许临时用内部表顶替，并打一行开发警告。
+未设置、或写成 `prod`/`online` 之类，一律按生产处理。
 
-⚠️ 这个安全边界靠 `BLADE_ENV=production` 把关：生产同时漏挂 `endpoints.json` **且**没设
-`BLADE_ENV` 时，`/config.json` 会把内部地址投影给浏览器。本仓库的 license fail-close 守卫
-（`auth/setup.py`）已经要求生产必须设 `BLADE_ENV=production`，两者是同一条部署前置。
+这条比 RFC 原文的「非生产才投影」更严：判据把关的是「内部地址会不会被发到浏览器」，
+不能让漏配一个环境变量就把它打开。代价是本地开发要多设一个 `BLADE_ENV=dev`，
+不设时日志会明确告诉你怎么开。
+
+表里的值在边界上校验必须是带 scheme 与 host 的绝对 http(s) URL，非法值一律当「未配置」。
+只查非空是不够的：`agent.example.com` 这种漏 scheme 的值能通过非空检查，却会在下游
+拼成坏链，或让调用方悄悄回退到内部地址。
 
 服务表变量不是 Settings 字段（无 `BLADE_HUB_` 前缀、跨组件共用命名），pydantic 读 `.env`
 只填字段、不回写环境，所以 `endpoints.py` 自己从 `.env` 补读这几个键（真实环境变量优先），
@@ -76,7 +81,7 @@ compose 服务 ID 与网络别名（bh/ba/bo/bos）不改。
 
 1. 渲染 `/opt/blade/endpoints.json`，只读挂载为 `/etc/blade/endpoints.json`；
 2. 注入 `BLADE_SERVICE_*_URL`（值先照抄现有 IP:port）；
-3. 生产注入 `BLADE_ENV=production`。
+3. 生产**不要**设 `BLADE_ENV=dev|development|local|test`（默认即 fail closed；
+   本仓库的 license fail-close 守卫另外要求生产设 `BLADE_ENV=production`）。
 
-三者缺一：缺 1 → 用户可见入口隐藏（生产）或被内部地址顶替（非生产）；缺 2 → 对应后端功能
-明确未配置；缺 3 → 见上面的安全边界。
+缺 1 → 用户可见入口一律隐藏；缺 2 → 对应后端功能明确未配置。

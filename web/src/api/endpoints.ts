@@ -18,7 +18,12 @@ export function loadPublicEndpoints(): Promise<PublicEndpoints> {
   if (!cached) {
     const url = new URL(`${import.meta.env.BASE_URL}config.json`, window.location.origin).toString();
     cached = fetch(url, { credentials: "omit" })
-      .then((r) => (r.ok ? r.json() : null))
+      // 非 2xx 也要走 catch：否则 502/503 会被解析成空表并**永久**缓存，
+      // 后端恢复后本页面会话再也不会重取。
+      .then((r) => {
+        if (!r.ok) throw new Error(`config.json: HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => {
         const services = data && typeof data === "object" ? data.services : null;
         if (!services || typeof services !== "object") return {};

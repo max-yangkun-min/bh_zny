@@ -70,17 +70,42 @@ def test_public_ignores_unknown_keys(monkeypatch, tmp_path):
     assert load_public_endpoints() == {"agent": "https://a"}
 
 
-def test_public_missing_in_production_is_empty(monkeypatch):
-    """生产缺文件时绝不用内部表投影——内部地址会被原样发到浏览器。"""
-    monkeypatch.setenv("BLADE_ENV", "production")
+@pytest.mark.parametrize("env", [None, "production", "prod", "online", "PRODUCTION"])
+def test_public_missing_is_empty_unless_explicit_dev(monkeypatch, env):
+    """默认（含未设、拼错）即不投影——内部地址会被原样发到浏览器，
+    这个开关不能靠「没写 production」来打开。"""
+    if env is None:
+        monkeypatch.delenv("BLADE_ENV", raising=False)
+    else:
+        monkeypatch.setenv("BLADE_ENV", env)
     monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
     assert load_public_endpoints() == {}
     assert public_service_url("agent") is None
 
 
-def test_public_missing_in_dev_projects_internal(monkeypatch):
+@pytest.mark.parametrize("env", ["dev", "development", "local", "test"])
+def test_public_missing_in_explicit_dev_projects_internal(monkeypatch, env):
+    monkeypatch.setenv("BLADE_ENV", env)
     monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
     assert public_service_url("agent") == "http://ba:8020"
+
+
+def test_rejects_non_absolute_url(monkeypatch, tmp_path):
+    """漏 scheme / 非 http(s) / 无 host 的值一律当「未配置」，
+    否则会在下游拼成坏链或让调用方回退到内部地址。"""
+    _write_public(
+        monkeypatch,
+        tmp_path,
+        {
+            "agent": "agent.example.com",   # 漏 scheme
+            "hub": "ftp://h.example.com",   # 非 http(s)
+            "os": "https://",               # 无 host
+            "oauth": "https://ok.example.com",
+        },
+    )
+    assert load_public_endpoints() == {"oauth": "https://ok.example.com"}
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "bh:8010")  # 内部表同样校验
+    assert optional_service_url("hub") is None
 
 
 def test_malformed_public_file_is_empty(monkeypatch, tmp_path):

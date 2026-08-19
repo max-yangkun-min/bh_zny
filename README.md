@@ -104,8 +104,11 @@ data/
 | `BLADE_ENDPOINTS_FILE` | 公开 | 公开服务表路径，默认 `/etc/blade/endpoints.json`；经 `GET /config.json` 下发给浏览器（`no-store`）。模板见 `configs/endpoints.example.json` |
 
 公开表提供 `services.agent`（技能编辑 / 方案对话 / 资源 AI 辅助入口，空=全隐藏）与
-`services.os`（「上传镜像」跳转，空=隐藏）。非生产环境缺文件时，后端用内部表投影出一份
-并打 dev 警告；`BLADE_ENV=production` 下绝不投影。
+`services.os`（「上传镜像」跳转，空=隐藏）。表里的值必须是带 scheme 与 host 的绝对
+http(s) URL，非法值当「未配置」。
+
+缺公开表文件时**默认不投影**：只有显式 `BLADE_ENV=dev|development|local|test` 才允许
+临时用内部表顶替（并打一行开发警告）。未设或写成 `prod`/`online` 一律按生产处理。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
