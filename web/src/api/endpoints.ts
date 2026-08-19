@@ -14,33 +14,49 @@ export type PublicEndpoints = Partial<Record<ServiceName, string>>;
 
 let cached: Promise<PublicEndpoints> | null = null;
 
+// 滚动重启期间 /config.json 可能短暂 502/503。调用方（RuntimeProvider）只在挂载时
+// 取一次表，光清缓存没用——没人会再来取，入口就在整个 SPA 会话里一直隐藏。
+// 所以重试在这里做完：三次、退避 0.5s/1.5s，覆盖一次容器重启的窗口。
+const RETRY_DELAYS_MS = [500, 1500];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function parseTable(data: unknown): PublicEndpoints {
+  const services = data && typeof data === "object" ? (data as { services?: unknown }).services : null;
+  if (!services || typeof services !== "object") return {};
+  const out: PublicEndpoints = {};
+  for (const [k, v] of Object.entries(services as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) {
+      out[k as ServiceName] = v.trim().replace(/\/$/, "");
+    }
+  }
+  return out;
+}
+
+async function fetchTable(url: string): Promise<PublicEndpoints> {
+  const r = await fetch(url, { credentials: "omit" });
+  // 非 2xx 必须当失败：否则 502/503 会被当成「表是空的」缓存下来。
+  if (!r.ok) throw new Error(`config.json: HTTP ${r.status}`);
+  return parseTable(await r.json());
+}
+
 export function loadPublicEndpoints(): Promise<PublicEndpoints> {
   if (!cached) {
     const url = new URL(`${import.meta.env.BASE_URL}config.json`, window.location.origin).toString();
-    cached = fetch(url, { credentials: "omit" })
-      // 非 2xx 也要走 catch：否则 502/503 会被解析成空表并**永久**缓存，
-      // 后端恢复后本页面会话再也不会重取。
-      .then((r) => {
-        if (!r.ok) throw new Error(`config.json: HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((data) => {
-        const services = data && typeof data === "object" ? data.services : null;
-        if (!services || typeof services !== "object") return {};
-        const out: PublicEndpoints = {};
-        for (const [k, v] of Object.entries(services as Record<string, unknown>)) {
-          if (typeof v === "string" && v.trim()) {
-            out[k as ServiceName] = v.trim().replace(/\/$/, "");
-          }
+    cached = (async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await fetchTable(url);
+        } catch {
+          if (attempt >= RETRY_DELAYS_MS.length) break;
+          await sleep(RETRY_DELAYS_MS[attempt]);
         }
-        return out;
-      })
-      // 取不到就是「未配置」——调用方隐藏对应跳转入口，绝不猜地址。
-      // 但别把一次瞬时失败（滚动重启/502）永久缓存成空表：清掉缓存让后续调用重试。
-      .catch(() => {
-        cached = null;
-        return {};
-      });
+      }
+      // 重试完仍取不到就是「未配置」——调用方隐藏对应跳转入口，绝不猜地址。
+      // 同时丢掉缓存，让后续（新页面/新组件）的调用还能再试一次。
+      cached = null;
+      return {};
+    })();
   }
   return cached;
 }
