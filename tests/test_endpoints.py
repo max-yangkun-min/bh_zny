@@ -1,0 +1,135 @@
+"""服务地址查表——两个投影的取值与缺失语义（线上部署方案阶段一）。
+
+只覆盖真实回归风险：投影选择、缺失时的行为、生产禁止投影、/config.json 不漏内部地址。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from blade_hub import endpoints
+from blade_hub.endpoints import (
+    ServiceNotConfigured,
+    load_public_endpoints,
+    optional_service_url,
+    public_service_url,
+    service_url,
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_env(monkeypatch, tmp_path):
+    for name in endpoints.SERVICE_NAMES:
+        monkeypatch.delenv(endpoints._env_key(name), raising=False)
+    monkeypatch.delenv("BLADE_ENV", raising=False)
+    # 指向一个不存在的文件，用例各自决定写不写
+    monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(tmp_path / "endpoints.json"))
+    monkeypatch.setattr(endpoints, "_dev_projection_warned", False)
+
+
+def _write_public(monkeypatch, tmp_path, services):
+    path = tmp_path / "public.json"
+    path.write_text(json.dumps({"services": services}), encoding="utf-8")
+    monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(path))
+
+
+def test_internal_url_read_and_trailing_slash(monkeypatch):
+    monkeypatch.setenv("BLADE_SERVICE_HUB_URL", "http://bh:8010/")
+    assert service_url("hub") == "http://bh:8010"
+
+
+def test_camel_service_name_maps_to_snake_env(monkeypatch):
+    monkeypatch.setenv("BLADE_SERVICE_LLM_GATEWAY_URL", "http://gw:8000")
+    assert service_url("llmGateway") == "http://gw:8000"
+
+
+def test_missing_required_internal_raises():
+    with pytest.raises(ServiceNotConfigured, match="BLADE_SERVICE_OS_URL"):
+        service_url("os")
+
+
+def test_missing_optional_internal_is_none():
+    assert optional_service_url("os") is None
+
+
+def test_unknown_service_name_rejected():
+    with pytest.raises(ValueError):
+        service_url("bh")  # compose 服务 ID 不是服务名
+
+
+def test_public_comes_from_file(monkeypatch, tmp_path):
+    _write_public(monkeypatch, tmp_path, {"agent": "https://agent.example.com/"})
+    assert public_service_url("agent") == "https://agent.example.com"
+
+
+def test_public_ignores_unknown_keys(monkeypatch, tmp_path):
+    _write_public(monkeypatch, tmp_path, {"agent": "https://a", "nope": "https://x"})
+    assert load_public_endpoints() == {"agent": "https://a"}
+
+
+def test_public_missing_in_production_is_empty(monkeypatch):
+    """生产缺文件时绝不用内部表投影——内部地址会被原样发到浏览器。"""
+    monkeypatch.setenv("BLADE_ENV", "production")
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
+    assert load_public_endpoints() == {}
+    assert public_service_url("agent") is None
+
+
+def test_public_missing_in_dev_projects_internal(monkeypatch):
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
+    assert public_service_url("agent") == "http://ba:8020"
+
+
+def test_malformed_public_file_is_empty(monkeypatch, tmp_path):
+    path = tmp_path / "bad.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(path))
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
+    # 坏文件不该悄悄退回内部表投影
+    assert load_public_endpoints() == {}
+
+
+def test_public_ignores_non_string_values(monkeypatch, tmp_path):
+    """部署器渲染出的 null/false 是「未配置」，不能被 str() 变成 "None"/"False" 假地址。"""
+    _write_public(monkeypatch, tmp_path, {"agent": None, "os": False, "hub": "https://h"})
+    assert load_public_endpoints() == {"hub": "https://h"}
+
+
+def test_dotenv_fills_service_vars(monkeypatch, tmp_path):
+    """服务表变量不是 Settings 字段，pydantic 读 .env 不会回写环境——必须自己补。"""
+    env = tmp_path / ".env"
+    env.write_text(
+        "# 注释\n"
+        'BLADE_SERVICE_GITEA_URL="http://gitea:3000"  # 行尾注释\n'
+        "BLADE_SERVICE_OS_URL=http://bos:80\n"
+        "BLADE_HUB_PORT=9999\n",
+        encoding="utf-8",
+    )
+    endpoints._load_dotenv(env)
+    assert optional_service_url("gitea") == "http://gitea:3000"
+    assert optional_service_url("os") == "http://bos:80"
+    # 只认服务表相关的键，别把别的 .env 行也塞进环境（数组值等交给 pydantic 解析）
+    assert "BLADE_HUB_PORT" not in os.environ
+
+
+def test_dotenv_does_not_override_real_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://real:3000")
+    env = tmp_path / ".env"
+    env.write_text("BLADE_SERVICE_GITEA_URL=http://dotenv:3000\n", encoding="utf-8")
+    endpoints._load_dotenv(env)
+    assert optional_service_url("gitea") == "http://real:3000"
+
+
+async def test_config_json_serves_public_only_with_no_store(monkeypatch, tmp_path):
+    from blade_hub.main import public_config
+
+    _write_public(monkeypatch, tmp_path, {"hub": "https://hub.example.com"})
+    monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea:3000")
+    resp = await public_config()
+    assert resp.headers["Cache-Control"] == "no-store"
+    body = json.loads(resp.body)
+    assert body == {"services": {"hub": "https://hub.example.com"}}
+    assert "gitea:3000" not in resp.body.decode()

@@ -16,6 +16,7 @@ import logging
 import httpx
 
 from ..config import settings
+from ..endpoints import optional_service_url
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class BladeOsError(RuntimeError):
 
 
 class BladeOsNotConfigured(BladeOsError):
-    """未配置 blade_os_base_url——部署能力整体关闭。"""
+    """内部投影里没有 blade-os 地址——部署能力整体关闭。"""
 
 
 def deployment_name(org: str, name: str) -> str:
@@ -38,13 +39,14 @@ def deployment_name(org: str, name: str) -> str:
 def _client() -> httpx.AsyncClient:
     """service-token 客户端——仅用于「读共享托管状态 / 上线下线」这类系统级编排
     (deploy/list/find/teardown),不用于按用户安装(那是用户隔离的,见 _user_client)。"""
-    if not settings.blade_os_enabled():
-        raise BladeOsNotConfigured("blade-os 部署能力未配置(BLADE_HUB_BLADE_OS_BASE_URL)")
+    base_url = optional_service_url("os")
+    if not base_url:
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(缺 BLADE_SERVICE_OS_URL)")
     headers = {}
     if settings.blade_os_service_token.strip():
         headers["Authorization"] = f"Bearer {settings.blade_os_service_token.strip()}"
     return httpx.AsyncClient(
-        base_url=settings.blade_os_base_url.rstrip("/"),
+        base_url=base_url,
         headers=headers,
         timeout=settings.blade_os_http_timeout,
         trust_env=False,
@@ -57,12 +59,13 @@ def _user_client(user_token: str) -> httpx.AsyncClient:
     blade-os 据 Bearer 令牌中心化解析出用户身份并做用户隔离(install 落到该用户自己
     的桌面),所以**不传 username、不用 service token**(统一身份 + 用户隔离)。
     """
-    if not settings.blade_os_enabled():
-        raise BladeOsNotConfigured("blade-os 部署能力未配置(BLADE_HUB_BLADE_OS_BASE_URL)")
+    base_url = optional_service_url("os")
+    if not base_url:
+        raise BladeOsNotConfigured("blade-os 部署能力未配置(缺 BLADE_SERVICE_OS_URL)")
     if not (user_token or "").strip():
         raise BladeOsError("缺少用户身份令牌(blade-oauth PAT),无法按用户安装应用")
     return httpx.AsyncClient(
-        base_url=settings.blade_os_base_url.rstrip("/"),
+        base_url=base_url,
         headers={"Authorization": f"Bearer {user_token.strip()}"},
         timeout=settings.blade_os_http_timeout,
         trust_env=False,

@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from .bootstrap import run_bootstrap
 from .config import settings
 from . import database as _db
 from .database import configure_database, init_db
+from .endpoints import load_public_endpoints, optional_service_url
 from .registry.router import build_all as build_registry_routers
 from .registry.seed import seed_builtin
 from .gitea.crypto import assert_encryption_ready
@@ -203,13 +205,25 @@ async def runtime_info():
         # /api/migration（SQLite 专属），故此处必须同判据，否则前端露按钮点了 404。
         "legacy_migration_enabled": settings.runtime_mode() == "gitea"
         and not settings.external_db(),
-        # 前端运行时配置：blade-agent 站点地址（空=隐藏编辑/对话/AI 辅助入口）。
-        "blade_agent_url": settings.blade_agent_url,
         # 应用版本（= blade-hub 包版本，pyproject）。侧边栏展示，空=不显示。
         "app_version": _app_version(),
         # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
         "auth_mock": _auth_mock(),
     }
+
+
+@app.get("/config.json")
+async def public_config():
+    """公开服务表——浏览器按 ``new URL("config.json", document.baseURI)`` 自定位来取。
+
+    只含公开投影（用户可见地址），内部地址绝不出现在这里：这份响应会被原样发到浏览器。
+    ``no-store`` 不能少——被缓存的话，改了配置对老用户的浏览器不生效，而且只有他们不生效。
+    """
+    return Response(
+        content=json.dumps({"services": load_public_endpoints()}, ensure_ascii=False),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/health")
@@ -236,11 +250,11 @@ def _pat_encryption_ready() -> bool:
 async def _bo_link_healthy() -> bool:
     """委托模式下探一把 BO 内部端点可达性（GET {bo_internal_url}/health）。
 
-    委托部署的供给依赖 BO 真能返回 PAT；BO 宕机或 bo_internal_url 配错时，供给会静默
+    委托部署的供给依赖 BO 真能返回 PAT；BO 宕机或 oauth 内部地址配错时，供给会静默
     失败、随后请求回退到缺 admin token 路径报 503——就绪必须在此之前判失败。
     （secret 是否正确没有无副作用的认证端点可探，这里只保证可达性。）
     """
-    base = settings.bo_internal_url.strip().rstrip("/")
+    base = optional_service_url("oauth")
     if not base:
         return False
     try:
@@ -377,7 +391,12 @@ def cli():
     if args.host:
         settings.host = args.host
 
-    logger.info("Config: host=%s port=%d gitea=%s", settings.host, settings.port, settings.gitea_base_url or "<unset>")
+    logger.info(
+        "Config: host=%s port=%d gitea=%s",
+        settings.host,
+        settings.port,
+        optional_service_url("gitea") or "<unset>",
+    )
     uvicorn.run(app, host=settings.host, port=settings.port)
 
 
