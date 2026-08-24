@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from .flow import FlowError, compile_flow, parse_flow
@@ -45,13 +46,22 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
     if len(files) > LIMITS.files_per_artifact:
         raise ArtifactError(f"文件数超过上限 {LIMITS.files_per_artifact}")
     total = 0
+    seen_fold: set[str] = set()
     for path, data in files.items():
         _check_path(kind, path)
         if len(data) > LIMITS.file_bytes:
             raise ArtifactError(f"{path} 超过单文件上限 {LIMITS.file_bytes // 1024 // 1024} MiB")
         total += len(data)
+        if path.casefold() in seen_fold:
+            raise ArtifactError(f"路径大小写重复: {path}")
+        seen_fold.add(path.casefold())
     if total > LIMITS.unpacked_bytes:
         raise ArtifactError("文件包总大小超过上限")
+    # 一条路径不能同时是文件又是另一条路径的目录(落盘会失败)
+    dirs = {p.rsplit("/", 1)[0] for p in files if "/" in p}
+    for path in files:
+        if path in dirs:
+            raise ArtifactError(f"{path} 既是文件又是目录")
 
     raw = files.get(kind.manifest)
     if raw is None:
@@ -94,12 +104,13 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
     )
 
 
+_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
 def _check_path(kind: RegistryKind, path: str) -> None:
-    if not path or path != path.strip() or "\\" in path:
-        raise ArtifactError(f"非法路径: {path!r}")
     parts = path.split("/")
-    if any(p in ("", ".", "..") for p in parts) or path.startswith("/"):
-        raise ArtifactError(f"非法路径: {path!r}")
+    if len(parts) > 8 or any(not _SEGMENT_RE.fullmatch(p) or p in (".", "..") for p in parts):
+        raise ArtifactError(f"非法路径: {path!r}(每段只含字母数字 . _ -,不以 . 开头)")
     if not path_allowed(kind, path):
         raise ArtifactError(f"不允许的文件: {path}(只接受 {kind.label} 声明的文件类型)")
 

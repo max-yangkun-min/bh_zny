@@ -1,7 +1,8 @@
 """三类资源共用的路由工厂 + ba 同步用的全局 ``/api/registry/*``。
 
 鉴权:auth 启用时必须登录(资源是私人的);local 模式用户为 ``local``。
-所有错误映射:NotFound→404、Forbidden→403、Conflict→409、ArtifactError→422。
+错误映射:NotFound→404、Forbidden→403、Conflict→409、ArtifactError→422、超大请求→413。
+磁盘 IO 与准入校验都在线程池里跑,不占事件循环。
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ from .validate import KINDS, PLUGIN, ArtifactError
 
 LOCAL_USER = "local"
 # 与固定路由段冲突的名字不允许作为资源名
-RESERVED_NAMES = frozenset({"upload", "create"})
+RESERVED_NAMES = frozenset({"upload", "create", "installed"})
+_JSON_BODY_MAX = LIMITS.json_create_files * LIMITS.file_bytes * 2  # JSON 转义放大留余量
 
 
 async def current_user(request: Request) -> str:
@@ -47,6 +49,12 @@ def _guard(exc: Exception) -> HTTPException:
     raise exc
 
 
+def _limit_body(request: Request, max_bytes: int) -> None:
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"请求体超过 {max_bytes // 1024 // 1024} MB")
+
+
 class FilesCreate(BaseModel):
     files: dict[str, str] = Field(..., description="path → 文本内容")
     overwrite: bool = False
@@ -54,10 +62,6 @@ class FilesCreate(BaseModel):
 
 class FileUpdate(BaseModel):
     content: str
-
-
-def _is_binary(data: bytes) -> bool:
-    return b"\0" in data[:8192]
 
 
 def build_router(kind: RegistryKind) -> APIRouter:
@@ -68,7 +72,14 @@ def build_router(kind: RegistryKind) -> APIRouter:
             row = await storage.publish(session, user, kind, _name(name), files, overwrite=overwrite)
         except (ArtifactError, storage.Conflict) as exc:
             raise _guard(exc)
-        return storage.ResourceView(row, installed=False).summary()
+        view = await storage.get_visible(session, user, kind, name)
+        return storage.ResourceView(row, view.installed).summary()
+
+    async def _visible(session: AsyncSession, user: str, name: str) -> storage.ResourceView:
+        try:
+            return await storage.get_visible(session, user, kind, _name(name))
+        except storage.NotFound as exc:
+            raise _guard(exc)
 
     @router.get("")
     async def list_items(user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
@@ -80,12 +91,14 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.post("/upload")
     async def upload(
+        request: Request,
         name: str = Query(...),
         overwrite: bool = Query(False),
         file: UploadFile = File(...),
         user: str = Depends(current_user),
         session: AsyncSession = Depends(get_session),
     ):
+        _limit_body(request, LIMITS.upload_zip_bytes + 64 * 1024)
         raw = await file.read(LIMITS.upload_zip_bytes + 1)
         try:
             files = await asyncio.to_thread(archive.unpack, raw)
@@ -95,11 +108,13 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.post("/create")
     async def create(
+        request: Request,
         body: FilesCreate,
         name: str = Query(...),
         user: str = Depends(current_user),
         session: AsyncSession = Depends(get_session),
     ):
+        _limit_body(request, _JSON_BODY_MAX)
         if len(body.files) > LIMITS.json_create_files:
             raise HTTPException(status_code=422, detail=f"最多 {LIMITS.json_create_files} 个文件")
         files = {p: c.encode("utf-8") for p, c in body.files.items()}
@@ -107,34 +122,32 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.get("/{name}")
     async def detail(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
-        try:
-            view = await storage.get_visible(session, user, kind, _name(name))
-        except storage.NotFound as exc:
-            raise _guard(exc)
+        view = await _visible(session, user, name)
         return {**view.summary(), "editable": not view.builtin}
 
     @router.get("/{name}/files")
     async def list_files(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
+        view = await _visible(session, user, name)
         try:
-            view = await storage.get_visible(session, user, kind, _name(name))
-            files = storage.read_package(view.row.owner, kind, view.row.name)
+            files = await asyncio.to_thread(storage.list_package, view.row.owner, kind, view.row.name)
         except storage.NotFound as exc:
             raise _guard(exc)
-        return {"files": [{"path": p, "size": len(d), "binary": _is_binary(d)} for p, d in files.items()]}
+        return {"files": files}
 
     @router.get("/{name}/files/{path:path}")
     async def read_file(name: str, path: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
+        view = await _visible(session, user, name)
         try:
-            view = await storage.get_visible(session, user, kind, _name(name))
-            files = storage.read_package(view.row.owner, kind, view.row.name)
-        except storage.NotFound as exc:
-            raise _guard(exc)
-        data = files.get(path)
-        if data is None:
+            data = await asyncio.to_thread(storage.read_file, view.row.owner, kind, view.row.name, path)
+        except storage.NotFound:
             raise HTTPException(status_code=404, detail="文件不存在")
-        if _is_binary(data):
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=400, detail="非 UTF-8 文本文件不可在线查看")
+        if "\0" in text:
             raise HTTPException(status_code=400, detail="二进制文件不可在线查看")
-        return {"path": path, "content": data.decode("utf-8", errors="replace")}
+        return {"path": path, "content": text}
 
     @router.put("/{name}/files/{path:path}")
     async def write_file(
@@ -144,7 +157,7 @@ def build_router(kind: RegistryKind) -> APIRouter:
         """替换一个文件后整包重跑准入;通过才落盘。"""
         try:
             row = await storage.get_owned(session, user, kind, _name(name))
-            files = storage.read_package(row.owner, kind, row.name)
+            files = await asyncio.to_thread(storage.read_package, row.owner, kind, row.name)
         except (storage.NotFound, storage.Forbidden) as exc:
             raise _guard(exc)
         files[path] = body.content.encode("utf-8")
@@ -168,13 +181,15 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.get("/{name}/download")
     async def download(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
+        view = await _visible(session, user, name)
         try:
-            view = await storage.get_visible(session, user, kind, _name(name))
-            files = storage.package_with_derived(kind, view.row)
+            content = await asyncio.to_thread(
+                lambda: archive.pack(storage.package_with_derived(kind, view.row))
+            )
         except storage.NotFound as exc:
             raise _guard(exc)
         return Response(
-            content=archive.pack(files),
+            content=content,
             media_type="application/zip",
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name + '.zip')}"},
         )
@@ -195,7 +210,7 @@ registry_router = APIRouter(prefix="/registry", tags=["registry"])
 
 @registry_router.get("/installed")
 async def installed(user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    """ba 账号同步入口:三类已安装资源一次返回。"""
+    """ba 账号同步入口:三类已安装资源一次返回(含 digest,内容不变不必重装)。"""
     rows = await storage.list_installed(session, user)
     out: dict[str, list[dict]] = {slug: [] for slug in KINDS}
     for row in rows:

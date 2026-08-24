@@ -32,6 +32,8 @@ class RegistryResource(SQLModel, table=True):
     description: str = Field(default="", sa_column=sa.Column(sa.Text(), nullable=False))
     keywords_json: str = Field(default="[]", sa_column=sa.Column(sa.Text(), nullable=False))
     extras_json: str = Field(default="{}", sa_column=sa.Column(sa.Text(), nullable=False))
+    # 文件包内容摘要:内容不变的覆盖不 bump updated_at(ba 靠 updated_at/digest 判重装)
+    digest: str = Field(default="", sa_column=sa.Column(sa.Text(), nullable=False))
     created_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
     updated_at: str = Field(default_factory=utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
 

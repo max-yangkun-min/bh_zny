@@ -1,11 +1,16 @@
 """资源存储:PG/SQLite 一行元数据 + 数据目录一个文件包目录。
 
-目录:``<registry_data_dir>/<owner>/<kind>/<name>/``。写入 = 临时目录 → 原子交换 →
-更新行;失败只清临时目录,旧版原地不动。没有回滚体系(设计文档 §2.1)。
+目录:``<registry_data_dir>/<owner>/<kind>/<name>/``。
+
+发布顺序(设计文档 §2.1):准入 → 文件包写到临时目录 → 行 flush(唯一约束当锁,
+撞上即 409)→ commit → 原子交换目录。任何一步失败只清临时目录,旧版原地不动。
+同一 (user, kind, name) 视图下只允许一个资源:个人资源不得与 builtin 同名。
+内容未变(digest 相同)的覆盖不 bump ``updated_at``——ba 靠它判断是否重装。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -14,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -47,18 +53,50 @@ def package_dir(owner: str, kind: RegistryKind, name: str) -> Path:
     return _root() / owner / kind.slug / name
 
 
+def _walk(base: Path):
+    for p in sorted(base.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            yield p.relative_to(base).as_posix(), p
+
+
 def read_package(owner: str, kind: RegistryKind, name: str) -> dict[str, bytes]:
     base = package_dir(owner, kind, name)
     if not base.is_dir():
         raise NotFound(name)
-    out: dict[str, bytes] = {}
-    for p in sorted(base.rglob("*")):
-        if p.is_file():
-            out[p.relative_to(base).as_posix()] = p.read_bytes()
+    return {rel: p.read_bytes() for rel, p in _walk(base)}
+
+
+def list_package(owner: str, kind: RegistryKind, name: str) -> list[dict]:
+    """只 stat 不读内容;``binary`` 看文件头 8 KiB。"""
+    base = package_dir(owner, kind, name)
+    if not base.is_dir():
+        raise NotFound(name)
+    out = []
+    for rel, p in _walk(base):
+        with p.open("rb") as fh:
+            head = fh.read(8192)
+        out.append({"path": rel, "size": p.stat().st_size, "binary": b"\0" in head})
     return out
 
 
-def _write_package(owner: str, kind: RegistryKind, name: str, files: dict[str, bytes]) -> None:
+def read_file(owner: str, kind: RegistryKind, name: str, path: str) -> bytes:
+    base = package_dir(owner, kind, name)
+    target = (base / path)
+    if not base.is_dir():
+        raise NotFound(name)
+    if ".." in path.split("/") or not target.is_file() or target.is_symlink():
+        raise NotFound(path)
+    return target.read_bytes()
+
+
+def digest(files: dict[str, bytes]) -> str:
+    h = hashlib.sha256()
+    for path in sorted(files):
+        h.update(path.encode("utf-8") + b"\0" + files[path] + b"\0")
+    return h.hexdigest()
+
+
+def _stage(owner: str, kind: RegistryKind, name: str, files: dict[str, bytes]) -> Path:
     target = package_dir(owner, kind, name)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.parent / f".{name}.{uuid.uuid4().hex}.tmp"
@@ -67,18 +105,36 @@ def _write_package(owner: str, kind: RegistryKind, name: str, files: dict[str, b
             dest = tmp / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
-        old = target.parent / f".{name}.{uuid.uuid4().hex}.old"
-        if target.exists():
-            os.replace(target, old)
-        os.replace(tmp, target)
-        shutil.rmtree(old, ignore_errors=True)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    return tmp
+
+
+def _swap_in(tmp: Path, owner: str, kind: RegistryKind, name: str) -> None:
+    target = package_dir(owner, kind, name)
+    old = target.parent / f".{name}.{uuid.uuid4().hex}.old"
+    if target.exists():
+        os.replace(target, old)
+    os.replace(tmp, target)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def _delete_package(owner: str, kind: RegistryKind, name: str) -> None:
     shutil.rmtree(package_dir(owner, kind, name), ignore_errors=True)
+
+
+def cleanup_stray_dirs() -> int:
+    """启动时清掉上次崩溃留下的 ``.<name>.<hex>.tmp|.old``。"""
+    root = _root()
+    if not root.is_dir():
+        return 0
+    n = 0
+    for p in root.glob("*/*/.*"):
+        if p.is_dir() and (p.name.endswith(".tmp") or p.name.endswith(".old")):
+            shutil.rmtree(p, ignore_errors=True)
+            n += 1
+    return n
 
 
 # ------------------------------------------------------------ 行 ----
@@ -105,6 +161,7 @@ class ResourceView:
             "builtin": self.builtin,
             "installed": self.installed,
             "updated_at": r.updated_at,
+            "digest": r.digest,
         }
 
 
@@ -113,17 +170,22 @@ async def _installed_ids(session: AsyncSession, user_id: str) -> set[int]:
     return set(rows.all())
 
 
+def _resolve(rows: list[RegistryResource], user_id: str) -> dict[str, RegistryResource]:
+    """同名时个人优先(只可能来自 builtin 在用户建名之后才新增的情况)。"""
+    out: dict[str, RegistryResource] = {}
+    for r in sorted(rows, key=lambda r: (r.name, r.owner != user_id)):
+        out.setdefault(r.name, r)
+    return out
+
+
 async def list_visible(session: AsyncSession, user_id: str, kind: RegistryKind) -> list[ResourceView]:
-    """builtin + 我的;同名时我的排前(ba 物化时同名目录 mine 覆盖 builtin)。"""
     rows = await session.exec(
         select(RegistryResource)
         .where(RegistryResource.kind == kind.slug)
         .where(RegistryResource.owner.in_([BUILTIN_OWNER, user_id]))
-        .order_by(RegistryResource.name)
     )
     installed = await _installed_ids(session, user_id)
-    views = [ResourceView(r, r.id in installed) for r in rows.all()]
-    return sorted(views, key=lambda v: (v.row.name, v.builtin))
+    return [ResourceView(r, r.id in installed) for r in _resolve(rows.all(), user_id).values()]
 
 
 async def get_visible(session: AsyncSession, user_id: str, kind: RegistryKind, name: str) -> ResourceView:
@@ -132,8 +194,7 @@ async def get_visible(session: AsyncSession, user_id: str, kind: RegistryKind, n
         .where(RegistryResource.kind == kind.slug, RegistryResource.name == name)
         .where(RegistryResource.owner.in_([BUILTIN_OWNER, user_id]))
     )
-    found = {r.owner: r for r in rows.all()}
-    row = found.get(user_id) or found.get(BUILTIN_OWNER)
+    row = _resolve(rows.all(), user_id).get(name)
     if row is None:
         raise NotFound(name)
     return ResourceView(row, row.id in await _installed_ids(session, user_id))
@@ -155,17 +216,19 @@ async def publish(
     *,
     overwrite: bool,
 ) -> RegistryResource:
-    """新建或覆盖 ``owner`` 的资源:准入 → 写文件包 → upsert 行(同一事务)。"""
     manifest = validate_artifact(kind, files, name=name)
-    existing = (
+    rows = (
         await session.exec(
             select(RegistryResource).where(
-                RegistryResource.owner == owner,
                 RegistryResource.kind == kind.slug,
                 RegistryResource.name == name,
+                RegistryResource.owner.in_([BUILTIN_OWNER, owner]),
             )
         )
-    ).first()
+    ).all()
+    existing = next((r for r in rows if r.owner == owner), None)
+    if existing is None and owner != BUILTIN_OWNER and any(r.owner == BUILTIN_OWNER for r in rows):
+        raise Conflict(f"{name} 与内置资源同名,请换一个名字")
     if existing is not None and not overwrite:
         raise Conflict(f"{name} 已存在;带 overwrite=true 覆盖")
     if existing is None and owner != BUILTIN_OWNER:
@@ -179,27 +242,36 @@ async def publish(
         if count >= LIMITS.resources_per_user_per_kind:
             raise Conflict(f"每人每类最多 {LIMITS.resources_per_user_per_kind} 个")
 
-    _write_package(owner, kind, name, files)
+    new_digest = digest(files)
+    if existing is not None and existing.digest == new_digest and package_dir(owner, kind, name).is_dir():
+        return existing  # 内容没变:不动文件、不 bump updated_at
+
+    tmp = _stage(owner, kind, name, files)
     row = existing or RegistryResource(owner=owner, kind=kind.slug, name=name)
-    _apply_manifest(row, manifest)
+    _apply_manifest(row, manifest, new_digest)
     session.add(row)
     try:
         await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise Conflict(f"{name} 已存在") from exc
     except BaseException:
         await session.rollback()
-        if existing is None:
-            _delete_package(owner, kind, name)
+        shutil.rmtree(tmp, ignore_errors=True)
         raise
+    _swap_in(tmp, owner, kind, name)
     await session.refresh(row)
     return row
 
 
-def _apply_manifest(row: RegistryResource, m: Manifest) -> None:
+def _apply_manifest(row: RegistryResource, m: Manifest, content_digest: str) -> None:
     row.display_name = m.display_name
     row.version = m.version
     row.description = m.description
     row.keywords_json = json.dumps(list(m.keywords), ensure_ascii=False)
     row.extras_json = json.dumps(m.extras, ensure_ascii=False)
+    row.digest = content_digest
     row.updated_at = utcnow_iso()
 
 
@@ -226,13 +298,21 @@ async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind,
 
 
 async def list_installed(session: AsyncSession, user_id: str) -> list[RegistryResource]:
-    rows = await session.exec(
-        select(RegistryResource)
-        .join(RegistryInstall, RegistryInstall.resource_id == RegistryResource.id)
-        .where(RegistryInstall.user_id == user_id)
-        .order_by(RegistryResource.kind, RegistryResource.name)
-    )
-    return rows.all()
+    """已安装且仍是该用户视图里解析到的那一个(同名时个人优先,builtin 的安装被遮蔽)。"""
+    rows = (
+        await session.exec(
+            select(RegistryResource)
+            .join(RegistryInstall, RegistryInstall.resource_id == RegistryResource.id)
+            .where(RegistryInstall.user_id == user_id)
+        )
+    ).all()
+    by_kind: dict[str, list[RegistryResource]] = {}
+    for r in rows:
+        by_kind.setdefault(r.kind, []).append(r)
+    out: list[RegistryResource] = []
+    for kind_rows in by_kind.values():
+        out.extend(_resolve(kind_rows, user_id).values())
+    return sorted(out, key=lambda r: (r.kind, r.name))
 
 
 def package_with_derived(kind: RegistryKind, row: RegistryResource) -> dict[str, bytes]:
@@ -246,6 +326,7 @@ def package_with_derived(kind: RegistryKind, row: RegistryResource) -> dict[str,
 
 __all__ = [
     "ArtifactError", "Conflict", "Forbidden", "NotFound", "ResourceView",
-    "delete", "get_owned", "get_visible", "list_installed", "list_visible",
-    "package_with_derived", "publish", "read_package", "set_installed",
+    "cleanup_stray_dirs", "delete", "digest", "get_owned", "get_visible", "list_installed",
+    "list_package", "list_visible", "package_with_derived", "publish", "read_file",
+    "read_package", "set_installed",
 ]

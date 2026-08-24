@@ -47,7 +47,8 @@ OK_CODE = {"workflow.json": _j({"name": "w1"}), "main.py": b"print(1)"}
         (PLUGIN, {"plugin.json": _j({"name": "p1", "description": {}})}, "字符串"),
         (PLUGIN, {"plugin.json": _j({"name": "p1", "keywords": "x"})}, "keywords"),
         (PLUGIN, {"plugin.json": _j({"name": "p1"}), "../x.md": b""}, "非法路径"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), ".env": b"k=v"}, "不允许的文件"),
+        (PLUGIN, {"plugin.json": _j({"name": "p1"}), ".env": b"k=v"}, "非法路径"),
+        (PLUGIN, {"plugin.json": _j({"name": "p1"}), "secrets.env": b"k=v"}, "不允许的文件"),
         (PLUGIN, {"plugin.json": _j({"name": "p1"}), "bin/tool": b"\0"}, "不允许的文件"),
         (PLUGIN, {"plugin.json": _j({"name": "p1"}), "x.md": b"a" * (3 * 1024 * 1024 + 1)}, "单文件上限"),
         (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "x"})}, "kind"),
@@ -148,8 +149,35 @@ def test_flow_reference_reachability():
 
 def test_shell_command_env_substitution():
     text, ids = shell_command("test $(printf '%s' \"{{joke}}\" | wc -c) -gt 20 && echo {{now}} '{{joke}}'")
-    assert text == "test $(printf '%s' \"${BLADE_STEP_joke}\" | wc -c) -gt 20 && echo \"${BLADE_STEP_now}\" \"${BLADE_STEP_joke}\""
+    assert text == "test $(printf '%s' \"${BLADE_STEP_joke}\" | wc -c) -gt 20 && echo \"${BLADE_STEP_now}\" ''\"${BLADE_STEP_joke}\"''"
     assert ids == ["joke", "now"]
+
+
+@pytest.mark.parametrize(
+    "template,expected",
+    [
+        ("echo {{x}}", 'echo "${BLADE_STEP_x}"'),
+        ('echo "hello {{x}}"', 'echo "hello ${BLADE_STEP_x}"'),
+        ("echo 'hello {{x}}'", "echo 'hello '\"${BLADE_STEP_x}\"''"),
+        ("foo{{x}}bar", 'foo"${BLADE_STEP_x}"bar'),
+        ('printf "%s" "{{x}}" | grep -q "{{y}}"', 'printf "%s" "${BLADE_STEP_x}" | grep -q "${BLADE_STEP_y}"'),
+        ("echo \\\"{{x}}", 'echo \\\""${BLADE_STEP_x}"'),
+    ],
+)
+def test_shell_command_quote_contexts(template, expected):
+    import subprocess
+    text, _ = shell_command(template)
+    assert text == expected
+    assert subprocess.run(["/bin/sh", "-n", "-c", text]).returncode == 0  # 语法合法
+
+
+@pytest.mark.parametrize("template", ["echo {{x}}", 'echo "hello {{x}}"', "echo 'hello {{x}}'", "echo foo{{x}}bar"])
+def test_shell_command_preserves_value_verbatim(template):
+    import subprocess
+    env = {"BLADE_STEP_x": "a  b $(echo PWNED) `id` ; rm"}
+    text, _ = shell_command(template)
+    out = subprocess.run(["/bin/sh", "-c", text], env=env, capture_output=True, text=True).stdout.rstrip("\n")
+    assert "a  b $(echo PWNED) `id` ; rm" in out and "PWNED\n" not in out
 
 
 def test_compiled_env_helper_neutralizes_injection():
@@ -181,6 +209,25 @@ def test_unpack_strips_common_root_and_rejects_bad_paths():
         archive.unpack(b"nope")
     with pytest.raises(ArtifactError, match="重复路径"):
         archive.unpack(_zip({"a/../x.md": b"1", "x.md": b"2"}))
+    with pytest.raises(ArtifactError, match="非法路径"):
+        archive.unpack(_zip({"x.md": b"1"}, root="../"))
+
+
+def test_unpack_corrupt_entry_is_422_not_500():
+    raw = bytearray(_zip({"plugin.json": b'{"name": "p1", "description": "0123456789"}'}))
+    idx = raw.find(b"0123456789")
+    raw[idx : idx + 4] = b"XXXX"  # 数据被改、CRC 不再匹配
+    with pytest.raises(ArtifactError, match="损坏"):
+        archive.unpack(bytes(raw))
+
+
+def test_validate_rejects_file_dir_prefix_conflict_and_case_dupes():
+    with pytest.raises(ArtifactError, match="既是文件又是目录"):
+        validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "docs/x.md": b"", "docs/x.md/y.md": b""})
+    with pytest.raises(ArtifactError, match="大小写重复"):
+        validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "a.md": b"", "A.md": b""})
+    with pytest.raises(ArtifactError, match="非法路径"):
+        validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "a\nb.md": b""})
 
 
 # ------------------------------------------------------------ 路由 ----
@@ -261,11 +308,24 @@ def test_zip_upload_and_plugin_skills(client):
     assert c.post("/api/plugins/plugin-demo/install", headers=alice).status_code == 204
     skills = c.get("/api/registry/installed/skills", headers=alice).json()["skills"]
     assert {"plugin": "p1", "name": "greet"} in skills and {"plugin": "plugin-demo", "name": "demo-greet"} in skills
-    # 同名覆盖 builtin:mine 优先
+    # 个人资源不得与 builtin 同名——安装/下载/installed 永远指向同一资源
     r = c.post("/api/plugins/upload?name=plugin-demo",
                files={"file": ("p.zip", _zip({"plugin.json": _j({"name": "plugin-demo"})}), "application/zip")}, headers=alice)
-    assert r.status_code == 200
-    assert c.get("/api/plugins/plugin-demo", headers=alice).json()["editable"] is True
+    assert r.status_code == 409 and "内置" in r.json()["detail"]
+    assert c.post("/api/plugins/create?name=installed", json={"files": {"plugin.json": '{"name":"installed"}'}}, headers=alice).status_code == 422
+
+
+def test_unchanged_republish_keeps_updated_at(client):
+    """seed 每次启动 overwrite;内容不变不能 bump updated_at,否则 ba 每次重启全量重装。"""
+    c, alice, _ = client
+    files = {"hook.json": OK_HOOK["hook.json"].decode()}
+    first = c.post("/api/hooks/create?name=h1", json={"files": files}, headers=alice).json()
+    again = c.post("/api/hooks/create?name=h1", json={"files": files, "overwrite": True}, headers=alice).json()
+    assert again["updated_at"] == first["updated_at"] and again["digest"] == first["digest"]
+    changed = c.put("/api/hooks/h1/files/hook.json", json={"content": json.dumps({"name": "h1", "description": "v2", "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}})}, headers=alice).json()
+    assert changed["digest"] != first["digest"] and changed["updated_at"] >= first["updated_at"]
+    builtin = c.get("/api/workflows/demo-flow", headers=alice).json()
+    assert builtin["digest"]
 
 
 def test_requires_login_when_auth_enabled(client):

@@ -23,6 +23,9 @@ def _read_dir(base: Path) -> dict[str, bytes]:
 
 
 async def seed_builtin(session: AsyncSession) -> int:
+    stray = storage.cleanup_stray_dirs()
+    if stray:
+        logger.warning("清理了 %d 个上次崩溃遗留的临时目录", stray)
     count = 0
     for slug, kind in KINDS.items():
         root = BUILTIN_DIR / slug

@@ -122,6 +122,8 @@ async def lifespan(app: FastAPI):
         logger.info("注册表内置资源 seed 完成: %d 个", seeded)
     except Exception:
         logger.exception("注册表内置资源 seed 失败——继续启动")
+    if mode == "gitea" and not settings.auth_enabled():
+        logger.warning("gitea 模式但 auth 未启用:注册表(插件/工作流/Hook)所有请求共用 owner=local")
     logger.info("Startup complete: mode=%s auth_enabled=%s", mode, settings.auth_enabled())
 
     yield

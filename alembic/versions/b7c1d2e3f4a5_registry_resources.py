@@ -28,6 +28,7 @@ def upgrade() -> None:
         sa.Column('description', sa.Text(), nullable=False),
         sa.Column('keywords_json', sa.Text(), nullable=False),
         sa.Column('extras_json', sa.Text(), nullable=False),
+        sa.Column('digest', sa.Text(), nullable=False),
         sa.Column('created_at', sa.Text(), nullable=False),
         sa.Column('updated_at', sa.Text(), nullable=False),
         sa.PrimaryKeyConstraint('id'),

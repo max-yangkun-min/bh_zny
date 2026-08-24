@@ -110,10 +110,10 @@ blade_hub/registry/
 | GET `/{name}` · `/{name}/files` · `/{name}/files/{path}` | builtin 或自己的 |
 | PUT `/{name}/files/{path}` | 仅自己的;整包重准入 |
 | POST/DELETE `/{name}/install` | 切换 installed |
-| GET `/{name}/download` | zip(dsl 注入 main.py);登录用户或 `X-Service-Token`(ba 代表用户拉包,请求带 user_id) |
+| GET `/{name}/download` | zip(dsl 注入 main.py);ba 用 bo 签发的用户级 v3 PAT 调用,无需 service token |
 | DELETE `/{name}` | 仅自己的 |
-| GET `/installed` | 已安装列表(ba 同步用,含三类);插件额外 `/installed/skills` |
-名字冲突:自己的 `name` 与 builtin 同名允许(owner 不同),列表里 mine 优先;ba 物化目录名相同则 mine 覆盖 builtin。
+| GET `/api/registry/installed` | 已安装列表(ba 同步用,三类一次返回,含 digest);`/api/registry/installed/skills` 插件 skill 列表 |
+名字冲突:**个人资源不得与 builtin 同名**(409);同一用户视图下 `(kind, name)` 唯一,安装/下载/installed 三者永远指向同一资源。`upload/create/installed` 为保留名。内容未变(digest 相同)的覆盖不 bump `updated_at`。
 
 ### 2.8 前端
 - `registryClient(kind)` 工厂;`MarketListPage`/`DetailPage` 各一份,kind 配置驱动差异(插件的组件清单/SKILL.md 为 detail 扩展面板)

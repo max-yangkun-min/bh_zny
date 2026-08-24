@@ -23,8 +23,8 @@ def unpack(raw: bytes) -> dict[str, bytes]:
     if sum(i.file_size for i in infos) > LIMITS.unpacked_bytes:
         raise ArtifactError("解压后总大小超过上限")
 
-    names = [i.filename for i in infos]
-    root = _common_root(names)
+    infos = [i for i in infos if not (i.filename.startswith("__MACOSX/") or i.filename.endswith("/.DS_Store") or i.filename == ".DS_Store")]
+    root = _common_root([i.filename for i in infos])
     files: dict[str, bytes] = {}
     for info in infos:
         if (info.external_attr >> 16) & 0o170000 == 0o120000:
@@ -35,9 +35,10 @@ def unpack(raw: bytes) -> dict[str, bytes]:
             raise ArtifactError(f"非法路径: {info.filename}")
         if norm in files:
             raise ArtifactError(f"重复路径: {norm}")
-        if norm.startswith("__MACOSX/") or posixpath.basename(norm) == ".DS_Store":
-            continue
-        files[norm] = zf.read(info)
+        try:
+            files[norm] = zf.read(info)
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ValueError, EOFError) as exc:
+            raise ArtifactError(f"zip 条目损坏或不支持: {info.filename}({exc})") from exc
     return files
 
 

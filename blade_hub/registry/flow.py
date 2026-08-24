@@ -23,6 +23,8 @@ Schema::
   解析其内容,注入面在 shell 层关闭(§2.5)。下游解释器二次求值不作为平台边界。
 - 可达性:顶层前序步骤;parallel 完成后其所有分支步骤;choice 分支内步骤对外不可见,
   只能引用 choice 聚合值。前端 flowRefs.ts 与此对偶。
+- 命令里按引号上下文选替换形式(见 shell_command);heredoc 正文视同无引号会多一对
+  字面引号,builder 例子用 ``printf '%s' "{{x}}" > file`` 代替 heredoc。
 - parallel 任一分支失败 → 整个工作流报错终止(产品决定 §6-4)。
 """
 
@@ -36,9 +38,6 @@ from .limits import LIMITS
 
 FLOW_VERSION = 1
 REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
-# 命令里的引用连同用户自带的引号一起替换:``"{{x}}"`` / ``'{{x}}'`` / ``{{x}}`` 都编译成
-# ``"${BLADE_STEP_x}"``——否则 ``"{{x}}"`` 会变成 ``""${VAR}""``,反而失去引号保护。
-_SHELL_REF_RE = re.compile(r"""['"]?\{\{([a-z][a-z0-9_]{0,31})\}\}['"]?""")
 _ANY_REF_RE = re.compile(r"\{\{([^{}]*)\}\}")
 STEP_TYPES = ("agent", "command", "parallel", "choice")
 
@@ -244,10 +243,38 @@ def compile_flow(flow: dict) -> str:
 
 
 def shell_command(command: str) -> tuple[str, list[str]]:
-    """``{{id}}`` → ``"${BLADE_STEP_id}"``;返回 (命令文本, 引用到的 id 列表)。"""
-    ids = referenced_ids(command)
-    text = _SHELL_REF_RE.sub(lambda m: f'"${{BLADE_STEP_{m.group(1)}}}"', command)
-    return text, ids
+    """``{{id}}`` → 变量展开;返回 (命令文本, 引用到的 id 列表)。
+
+    按引号上下文选替换形式,保证任何位置都是合法 shell 且值不被二次解析:
+    - 无引号:``"${BLADE_STEP_id}"``
+    - 双引号内:``${BLADE_STEP_id}``(已在引号里)
+    - 单引号内:``'"${BLADE_STEP_id}"'``(关掉单引号、插入、再打开)
+    heredoc 正文视同无引号,会带一对字面引号——builder 例子用 ``printf '%s' "{{x}}"``。
+    """
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote != "'" and ch == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if ch in ("'", '"') and (quote is None or quote == ch):
+            quote = None if quote == ch else ch
+            out.append(ch)
+            i += 1
+            continue
+        m = REF_RE.match(command, i)
+        if m:
+            var = f"${{BLADE_STEP_{m.group(1)}}}"
+            out.append(var if quote == '"' else f'"{var}"' if quote is None else f"'\"{var}\"'")
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), referenced_ids(command)
 
 
 def _sh_call(command: str) -> str:
