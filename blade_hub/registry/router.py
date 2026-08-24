@@ -27,6 +27,7 @@ LOCAL_USER = "local"
 # 与固定路由段冲突的名字不允许作为资源名
 RESERVED_NAMES = frozenset({"upload", "create", "installed"})
 _JSON_BODY_MAX = LIMITS.json_create_files * LIMITS.file_bytes * 2  # JSON 转义放大留余量
+_FILE_BODY_MAX = LIMITS.file_bytes * 2 + 64 * 1024  # 单文件更新:一个文件 + 转义放大 + 信封
 
 
 async def current_user(request: Request) -> str:
@@ -173,7 +174,11 @@ def build_router(kind: RegistryKind) -> APIRouter:
     async def read_file(name: str, path: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
         view = await _visible(session, user, name)
         try:
-            data = await asyncio.to_thread(storage.read_file, view.row.owner, kind, view.row.name, path)
+            # 同资源锁下读:覆盖发布换目录的间隙里 read_bytes 会抛裸 FileNotFoundError
+            data = await storage.read_locked(
+                view.row.owner, kind, view.row.name,
+                lambda: storage.read_file(view.row.owner, kind, view.row.name, path),
+            )
         except storage.NotFound:
             raise HTTPException(status_code=404, detail="文件不存在")
         try:
@@ -190,9 +195,9 @@ def build_router(kind: RegistryKind) -> APIRouter:
         user: str = Depends(current_user), session: AsyncSession = Depends(get_session),
     ):
         """替换一个文件后整包重跑准入;通过才落盘。"""
-        # 与 create 同款边收边限流:让 FastAPI 先整段缓冲再校验,超大请求体会在
-        # 3 MiB 文件上限生效之前就吃光内存
-        raw = await _bounded_body(request, _JSON_BODY_MAX)
+        # 与 create 同款边收边限流,但上限按"单文件"给:这个端点只更新一个 3 MiB
+        # 文件,套 create 的整包上限(192 MiB)等于让一个请求平白吃几百 MiB 内存
+        raw = await _bounded_body(request, _FILE_BODY_MAX)
         try:
             body = FileUpdate.model_validate_json(raw)
         except ValueError as exc:

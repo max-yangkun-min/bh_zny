@@ -336,6 +336,17 @@ def test_republish_same_bytes_repairs_corrupted_package(client):
     assert json.loads((pkg / "hook.json").read_text())["name"] == "h1"
 
 
+@pytest.mark.asyncio
+async def test_resource_locks_evict_when_idle():
+    # 锁表按 (owner,kind,name) 无限增长会被"唯一名字反复提交"打爆堆:无人持有即回收
+    from blade_hub.registry import storage
+
+    before = len(storage._locks)
+    async with storage._lock("evict-user", WORKFLOW, "evict-name"):
+        assert len(storage._locks) == before + 1
+    assert len(storage._locks) == before and ("evict-user", "workflows", "evict-name") not in storage._locks
+
+
 # ------------------------------------------------------------ 路由 ----
 
 

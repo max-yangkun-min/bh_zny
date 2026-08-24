@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -35,11 +36,34 @@ logger = logging.getLogger(__name__)
 
 
 _locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+_lock_refs: dict[tuple[str, str, str], int] = {}
 
 
-def _lock(owner: str, kind: RegistryKind, name: str) -> asyncio.Lock:
-    # ponytail: 进程内锁——盒子单进程;多副本共享数据目录时改 PG advisory lock
-    return _locks.setdefault((owner, kind.slug, name), asyncio.Lock())
+@contextlib.asynccontextmanager
+async def _lock(owner: str, kind: RegistryKind, name: str):
+    # ponytail: 进程内锁——盒子单进程;多副本共享数据目录时改 PG advisory lock。
+    # 引用计数 + 无人等待即回收:锁表按 (owner,kind,name) 增长,不回收的话
+    # 认证用户拿唯一名字反复提交(哪怕全被准入拒掉)也能无限撑大堆。
+    key = (owner, kind.slug, name)
+    lock = _locks.setdefault(key, asyncio.Lock())
+    _lock_refs[key] = _lock_refs.get(key, 0) + 1
+    try:
+        async with lock:
+            yield
+    finally:
+        remaining = _lock_refs[key] - 1
+        if remaining:
+            _lock_refs[key] = remaining
+        else:
+            _lock_refs.pop(key, None)
+            _locks.pop(key, None)
+
+
+def _kind_lock(owner: str, kind: RegistryKind):
+    # 每人每类配额检查的串行点:name 用空串哨兵(合法资源名不可能为空)。
+    # 外部 PG 没有配额约束,不同名字的并发 create 各拿各的名字锁,
+    # count 全都看到旧值就能集体冲破上限。
+    return _lock(owner, kind, "")
 
 
 class NotFound(LookupError):
@@ -311,8 +335,11 @@ async def publish(
     *,
     overwrite: bool,
 ) -> RegistryResource:
-    async with _lock(owner, kind, name):
-        return await _publish_locked(session, owner, kind, name, files, overwrite=overwrite)
+    # 配额锁在外、名字锁在内(全局固定顺序,别处只拿名字锁,无环):
+    # 配额 count 与 create 的提交必须对同 owner 同 kind 串行。
+    async with _kind_lock(owner, kind):
+        async with _lock(owner, kind, name):
+            return await _publish_locked(session, owner, kind, name, files, overwrite=overwrite)
 
 
 async def remove_builtins_absent_from(
