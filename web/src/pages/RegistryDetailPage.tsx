@@ -120,11 +120,12 @@ export default function RegistryDetailPage({ kind }: { kind: RegistryKindUI }) {
 function SkillDoc({ kind, name, skill }: { kind: RegistryKindUI; name: string; skill: string }) {
   const { data } = useScopedQuery(`registry:${kind.api.slug}:${name}:skill:${skill}`, () => kind.api.readFile(name, `skills/${skill}/SKILL.md`), [name, skill]);
   if (!data) return null;
+  const body = data.content.replace(/^---\n[\s\S]*?\n---\n?/, ""); // frontmatter 不渲染
   return (
     <details className="rounded-xl border border-gray-700 bg-gray-800" open>
       <summary className="cursor-pointer p-5 font-medium text-gray-100">技能:{skill}</summary>
       <div className="prose prose-invert max-w-none border-t border-gray-700 p-5 text-sm">
-        <Suspense fallback={<p className="text-gray-500">渲染中…</p>}><MarkdownRenderer content={data.content} /></Suspense>
+        <Suspense fallback={<p className="text-gray-500">渲染中…</p>}><MarkdownRenderer content={body} /></Suspense>
       </div>
     </details>
   );
