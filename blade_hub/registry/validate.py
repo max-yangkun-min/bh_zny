@@ -1,0 +1,202 @@
+"""唯一准入门:``validate_artifact(kind, files) -> Manifest``。
+
+上传、JSON 创建、单文件编辑、列表、安装、下载全部只认它(设计文档 §2.3)。
+准入通过 ⇒ 一定能列、能装、能物化。纯函数,无 IO。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from .flow import FlowError, compile_flow, parse_flow
+from .kinds import HOOK_EVENTS, NAME_RE, RegistryKind, path_allowed
+from .limits import LIMITS
+
+
+class ArtifactError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    name: str
+    display_name: str
+    version: str
+    description: str
+    keywords: tuple[str, ...]
+    extras: dict = field(default_factory=dict)  # kind 差异信息(详情页用)
+
+    def summary(self) -> dict:
+        return {
+            "name": self.name,
+            "display_name": self.display_name,
+            "version": self.version,
+            "description": self.description,
+            "keywords": list(self.keywords),
+            "extras": self.extras,
+        }
+
+
+def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str | None = None) -> Manifest:
+    """校验整个文件包。``name`` 给定时要求 manifest.name 与之一致。"""
+    if not files:
+        raise ArtifactError("文件包为空")
+    if len(files) > LIMITS.files_per_artifact:
+        raise ArtifactError(f"文件数超过上限 {LIMITS.files_per_artifact}")
+    total = 0
+    for path, data in files.items():
+        _check_path(kind, path)
+        if len(data) > LIMITS.file_bytes:
+            raise ArtifactError(f"{path} 超过单文件上限 {LIMITS.file_bytes // 1024 // 1024} MiB")
+        total += len(data)
+    if total > LIMITS.unpacked_bytes:
+        raise ArtifactError("文件包总大小超过上限")
+
+    raw = files.get(kind.manifest)
+    if raw is None:
+        raise ArtifactError(f"缺少 {kind.manifest}")
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise ArtifactError(f"{kind.manifest} 不是合法 UTF-8 JSON: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ArtifactError(f"{kind.manifest} 顶层必须是对象")
+
+    mname = manifest.get("name")
+    if not (isinstance(mname, str) and NAME_RE.fullmatch(mname)):
+        raise ArtifactError("name 必须是小写字母/数字开头,只含 a-z 0-9 _ -,≤64")
+    if name is not None and mname != name:
+        raise ArtifactError(f"manifest.name({mname})必须与资源名({name})一致")
+
+    def opt_str(key: str, *alts: str) -> str:
+        for k in (key, *alts):
+            v = manifest.get(k)
+            if v is None:
+                continue
+            if not isinstance(v, str):
+                raise ArtifactError(f"{k} 必须是字符串")
+            return v.strip()
+        return ""
+
+    keywords = manifest.get("keywords", [])
+    if not (isinstance(keywords, list) and all(isinstance(k, str) for k in keywords)):
+        raise ArtifactError("keywords 必须是字符串数组")
+
+    extras = kind.validate_extra(files, manifest)
+    return Manifest(
+        name=mname,
+        display_name=opt_str("display_name", "displayName") or mname,
+        version=opt_str("version") or "0.1.0",
+        description=opt_str("description"),
+        keywords=tuple(k.strip() for k in keywords if k.strip()),
+        extras=extras,
+    )
+
+
+def _check_path(kind: RegistryKind, path: str) -> None:
+    if not path or path != path.strip() or "\\" in path:
+        raise ArtifactError(f"非法路径: {path!r}")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts) or path.startswith("/"):
+        raise ArtifactError(f"非法路径: {path!r}")
+    if not path_allowed(kind, path):
+        raise ArtifactError(f"不允许的文件: {path}(只接受 {kind.label} 声明的文件类型)")
+
+
+# -------------------------------------------------------- kind 专属校验 ----
+
+
+def _plugin_extra(files: dict[str, bytes], manifest: dict) -> dict:
+    skills = sorted(
+        p.split("/")[1]
+        for p in files
+        if p.count("/") == 2 and p.startswith("skills/") and p.endswith("/SKILL.md")
+    )
+    return {"skills": skills, "has_mcp": "mcp.json" in files}
+
+
+def _workflow_extra(files: dict[str, bytes], manifest: dict) -> dict:
+    kind = manifest.get("kind", "code")
+    if kind not in ("code", "dsl"):
+        raise ArtifactError("workflow.json 的 kind 只能是 code 或 dsl")
+    if kind == "dsl":
+        if "main.py" in files:
+            raise ArtifactError("结构化工作流不接受 main.py(它由 flow.json 编译生成)")
+        raw = files.get("flow.json")
+        if raw is None:
+            raise ArtifactError("结构化工作流必须包含 flow.json")
+        try:
+            parse_flow(raw)
+        except FlowError as exc:
+            raise ArtifactError(f"flow.json 不合法: {exc}") from exc
+    elif "main.py" not in files:
+        raise ArtifactError("代码工作流必须包含 main.py")
+    return {"kind": kind, "has_flow": "flow.json" in files}
+
+
+def _workflow_derive(files: dict[str, bytes], manifest: dict) -> dict[str, bytes]:
+    if manifest.get("kind") == "dsl":
+        return {"main.py": compile_flow(parse_flow(files["flow.json"])).encode("utf-8")}
+    return {}
+
+
+def _hook_extra(files: dict[str, bytes], manifest: dict) -> dict:
+    hooks = manifest.get("hooks")
+    if not (isinstance(hooks, dict) and hooks):
+        raise ArtifactError("hook.json 必须包含非空 hooks 对象")
+    rules: dict[str, list] = {}
+    entry_count = 0
+    for event, groups in hooks.items():
+        if event not in HOOK_EVENTS:
+            raise ArtifactError(f"未知事件: {event}(可用: {', '.join(HOOK_EVENTS)})")
+        if not (isinstance(groups, list) and groups):
+            raise ArtifactError(f"{event} 必须是非空规则数组")
+        cleaned = []
+        for group in groups:
+            if not isinstance(group, dict):
+                raise ArtifactError(f"{event} 的规则必须是对象")
+            matcher = group.get("matcher", "")
+            if not isinstance(matcher, str):
+                raise ArtifactError(f"{event} 的 matcher 必须是字符串")
+            entries = group.get("hooks")
+            if not (isinstance(entries, list) and entries):
+                raise ArtifactError(f"{event} 的规则必须含非空 hooks 数组")
+            commands = []
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("type", "command") != "command":
+                    raise ArtifactError(f"{event} 的 hook 条目只支持 type=command")
+                command = entry.get("command")
+                if not (isinstance(command, str) and command.strip()):
+                    raise ArtifactError(f"{event} 的 hook 条目缺少 command")
+                timeout = entry.get("timeout", 60)
+                if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+                    raise ArtifactError(f"{event} 的 timeout 必须是数字")
+                if not LIMITS.hook_timeout_min <= timeout <= LIMITS.hook_timeout_max:
+                    raise ArtifactError(
+                        f"{event} 的 timeout 必须在 {LIMITS.hook_timeout_min}~{LIMITS.hook_timeout_max} 秒"
+                    )
+                commands.append({"command": command, "timeout": timeout})
+                entry_count += 1
+            cleaned.append({"matcher": matcher, "commands": commands})
+        rules[event] = cleaned
+    if entry_count > LIMITS.hook_entries_per_artifact:
+        raise ArtifactError(f"hook 条目超过上限 {LIMITS.hook_entries_per_artifact}")
+    events = [e for e in HOOK_EVENTS if e in rules]
+    return {"events": events, "entry_count": entry_count, "can_deny": "PreToolUse" in rules, "rules": rules}
+
+
+PLUGIN = RegistryKind(
+    slug="plugins", label="插件", manifest="plugin.json",
+    allowed_dirs=("skills", "assets", "docs"), validate_extra=_plugin_extra,
+)
+WORKFLOW = RegistryKind(
+    slug="workflows", label="工作流", manifest="workflow.json",
+    allowed_dirs=("assets", "docs", "lib"), validate_extra=_workflow_extra,
+    derive_files=_workflow_derive,
+)
+HOOK = RegistryKind(
+    slug="hooks", label="Hook", manifest="hook.json",
+    allowed_dirs=("assets", "docs", "scripts"), validate_extra=_hook_extra,
+)
+KINDS: dict[str, RegistryKind] = {k.slug: k for k in (PLUGIN, WORKFLOW, HOOK)}

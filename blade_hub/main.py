@@ -15,7 +15,10 @@ from .auth import build_auth_router, close_auth_runtime
 from .auth.db import configure_user_db
 from .bootstrap import run_bootstrap
 from .config import settings
+from . import database as _db
 from .database import configure_database, init_db
+from .registry.router import build_all as build_registry_routers
+from .registry.seed import seed_builtin
 from .gitea.crypto import assert_encryption_ready
 from .gitea.runtime import close_gitea_client, get_gitea_client
 from .local.routers.skills import router as local_skills_router
@@ -112,6 +115,13 @@ async def lifespan(app: FastAPI):
         (root / "skills").mkdir(parents=True, exist_ok=True)
         (root / "solutions").mkdir(parents=True, exist_ok=True)
         logger.info("本地模式数据根目录: %s", root.resolve())
+    # 注册表内置资源(插件/工作流/Hook 演示)——两种 mode 都 seed,不依赖 Gitea。
+    try:
+        async with _db.async_session_factory() as session:
+            seeded = await seed_builtin(session)
+        logger.info("注册表内置资源 seed 完成: %d 个", seeded)
+    except Exception:
+        logger.exception("注册表内置资源 seed 失败——继续启动")
     logger.info("Startup complete: mode=%s auth_enabled=%s", mode, settings.auth_enabled())
 
     yield
@@ -163,6 +173,9 @@ else:
 
 # Resource 路由在两种 mode 下都暴露——存储独立、不依赖 Gitea。
 app.include_router(resources_router, prefix="/api")
+# 插件 / 工作流 / Hook 注册表:纯私人,PG/SQLite + 数据目录,同样两种 mode 都暴露。
+for _registry_router in build_registry_routers():
+    app.include_router(_registry_router, prefix="/api")
 
 
 def _auth_mock() -> bool:

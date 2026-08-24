@@ -144,6 +144,7 @@ async def init_db() -> None:
     from . import resource_models  # noqa: F401
     from . import skill_share_models  # noqa: F401
     from . import skill_stats_models  # noqa: F401
+    from .registry import models as registry_models  # noqa: F401
 
     # 非 sqlite（PG/达梦）：schema 由 Alembic 管，跑 migrations（全新库从空建全量）。
     if not database_url.startswith("sqlite"):

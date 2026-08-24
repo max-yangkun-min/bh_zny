@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "steps": [
+    {"id": "now", "type": "command", "description": "取当前时间", "command": "date '+%H:%M'"},
+    {"id": "joke", "type": "agent", "description": "写冷笑话",
+     "prompt": "现在是 {{now}},据此写一句应景的冷笑话,只返回笑话本身。"},
+    {"id": "long_enough", "type": "choice", "description": "笑话够长吗",
+     "command": "test $(printf '%s' \"{{joke}}\" | wc -c) -gt 20",
+     "then": [{"id": "note", "type": "command", "description": "记录", "command": "printf '%s' \"{{joke}}\" > joke.txt && echo saved"}],
+     "else_stop": true, "else_output": "笑话太短,流程结束:{{joke}}"},
+    {"id": "review", "type": "parallel", "description": "双视角点评", "branches": [
+      [{"id": "funny", "type": "agent", "description": "好笑程度", "prompt": "一句话点评这个笑话的好笑程度:{{joke}}"}],
+      [{"id": "cold", "type": "agent", "description": "冷度", "prompt": "一句话点评这个笑话有多冷:{{joke}}"}]
+    ]}
+  ],
+  "result": "笑话:{{joke}}\n点评:{{review}}"
+}

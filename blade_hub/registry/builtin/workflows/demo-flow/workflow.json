@@ -1,0 +1,8 @@
+{
+  "name": "demo-flow",
+  "display_name": "结构化工作流演示",
+  "version": "0.1.0",
+  "description": "命令取时间 → 写一句冷笑话(引用时间)→ 条件判断笑话长度 → 并行双视角点评",
+  "keywords": ["demo", "dsl"],
+  "kind": "dsl"
+}

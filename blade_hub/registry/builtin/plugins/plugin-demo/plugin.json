@@ -1,0 +1,7 @@
+{
+  "name": "plugin-demo",
+  "display_name": "插件演示",
+  "version": "0.1.0",
+  "description": "Blade 插件运行时演示:一个 skill(demo-greet)+ 一个 MCP 工具组",
+  "keywords": ["demo"]
+}
