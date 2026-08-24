@@ -175,6 +175,22 @@ class UserDB:
         with self._session() as s:
             return s.scalar(select(AuthUser.id).where(AuthUser.username == username).limit(1))
 
+    def find_user_id_by_provider_user_id(
+        self, provider_user_id: str, provider: str | None = None
+    ) -> str | None:
+        """按外部 IdP 身份（oauth_accounts.provider_user_id，即 casdoor sub）反查 bh 内部 user_id。
+
+        跨服务只认 casdoor sub（bos/ba 手里只有它），而 bh 内部用自己生成的短 user_id；
+        服务票入口据此把外部 sub 翻译成内部 id。默认 provider=casdoor（BO_PROVIDER）。"""
+        prov = provider or self.BO_PROVIDER
+        with self._session() as s:
+            return s.scalar(
+                select(OAuthAccount.user_id).where(
+                    OAuthAccount.provider == prov,
+                    OAuthAccount.provider_user_id == provider_user_id,
+                ).limit(1)
+            )
+
     def create_oauth_user(
         self,
         username: str,

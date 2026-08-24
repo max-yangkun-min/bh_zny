@@ -238,6 +238,25 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.get("/api/kb", headers=api["alice"])).json() == []
 
 
+async def test_bos_source_maps_casdoor_sub_to_internal_id(api):
+    """回归：bos 服务票带 casdoor sub（≠ bh 内部 user_id），bh 须映射后判归属，不能 404。
+    真实 box 部署里 bh 内部 id 是生成的短 id，casdoor sub 存在 oauth_accounts。"""
+    from blade_hub.auth.db import OAuthUserInfo, get_user_db
+
+    c = api["c"]
+    udb = get_user_db()
+    # 造一个 sub≠id 的用户：内部 id=api["alice_id"]，casdoor sub 是另一个 UUID
+    sub = "7504123c-7dab-4cfb-9bda-2a6c910c0885"
+    udb.link_oauth(api["alice_id"], "casdoor", OAuthUserInfo(provider_user_id=sub, username="alice"))
+    kb_id = (await c.post("/api/kb", json={"name": "映射库"}, headers=api["alice"])).json()["id"]
+    body = {"type": "bos_file", "root_path": "简历", "subscription_id": "sub-map", "owner_user_id": sub}
+    r = await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])
+    assert r.status_code == 201, r.text
+    # 未登录过的陌生 sub → 404（不是内部 id、也没 oauth 映射）
+    body2 = {**body, "subscription_id": "sub-x", "owner_user_id": "nonexistent-sub-999"}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body2, headers=api["svc"])).status_code == 404
+
+
 async def test_bos_events_flow(api, monkeypatch):
     c = api["c"]
     kb_id = (await c.post("/api/kb", json={"name": "周报库"}, headers=api["alice"])).json()["id"]

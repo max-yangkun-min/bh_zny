@@ -64,6 +64,20 @@ def _require_edit(kb: dict, user_id: str | None) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
 
 
+def _map_external_subject(subject: str) -> str | None:
+    """外部 casdoor sub → bh 内部 user_id（服务票入口用）。auth 关着时原样返回。"""
+    if not settings.auth_enabled():
+        return subject
+    from ..auth.db import get_user_db
+
+    udb = get_user_db()
+    uid = udb.find_user_id_by_provider_user_id(subject)
+    if uid:
+        return uid
+    # 兜底：有的部署 bh 内部 id 直接等于 sub（如测试 mock 或未走 bo 委托），按内部 id 认。
+    return subject if udb.get_by_id(subject) else None
+
+
 def _resolve_user_id(name_or_id: str) -> str | None:
     """bh 用户名 → id；不是用户名就当 id（须存在）。auth 关着时原样接受。"""
     if not settings.auth_enabled():
@@ -249,10 +263,21 @@ async def remove_share(kb_id: int, recipient: str, user_id: str | None = Depends
 # ---------------------------------------------------------------- sources
 @router.post("/{kb_id}/sources", response_model=SourceOut, status_code=201)
 async def add_bos_source(kb_id: int, body: SourceCreateBosFile, caller: Caller = Depends(user_or_service)):
-    """bos_file 来源：bos 建完订阅后调（服务票 + owner_user_id），或用户票直接调。"""
-    user_id = body.owner_user_id if caller.is_service else caller.user_id
-    if caller.is_service and not body.owner_user_id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "服务票调用需带 owner_user_id")
+    """bos_file 来源：bos 建完订阅后调（服务票 + owner_user_id），或用户票直接调。
+
+    服务票带的 owner_user_id 是**外部 casdoor sub**（bos 手里只有它）；bh 内部用自己
+    生成的短 user_id，须先经 oauth 映射翻译，否则可见性判定必然 404（库 owner 存的是内部 id）。"""
+    if caller.is_service:
+        if not body.owner_user_id:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "服务票调用需带 owner_user_id")
+        user_id = _map_external_subject(body.owner_user_id)
+        if user_id is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                f"未知用户身份（该 sub 尚未在本系统登录过）: {body.owner_user_id}",
+            )
+    else:
+        user_id = caller.user_id
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     store = get_store()
