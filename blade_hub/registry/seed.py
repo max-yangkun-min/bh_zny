@@ -30,7 +30,9 @@ async def seed_builtin(session: AsyncSession) -> int:
     if fixed:
         logger.warning("恢复了 %d 个提交前崩溃遗留的旧版包", fixed)
     count = 0
-    seeded: set[tuple[str, str]] = set()
+    # 缺席判定用"目录在不在镜像里",不是"这次发布成没成"——新版包校验失败时
+    # 目录仍在,旧版必须继续服务,绝不能因为 seeded 没记上就被当成已下架删掉
+    present: set[tuple[str, str]] = set()
     for slug, kind in KINDS.items():
         root = BUILTIN_DIR / slug
         if not root.is_dir():
@@ -38,14 +40,14 @@ async def seed_builtin(session: AsyncSession) -> int:
         for item in sorted(root.iterdir()):
             if not item.is_dir():
                 continue
+            present.add((slug, item.name))
             try:
                 await storage.publish(session, BUILTIN_OWNER, kind, item.name, _read_dir(item), overwrite=True)
                 count += 1
-                seeded.add((slug, item.name))
             except Exception:
-                logger.exception("内置资源 %s/%s 不合格,跳过", slug, item.name)
+                logger.exception("内置资源 %s/%s 不合格,跳过(旧版继续服务)", slug, item.name)
     # 升级删掉/改名的 builtin 不能永远挂在库里可见可装:对账种子全集,清掉缺席的行
-    removed = await storage.remove_builtins_absent_from(session, KINDS, seeded)
+    removed = await storage.remove_builtins_absent_from(session, KINDS, present)
     if removed:
         logger.warning("清理了 %d 个不再随镜像发布的内置资源", removed)
     return count

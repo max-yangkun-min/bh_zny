@@ -351,17 +351,20 @@ async def remove_builtins_absent_from(
     rows = (
         await session.exec(select(RegistryResource).where(RegistryResource.owner == BUILTIN_OWNER))
     ).all()
-    removed = 0
+    doomed: list[tuple[RegistryKind, str]] = []
     for row in rows:
         if (row.kind, row.name) in seeded or row.kind not in kinds:
             continue
         await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id == row.id))
         await session.delete(row)
-        await asyncio.to_thread(_delete_package, BUILTIN_OWNER, kinds[row.kind], row.name)
-        removed += 1
-    if removed:
+        doomed.append((kinds[row.kind], row.name))
+    if doomed:
+        # 先提交再删文件:反过来的话 commit 失败回滚后行还在,包目录却没了,
+        # 这个还在跑的进程会一直服务一个列表/下载全 404 的幽灵 builtin
         await session.commit()
-    return removed
+        for kind, name in doomed:
+            await asyncio.to_thread(_delete_package, BUILTIN_OWNER, kind, name)
+    return len(doomed)
 
 
 async def replace_file(
@@ -477,9 +480,12 @@ async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind,
     try:
         await session.commit()
     except IntegrityError:
-        # 并发的两个 install 都看到未安装:唯一约束拦下后一个——安装本就是幂等开关,
-        # 回滚后按"已是目标状态"返回,不能把 500 甩给一个语义上成功的请求
         await session.rollback()
+        # IntegrityError 有两种来源,语义相反:并发 install 撞唯一约束 = 幂等成功;
+        # 并发 delete 抢先提交导致外键失败 = 资源已不存在,必须 404 而不是装成功。
+        # 不解析约束名(跨 sqlite/PG 不可移植),回滚后重读一次资源现状来区分:
+        # 资源没了 get_visible 自然抛 NotFound。
+        view = await get_visible(session, user_id, kind, name)
     return ResourceView(view.row, on)
 
 
