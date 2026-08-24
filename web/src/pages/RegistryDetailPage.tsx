@@ -136,21 +136,19 @@ function FileBrowser({ kind, name, editable, onSaved }: { kind: RegistryKindUI; 
   const [selected, setSelected] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [orig, setOrig] = useState("");
-  const [fileLoading, setFileLoading] = useState(false);
+  // 保存必须锁到"当前选中文件的读取完成"为止:content/orig 在异步读完成前
+  // 还是上一个文件的,这窗口里点保存会把 A 的内容写进 B 的路径
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const fileLoading = selected !== null && loadedFor !== selected;
   const [msg, setMsg] = useState<string | null>(null);
   const gen = useRef(0);
 
   useEffect(() => {
     if (!selected) return;
     const myGen = ++gen.current;
-    // 切文件必须立即清空并锁保存:content/orig 在异步读完成前还是上一个文件的,
-    // 这窗口里点保存会把 A 的内容写进 B 的路径
-    setFileLoading(true);
-    setContent("");
-    setOrig("");
     kind.api.readFile(name, selected).then(
-      (f) => { if (myGen === gen.current) { setContent(f.content); setOrig(f.content); setFileLoading(false); } },
-      (err) => { if (myGen === gen.current) { setFileLoading(false); setMsg(err instanceof Error ? err.message : String(err)); } },
+      (f) => { if (myGen === gen.current) { setContent(f.content); setOrig(f.content); setLoadedFor(selected); } },
+      (err) => myGen === gen.current && setMsg(err instanceof Error ? err.message : String(err)),
     );
   }, [kind, name, selected]);
 
@@ -176,7 +174,7 @@ function FileBrowser({ kind, name, editable, onSaved }: { kind: RegistryKindUI; 
       <ul className="space-y-0.5 text-sm">
         {files.map((f) => (
           <li key={f.path}>
-            <button disabled={f.binary} onClick={() => { setMsg(null); setSelected(f.path); }}
+            <button disabled={f.binary} onClick={() => { setMsg(null); setSelected(f.path); setContent(""); setOrig(""); }}
               className={`w-full truncate rounded px-2 py-1 text-left font-mono text-xs ${selected === f.path ? "bg-gray-700 text-gray-50" : "text-gray-300 hover:bg-gray-700/60"} disabled:opacity-40`}>
               {f.path}
             </button>
