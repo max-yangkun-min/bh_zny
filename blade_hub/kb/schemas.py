@@ -100,7 +100,7 @@ class SearchFilters(BaseModel):
 class SearchIn(BaseModel):
     q: str = Field(min_length=1, max_length=2000)
     kb_ids: list[int] | None = None
-    top_k: int = Field(default=8, ge=1, le=50)
+    top_k: int = Field(default=8, ge=1, le=80)
     mode: Literal["hybrid", "bm25", "vector"] = "hybrid"
     rerank: bool = True
     filters: SearchFilters = SearchFilters()
