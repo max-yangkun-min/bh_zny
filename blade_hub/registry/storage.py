@@ -270,15 +270,20 @@ class ResourceView:
     def builtin(self) -> bool:
         return self.row.owner == BUILTIN_OWNER
 
-    def summary(self) -> dict:
+    def summary(self, *, full: bool = False) -> dict:
         r = self.row
+        extras = json.loads(r.extras_json)
+        if not full:
+            # 列表/同步端点逐条返回 summary:hook 的完整规则集可逼近 3 MiB,
+            # 200 个 × 3 MiB 一次请求就能吃干 worker——重字段只在详情页给
+            extras = {k: v for k, v in extras.items() if k != "rules"}
         return {
             "name": r.name,
             "display_name": r.display_name,
             "version": r.version,
             "description": r.description,
             "keywords": json.loads(r.keywords_json),
-            "extras": json.loads(r.extras_json),
+            "extras": extras,
             "builtin": self.builtin,
             "installed": self.installed,
             "updated_at": r.updated_at,

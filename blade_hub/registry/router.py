@@ -26,7 +26,7 @@ from .validate import KINDS, PLUGIN, ArtifactError
 
 LOCAL_USER = "local"
 # 与固定路由段冲突的名字不允许作为资源名
-RESERVED_NAMES = frozenset({"upload", "create", "installed"})
+RESERVED_NAMES = frozenset({"upload", "create", "installed", "new"})  # "new" 是前端建造器路由段
 _JSON_BODY_MAX = LIMITS.json_create_files * LIMITS.file_bytes * 2  # JSON 转义放大留余量
 _FILE_BODY_MAX = LIMITS.file_bytes * 2 + 64 * 1024  # 单文件更新:一个文件 + 转义放大 + 信封
 
@@ -157,7 +157,7 @@ def build_router(kind: RegistryKind) -> APIRouter:
     @router.get("/{name}")
     async def detail(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
         view = await _visible(session, user, name)
-        return {**view.summary(), "editable": not view.builtin}
+        return {**view.summary(full=True), "editable": not view.builtin}
 
     @router.get("/{name}/files")
     async def list_files(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):

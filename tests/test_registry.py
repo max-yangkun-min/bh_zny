@@ -401,8 +401,14 @@ def test_personal_crud_isolated_per_user(client):
     assert c.post("/api/hooks/create?name=h1", json={"files": files, "overwrite": True}, headers=alice).status_code == 200
     assert c.post("/api/hooks/create?name=h2", json={"files": files}, headers=alice).status_code == 422  # name 不一致
     assert c.post("/api/hooks/create?name=upload", json={"files": files}, headers=alice).status_code == 422
+    assert c.post("/api/hooks/create?name=new", json={"files": files}, headers=alice).status_code == 422  # 前端建造器路由段
 
-    assert c.get("/api/hooks/h1", headers=alice).json()["editable"] is True
+    detail = c.get("/api/hooks/h1", headers=alice).json()
+    assert detail["editable"] is True
+    # 完整规则集只在详情给;列表逐条返回时 200 个 3MiB 规则能吃干 worker
+    assert "rules" in detail["extras"]
+    listed = next(r for r in c.get("/api/hooks", headers=alice).json()["mine"] if r["name"] == "h1")
+    assert "rules" not in listed["extras"] and listed["extras"]["events"] == ["Stop"]
     assert c.get("/api/hooks/h1", headers=bob).status_code == 404
     assert c.get("/api/hooks", headers=bob).json()["mine"] == []
 
