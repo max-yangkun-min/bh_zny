@@ -45,5 +45,10 @@ export function useScopedQuery<T>(key: string, fetcher: () => Promise<T>, deps: 
     load();
   }, [scope, load]);
 
+  // 账号在组件挂载期间变化时,effect 里的清空要到下一拍才跑——这一帧绝不能把
+  // 上一个账号的数据画出去,渲染期就按空态返回。
+  if (scopeRef.current !== scope) {
+    return { data: null, error: null, loading: true, reload: load };
+  }
   return { ...state, reload: load };
 }

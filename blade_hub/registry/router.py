@@ -143,7 +143,10 @@ def build_router(kind: RegistryKind) -> APIRouter:
     async def list_files(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
         view = await _visible(session, user, name)
         try:
-            files = await asyncio.to_thread(storage.list_package, view.row.owner, kind, view.row.name)
+            files = await storage.read_locked(
+                view.row.owner, kind, view.row.name,
+                lambda: storage.list_package(view.row.owner, kind, view.row.name),
+            )
         except storage.NotFound as exc:
             raise _guard(exc)
         return {"files": files}
@@ -178,7 +181,10 @@ def build_router(kind: RegistryKind) -> APIRouter:
             raise HTTPException(status_code=422, detail=f"请求体不合法: {exc}") from exc
         try:
             row = await storage.get_owned(session, user, kind, _name(name))
-            files = await asyncio.to_thread(storage.read_package, row.owner, kind, row.name)
+            files = await storage.read_locked(
+                row.owner, kind, row.name,
+                lambda: storage.read_package(row.owner, kind, row.name),
+            )
         except (storage.NotFound, storage.Forbidden) as exc:
             raise _guard(exc)
         try:
@@ -208,7 +214,10 @@ def build_router(kind: RegistryKind) -> APIRouter:
         view = await _visible(session, user, name)
         row = view.row
         try:
-            content = await asyncio.to_thread(lambda: archive.pack(storage.package_with_derived(kind, row)))
+            content = await storage.read_locked(
+                row.owner, kind, row.name,
+                lambda: archive.pack(storage.package_with_derived(kind, row)),
+            )
         except storage.NotFound as exc:
             raise _guard(exc)
         return Response(

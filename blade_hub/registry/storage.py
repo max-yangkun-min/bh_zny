@@ -154,6 +154,16 @@ def _delete_package(owner: str, kind: RegistryKind, name: str) -> None:
     shutil.rmtree(package_dir(owner, kind, name), ignore_errors=True)
 
 
+async def read_locked(owner: str, kind: RegistryKind, name: str, fn):
+    """与 publish/delete 同一把资源锁下执行只读文件操作。
+
+    整包读(下载打包/单文件改前重读/文件列表)与覆盖发布的换目录并发时,会读到
+    两个版本混拼的文件集,或对换走的路径 read_bytes 抛未处理的 FileNotFoundError。
+    """
+    async with _lock(owner, kind, name):
+        return await asyncio.to_thread(fn)
+
+
 def cleanup_stray_dirs() -> int:
     """启动时处理上次崩溃留下的 ``.<name>.<hex>.tmp|.old``:tmp 删;old 若正式目录已不在则换回。
 
@@ -335,8 +345,16 @@ async def _publish_locked(
         if count >= LIMITS.resources_per_user_per_kind:
             raise Conflict(f"每人每类最多 {LIMITS.resources_per_user_per_kind} 个")
 
-    if existing is not None and existing.digest == new_digest and package_dir(owner, kind, name).is_dir():
-        return existing  # 内容没变:不动文件、不 bump updated_at
+    if existing is not None and existing.digest == new_digest:
+        # 内容没变:不动文件、不 bump updated_at。但要验磁盘真实内容——启动对账
+        # 遇到"digest 不符且无旧版可恢复"会保持现状,此时重发同样的字节必须能修复,
+        # 只看目录存在会让已知好的重发(含每次启动的 builtin seed)静默跳过坏包。
+        try:
+            on_disk = digest(await asyncio.to_thread(read_package, owner, kind, name))
+        except NotFound:
+            on_disk = None
+        if on_disk == new_digest:
+            return existing
 
     tmp = await asyncio.to_thread(_stage, owner, kind, name, files)
     row = existing or RegistryResource(owner=owner, kind=kind.slug, name=name)

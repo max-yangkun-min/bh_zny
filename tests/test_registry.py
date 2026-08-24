@@ -317,6 +317,25 @@ async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, mo
     assert (target / "flow.json").read_text() == "committed" and not stale.exists()
 
 
+def test_republish_same_bytes_repairs_corrupted_package(client):
+    # digest 命中不能只看目录存在:磁盘被破坏(对账无旧版可恢复)后,重发已知好的
+    # 同样字节必须真正落盘修复,而不是静默跳过
+    import pathlib
+
+    from blade_hub.config import settings
+
+    c, alice, _ = client
+    files = {"hook.json": OK_HOOK["hook.json"].decode()}
+    assert c.post("/api/hooks/create?name=h1", json={"files": files}, headers=alice).status_code == 200
+    # 破坏磁盘内容(模拟"换目录后、提交前崩溃"且 .old 丢失的终态)
+    root = pathlib.Path(settings.registry_data_dir)
+    pkg = next(root.glob("*/hooks/h1"))
+    (pkg / "hook.json").write_text('{"corrupted": true}')
+    # 同样字节重发:digest 与 DB 一致,但磁盘不一致 → 必须重新落盘
+    assert c.post("/api/hooks/create?name=h1", json={"files": files, "overwrite": True}, headers=alice).status_code == 200
+    assert json.loads((pkg / "hook.json").read_text())["name"] == "h1"
+
+
 # ------------------------------------------------------------ 路由 ----
 
 
