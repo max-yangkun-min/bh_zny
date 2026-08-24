@@ -17,7 +17,9 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -506,6 +508,28 @@ def package_with_derived(kind: RegistryKind, row: RegistryResource) -> dict[str,
         manifest = json.loads(files[kind.manifest])
         files = {**files, **kind.derive_files(files, manifest)}
     return files
+
+
+def pack_spooled(kind: RegistryKind, row: RegistryResource):
+    """打包到 SpooledTemporaryFile:zip 逐文件从磁盘直写,不在内存同时持有
+    整包 dict + 整个 zip(200 MiB 包并发下载能把 worker 吃干)。超过阈值自动落盘。
+
+    派生文件只有 DSL 工作流有(flow.json+workflow.json,几 KiB),仅这时才整包读内存。
+    """
+    base = package_dir(row.owner, kind, row.name)
+    if not base.is_dir():
+        raise NotFound(row.name)
+    spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+    with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel, p in _walk(base):
+            zf.write(p, arcname=rel)
+        if kind.derive_files is not None:
+            files = read_package(row.owner, kind, row.name)
+            manifest = json.loads(files[kind.manifest])
+            for rel, data in kind.derive_files(files, manifest).items():
+                zf.writestr(rel, data)
+    spool.seek(0)
+    return spool
 
 
 __all__ = [

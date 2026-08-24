@@ -136,20 +136,26 @@ function FileBrowser({ kind, name, editable, onSaved }: { kind: RegistryKindUI; 
   const [selected, setSelected] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [orig, setOrig] = useState("");
+  const [fileLoading, setFileLoading] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const gen = useRef(0);
 
   useEffect(() => {
     if (!selected) return;
     const myGen = ++gen.current;
+    // 切文件必须立即清空并锁保存:content/orig 在异步读完成前还是上一个文件的,
+    // 这窗口里点保存会把 A 的内容写进 B 的路径
+    setFileLoading(true);
+    setContent("");
+    setOrig("");
     kind.api.readFile(name, selected).then(
-      (f) => { if (myGen === gen.current) { setContent(f.content); setOrig(f.content); } },
-      (err) => myGen === gen.current && setMsg(err instanceof Error ? err.message : String(err)),
+      (f) => { if (myGen === gen.current) { setContent(f.content); setOrig(f.content); setFileLoading(false); } },
+      (err) => { if (myGen === gen.current) { setFileLoading(false); setMsg(err instanceof Error ? err.message : String(err)); } },
     );
   }, [kind, name, selected]);
 
   async function save() {
-    if (!selected) return;
+    if (!selected || fileLoading) return;
     const path = selected;
     const body = content;
     setMsg(null);
@@ -186,7 +192,7 @@ function FileBrowser({ kind, name, editable, onSaved }: { kind: RegistryKindUI; 
               className="h-80 w-full resize-y rounded-lg border border-gray-700 bg-gray-950 p-3 font-mono text-xs text-gray-100 focus:border-blue-500 focus:outline-none" />
             <div className="mt-2 flex items-center gap-3">
               {editable && (
-                <button onClick={save} disabled={content === orig}
+                <button onClick={save} disabled={fileLoading || content === orig}
                   className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-500 disabled:opacity-40">保存</button>
               )}
               {msg && <span className={`text-xs ${msg === "已保存" ? "text-emerald-400" : "text-red-400"}`}>{msg}</span>}

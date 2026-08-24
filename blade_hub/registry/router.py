@@ -11,6 +11,7 @@ import asyncio
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartParser
 from pydantic import BaseModel, Field
@@ -236,16 +237,32 @@ def build_router(kind: RegistryKind) -> APIRouter:
         view = await _visible(session, user, name)
         row = view.row
         try:
-            content = await storage.read_locked(
+            # zip 逐文件从磁盘直写 spool(超阈值落盘),锁内完成打包——之后怎么
+            # swap 原目录都不影响;流式响应,不在内存持有整包+整 zip 两份
+            spool = await storage.read_locked(
                 row.owner, kind, row.name,
-                lambda: archive.pack(storage.package_with_derived(kind, row)),
+                lambda: storage.pack_spooled(kind, row),
             )
         except storage.NotFound as exc:
             raise _guard(exc)
-        return Response(
-            content=content,
+        spool.seek(0, 2)
+        size = spool.tell()
+        spool.seek(0)
+
+        def _chunks():
+            try:
+                while chunk := spool.read(64 * 1024):
+                    yield chunk
+            finally:
+                spool.close()
+
+        return StreamingResponse(
+            _chunks(),
             media_type="application/zip",
-            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name + '.zip')}"},
+            headers={
+                "Content-Length": str(size),
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name + '.zip')}",
+            },
         )
 
     @router.delete("/{name}", status_code=204)
