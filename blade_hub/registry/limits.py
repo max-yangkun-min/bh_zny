@@ -23,6 +23,13 @@ class Limits:
     hook_timeout_min: int = 1
     hook_timeout_max: int = 300
     hook_entries_per_artifact: int = 32
+    # 摘要元数据上限:列表/同步端点逐条返回这些字段,不设限的话
+    # 200 个资源 × 3 MiB 的 description/extras 一次请求就能吃干 worker
+    description_chars: int = 2000
+    display_name_chars: int = 128
+    keywords_max: int = 20
+    keyword_chars: int = 48
+    extras_bytes: int = 64 * 1024
 
 
 LIMITS = Limits()

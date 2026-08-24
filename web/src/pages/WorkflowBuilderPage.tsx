@@ -58,7 +58,10 @@ export default function WorkflowBuilderPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState<string | null>(editing ? null : "__new__");
+  // loaded 记「账号:路由」复合键:账号切换的第一帧 effect 还没跑,单记路由名
+  // 会让 ready 维持 true,把上一个账号的私有 flow 连同可用的保存按钮一起画出去
+  const scopeKey = `${userScope}:${routeName ?? "__new__"}`;
+  const [loaded, setLoaded] = useState<string | null>(editing ? null : scopeKey);
   const [dragging, setDragging] = useState(false);
   const gen = useRef(0);
 
@@ -73,7 +76,7 @@ export default function WorkflowBuilderPage() {
     setResult("");
     setSelectedId(null);
     setMsg(null);
-    setLoaded(routeName ? null : "__new__");
+    setLoaded(routeName ? null : scopeKey);
     if (!routeName) return;
     Promise.all([workflowsApi.readFile(routeName, "flow.json"), workflowsApi.detail(routeName)])
       .then(([flow, detail]) => {
@@ -82,14 +85,15 @@ export default function WorkflowBuilderPage() {
         setSteps(Array.isArray(f?.steps) ? f.steps : []);
         setResult(typeof f?.result === "string" ? f.result : "");
         setDescription(detail.description);
-        setLoaded(routeName);
+        setLoaded(scopeKey);
       })
       .catch((err) => myGen === gen.current && setMsg(err instanceof Error ? err.message : String(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeName, userScope]);
 
   const labels = useMemo(() => stepLabels(steps), [steps]);
   const selected = findById(steps, selectedId);
-  const ready = loaded === (routeName ?? "__new__");
+  const ready = loaded === scopeKey;
 
   function updateSel(patch: Partial<FlowStep>) {
     if (!selectedId) return;

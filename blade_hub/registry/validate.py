@@ -98,13 +98,30 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
     keywords = manifest.get("keywords", [])
     if not (isinstance(keywords, list) and all(isinstance(k, str) for k in keywords)):
         raise ArtifactError("keywords 必须是字符串数组")
+    # 摘要元数据逐条出现在列表/同步响应里,准入时就要封顶——不然 200 个资源
+    # 每个塞 3 MiB description,一次 GET 列表就能物化几百 MiB
+    description = opt_str("description")
+    if len(description) > LIMITS.description_chars:
+        raise ArtifactError(f"description 超过 {LIMITS.description_chars} 字符")
+    display_name = opt_str("display_name", "displayName") or mname
+    if len(display_name) > LIMITS.display_name_chars:
+        raise ArtifactError(f"display_name 超过 {LIMITS.display_name_chars} 字符")
+    if len(keywords) > LIMITS.keywords_max:
+        raise ArtifactError(f"keywords 最多 {LIMITS.keywords_max} 个")
+    if any(len(k.strip()) > LIMITS.keyword_chars for k in keywords):
+        raise ArtifactError(f"单个 keyword 超过 {LIMITS.keyword_chars} 字符")
 
     extras = kind.validate_extra(files, manifest)
+    if len(json.dumps(extras, ensure_ascii=False).encode("utf-8")) > LIMITS.extras_bytes:
+        # 目前只有 hook 的 rules 可能撑大 extras:超限时丢掉重字段保底,
+        # 详情页时间线降级,列表/同步的行大小从此有硬上限
+        extras = {k: v for k, v in extras.items() if k != "rules"}
+        extras["rules_truncated"] = True
     return Manifest(
         name=mname,
-        display_name=opt_str("display_name", "displayName") or mname,
+        display_name=display_name,
         version=opt_str("version") or "0.1.0",
-        description=opt_str("description"),
+        description=description,
         keywords=tuple(k.strip() for k in keywords if k.strip()),
         extras=extras,
     )

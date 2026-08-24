@@ -473,25 +473,29 @@ async def delete(session: AsyncSession, user_id: str, kind: RegistryKind, name: 
 
 
 async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind, name: str, on: bool) -> ResourceView:
-    view = await get_visible(session, user_id, kind, name)
-    if on and not view.installed:
-        session.add(RegistryInstall(user_id=user_id, resource_id=view.row.id))
-    elif not on and view.installed:
-        await session.execute(
-            sa.delete(RegistryInstall).where(
-                RegistryInstall.user_id == user_id, RegistryInstall.resource_id == view.row.id
-            )
-        )
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        # IntegrityError 有两种来源,语义相反:并发 install 撞唯一约束 = 幂等成功;
-        # 并发 delete 抢先提交导致外键失败 = 资源已不存在,必须 404 而不是装成功。
-        # 不解析约束名(跨 sqlite/PG 不可移植),回滚后重读一次资源现状来区分:
-        # 资源没了 get_visible 自然抛 NotFound。
+    # IntegrityError 有两种来源,语义相反:并发 install 撞唯一约束 = 幂等成功;
+    # 并发 delete 抢先提交导致外键失败 = 资源已不存在(get_visible 抛 NotFound → 404)。
+    # 不解析约束名(跨 sqlite/PG 不可移植):回滚后重读现状——已是目标状态直接返回,
+    # 不是(如同名资源删后重建成新行)就再试一次变更,不能只回一个假 204。
+    for _ in range(2):
         view = await get_visible(session, user_id, kind, name)
-    return ResourceView(view.row, on)
+        if view.installed == on:
+            return view
+        if on:
+            session.add(RegistryInstall(user_id=user_id, resource_id=view.row.id))
+        else:
+            await session.execute(
+                sa.delete(RegistryInstall).where(
+                    RegistryInstall.user_id == user_id, RegistryInstall.resource_id == view.row.id
+                )
+            )
+        try:
+            await session.commit()
+            return ResourceView(view.row, on)
+        except IntegrityError:
+            await session.rollback()
+    view = await get_visible(session, user_id, kind, name)
+    return view
 
 
 async def list_installed(session: AsyncSession, user_id: str) -> list[RegistryResource]:
