@@ -8,6 +8,7 @@ import CommandEditor, { type CommandExample } from "../components/CommandEditor"
 import SkillPicker from "../components/SkillPicker";
 import { workflowsApi } from "../api/registryClient";
 import { allRefs, refsBefore } from "../flowRefs";
+import { useAuth } from "../AuthContext";
 import { findById, insertAt, mapById, moveTo, newStep, nextId, type BranchKey } from "../flowDraft";
 
 // 工作流可视化 builder(画布中心式,design/resource-builders.pen):
@@ -47,6 +48,8 @@ export default function WorkflowBuilderPage() {
   const { name: routeName } = useParams();
   const editing = !!routeName;
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const userScope = user?.id ?? "anonymous";
 
   const [name, setName] = useState(routeName ?? "");
   const [description, setDescription] = useState("");
@@ -59,7 +62,9 @@ export default function WorkflowBuilderPage() {
   const [dragging, setDragging] = useState(false);
   const gen = useRef(0);
 
-  // 载入(编辑态):路由切换时作废上一次,晚到的响应不落地
+  // 载入(编辑态):路由或账号切换时作废上一次并清空草稿,晚到的响应不落地。
+  // 账号必须进依赖:静默刷新换了人,继续展示上一个账号的私有 flow,保存还会
+  // 用旧内容覆盖新账号的同名工作流。
   useEffect(() => {
     const myGen = ++gen.current;
     setName(routeName ?? "");
@@ -80,7 +85,7 @@ export default function WorkflowBuilderPage() {
         setLoaded(routeName);
       })
       .catch((err) => myGen === gen.current && setMsg(err instanceof Error ? err.message : String(err)));
-  }, [routeName]);
+  }, [routeName, userScope]);
 
   const labels = useMemo(() => stepLabels(steps), [steps]);
   const selected = findById(steps, selectedId);

@@ -315,6 +315,41 @@ async def publish(
         return await _publish_locked(session, owner, kind, name, files, overwrite=overwrite)
 
 
+async def remove_builtins_absent_from(
+    session: AsyncSession, kinds: dict[str, RegistryKind], seeded: set[tuple[str, str]]
+) -> int:
+    """删掉不再随镜像发布的 builtin 行、其安装记录与包目录(seed 收尾调用)。"""
+    rows = (
+        await session.exec(select(RegistryResource).where(RegistryResource.owner == BUILTIN_OWNER))
+    ).all()
+    removed = 0
+    for row in rows:
+        if (row.kind, row.name) in seeded or row.kind not in kinds:
+            continue
+        await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id == row.id))
+        await session.delete(row)
+        await asyncio.to_thread(_delete_package, BUILTIN_OWNER, kinds[row.kind], row.name)
+        removed += 1
+    if removed:
+        await session.commit()
+    return removed
+
+
+async def replace_file(
+    session: AsyncSession, user_id: str, kind: RegistryKind, name: str, path: str, content: bytes
+) -> RegistryResource:
+    """单文件替换:读包、改文件、整包重发,全程持同一把资源锁。
+
+    锁若在读与发之间松开,两个并发编辑会基于同一快照各自整包覆盖,后发布者
+    静默丢掉先到的修改;并发 delete 也可能在间隙提交后被 stale 的 overwrite 复活。
+    """
+    async with _lock(user_id, kind, name):
+        row = await get_owned(session, user_id, kind, name)
+        files = await asyncio.to_thread(read_package, row.owner, kind, row.name)
+        files[path] = content
+        return await _publish_locked(session, user_id, kind, row.name, files, overwrite=True)
+
+
 async def _publish_locked(
     session: AsyncSession, owner: str, kind: RegistryKind, name: str, files: dict[str, bytes], *, overwrite: bool
 ) -> RegistryResource:

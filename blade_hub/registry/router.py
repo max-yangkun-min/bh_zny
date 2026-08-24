@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartParser
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -100,14 +102,30 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.post("/upload")
     async def upload(
+        request: Request,
         name: str = Query(...),
         overwrite: bool = Query(False),
-        file: UploadFile = File(...),
         user: str = Depends(current_user),
         session: AsyncSession = Depends(get_session),
     ):
-        # multipart 由 Starlette 落盘 spool,内存无界风险小;读 MAX+1 判超限
-        raw = await file.read(LIMITS.upload_zip_bytes + 1)
+        # 上限必须在接收阶段生效:声明 UploadFile 参数会让 Starlette 先把整个
+        # multipart spool 到临时盘再进 handler,超大/并发上传能在拒绝前打爆磁盘。
+        # 先边收边限流拿到有界字节,再手动解析 multipart。
+        raw_body = await _bounded_body(request, LIMITS.upload_zip_bytes + 1024 * 1024)
+
+        async def _chunks():
+            yield raw_body
+
+        try:
+            form = await MultiPartParser(
+                request.headers, _chunks(), max_part_size=LIMITS.upload_zip_bytes + 1024 * 1024
+            ).parse()
+        except Exception as exc:  # noqa: BLE001 — 畸形 multipart 一律 422
+            raise HTTPException(status_code=422, detail=f"multipart 解析失败: {exc}") from exc
+        upload_file = form.get("file")
+        if not isinstance(upload_file, UploadFile):
+            raise HTTPException(status_code=422, detail="缺少 file 字段")
+        raw = await upload_file.read(LIMITS.upload_zip_bytes + 1)
         try:
             files = await asyncio.to_thread(archive.unpack, raw)
         except ArtifactError as exc:
@@ -180,18 +198,17 @@ def build_router(kind: RegistryKind) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"请求体不合法: {exc}") from exc
         try:
-            row = await storage.get_owned(session, user, kind, _name(name))
-            files = await storage.read_locked(
-                row.owner, kind, row.name,
-                lambda: storage.read_package(row.owner, kind, row.name),
-            )
-        except (storage.NotFound, storage.Forbidden) as exc:
-            raise _guard(exc)
-        try:
-            files[path] = body.content.encode("utf-8")
+            content = body.content.encode("utf-8")
         except UnicodeEncodeError as exc:
             raise HTTPException(status_code=422, detail="文件内容含非法 Unicode(孤代理)") from exc
-        return await _publish(session, user, name, files, overwrite=True)
+        # 读包→改文件→整包重发全程持同一把资源锁(storage.replace_file),
+        # 否则两个并发编辑基于同一快照互相整包覆盖,后发布者静默丢掉先到的修改
+        try:
+            row = await storage.replace_file(session, user, kind, _name(name), path, content)
+        except (storage.NotFound, storage.Forbidden, storage.Conflict, ArtifactError) as exc:
+            raise _guard(exc)
+        view = await storage.get_visible(session, user, kind, name)
+        return storage.ResourceView(row, view.installed).summary()
 
     @router.post("/{name}/install", status_code=204)
     async def install(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
