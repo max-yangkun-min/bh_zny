@@ -57,8 +57,14 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
         seen_fold.add(path.casefold())
     if total > LIMITS.unpacked_bytes:
         raise ArtifactError("文件包总大小超过上限")
-    # 一条路径不能同时是文件又是另一条路径的目录(落盘会失败)
-    dirs = {p.rsplit("/", 1)[0] for p in files if "/" in p}
+    # 一条路径不能同时是文件又是另一条路径的目录(落盘会失败)。
+    # 必须收集全部祖先前缀:只看直接父目录会漏掉 docs/a.md + docs/a.md/x/y.md
+    # 这种隔层冲突,放行后 _stage 落盘时抛 NotADirectoryError 变成 500。
+    dirs: set[str] = set()
+    for p in files:
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            dirs.add("/".join(parts[:i]))
     for path in files:
         if path in dirs:
             raise ArtifactError(f"{path} 既是文件又是目录")

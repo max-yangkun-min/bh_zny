@@ -124,13 +124,27 @@ def _stage(owner: str, kind: RegistryKind, name: str, files: dict[str, bytes]) -
     return tmp
 
 
-def _swap_in(tmp: Path, owner: str, kind: RegistryKind, name: str) -> None:
+def _swap_in_keep_old(tmp: Path, owner: str, kind: RegistryKind, name: str) -> Path | None:
+    """换入新目录但保留旧目录(供提交失败时换回);返回旧目录路径,没有则 None。
+
+    调用方在 commit 成功后自行删除旧目录;若在那之前崩溃,启动清理看到
+    ``.old`` 且正式目录仍在,会把 ``.old`` 删掉,状态收敛。
+    """
     target = package_dir(owner, kind, name)
     old = target.parent / f".{name}.{uuid.uuid4().hex}.old"
-    if target.exists():
+    had_old = target.exists()
+    if had_old:
         os.replace(target, old)
     os.replace(tmp, target)
-    shutil.rmtree(old, ignore_errors=True)
+    return old if had_old else None
+
+
+def _restore_old(old: Path | None, owner: str, kind: RegistryKind, name: str) -> None:
+    """提交失败:丢掉刚换入的新目录,把旧目录(如有)换回去。"""
+    target = package_dir(owner, kind, name)
+    shutil.rmtree(target, ignore_errors=True)
+    if old is not None and old.exists():
+        os.replace(old, target)
 
 
 def _delete_package(owner: str, kind: RegistryKind, name: str) -> None:
@@ -280,17 +294,23 @@ async def _publish_locked(
     row = existing or RegistryResource(owner=owner, kind=kind.slug, name=name)
     _apply_manifest(row, manifest, new_digest)
     session.add(row)
+    # 先换目录再提交元数据:反过来的话,commit 之后 swap 前崩溃会留下
+    # "行已可见/新 digest 已广告,包目录却缺失/还是旧文件"的状态,而启动清理
+    # 只会删掉残留 .tmp,不一致就永久化了。swap 先行的崩溃窗口(文件新、行旧)
+    # 是自愈的:digest 不命中,下次 publish 会重新落盘。提交失败则把旧目录换回。
+    old_keep = await asyncio.to_thread(_swap_in_keep_old, tmp, owner, kind, name)
     try:
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        shutil.rmtree(tmp, ignore_errors=True)
+        await asyncio.to_thread(_restore_old, old_keep, owner, kind, name)
         raise Conflict(f"{name} 已存在") from exc
     except BaseException:
         await session.rollback()
-        shutil.rmtree(tmp, ignore_errors=True)
+        await asyncio.to_thread(_restore_old, old_keep, owner, kind, name)
         raise
-    await asyncio.to_thread(_swap_in, tmp, owner, kind, name)
+    if old_keep is not None:
+        await asyncio.to_thread(shutil.rmtree, old_keep, ignore_errors=True)
     await session.refresh(row)
     return row
 

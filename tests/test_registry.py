@@ -237,10 +237,44 @@ def test_unpack_corrupt_entry_is_422_not_500():
 def test_validate_rejects_file_dir_prefix_conflict_and_case_dupes():
     with pytest.raises(ArtifactError, match="既是文件又是目录"):
         validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "docs/x.md": b"", "docs/x.md/y.md": b""})
+    # 隔层冲突:x.md 是 x.md/a/y.md 的祖先而非直接父目录,只看直接父会漏掉 → 落盘 500
+    with pytest.raises(ArtifactError, match="既是文件又是目录"):
+        validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "docs/x.md": b"", "docs/x.md/a/y.md": b""})
     with pytest.raises(ArtifactError, match="大小写重复"):
         validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "a.md": b"", "A.md": b""})
     with pytest.raises(ArtifactError, match="非法路径"):
         validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"}), "a\nb.md": b""})
+
+
+def test_swap_keep_old_and_restore_roundtrip(tmp_path, monkeypatch):
+    # publish 先换目录后提交:提交失败必须能把旧目录完整换回,不能丢新旧两头
+    from blade_hub.config import settings
+    from blade_hub.registry import storage
+
+    monkeypatch.setattr(settings, "registry_data_dir", str(tmp_path))
+    target = storage.package_dir("alice", WORKFLOW, "f1")
+    target.mkdir(parents=True)
+    (target / "flow.json").write_text("old")
+    tmp = target.parent / ".f1.stage.tmp"
+    tmp.mkdir()
+    (tmp / "flow.json").write_text("new")
+
+    old = storage._swap_in_keep_old(tmp, "alice", WORKFLOW, "f1")
+    assert old is not None and (target / "flow.json").read_text() == "new"
+    assert (old / "flow.json").read_text() == "old"  # 旧目录保留待命
+
+    storage._restore_old(old, "alice", WORKFLOW, "f1")
+    assert (target / "flow.json").read_text() == "old"  # 提交失败:旧版完整回位
+    assert not old.exists()
+
+    # 首次发布(无旧目录)提交失败:目录清空,不留半成品
+    tmp2 = target.parent / ".f2.stage.tmp"
+    tmp2.mkdir()
+    (tmp2 / "flow.json").write_text("v1")
+    old2 = storage._swap_in_keep_old(tmp2, "alice", WORKFLOW, "f2")
+    assert old2 is None
+    storage._restore_old(old2, "alice", WORKFLOW, "f2")
+    assert not storage.package_dir("alice", WORKFLOW, "f2").exists()
 
 
 # ------------------------------------------------------------ 路由 ----
