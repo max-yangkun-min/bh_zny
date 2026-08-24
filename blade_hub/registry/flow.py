@@ -170,6 +170,7 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
             _check_template(step["prompt"], current, f"步骤 {sid} 的 prompt")
         elif stype == "command":
             _check_template(step["command"], current, f"步骤 {sid} 的 command")
+            shell_command(step["command"])
         elif stype == "parallel":
             produced: set[str] = set()
             for branch in step["branches"]:
@@ -178,6 +179,8 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "choice":
             cond = step.get("command") if (step.get("command") or "").strip() else step["prompt"]
             _check_template(cond, current, f"步骤 {sid} 的条件")
+            if (step.get("command") or "").strip():
+                shell_command(cond)
             _check_references(step["then"], current)
             if step.get("else"):
                 _check_references(step["else"], current)
@@ -249,20 +252,40 @@ def shell_command(command: str) -> tuple[str, list[str]]:
     - 无引号:``"${BLADE_STEP_id}"``
     - 双引号内:``${BLADE_STEP_id}``(已在引号里)
     - 单引号内:``'"${BLADE_STEP_id}"'``(关掉单引号、插入、再打开)
+    ``$(…)`` 与反引号内部是全新的引号上下文,压栈处理。引号未闭合 → FlowError。
     heredoc 正文视同无引号,会带一对字面引号——builder 例子用 ``printf '%s' "{{x}}"``。
     """
     out: list[str] = []
-    quote: str | None = None
-    i = 0
-    n = len(command)
+    stack: list[str | None] = [None]  # 每层命令替换一个引号状态
+    ids: list[str] = []
+    i, n = 0, len(command)
     while i < n:
         ch = command[i]
+        quote = stack[-1]
         if quote != "'" and ch == "\\" and i + 1 < n:
             out.append(command[i : i + 2])
             i += 2
             continue
+        if quote != "'" and command.startswith("$(", i):
+            stack.append(None)
+            out.append("$(")
+            i += 2
+            continue
+        if quote != "'" and ch == "`":
+            if len(stack) > 1 and stack[-1] is None and _in_backtick(out):
+                stack.pop()
+            else:
+                stack.append(None)
+            out.append(ch)
+            i += 1
+            continue
+        if quote is None and ch == ")" and len(stack) > 1:
+            stack.pop()
+            out.append(ch)
+            i += 1
+            continue
         if ch in ("'", '"') and (quote is None or quote == ch):
-            quote = None if quote == ch else ch
+            stack[-1] = None if quote == ch else ch
             out.append(ch)
             i += 1
             continue
@@ -270,11 +293,19 @@ def shell_command(command: str) -> tuple[str, list[str]]:
         if m:
             var = f"${{BLADE_STEP_{m.group(1)}}}"
             out.append(var if quote == '"' else f'"{var}"' if quote is None else f"'\"{var}\"'")
+            if m.group(1) not in ids:
+                ids.append(m.group(1))
             i = m.end()
             continue
         out.append(ch)
         i += 1
-    return "".join(out), referenced_ids(command)
+    if stack[-1] is not None or len(stack) > 1:
+        raise FlowError(f"命令的引号或 $( 未闭合: {command!r}")
+    return "".join(out), ids
+
+
+def _in_backtick(out: list[str]) -> bool:
+    return "".join(out).count("`") % 2 == 1
 
 
 def _sh_call(command: str) -> str:

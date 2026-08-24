@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -28,6 +29,14 @@ from .kinds import RegistryKind
 from .limits import LIMITS
 from .models import BUILTIN_OWNER, RegistryInstall, RegistryResource, utcnow_iso
 from .validate import ArtifactError, Manifest, validate_artifact
+
+
+_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+
+def _lock(owner: str, kind: RegistryKind, name: str) -> asyncio.Lock:
+    # ponytail: 进程内锁——盒子单进程;多副本共享数据目录时改 PG advisory lock
+    return _locks.setdefault((owner, kind.slug, name), asyncio.Lock())
 
 
 class NotFound(LookupError):
@@ -80,11 +89,15 @@ def list_package(owner: str, kind: RegistryKind, name: str) -> list[dict]:
 
 
 def read_file(owner: str, kind: RegistryKind, name: str, path: str) -> bytes:
-    base = package_dir(owner, kind, name)
-    target = (base / path)
+    base = package_dir(owner, kind, name).resolve()
     if not base.is_dir():
         raise NotFound(name)
-    if ".." in path.split("/") or not target.is_file() or target.is_symlink():
+    parts = path.split("/")
+    # 段白名单与准入一致:绝对路径(空首段)、..、. 都进不来;pathlib 的 base / "/abs" 会逃逸
+    if any(p in ("", ".", "..") for p in parts):
+        raise NotFound(path)
+    target = (base / path).resolve()
+    if not target.is_relative_to(base) or not target.is_file() or target.is_symlink():
         raise NotFound(path)
     return target.read_bytes()
 
@@ -125,14 +138,24 @@ def _delete_package(owner: str, kind: RegistryKind, name: str) -> None:
 
 
 def cleanup_stray_dirs() -> int:
-    """启动时清掉上次崩溃留下的 ``.<name>.<hex>.tmp|.old``。"""
+    """启动时处理上次崩溃留下的 ``.<name>.<hex>.tmp|.old``:tmp 删;old 若正式目录已不在则换回。"""
     root = _root()
     if not root.is_dir():
         return 0
     n = 0
     for p in root.glob("*/*/.*"):
-        if p.is_dir() and (p.name.endswith(".tmp") or p.name.endswith(".old")):
+        if not p.is_dir():
+            continue
+        if p.name.endswith(".tmp"):
             shutil.rmtree(p, ignore_errors=True)
+            n += 1
+        elif p.name.endswith(".old"):
+            name = p.name[1:].split(".", 1)[0]
+            target = p.parent / name
+            if target.exists():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                os.replace(p, target)
             n += 1
     return n
 
@@ -216,7 +239,15 @@ async def publish(
     *,
     overwrite: bool,
 ) -> RegistryResource:
-    manifest = validate_artifact(kind, files, name=name)
+    async with _lock(owner, kind, name):
+        return await _publish_locked(session, owner, kind, name, files, overwrite=overwrite)
+
+
+async def _publish_locked(
+    session: AsyncSession, owner: str, kind: RegistryKind, name: str, files: dict[str, bytes], *, overwrite: bool
+) -> RegistryResource:
+    # 准入、摘要、落盘都是 CPU/IO 重活,不占事件循环
+    manifest, new_digest = await asyncio.to_thread(lambda: (validate_artifact(kind, files, name=name), digest(files)))
     rows = (
         await session.exec(
             select(RegistryResource).where(
@@ -242,11 +273,10 @@ async def publish(
         if count >= LIMITS.resources_per_user_per_kind:
             raise Conflict(f"每人每类最多 {LIMITS.resources_per_user_per_kind} 个")
 
-    new_digest = digest(files)
     if existing is not None and existing.digest == new_digest and package_dir(owner, kind, name).is_dir():
         return existing  # 内容没变:不动文件、不 bump updated_at
 
-    tmp = _stage(owner, kind, name, files)
+    tmp = await asyncio.to_thread(_stage, owner, kind, name, files)
     row = existing or RegistryResource(owner=owner, kind=kind.slug, name=name)
     _apply_manifest(row, manifest, new_digest)
     session.add(row)
@@ -260,7 +290,7 @@ async def publish(
         await session.rollback()
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    _swap_in(tmp, owner, kind, name)
+    await asyncio.to_thread(_swap_in, tmp, owner, kind, name)
     await session.refresh(row)
     return row
 
@@ -276,11 +306,12 @@ def _apply_manifest(row: RegistryResource, m: Manifest, content_digest: str) -> 
 
 
 async def delete(session: AsyncSession, user_id: str, kind: RegistryKind, name: str) -> None:
-    row = await get_owned(session, user_id, kind, name)
-    await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id == row.id))
-    await session.delete(row)
-    await session.commit()
-    _delete_package(user_id, kind, name)
+    async with _lock(user_id, kind, name):
+        row = await get_owned(session, user_id, kind, name)
+        await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id == row.id))
+        await session.delete(row)
+        await session.commit()
+        await asyncio.to_thread(_delete_package, user_id, kind, name)
 
 
 async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind, name: str, on: bool) -> ResourceView:

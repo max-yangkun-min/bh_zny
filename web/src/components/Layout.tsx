@@ -1,25 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import {
-  Bot,
-  BookOpen,
-  Database,
-  DatabaseBackup,
-  Factory,
-  HardDrive,
-  LayoutDashboard,
-  LayoutGrid,
-  LogOut,
-  Menu,
-  Moon,
-  PieChart,
-  Settings2,
-  Store,
-  Sun,
-  Wrench,
-  X,
-} from "lucide-react";
+import { Bot, BookOpen, Database, DatabaseBackup, Factory, HardDrive, LayoutDashboard, LayoutGrid, LogOut, Menu, Moon, PieChart, Settings2, Store, Sun, Wrench, X, Puzzle, Workflow, Webhook } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
@@ -38,6 +20,9 @@ const NAV: {
   { to: "/solutions", label: "解决方案", icon: LayoutGrid },
   { to: "/data-sources", label: "数据源", icon: Database },
   { to: "/software-factory", label: "软件工厂", icon: Factory },
+  { to: "/plugins", label: "插件", icon: Puzzle },
+  { to: "/workflows", label: "工作流", icon: Workflow },
+  { to: "/hooks", label: "Hook", icon: Webhook },
   { to: "/tools", label: "工具", icon: Wrench },
   { to: "/knowledge-bases", label: "知识库", icon: BookOpen, beta: true },
   { to: "/agents", label: "智能体", icon: Bot, beta: true },

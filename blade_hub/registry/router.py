@@ -49,10 +49,19 @@ def _guard(exc: Exception) -> HTTPException:
     raise exc
 
 
-def _limit_body(request: Request, max_bytes: int) -> None:
+async def _bounded_body(request: Request, max_bytes: int) -> bytes:
+    """边收边计数,超限即 413——不信 Content-Length(chunked 可绕过)。"""
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > max_bytes:
         raise HTTPException(status_code=413, detail=f"请求体超过 {max_bytes // 1024 // 1024} MB")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail=f"请求体超过 {max_bytes // 1024 // 1024} MB")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 class FilesCreate(BaseModel):
@@ -91,14 +100,13 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.post("/upload")
     async def upload(
-        request: Request,
         name: str = Query(...),
         overwrite: bool = Query(False),
         file: UploadFile = File(...),
         user: str = Depends(current_user),
         session: AsyncSession = Depends(get_session),
     ):
-        _limit_body(request, LIMITS.upload_zip_bytes + 64 * 1024)
+        # multipart 由 Starlette 落盘 spool,内存无界风险小;读 MAX+1 判超限
         raw = await file.read(LIMITS.upload_zip_bytes + 1)
         try:
             files = await asyncio.to_thread(archive.unpack, raw)
@@ -109,15 +117,21 @@ def build_router(kind: RegistryKind) -> APIRouter:
     @router.post("/create")
     async def create(
         request: Request,
-        body: FilesCreate,
         name: str = Query(...),
         user: str = Depends(current_user),
         session: AsyncSession = Depends(get_session),
     ):
-        _limit_body(request, _JSON_BODY_MAX)
+        raw = await _bounded_body(request, _JSON_BODY_MAX)
+        try:
+            body = FilesCreate.model_validate_json(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"请求体不合法: {exc}") from exc
         if len(body.files) > LIMITS.json_create_files:
             raise HTTPException(status_code=422, detail=f"最多 {LIMITS.json_create_files} 个文件")
-        files = {p: c.encode("utf-8") for p, c in body.files.items()}
+        try:
+            files = {p: c.encode("utf-8") for p, c in body.files.items()}
+        except UnicodeEncodeError as exc:
+            raise HTTPException(status_code=422, detail="文件内容含非法 Unicode(孤代理)") from exc
         return await _publish(session, user, name, files, body.overwrite)
 
     @router.get("/{name}")
@@ -160,7 +174,10 @@ def build_router(kind: RegistryKind) -> APIRouter:
             files = await asyncio.to_thread(storage.read_package, row.owner, kind, row.name)
         except (storage.NotFound, storage.Forbidden) as exc:
             raise _guard(exc)
-        files[path] = body.content.encode("utf-8")
+        try:
+            files[path] = body.content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise HTTPException(status_code=422, detail="文件内容含非法 Unicode(孤代理)") from exc
         return await _publish(session, user, name, files, overwrite=True)
 
     @router.post("/{name}/install", status_code=204)
@@ -182,10 +199,9 @@ def build_router(kind: RegistryKind) -> APIRouter:
     @router.get("/{name}/download")
     async def download(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
         view = await _visible(session, user, name)
+        row = view.row
         try:
-            content = await asyncio.to_thread(
-                lambda: archive.pack(storage.package_with_derived(kind, view.row))
-            )
+            content = await asyncio.to_thread(lambda: archive.pack(storage.package_with_derived(kind, row)))
         except storage.NotFound as exc:
             raise _guard(exc)
         return Response(

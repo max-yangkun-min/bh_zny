@@ -162,6 +162,10 @@ def test_shell_command_env_substitution():
         ("foo{{x}}bar", 'foo"${BLADE_STEP_x}"bar'),
         ('printf "%s" "{{x}}" | grep -q "{{y}}"', 'printf "%s" "${BLADE_STEP_x}" | grep -q "${BLADE_STEP_y}"'),
         ("echo \\\"{{x}}", 'echo \\\""${BLADE_STEP_x}"'),
+        ('echo "$(echo {{x}})"', 'echo "$(echo "${BLADE_STEP_x}")"'),
+        ('echo "$(echo \'{{x}}\')"', 'echo "$(echo \'\'"${BLADE_STEP_x}"\'\')"'),
+        ("echo `printf '%s' {{x}}`", "echo `printf '%s' \"${BLADE_STEP_x}\"`"),
+        ('x="$(date) {{x}}"; echo "$x"', 'x="$(date) ${BLADE_STEP_x}"; echo "$x"'),
     ],
 )
 def test_shell_command_quote_contexts(template, expected):
@@ -171,13 +175,22 @@ def test_shell_command_quote_contexts(template, expected):
     assert subprocess.run(["/bin/sh", "-n", "-c", text]).returncode == 0  # 语法合法
 
 
-@pytest.mark.parametrize("template", ["echo {{x}}", 'echo "hello {{x}}"', "echo 'hello {{x}}'", "echo foo{{x}}bar"])
+@pytest.mark.parametrize("template", ["echo {{x}}", 'echo "hello {{x}}"', "echo 'hello {{x}}'", "echo foo{{x}}bar",
+                                      'echo "$(echo {{x}})"', 'echo "$(echo \'{{x}}\')"'])
 def test_shell_command_preserves_value_verbatim(template):
     import subprocess
     env = {"BLADE_STEP_x": "a  b $(echo PWNED) `id` ; rm"}
     text, _ = shell_command(template)
     out = subprocess.run(["/bin/sh", "-c", text], env=env, capture_output=True, text=True).stdout.rstrip("\n")
     assert "a  b $(echo PWNED) `id` ; rm" in out and "PWNED\n" not in out
+
+
+@pytest.mark.parametrize("template", ['echo "{{x}}', "echo '{{x}}", "echo $(echo {{x}}"])
+def test_shell_command_rejects_unbalanced(template):
+    with pytest.raises(FlowError, match="未闭合"):
+        shell_command(template)
+    with pytest.raises(FlowError, match="未闭合"):
+        parse_flow(_j(_flow([{"id": "x", "type": "command", "command": "date"}, {"id": "y", "type": "command", "command": template}])))
 
 
 def test_compiled_env_helper_neutralizes_injection():
@@ -326,6 +339,27 @@ def test_unchanged_republish_keeps_updated_at(client):
     assert changed["digest"] != first["digest"] and changed["updated_at"] >= first["updated_at"]
     builtin = c.get("/api/workflows/demo-flow", headers=alice).json()
     assert builtin["digest"]
+
+
+def test_read_file_cannot_escape_package(client):
+    c, alice, _ = client
+    for path in ["/etc/passwd", "%2Fetc%2Fpasswd", "..%2F..%2F..%2Fetc%2Fpasswd", "skills/../../../etc/passwd"]:
+        r = c.get(f"/api/plugins/plugin-demo/files/{path}", headers=alice)
+        assert r.status_code in (404, 422), path
+    assert c.get("/api/plugins/plugin-demo/files/plugin.json", headers=alice).status_code == 200
+
+
+def test_create_rejects_oversized_and_bad_unicode(client):
+    c, alice, _ = client
+    big = "x" * (3 * 1024 * 1024 + 10)
+    r = c.post("/api/hooks/create?name=h9", json={"files": {"hook.json": big}}, headers=alice)
+    assert r.status_code == 422
+    r = c.post("/api/hooks/create?name=h9", headers={**alice, "Content-Length": str(500 * 1024 * 1024)},
+               content=b"{}")
+    assert r.status_code == 413
+    r = c.post("/api/hooks/create?name=h9", headers={**alice, "Content-Type": "application/json"},
+               content='{"files": {"hook.json": "\\ud800"}}'.encode())
+    assert r.status_code == 422  # 孤代理:JSON 解析或编码阶段拒绝,不得 500
 
 
 def test_requires_login_when_auth_enabled(client):
