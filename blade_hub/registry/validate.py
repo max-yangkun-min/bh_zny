@@ -110,6 +110,9 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
         raise ArtifactError(f"keywords 最多 {LIMITS.keywords_max} 个")
     if any(len(k.strip()) > LIMITS.keyword_chars for k in keywords):
         raise ArtifactError(f"单个 keyword 超过 {LIMITS.keyword_chars} 字符")
+    version = opt_str("version") or "0.1.0"
+    if len(version) > LIMITS.version_chars:
+        raise ArtifactError(f"version 超过 {LIMITS.version_chars} 字符")
 
     extras = kind.validate_extra(files, manifest)
     if len(json.dumps(extras, ensure_ascii=False).encode("utf-8")) > LIMITS.extras_bytes:
@@ -120,7 +123,7 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
     return Manifest(
         name=mname,
         display_name=display_name,
-        version=opt_str("version") or "0.1.0",
+        version=version,
         description=description,
         keywords=tuple(k.strip() for k in keywords if k.strip()),
         extras=extras,

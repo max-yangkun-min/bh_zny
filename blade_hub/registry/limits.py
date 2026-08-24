@@ -27,6 +27,7 @@ class Limits:
     # 200 个资源 × 3 MiB 的 description/extras 一次请求就能吃干 worker
     description_chars: int = 2000
     display_name_chars: int = 128
+    version_chars: int = 64
     keywords_max: int = 20
     keyword_chars: int = 48
     extras_bytes: int = 64 * 1024
