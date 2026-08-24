@@ -165,10 +165,17 @@ def build_router(kind: RegistryKind) -> APIRouter:
 
     @router.put("/{name}/files/{path:path}")
     async def write_file(
-        name: str, path: str, body: FileUpdate,
+        name: str, path: str, request: Request,
         user: str = Depends(current_user), session: AsyncSession = Depends(get_session),
     ):
         """替换一个文件后整包重跑准入;通过才落盘。"""
+        # 与 create 同款边收边限流:让 FastAPI 先整段缓冲再校验,超大请求体会在
+        # 3 MiB 文件上限生效之前就吃光内存
+        raw = await _bounded_body(request, _JSON_BODY_MAX)
+        try:
+            body = FileUpdate.model_validate_json(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"请求体不合法: {exc}") from exc
         try:
             row = await storage.get_owned(session, user, kind, _name(name))
             files = await asyncio.to_thread(storage.read_package, row.owner, kind, row.name)

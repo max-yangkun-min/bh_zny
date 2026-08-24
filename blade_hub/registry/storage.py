@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -29,6 +30,8 @@ from .kinds import RegistryKind
 from .limits import LIMITS
 from .models import BUILTIN_OWNER, RegistryInstall, RegistryResource, utcnow_iso
 from .validate import ArtifactError, Manifest, validate_artifact
+
+logger = logging.getLogger(__name__)
 
 
 _locks: dict[tuple[str, str, str], asyncio.Lock] = {}
@@ -152,7 +155,11 @@ def _delete_package(owner: str, kind: RegistryKind, name: str) -> None:
 
 
 def cleanup_stray_dirs() -> int:
-    """启动时处理上次崩溃留下的 ``.<name>.<hex>.tmp|.old``:tmp 删;old 若正式目录已不在则换回。"""
+    """启动时处理上次崩溃留下的 ``.<name>.<hex>.tmp|.old``:tmp 删;old 若正式目录已不在则换回。
+
+    正式目录还在时的 ``.old`` **不在这里删**:那可能是"换目录后、提交前"崩溃留下的
+    唯一旧版本,该由 ``reconcile_packages``(有 DB 会话)比对 digest 决定恢复还是丢弃。
+    """
     root = _root()
     if not root.is_dir():
         return 0
@@ -166,12 +173,53 @@ def cleanup_stray_dirs() -> int:
         elif p.name.endswith(".old"):
             name = p.name[1:].split(".", 1)[0]
             target = p.parent / name
-            if target.exists():
-                shutil.rmtree(p, ignore_errors=True)
-            else:
+            if not target.exists():
                 os.replace(p, target)
-            n += 1
+                n += 1
     return n
+
+
+async def reconcile_packages(session: AsyncSession, kinds: dict[str, RegistryKind]) -> int:
+    """启动对账:磁盘包内容必须与已提交的元数据一致(换目录先于提交的代价)。
+
+    "换目录后、提交前"崩溃会留下 磁盘=新内容 / DB=旧 digest,下载与 /installed
+    自相矛盾且不会自愈——逐行比对 digest,不一致时若有 digest 命中的 ``.old``
+    就换回旧版,否则告警;收尾丢弃所有多余的 ``.old``。
+    """
+    rows = (await session.exec(select(RegistryResource))).all()
+    fixed = 0
+    for row in rows:
+        kind = kinds.get(row.kind)
+        if kind is None:
+            continue
+        target = package_dir(row.owner, kind, row.name)
+        olds = [p for p in target.parent.glob(f".{row.name}.*.old") if p.is_dir()] if target.parent.is_dir() else []
+        try:
+            on_disk = digest(await asyncio.to_thread(read_package, row.owner, kind, row.name))
+        except NotFound:
+            on_disk = None
+        if on_disk != row.digest:
+            restored = False
+            for old in olds:
+                if digest(await asyncio.to_thread(_read_dir_files, old)) == row.digest:
+                    shutil.rmtree(target, ignore_errors=True)
+                    os.replace(old, target)
+                    olds.remove(old)
+                    fixed += 1
+                    restored = True
+                    break
+            if not restored:
+                logger.warning(
+                    "资源 %s/%s/%s 磁盘内容与元数据不一致且无可恢复旧版,保持现状",
+                    row.owner, row.kind, row.name,
+                )
+        for old in olds:
+            shutil.rmtree(old, ignore_errors=True)
+    return fixed
+
+
+def _read_dir_files(base: Path) -> dict[str, bytes]:
+    return {p.relative_to(base).as_posix(): p.read_bytes() for p in sorted(base.rglob("*")) if p.is_file()}
 
 
 # ------------------------------------------------------------ 行 ----
@@ -344,7 +392,12 @@ async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind,
                 RegistryInstall.user_id == user_id, RegistryInstall.resource_id == view.row.id
             )
         )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 并发的两个 install 都看到未安装:唯一约束拦下后一个——安装本就是幂等开关,
+        # 回滚后按"已是目标状态"返回,不能把 500 甩给一个语义上成功的请求
+        await session.rollback()
     return ResourceView(view.row, on)
 
 

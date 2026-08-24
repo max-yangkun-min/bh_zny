@@ -277,6 +277,46 @@ def test_swap_keep_old_and_restore_roundtrip(tmp_path, monkeypatch):
     assert not storage.package_dir("alice", WORKFLOW, "f2").exists()
 
 
+@pytest.mark.asyncio
+async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, monkeypatch):
+    # "换目录后、提交前"崩溃:磁盘=新内容/DB=旧 digest,启动对账必须用 .old 换回旧版
+    from types import SimpleNamespace
+
+    from blade_hub.config import settings
+    from blade_hub.registry import storage
+
+    monkeypatch.setattr(settings, "registry_data_dir", str(tmp_path))
+    target = storage.package_dir("alice", WORKFLOW, "f1")
+    target.mkdir(parents=True)
+    (target / "flow.json").write_text("new-uncommitted")
+    old = target.parent / ".f1.deadbeef.old"
+    old.mkdir()
+    (old / "flow.json").write_text("committed")
+    committed_digest = storage.digest({"flow.json": b"committed"})
+
+    row = SimpleNamespace(owner="alice", kind="workflows", name="f1", digest=committed_digest)
+
+    class FakeResult:
+        def all(self):
+            return [row]
+
+    class FakeSession:
+        async def exec(self, *_a, **_k):
+            return FakeResult()
+
+    fixed = await storage.reconcile_packages(FakeSession(), {"workflows": WORKFLOW})
+    assert fixed == 1
+    assert (target / "flow.json").read_text() == "committed"  # 旧版回位
+    assert not old.exists()
+
+    # 状态一致时:多余 .old 被清掉,内容不动
+    stale = target.parent / ".f1.cafebabe.old"
+    stale.mkdir()
+    (stale / "flow.json").write_text("ancient")
+    assert await storage.reconcile_packages(FakeSession(), {"workflows": WORKFLOW}) == 0
+    assert (target / "flow.json").read_text() == "committed" and not stale.exists()
+
+
 # ------------------------------------------------------------ 路由 ----
 
 
@@ -394,6 +434,19 @@ def test_create_rejects_oversized_and_bad_unicode(client):
     r = c.post("/api/hooks/create?name=h9", headers={**alice, "Content-Type": "application/json"},
                content='{"files": {"hook.json": "\\ud800"}}'.encode())
     assert r.status_code == 422  # 孤代理:JSON 解析或编码阶段拒绝,不得 500
+
+
+def test_write_file_bounds_body_like_create(client):
+    # PUT 单文件更新也要边收边限流:不能让 FastAPI 先整段缓冲超大请求体
+    c, alice, _ = client
+    files = {"hook.json": OK_HOOK["hook.json"].decode()}
+    assert c.post("/api/hooks/create?name=h1", json={"files": files}, headers=alice).status_code == 200
+    r = c.put("/api/hooks/h1/files/hook.json",
+              headers={**alice, "Content-Length": str(500 * 1024 * 1024)}, content=b"{}")
+    assert r.status_code == 413
+    r = c.put("/api/hooks/h1/files/hook.json",
+              headers={**alice, "Content-Type": "application/json"}, content=b"not json")
+    assert r.status_code == 422
 
 
 def test_requires_login_when_auth_enabled(client):
