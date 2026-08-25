@@ -37,7 +37,7 @@ _DEV_ENVS = {"dev", "development", "local", "test"}
 _DOTENV_EXTRA_KEYS = {"BLADE_ENDPOINTS_FILE", "BLADE_ENV"}
 
 
-def _normalize(raw: str) -> str:
+def _normalize(raw: str, *, allow_query: bool = False) -> str:
     """把表里的值规整成可用地址，非法值一律当「未配置」。
 
     只检查非空是不够的：``auth.example.com``（漏 scheme）能通过非空检查，却在
@@ -81,15 +81,23 @@ def _normalize(raw: str) -> str:
     # path 是 ``/``——# 之后全被当成 fragment 吞掉，请求打到根路径拿个意料之外的
     # 响应，而不是明确失败。
     #
-    # 只判 fragment，不判 query 和 path：
-    #   · query 是**故意支持**的（_open_solution_url 会保留 base 自带的 ?tenant=acme
-    #     再叠加参数），判掉会打断多租户编辑器地址；
-    #   · path 是反代子路径的正常形态（``https://example.com/hub``）。
+    # path 不判——反代子路径是正常形态（``https://example.com/hub``）。
+    # query 按投影区分，见 allow_query。
     # 判 "#" 字符本身而不是 parsed.fragment：``http://bo:8080/#`` 的 fragment 是
     # 空串，但 # 还留在返回值里，下游字符串拼接照样被吞（与上面换行那条同理——
     # 本函数返回的是原始 value，不是 urlparse 重组的结果）。
     if "#" in value:
         logger.warning("忽略非法地址 %r——base URL 不能带 # fragment（会让拼出的请求打到根路径）", raw)
+        return ""
+    # query 同理会被字符串拼接吞掉：``http://bo:8080?x=1`` + ``/api/v1/...`` 的请求
+    # path 是 ``/``，整条 API 路径跑进了 query 里。取 PAT、license 校验、BO 探活
+    # 全是这种裸拼接，所以**内部投影一律不许带 query**。
+    #
+    # 公开投影放行：那边唯一带 query 的用法是 agent 的 ``?tenant=acme``，由
+    # _open_solution_url() / buildBaSkillEditUrl() 用 URL 结构化合并（不是裸拼接），
+    # 是有意支持的多租户编辑器地址。
+    if not allow_query and "?" in value:
+        logger.warning("忽略非法地址 %r——内部投影的 base URL 不能带 ? query（会被拼接吞掉）", raw)
         return ""
     return value
 
@@ -149,6 +157,7 @@ def _check_name(name: str) -> None:
 def optional_service_url(name: str) -> str | None:
     """内部地址，未配返回 None（调用方把相关功能报「未配置」）。"""
     _check_name(name)
+    # 内部地址一律不许带 query：消费者都是 base + path 裸拼接。
     return _normalize(os.environ.get(_env_key(name)) or "") or None
 
 
@@ -202,7 +211,8 @@ def load_public_endpoints() -> dict[str, str]:
         # 变成 "None"/"False" 这种非空假地址，前端据此显示入口、后端据此生成坏链。
         out: dict[str, str] = {}
         for k, v in services.items():
-            if k in SERVICE_NAMES and isinstance(v, str) and (url := _normalize(v)):
+            # 公开投影允许 query：agent 的 ?tenant=acme 由调用方结构化合并。
+            if k in SERVICE_NAMES and isinstance(v, str) and (url := _normalize(v, allow_query=True)):
                 out[k] = url
         return out
 

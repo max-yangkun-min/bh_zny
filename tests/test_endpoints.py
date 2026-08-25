@@ -105,11 +105,25 @@ def test_normalize_keeps_ipv6_and_idn(monkeypatch):
         "http://[::1]:8080",
         "http://xn--fsq.com",
         "https://hub.example.com:443",
-        "https://ba.example.com/agent?tenant=acme",
         "https://example.com/hub",
     ]:
         monkeypatch.setenv("BLADE_SERVICE_HUB_URL", good)
         assert optional_service_url("hub") == good, f"{good!r} 不该被判非法"
+
+
+def test_query_allowed_only_on_public_projection(monkeypatch, tmp_path):
+    """query 会被裸拼接吞掉，所以内部投影一律拒；公开投影放行。
+
+    内部消费者（取 PAT / license 校验 / BO 探活）都是 base + path 字符串拼接：
+    ``http://bo:8080?x=1`` + ``/api/v1/...`` 的请求 path 变成 "/"，整条 API 路径
+    跑进 query 里。公开投影那边 agent 的 ?tenant=acme 由 _open_solution_url()
+    用 URL 结构化合并，是有意支持的多租户地址。
+    """
+    monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://bo:8080?tenant=x")
+    assert optional_service_url("oauth") is None
+
+    _write_public(monkeypatch, tmp_path, {"agent": "https://ba.example.com/agent?tenant=acme"})
+    assert load_public_endpoints() == {"agent": "https://ba.example.com/agent?tenant=acme"}
 
 
 def test_public_comes_from_file(monkeypatch, tmp_path):
