@@ -76,6 +76,21 @@ def _normalize(raw: str) -> str:
     if parsed is None or parsed.scheme not in ("http", "https") or not host:
         logger.warning("忽略非法地址 %r——必须是带 scheme 与 host 的绝对 http(s) URL", raw)
         return ""
+    # base URL 里带 fragment 会静默打错端点：调用方一律用 base + path 拼接，
+    # ``http://bo:8080#frag`` + ``/api/v1/internal/gitea/pat`` 拼出来的请求实际
+    # path 是 ``/``——# 之后全被当成 fragment 吞掉，请求打到根路径拿个意料之外的
+    # 响应，而不是明确失败。
+    #
+    # 只判 fragment，不判 query 和 path：
+    #   · query 是**故意支持**的（_open_solution_url 会保留 base 自带的 ?tenant=acme
+    #     再叠加参数），判掉会打断多租户编辑器地址；
+    #   · path 是反代子路径的正常形态（``https://example.com/hub``）。
+    # 判 "#" 字符本身而不是 parsed.fragment：``http://bo:8080/#`` 的 fragment 是
+    # 空串，但 # 还留在返回值里，下游字符串拼接照样被吞（与上面换行那条同理——
+    # 本函数返回的是原始 value，不是 urlparse 重组的结果）。
+    if "#" in value:
+        logger.warning("忽略非法地址 %r——base URL 不能带 # fragment（会让拼出的请求打到根路径）", raw)
+        return ""
     return value
 
 

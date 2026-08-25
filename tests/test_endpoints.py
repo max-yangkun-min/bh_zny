@@ -83,6 +83,11 @@ def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
         "http://bad\nhost",
         "http://bad\thost",
         "http://ba\\d",
+        # base URL 带 # 会静默打错端点：base + path 拼出来的请求 path 变成 "/"，
+        # # 之后全被当 fragment 吞掉。三种形态都要判（空 fragment 也算）。
+        "http://gitea:3000#frag",
+        "http://gitea:3000/#",
+        "http://gitea:3000#",
     ]
     for v in bad:
         monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", v)
@@ -94,7 +99,15 @@ def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
 
 def test_normalize_keeps_ipv6_and_idn(monkeypatch):
     """黑名单只挡空白/控制字符，别误伤 IPv6 与 IDN——方案原文明确不为这类边界堆校验。"""
-    for good in ["http://[::1]:8080", "http://xn--fsq.com", "https://hub.example.com:443"]:
+    # query 是故意支持的（_open_solution_url 保留 base 自带的 ?tenant=acme），
+    # path 是反代子路径的正常形态——都不能被误判成非法。
+    for good in [
+        "http://[::1]:8080",
+        "http://xn--fsq.com",
+        "https://hub.example.com:443",
+        "https://ba.example.com/agent?tenant=acme",
+        "https://example.com/hub",
+    ]:
         monkeypatch.setenv("BLADE_SERVICE_HUB_URL", good)
         assert optional_service_url("hub") == good, f"{good!r} 不该被判非法"
 
