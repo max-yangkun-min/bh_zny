@@ -19,6 +19,11 @@ let cached: Promise<PublicEndpoints> | null = null;
 // 所以重试在这里做完：三次、退避 0.5s/1.5s，覆盖一次容器重启的窗口。
 const RETRY_DELAYS_MS = [500, 1500];
 
+// 每次尝试的超时。没有它，一个「连得上但不返回」的 /config.json（半开连接、
+// 后端卡死）会让 fetch 永远不 reject：重试循环推进不了，RuntimeProvider 卡在
+// Promise.all 上，整个 SPA 停在加载页——比降级成空表严重得多。
+const ATTEMPT_TIMEOUT_MS = 5000;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function parseTable(data: unknown): PublicEndpoints {
@@ -34,10 +39,18 @@ function parseTable(data: unknown): PublicEndpoints {
 }
 
 async function fetchTable(url: string): Promise<PublicEndpoints> {
-  const r = await fetch(url, { credentials: "omit" });
-  // 非 2xx 必须当失败：否则 502/503 会被当成「表是空的」缓存下来。
-  if (!r.ok) throw new Error(`config.json: HTTP ${r.status}`);
-  return parseTable(await r.json());
+  // 用 AbortController + setTimeout 而不是 AbortSignal.timeout()：后者要 Chrome 103+，
+  // 正好卡在本项目的构建目标线上（vite build.target = chrome103）。
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS);
+  try {
+    const r = await fetch(url, { credentials: "omit", signal: ctrl.signal });
+    // 非 2xx 必须当失败：否则 502/503 会被当成「表是空的」缓存下来。
+    if (!r.ok) throw new Error(`config.json: HTTP ${r.status}`);
+    return parseTable(await r.json());
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function loadPublicEndpoints(): Promise<PublicEndpoints> {
