@@ -56,7 +56,7 @@ kb_chunks_vec    vec0(embedding float[dim], kb_id integer partition key)   -- sq
 
 ## 3. bh 接口契约（`/api/kb`）
 
-鉴权：用户接口走现有用户 Bearer/session（auth 开着时读接口也必须登录，匿名 401；auth 关着=本地模式全可见）；`/events`、`/sources`(bos_file)、`/sources/by-subscription/*` 的 bos 回调走 bo `client_credentials` 服务票（`typ=service`, `sub=client:blade-os`，client 需在 `kb_trusted_service_clients`）。服务票不能走通用 `DELETE /sources/{sid}`（只能按自己的 subscription 解绑）。`content_url` 只在 origin 精确等于 `blade_os_base_url` 时附带 bos 服务票，不跟随重定向，50MB 封顶。
+鉴权：用户接口走现有用户 Bearer/session（auth 开着时读接口也必须登录，匿名 401；auth 关着=本地模式全可见）；`/events`、`/sources`(bos_file)、`/sources/by-subscription/*` 的 bos 回调走 bo `client_credentials` 服务票（`typ=service`, `sub=client:blade-os`，client 需在 `kb_trusted_service_clients`）。服务票不能走通用 `DELETE /sources/{sid}`（只能按自己的 subscription 解绑）。`content_url` 只在 origin 精确等于内部投影 `optional_service_url("os")`（见 `blade_hub/endpoints.py`）时附带 bos 服务票，不跟随重定向，50MB 封顶。
 
 ### 3.1 库管理
 ```

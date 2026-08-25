@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..config import settings
+from ..endpoints import optional_service_url
 from .chunk import chunk_pages
 from .embedding import get_embedder, safe_embed
 from .parse import UnsupportedFile, parse_bytes
@@ -122,8 +123,10 @@ class Indexer:
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise RuntimeError(f"content_url 非法: {url[:80]}")
         headers = {}
-        # 只有 origin 完全等于配置的 bos 地址才带 bos 服务票（防 host 前缀伪造把票送到别处）。
-        bos = urlsplit(settings.blade_os_base_url.strip()) if settings.blade_os_base_url.strip() else None
+        # 只有 origin 完全等于内部投影配置的 bos 地址才带 bos 服务票（防 host 前缀伪造把票
+        # 送到别处）。这是后端互调的地址比对，走内部投影，不查公开表。
+        bos_internal = optional_service_url("os")
+        bos = urlsplit(bos_internal) if bos_internal else None
         if (
             settings.blade_os_service_token
             and bos is not None
@@ -208,10 +211,13 @@ def reset_indexer() -> None:
 
 
 async def notify_bos_unsubscribe(subscription_ids: list[str]) -> None:
-    """bh 删库/解绑 → 通知 bos 撤订阅。bos 没配就算了；失败只记日志（bos 侧有对账）。"""
-    if not subscription_ids or not settings.blade_os_enabled():
+    """bh 删库/解绑 → 通知 bos 撤订阅（后端互调，走内部投影）。bos 没配就算了；
+    失败只记日志（bos 侧有对账）。"""
+    if not subscription_ids:
         return
-    base = settings.blade_os_base_url.rstrip("/")
+    base = optional_service_url("os")
+    if not base:
+        return
     headers = {"Authorization": f"Bearer {settings.blade_os_service_token}"} if settings.blade_os_service_token else {}
     async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout, headers=headers) as c:
         for sid in subscription_ids:

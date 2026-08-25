@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 
 from ..auth.deps import optional_user_id_strict_token, require_write_access
 from ..config import settings
+from ..endpoints import public_service_url
 
 from .deps import Caller, require_service, user_or_service
 from .embedding import get_embedder, get_reranker, NoneEmbedder
@@ -104,23 +105,11 @@ def _display_names(user_ids: list[str]) -> list[str]:
     return out
 
 
-def _bos_public_base(request: Request) -> str:
-    """浏览器可达的 bos 地址：配了 blade_os_public_base_url 用它；否则按当前请求 host 的
-    hostname + blade_os_base_url 的端口推断（同 solutions.solution_integrations 的做法，
-    bh 与 blade-os 同机不同端口是常见布局，内部 hostname 浏览器通常解析不了）。"""
-    base = settings.blade_os_public_base_url.strip()
-    if base:
-        return base.rstrip("/")
-    internal = settings.blade_os_base_url.strip()
-    if not internal:
-        return ""
-    from urllib.parse import urlparse
-
-    port = urlparse(internal).port
-    host = request.url.hostname or "localhost"
-    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
-    base = f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
-    return base.rstrip("/")
+def _bos_public_base() -> str:
+    """浏览器可达的 bos 地址：走公开投影 public_service_url("os")。没配就是没配——
+    不拿内部投影顶、不按请求 host 推导端口（线上部署方案 RFC v2.1：两个投影独立，
+    互不回退/推导；预览链接是给浏览器点的用户可见地址，必须走公开投影）。"""
+    return (public_service_url("os") or "").rstrip("/")
 
 
 def _preview_url(hit: Hit, bos_base: str) -> str | None:
@@ -186,8 +175,8 @@ async def lookup_sources(
 
 
 @router.post("/search", response_model=SearchOut)
-async def search_all(body: SearchIn, request: Request, user_id: str | None = Depends(kb_reader)):
-    return await _search(body, request, user_id, kb_id=None)
+async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
+    return await _search(body, user_id, kb_id=None)
 
 
 @router.get("/{kb_id}", response_model=CollectionDetail)
@@ -465,14 +454,12 @@ async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(r
 
 # ---------------------------------------------------------------- search
 @router.post("/{kb_id}/search", response_model=SearchOut)
-async def search_one(
-    kb_id: int, body: SearchIn, request: Request, user_id: str | None = Depends(kb_reader)
-):
+async def search_one(kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader)):
     await _get_kb_or_404(kb_id, user_id)
-    return await _search(body, request, user_id, kb_id=kb_id)
+    return await _search(body, user_id, kb_id=kb_id)
 
 
-async def _search(body: SearchIn, request: Request, user_id: str | None, *, kb_id: int | None) -> SearchOut:
+async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> SearchOut:
     t0 = time.perf_counter()
     store = get_store()
     visible = set(await asyncio.to_thread(store.visible_kb_ids, user_id))
@@ -523,7 +510,7 @@ async def _search(body: SearchIn, request: Request, user_id: str | None, *, kb_i
                 logger.warning("kb: rerank 失败，按融合分返回: %s", exc)
     hits = hits[: body.top_k]
     scores = scores[: body.top_k]
-    bos_base = _bos_public_base(request)
+    bos_base = _bos_public_base()
     return SearchOut(
         took_ms=int((time.perf_counter() - t0) * 1000),
         hits=[_hit_out(h, bos_base, scores[i]) for i, h in enumerate(hits)],

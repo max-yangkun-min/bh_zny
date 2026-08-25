@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -430,12 +431,16 @@ def api(tmp_path, monkeypatch):
     from blade_hub.auth.db import configure_user_db, get_user_db
     from blade_hub.main import app
 
-    monkeypatch.setattr(settings, "gitea_base_url", "http://gitea.test")  # gitea 模式才开 auth
+    # 服务地址走新的两投影查表（blade_hub.endpoints）：内部投影用 env，公开投影
+    # 走 endpoints.json 文件，两者独立、不互相回退（线上部署方案 RFC v2.1 阶段一）。
+    monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_upload_dir", str(tmp_path / "up"))
     monkeypatch.setattr(settings, "rerank_enabled", False)
-    monkeypatch.setattr(settings, "blade_os_base_url", "")
-    monkeypatch.setattr(settings, "blade_os_public_base_url", "http://bos.test")
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)  # 内部 os 地址不配（测公开/内部不互相顶替）
+    endpoints_file = tmp_path / "endpoints.json"
+    endpoints_file.write_text(json.dumps({"services": {"os": "http://bos.test"}}), encoding="utf-8")
+    monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(endpoints_file))
     configure_user_db(tmp_path / "auth.db")
     store = pipeline.configure_store(str(tmp_path / "kb.db"))
     pipeline.reset_indexer()
