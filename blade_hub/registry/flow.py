@@ -204,7 +204,10 @@ import asyncio
 import re
 import sys
 
-sys.path.insert(0, "/usr/local/lib/blade")
+# harness 随每次运行由 ba 写进快照(main.py 同目录),脚本目录天然最优先;
+# /usr/local/lib/blade 是沙盒镜像里烙的旧版 harness,只能垫底兜路径缺失,
+# 绝不能 insert(0)——那会让旧版(无 env 参数的 sh)永远压过快照里的新版。
+sys.path.append("/usr/local/lib/blade")
 import blade_workflow as wf  # noqa: E402
 
 
