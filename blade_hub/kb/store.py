@@ -685,17 +685,40 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def list_documents(self, kb_id: int, *, status: str | None = None, limit: int = 200) -> list[dict]:
+    def count_documents(self, kb_id: int, *, status: str | None = None) -> int:
+        conn = self._read()
+        try:
+            if status:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM kb_documents WHERE kb_id=? AND status=?", (kb_id, status)
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(*) AS n FROM kb_documents WHERE kb_id=?", (kb_id,)).fetchone()
+            return int(row["n"])
+        finally:
+            self._close_read(conn)
+
+    def list_documents(
+        self, kb_id: int, *, status: str | None = None, limit: int = 200, offset: int = 0
+    ) -> list[dict]:
+        """按 updated_at 倒序分页。
+
+        排序补了 ``id DESC`` 做次级键：``updated_at`` 会大量并列（同一批 bos 事件写进来的
+        时间戳相同），只按它排的话翻页时行的相对顺序不稳定，会出现某些行在两页里重复、
+        另一些一次都不出现。
+        """
         conn = self._read()
         try:
             if status:
                 rows = conn.execute(
-                    "SELECT * FROM kb_documents WHERE kb_id=? AND status=? ORDER BY updated_at DESC LIMIT ?",
-                    (kb_id, status, limit),
+                    "SELECT * FROM kb_documents WHERE kb_id=? AND status=?"
+                    " ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                    (kb_id, status, limit, offset),
                 )
             else:
                 rows = conn.execute(
-                    "SELECT * FROM kb_documents WHERE kb_id=? ORDER BY updated_at DESC LIMIT ?", (kb_id, limit)
+                    "SELECT * FROM kb_documents WHERE kb_id=? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                    (kb_id, limit, offset),
                 )
             return [dict(r) for r in rows]
         finally:

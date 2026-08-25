@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 
 from ..auth.deps import optional_user_id_strict_token, require_write_access
 from ..config import settings
@@ -205,7 +205,15 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
 async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | None = Depends(require_write_access)):
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    row = await asyncio.to_thread(get_store().update_collection, kb_id, **body.model_dump(exclude_none=True))
+    fields = body.model_dump(exclude_none=True)
+    try:
+        row = await asyncio.to_thread(get_store().update_collection, kb_id, **fields)
+    except Exception as exc:  # UNIQUE：改成自己已有的重名，和创建接口一样翻成 409 而不是 500
+        if "UNIQUE" in str(exc):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, f"已有同名知识库: {fields.get('name', '')}"
+            ) from exc
+        raise
     return CollectionOut(**row)  # type: ignore[arg-type]
 
 
@@ -229,10 +237,22 @@ async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader)):
 async def list_documents(
     kb_id: int,
     status_: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
 ):
+    """分页返回；总数放在 ``X-Total-Count`` 响应头里（响应体保持数组，前端不用改结构）。
+
+    没有分页参数时超出 200 份的文档在 UI 和 API 上都枚举不到——它们的失败状态、重建
+    索引、删除入口全都够不着，前端轮询也会因为看不到仍在 pending 的旧文档而提前停。
+    """
     await _get_kb_or_404(kb_id, user_id)
-    rows = await asyncio.to_thread(get_store().list_documents, kb_id, status=status_)
+    store = get_store()
+    rows = await asyncio.to_thread(store.list_documents, kb_id, status=status_, limit=limit, offset=offset)
+    total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [DocumentOut(**r, reindexable=bool(r["content_url"])) for r in rows]
 
 

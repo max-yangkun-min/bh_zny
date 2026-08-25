@@ -28,6 +28,7 @@ import {
   type KbDocument,
   type KbHit,
 } from "../api/kbClient";
+import { buildBaKbAskUrl } from "../api/http";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
@@ -142,7 +143,7 @@ export default function KbDetailPage() {
     }
   };
 
-  const askUrl = bladeAgentUrl ? `${bladeAgentUrl.replace(/\/$/, "")}/?kb=${kbId}` : null;
+  const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
 
   if (error && !kb) {
     return (

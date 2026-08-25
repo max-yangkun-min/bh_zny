@@ -747,6 +747,46 @@ async def test_upload_batch_is_all_or_nothing(api):
     assert not updir.exists() or list(updir.iterdir()) == []
 
 
+async def test_rename_to_existing_name_returns_409(api):
+    """改名撞上自己已有的同名库要返回 409（可操作），不是唯一索引冒出来的 500
+    （codex 七轮 review）。"""
+    c = api["c"]
+    a = (await c.post("/api/kb", json={"name": "甲"}, headers=api["alice"])).json()["id"]
+    assert (await c.post("/api/kb", json={"name": "乙"}, headers=api["alice"])).status_code == 201
+    r = await c.patch(f"/api/kb/{a}", json={"name": "乙"}, headers=api["alice"])
+    assert r.status_code == 409
+    # 改成没被占用的名字仍然正常
+    assert (await c.patch(f"/api/kb/{a}", json={"name": "丙"}, headers=api["alice"])).status_code == 200
+
+
+async def test_documents_pagination(api):
+    """文档列表要能翻页：没有 limit/offset 时超出默认 200 的文档在 UI 和 API 上都够不着
+    （失败状态/重建索引/删除入口全都摸不到，codex 七轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    store = api["store"]
+    src = await asyncio.to_thread(store.add_source, kb_id, type="upload")
+    for i in range(7):
+        await asyncio.to_thread(
+            store.upsert_document,
+            kb_id=kb_id, source_id=src["id"], path=f"d{i}.md", title=f"d{i}", mtime=1 + i, size=1,
+        )
+
+    async def page(**kw):
+        r = await c.get(f"/api/kb/{kb_id}/documents", params=kw, headers=api["alice"])
+        assert r.status_code == 200, r.text
+        return r
+
+    first = await page(limit=3, offset=0)
+    assert first.headers["X-Total-Count"] == "7"  # 总数走响应头，翻页时前端才知道还有多少
+    second = await page(limit=3, offset=3)
+    rest = await page(limit=3, offset=6)
+    ids = [d["id"] for d in first.json()] + [d["id"] for d in second.json()] + [d["id"] for d in rest.json()]
+    # 分页必须无重、无漏（updated_at 大量并列，靠 id 做次级排序键才稳定）
+    assert len(ids) == 7 and len(set(ids)) == 7
+    assert set(ids) == {d["id"] for d in (await page(limit=100)).json()}
+
+
 async def test_unsupported_upload_and_failed_doc(api):
     c = api["c"]
     kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]

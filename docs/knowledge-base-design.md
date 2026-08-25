@@ -142,7 +142,7 @@ worker：拉内容 → 解析(markitdown/pypdf/docx/md/txt/html) → 切片(按�
 - 单进程内一个 writer 协程；embedding 调用可并发。SQLite 连接 `journal_mode=WAL, busy_timeout=5000`。
 - 公平：队列按 owner 轮转，一个人的大导入不饿死别人。
 - `KBIndex` 接口：`upsert_chunks(doc_id, chunks, embeddings)` / `delete_doc(doc_id)` / `search(kb_ids, q_tokens, q_vec, k)`；v1 只实现 `SqliteKBIndex`。
-- Embedding：`EMBEDDING_PROVIDER=local|openai_compatible|none`，local 默认 `BAAI/bge-small-zh-v1.5`（fastembed，权重随镜像；升级选 `jinaai/jina-embeddings-v2-base-zh`），外部填 `EMBEDDING_BASE_URL/MODEL`。Rerank：`RERANK_ENABLED`（默认 false，CPU 太慢；开了对 top 2k 候选重排），`BAAI/bge-reranker-base`。换 embedding 模型 = 删 kb.db 重建（全库一个向量维度）。
+- Embedding：`BLADE_HUB_EMBEDDING_PROVIDER=local|openai_compatible|none`，local 默认 `BAAI/bge-small-zh-v1.5`（fastembed，权重随镜像；升级选 `jinaai/jina-embeddings-v2-base-zh`），外部填 `BLADE_HUB_EMBEDDING_BASE_URL` / `BLADE_HUB_EMBEDDING_MODEL`。Rerank：`BLADE_HUB_RERANK_ENABLED`（默认 false，CPU 太慢；开了对 top 2k 候选重排），`BAAI/bge-reranker-base`。换 embedding 模型 = 删 kb.db 重建（全库一个向量维度）。
 
 ## 5. bos 侧
 
@@ -177,7 +177,12 @@ GET    /api/v1/files/internal/download?token=…    一次性签名链接（或�
 
 ## 7. 部署（bd / compose）
 
-- bh 新增 env：`KB_DB_PATH`（默认 `./data/kb.db`）、`EMBEDDING_PROVIDER`、`EMBEDDING_MODEL`、`EMBEDDING_BASE_URL`、`RERANK_ENABLED`。
+- bh 新增 env（**都带 `BLADE_HUB_` 前缀**——`Settings.model_config` 的 `env_prefix` 是 `BLADE_HUB_`，这些字段没定义无前缀别名，写成不带前缀的名字会被静默忽略、悄悄用默认值）：
+  - `BLADE_HUB_KB_DB_PATH`（默认 `./data/kb.db`）
+  - `BLADE_HUB_KB_UPLOAD_DIR`（默认 `./data/kb_uploads`）
+  - `BLADE_HUB_EMBEDDING_PROVIDER` / `BLADE_HUB_EMBEDDING_MODEL` / `BLADE_HUB_EMBEDDING_BASE_URL` / `BLADE_HUB_EMBEDDING_API_KEY`
+  - `BLADE_HUB_RERANK_ENABLED` / `BLADE_HUB_RERANK_MODEL`
+  - `BLADE_HUB_KB_TRUSTED_SERVICE_CLIENTS`（默认 `blade-os`）
 - bh 镜像预置 `bge-small-zh-v1.5` + `bge-reranker-base` 权重（`FASTEMBED_CACHE_PATH=/app/models`）；`pip` 增 `sqlite-vec pypdf`，optional `kb-local=[fastembed]`。
 - bo：注册 blade-os → skill-registry 的 client_credentials 受众；skill-registry 的 `exchange_audiences` 含 blade-os（换票用）。
 - bos：`services[]` 无新增（引擎在 bh 进程内）。
