@@ -248,7 +248,7 @@ def _pat_encryption_ready() -> bool:
 
 
 async def _bo_link_healthy() -> bool:
-    """委托模式下探一把 BO 内部端点可达性（GET {bo_internal_url}/health）。
+    """委托模式下探一把 BO 内部端点可达性（GET {内部投影的 oauth 地址}/health）。
 
     委托部署的供给依赖 BO 真能返回 PAT；BO 宕机或 oauth 内部地址配错时，供给会静默
     失败、随后请求回退到缺 admin token 路径报 503——就绪必须在此之前判失败。
@@ -269,7 +269,7 @@ async def _bo_link_healthy() -> bool:
 async def ready(response: Response):
     """就绪探针（readiness）：后端真的可用才 200，否则 503。
 
-    - gitea 模式（配了 ``gitea_base_url``）：Gitea 必须可达 **且 admin token 必须有效**。
+    - gitea 模式（内部投影里有 ``gitea``）：Gitea 必须可达 **且 admin token 必须有效**。
       只"可达"不够——token 空/失效时匿名/未配发请求仍会 503（见 routers/skills.py），
       所以这里实打一把鉴权调用（GET /user）确认 token 真能用，避免空 token 蒙混成就绪。
     - local 模式（没配 gitea）：``local_data_path`` 必须可用——已是目录，或尚不存在但父
