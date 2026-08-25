@@ -127,7 +127,8 @@ POST /api/kb/search           跨我可见的全部库（body 可带 kb_ids[] �
 ### 3.5 状态
 ```
 GET /api/kb/{id}/status        {documents: {pending, indexing, ready, failed}, queue_position?}
-GET /api/kb/sources/lookup?paths=a,b,c   → 哪些 path 已在库里（bos 文件管理器角标）
+GET /api/kb/sources/lookup?paths=a&paths=b   → 哪些 path 已在库里（bos 文件管理器角标）
+  # 重复传参，不用逗号分隔：路径里合法地可以带逗号，且查询串在到达处理函数前已被解码，编码也救不回来
 ```
 
 ## 4. bh 内部：索引流水线
@@ -148,7 +149,7 @@ worker：拉内容 → 解析(markitdown/pypdf/docx/md/txt/html) → 切片(按�
 
 ### 5.1 前端（文件管理器）
 - 右键菜单加「加入知识库」（文件/文件夹均可，多选可）→ 弹窗：`GET bh /api/kb` 选已有库或新建 → 调 bos 后端 `POST /api/v1/kb-subscriptions`（见下）→ 通知"已加入，索引中"。
-- 已入库角标：列表渲染时 `GET bh /api/kb/sources/lookup?paths=…`。
+- 已入库角标：列表渲染时 `GET bh /api/kb/sources/lookup?paths=…&paths=…`（重复传参，勿用逗号分隔）。
 - 右键「用智能助手问这个」→ 打开 ba 并预填 `@库名`。
 - 桌面 `external` 图标「知识库」→ `http://{HOST}:8010/#/kb`。
 

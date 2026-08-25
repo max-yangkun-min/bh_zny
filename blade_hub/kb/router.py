@@ -172,10 +172,17 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
 
 @router.get("/sources/lookup")
 async def lookup_sources(
-    paths: str = Query(..., description="逗号分隔的路径"),
+    paths: list[str] = Query(..., description="重复传参：?paths=a&paths=b"),
     user_id: str | None = Depends(kb_reader),
 ):
-    items = [p for p in paths.split(",") if p]
+    """哪些路径已经在（调用方可见的）知识库里——bos 文件管理器画「已入库」角标用。
+
+    用重复的 ``paths`` 参数而不是逗号分隔：文件名和目录名里合法地可以带逗号
+    （``docs/Q1,Q2/report.pdf``），而 FastAPI 在我们拿到值之前就已经把查询串解码了，
+    所以调用方就算把逗号百分号编码也救不回来——照样会被切成两个不相干的路径，真实文件
+    反而标不出已入库。分隔符方案在这里没有可用的转义，所以直接换成结构化的重复传参。
+    """
+    items = [p for p in paths if p]
     return await asyncio.to_thread(get_store().lookup_paths, user_id, items)
 
 

@@ -164,13 +164,17 @@ class KBStore:
         with self._lock:
             self._w.executescript(_SCHEMA)
             self._w.commit()
-            self._ensure_bos_subscription_unique()
         with self._lock:
             if self._get_meta("schema_version") is None:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
+        # 向量元数据必须在重复清理**之前**准备好：清理会走 _delete_doc_index()，那里要读
+        # vector_enabled → self._vec_dim。放在后面的话，"装了 sqlite-vec + 库里真的有重复
+        # source"这个组合（正是这段迁移要修的状态）会在启动时抛 AttributeError，服务起不来。
         self._vec_dim = int(self._get_meta("vec_dim") or 0)
         if self._vec_ok and self._vec_dim:
             self._ensure_vec_table(self._vec_dim)
+        with self._lock:
+            self._ensure_bos_subscription_unique()
 
     # ------------------------------------------------------------------ conn
     def _connect(self) -> sqlite3.Connection:

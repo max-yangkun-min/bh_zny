@@ -549,6 +549,52 @@ def test_rename_over_existing_destination(tmp_path):
     s.close()
 
 
+def test_startup_dedupe_with_vectors_enabled(tmp_path):
+    """启动期的重复 source 清理会调 _delete_doc_index()，那里要读 vector_enabled →
+    self._vec_dim。向量元数据必须在清理之前就绪，否则"装了 sqlite-vec + 库里真有重复
+    source"这个组合（正是这段迁移要修的状态）会在启动时 AttributeError，服务起不来。
+
+    必须同时具备**向量启用**和**真实重复数据**才测得出来，只测干净启动是测不到的
+    （codex 十一轮 review：P1，且是上一轮我自己引入的回归）。"""
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    assert s.ensure_vec_dim(4), "这条用例的前提就是 sqlite-vec 可用"
+    assert s.vector_enabled
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    keep = s.get_or_create_upload_source(kb["id"])
+    doc_a, _ = s.upsert_document(kb_id=kb["id"], source_id=keep["id"], path="dup.md", title="a", mtime=1, size=1)
+    s.claim(doc_a)
+    s.replace_chunks(doc_a, kb["id"], [ChunkIn(0, "苹果")], [[1, 0, 0, 0]])
+    s.mark_ready(doc_a, "h1")
+
+    # 造出"迁移之前"的脏状态：去掉唯一索引，插一条重复的 upload source，并让它带一份
+    # 同路径文档 + 带向量的切片（这样合并时才会走到 _delete_doc_index 的冲突分支）
+    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_upload")
+    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_sub")
+    cur = s._w.execute(
+        "INSERT INTO kb_sources(kb_id,type,root_path,bos_subscription_id,created_at) VALUES(?,'upload','','',?)",
+        (kb["id"], "2026-01-01T00:00:00+00:00"),
+    )
+    dup_src = int(cur.lastrowid)
+    doc_b, _ = s.upsert_document(kb_id=kb["id"], source_id=dup_src, path="dup.md", title="b", mtime=1, size=1)
+    s.claim(doc_b)
+    s.replace_chunks(doc_b, kb["id"], [ChunkIn(0, "香蕉")], [[0, 1, 0, 0]])
+    s.mark_ready(doc_b, "h2")
+    assert len([r for r in s.list_sources(kb["id"]) if r["type"] == "upload"]) == 2
+    s.close()
+
+    # 重开 = 走启动迁移。修复前这里直接 AttributeError: _vec_dim
+    s2 = KBStore(db)
+    assert s2.vector_enabled
+    assert len([r for r in s2.list_sources(kb["id"]) if r["type"] == "upload"]) == 1
+    # 冲突那份被丢掉，保留侧完好；被删那份的切片不能留在索引里
+    assert s2.get_document(doc_a) is not None
+    assert s2.get_document(doc_b) is None
+    assert s2.search(kb_ids=[kb["id"]], query="香蕉", query_vec=None, mode="bm25") == []
+    assert s2.search(kb_ids=[kb["id"]], query="苹果", query_vec=None, mode="bm25")
+    s2.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")
@@ -734,7 +780,7 @@ async def test_bos_events_flow(api, monkeypatch):
     assert hit["path"] == "文档/周报/w1.md"
     assert hit["preview_url"].startswith("http://bos.test/#open-app?id=file-preview&path=")
     # lookup 角标
-    r = await c.get("/api/kb/sources/lookup", params={"paths": "文档/周报/w1.md,别的/x"}, headers=api["alice"])
+    r = await c.get("/api/kb/sources/lookup", params=[("paths", "文档/周报/w1.md"), ("paths", "别的/x")], headers=api["alice"])
     assert list(r.json()) == ["文档/周报/w1.md"]
     # rename + delete
     ev2 = {"subscription_id": "sub-1", "events": [{"op": "rename", "old_path": "文档/周报/w1.md", "path": "文档/周报/w1-final.md"}]}
@@ -959,6 +1005,29 @@ async def test_upload_source_created_once_under_concurrency(api):
     # 同名文件是覆盖语义，只该有一份文档
     docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
     assert len([d for d in docs if d["path"] == "same.md"]) == 1
+
+
+async def test_lookup_paths_with_commas(api):
+    """路径里合法地可以带逗号；用逗号分隔多路径的话会被切成两个不相干的路径，真实文件
+    反而标不出「已入库」。改成重复传参后要能正确命中（codex 十一轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    body = {"type": "bos_file", "root_path": "docs/Q1,Q2", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
+
+    tricky = "docs/Q1,Q2/report.pdf"
+    r = await c.get("/api/kb/sources/lookup", params=[("paths", tricky)], headers=api["alice"])
+    assert r.status_code == 200
+    # 带逗号的整条路径必须原样匹配到这个库，而不是被切成 "docs/Q1" 和 "Q2/report.pdf"
+    assert list(r.json()) == [tricky]
+    assert r.json()[tricky][0]["kb_id"] == kb_id
+    # 多个路径靠重复传参，互不干扰
+    r = await c.get(
+        "/api/kb/sources/lookup",
+        params=[("paths", tricky), ("paths", "别的/x")],
+        headers=api["alice"],
+    )
+    assert list(r.json()) == [tricky]
 
 
 async def test_unsupported_upload_and_failed_doc(api):
