@@ -140,6 +140,18 @@ def test_dotenv_fills_service_vars(monkeypatch, tmp_path):
     assert "BLADE_HUB_PORT" not in os.environ
 
 
+def test_dotenv_loads_blade_env(monkeypatch, tmp_path):
+    """.env.example 把 BLADE_ENV=dev 记为开发投影的开关——不补读它，照文档配了也不生效，
+    公开表恒为空、本地开发所有跨服务入口全隐藏。"""
+    monkeypatch.delenv("BLADE_ENV", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_AGENT_URL", "http://ba:8020")
+    env = tmp_path / ".env"
+    env.write_text("BLADE_ENV=dev\n", encoding="utf-8")
+    endpoints._load_dotenv(env)
+    assert os.environ.get("BLADE_ENV") == "dev"
+    assert public_service_url("agent") == "http://ba:8020"
+
+
 def test_dotenv_does_not_override_real_env(monkeypatch, tmp_path):
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://real:3000")
     env = tmp_path / ".env"

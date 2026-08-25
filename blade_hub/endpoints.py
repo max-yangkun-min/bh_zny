@@ -33,6 +33,9 @@ _SERVICE_ENV_RE = re.compile(r"BLADE_SERVICE_[A-Z0-9_]+_URL")
 # 显式写成这些值才允许用内部表投影公开表；其余（含未设置、拼错）一律按生产处理。
 _DEV_ENVS = {"dev", "development", "local", "test"}
 
+# 服务名以外、同样要从 .env 补读的键（都无 BLADE_HUB_ 前缀，pydantic 不管）。
+_DOTENV_EXTRA_KEYS = {"BLADE_ENDPOINTS_FILE", "BLADE_ENV"}
+
 
 def _normalize(raw: str) -> str:
     """把表里的值规整成可用地址，非法值一律当「未配置」。
@@ -60,7 +63,9 @@ def _load_dotenv(path: Path = Path(".env")) -> None:
     这些变量**不是** Settings 字段（它们无 ``BLADE_HUB_`` 前缀、跨组件共用同一份命名），
     而 pydantic-settings 读 ``.env`` 只填字段、不回写环境——不补这一手，照 .env.example
     配好的开发者会看到「配了等于没配」：Gitea 静默降级 local、部署能力关闭。
-    只认服务表相关的键，不做整体 source（数组值等交给 pydantic 自己解析）。
+    ``BLADE_ENV`` 同理：.env.example 把它作为开发投影的开关记在案上，漏读的话
+    本地开发照文档配了 ``BLADE_ENV=dev`` 也开不出投影，公开表恒为空。
+    只认这几个键，不做整体 source（数组值等交给 pydantic 自己解析）。
     """
     try:
         raw = path.read_text(encoding="utf-8")
@@ -72,7 +77,7 @@ def _load_dotenv(path: Path = Path(".env")) -> None:
             continue
         key, _, value = line.partition("=")
         key = key.strip()
-        if not (_SERVICE_ENV_RE.fullmatch(key) or key == "BLADE_ENDPOINTS_FILE"):
+        if not (_SERVICE_ENV_RE.fullmatch(key) or key in _DOTENV_EXTRA_KEYS):
             continue
         if key in os.environ:  # 显式 env 压过 .env
             continue
