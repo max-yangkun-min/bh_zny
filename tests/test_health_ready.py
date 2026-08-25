@@ -19,20 +19,29 @@ from blade_hub.config import settings
 from blade_hub.gitea.models import GiteaUser
 from blade_hub.main import health, ready
 
+_GITEA_ENV = "BLADE_SERVICE_GITEA_URL"
+_OAUTH_ENV = "BLADE_SERVICE_OAUTH_URL"
+
 
 @pytest.fixture(autouse=True)
 def _restore_gitea_state():
-    """每个用例后还原 base_url / admin token 并清掉 GiteaClient 单例缓存。"""
-    orig_url = settings.gitea_base_url
+    """每个用例后还原服务表里的 gitea 地址 / admin token 并清掉 GiteaClient 单例缓存。"""
+    orig_url = os.environ.get(_GITEA_ENV)
     orig_tok = settings.gitea_admin_token
     yield
-    settings.gitea_base_url = orig_url
+    if orig_url is None:
+        os.environ.pop(_GITEA_ENV, None)
+    else:
+        os.environ[_GITEA_ENV] = orig_url
     settings.gitea_admin_token = orig_tok
     gitea_runtime._client = None
 
 
 def _set_mode(base_url: str) -> None:
-    settings.gitea_base_url = base_url
+    if base_url:
+        os.environ[_GITEA_ENV] = base_url
+    else:
+        os.environ.pop(_GITEA_ENV, None)
     gitea_runtime._client = None  # 强制按新 base_url 重建/降级
 
 
@@ -126,7 +135,7 @@ async def test_ready_delegated_bo_mode_ok_when_bo_reachable(monkeypatch):
     不能因没有 admin token 把正确的委托部署误判 503。"""
     _set_mode("http://127.0.0.1:59999")
     settings.gitea_admin_token = ""
-    monkeypatch.setattr(settings, "bo_internal_url", "http://bo.internal:9000")
+    monkeypatch.setenv(_OAUTH_ENV, "http://bo.internal:9000")
     monkeypatch.setattr(settings, "bo_internal_secret", "shared-secret")
     client = gitea_runtime.get_gitea_client()
 
@@ -150,11 +159,11 @@ async def test_ready_delegated_bo_mode_ok_when_bo_reachable(monkeypatch):
 
 
 async def test_ready_delegated_bo_mode_bo_unreachable_returns_503(monkeypatch):
-    """委托模式但 BO 挂 / bo_internal_url 配错：供给会静默失败、随后请求 503，
+    """委托模式但 BO 挂 / oauth 内部地址配错：供给会静默失败、随后请求 503，
     就绪必须判失败（不能 gitea 可达就报绿）。"""
     _set_mode("http://127.0.0.1:59999")
     settings.gitea_admin_token = ""
-    monkeypatch.setattr(settings, "bo_internal_url", "http://bo.internal:9000")
+    monkeypatch.setenv(_OAUTH_ENV, "http://bo.internal:9000")
     monkeypatch.setattr(settings, "bo_internal_secret", "shared-secret")
     client = gitea_runtime.get_gitea_client()
 

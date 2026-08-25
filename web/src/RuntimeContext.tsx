@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { buildApiUrl } from "./api/http";
+import { loadPublicEndpoints } from "./api/endpoints";
 
 export type RuntimeMode = "gitea" | "local";
 
@@ -8,7 +9,6 @@ interface RuntimeInfo {
   mode: RuntimeMode;
   auth_enabled: boolean;
   legacy_migration_enabled?: boolean;
-  blade_agent_url?: string;
   app_version?: string | null;
   auth_mock?: boolean;
 }
@@ -17,8 +17,10 @@ interface RuntimeContextValue extends RuntimeInfo {
   loaded: boolean;
   isLocal: boolean;
   legacyMigrationEnabled: boolean;
-  // blade-agent 站点地址（运行时由后端 /api/runtime 下发，空=隐藏编辑/对话/AI 辅助入口）。
+  // blade-agent 站点地址（公开服务表 services.agent，空=隐藏编辑/对话/AI 辅助入口）。
   bladeAgentUrl: string;
+  // blade-os 站点地址（公开服务表 services.os，空=隐藏「上传镜像」跳转）。
+  bladeOsUrl: string;
   // 应用版本（后端 pyproject 版本），空=侧边栏不显示。
   appVersion: string;
   // mock 鉴权：登出时不跳外部 SSO（mock 没有真 casdoor，跳了会 404 跳死）。
@@ -33,6 +35,7 @@ const DEFAULT: RuntimeContextValue = {
   isLocal: false,
   legacyMigrationEnabled: false,
   bladeAgentUrl: "",
+  bladeOsUrl: "",
   appVersion: "",
   authMock: false,
 };
@@ -43,11 +46,20 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   const [info, setInfo] = useState<RuntimeContextValue>(DEFAULT);
 
   useEffect(() => {
-    fetch(buildApiUrl("/api/runtime"), { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: RuntimeInfo | null) => {
+    // 两路并行：/api/runtime 是本服务的运行时开关，config.json 是跨服务地址表。
+    Promise.all([
+      fetch(buildApiUrl("/api/runtime"), { credentials: "include" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      loadPublicEndpoints(),
+    ])
+      .then(([data, endpoints]: [RuntimeInfo | null, Awaited<ReturnType<typeof loadPublicEndpoints>>]) => {
+        const addresses = {
+          bladeAgentUrl: endpoints.agent ?? "",
+          bladeOsUrl: endpoints.os ?? "",
+        };
         if (!data) {
-          setInfo({ ...DEFAULT, loaded: true });
+          setInfo({ ...DEFAULT, ...addresses, loaded: true });
           return;
         }
         setInfo({
@@ -56,7 +68,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           loaded: true,
           isLocal: data.mode === "local",
           legacyMigrationEnabled: Boolean(data.legacy_migration_enabled),
-          bladeAgentUrl: (data.blade_agent_url ?? "").trim(),
+          ...addresses,
           appVersion: (data.app_version ?? "").trim(),
           authMock: Boolean(data.auth_mock),
         });

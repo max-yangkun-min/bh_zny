@@ -18,7 +18,7 @@ token 调 Gitea API 做可选的清理 + 重新播种。
     uv run python -m scripts.gitea_reset --all --yes
 
 环境变量（与 bh 一致，从 .env 读）：
-    BLADE_HUB_GITEA_BASE_URL
+    BLADE_SERVICE_GITEA_URL
     BLADE_HUB_GITEA_ADMIN_TOKEN
     BLADE_HUB_PRESETS_YAML_PATH
 """
@@ -113,7 +113,7 @@ async def main() -> int:
 
     client = get_gitea_client()
     if client is None:
-        logger.error("GITEA_BASE_URL 未配置")
+        logger.error("BLADE_SERVICE_GITEA_URL 未配置")
         return 1
     token = settings.gitea_admin_token
     if not token:

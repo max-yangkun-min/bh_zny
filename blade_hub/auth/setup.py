@@ -66,8 +66,8 @@ def _enforce_fail_close_startup_guards(config: AuthConfig) -> None:
 
     生产环境把两类"能静默绕过 license 的部署形态"提前拦成启动失败：
       1. mock 模式（``oauth.mock``）短路真实鉴权，生产禁止（dev/local 保留）。
-      2. license 门未配置：``license_base_url()``（license_url 或回退 bo_internal_url）
-         与 ``license_service_token`` 缺失会让运行期校验退化成 unknown，生产必须配齐。
+      2. license 门未配置：``license_base_url()``（内部投影的 oauth 地址）与
+         ``license_service_token`` 缺失会让运行期校验退化成 unknown，生产必须配齐。
     """
     if not _is_production():
         return
@@ -80,7 +80,7 @@ def _enforce_fail_close_startup_guards(config: AuthConfig) -> None:
 
     missing = []
     if not settings.license_base_url():
-        missing.append("BLADE_HUB_LICENSE_URL（或回退的 BLADE_HUB_BO_INTERNAL_URL）")
+        missing.append("BLADE_SERVICE_OAUTH_URL")
     if not settings.license_service_token.strip():
         missing.append("BLADE_HUB_LICENSE_SERVICE_TOKEN")
     if missing:

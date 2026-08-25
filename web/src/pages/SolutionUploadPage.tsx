@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Upload, ArrowLeft, HardDriveUpload } from "lucide-react";
-import { fetchSolutionOrgs, fetchSolutionIntegrations, uploadSolution } from "../api/solutionClient";
+import { fetchSolutionOrgs, uploadSolution } from "../api/solutionClient";
 import type { SolutionOrg } from "../api/solutionTypes";
+import { useRuntime } from "../RuntimeContext";
 
 export default function SolutionUploadPage() {
   const navigate = useNavigate();
   const fileRef = useRef<HTMLInputElement>(null);
+  // blade-os 的浏览器可达地址来自公开服务表（config.json 的 services.os）；空=隐藏入口。
+  const { bladeOsUrl } = useRuntime();
   const [orgs, setOrgs] = useState<SolutionOrg[]>([]);
   const [org, setOrg] = useState("");
   const [name, setName] = useState("");
@@ -14,7 +17,6 @@ export default function SolutionUploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bladeOsUrl, setBladeOsUrl] = useState<string | null>(null);
 
   useEffect(() => {
     fetchSolutionOrgs()
@@ -27,15 +29,12 @@ export default function SolutionUploadPage() {
         if (writable) setOrg(writable.id);
       })
       .catch(() => setOrgs([]));
-    fetchSolutionIntegrations()
-      .then((r) => setBladeOsUrl(r.blade_os_url))
-      .catch(() => setBladeOsUrl(null));
   }, []);
 
   function openImageManager() {
     if (!bladeOsUrl) return;
     // 跳到 blade-os 的「镜像管理」app（docker load 依赖镜像 tar）。
-    window.open(`${bladeOsUrl.replace(/\/$/, "")}/#open-app?id=image-manager`, "_blank", "noopener");
+    window.open(`${bladeOsUrl}/#open-app?id=image-manager`, "_blank", "noopener");
   }
 
   async function handleSubmit(e: React.FormEvent) {

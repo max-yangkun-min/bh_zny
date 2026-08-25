@@ -92,6 +92,24 @@ data/
 
 通过环境变量或 `.env` 文件配置，详见 `.env.example`。除 `OAUTH_CONFIG_YAML_PATH` 外，后端配置均使用 `BLADE_HUB_` 前缀。
 
+**服务地址不在这张表里**——它们走服务表（一张表、两个投影，见
+[线上部署改造 · 阶段一](docs/online-deployment-phase1.md)）：
+
+| 变量 / 文件 | 投影 | 说明 |
+|------|------|------|
+| `BLADE_SERVICE_GITEA_URL` | 内部 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
+| `BLADE_SERVICE_OAUTH_URL` | 内部 | blade-oauth 内网地址：委托取 PAT + license 门 |
+| `BLADE_SERVICE_OS_URL` | 内部 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
+| `BLADE_SERVICE_HUB_URL` | 内部 | 本服务的内网地址，blade-os 据此回拉方案归档；部署时缺则 503 |
+| `BLADE_ENDPOINTS_FILE` | 公开 | 公开服务表路径，默认 `/etc/blade/endpoints.json`；经 `GET /config.json` 下发给浏览器（`no-store`）。模板见 `configs/endpoints.example.json` |
+
+公开表提供 `services.agent`（技能编辑 / 方案对话 / 资源 AI 辅助入口，空=全隐藏）与
+`services.os`（「上传镜像」跳转，空=隐藏）。表里的值必须是带 scheme 与 host 的绝对
+http(s) URL，非法值当「未配置」。
+
+缺公开表文件时**默认不投影**：只有显式 `BLADE_ENV=dev|development|local|test` 才允许
+临时用内部表顶替（并打一行开发警告）。未设或写成 `prod`/`online` 一律按生产处理。
+
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `BLADE_HUB_HOST` | `0.0.0.0` | 监听地址 |
@@ -101,19 +119,13 @@ data/
 | `BLADE_HUB_AUTH_DB_PATH` | `./data/auth.db` | 用户 / oauth 账号 / 加密 PAT 库 |
 | `BLADE_HUB_RESOURCES_DB_PATH` | `./data/resources.db` | 用户私有 resource 元数据 + 凭据库 |
 | `OAUTH_CONFIG_YAML_PATH` | `./configs/oauth_config.yaml` | blade-auth-client OAuth YAML（**无前缀**）；文件不存在则 auth 禁用 |
-| `BLADE_HUB_GITEA_BASE_URL` | 空 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
 | `BLADE_HUB_GITEA_ADMIN_TOKEN` | 空 | Gitea site-admin token：bootstrap 预置、匿名浏览兜底、自建模式建号签 PAT |
 | `BLADE_HUB_GITEA_HTTP_TIMEOUT` | `10` | Gitea 请求超时（秒） |
 | `BLADE_HUB_PAT_ENCRYPTION_KEY` | 空 | 加密落库用户 Gitea PAT 的 Fernet 密钥；gitea 模式必配 |
 | `BLADE_HUB_PRESETS_YAML_PATH` | `./configs/presets.yaml` | 预置 org/skill 清单；文件不存在则跳过 bootstrap |
-| `BLADE_HUB_BLADE_AGENT_URL` | 空 | blade-agent 站点地址（浏览器可达裸 origin）；派生技能编辑 / 方案对话 / 资源 AI 辅助三个入口，空=全隐藏 |
-| `BLADE_HUB_BO_INTERNAL_URL` | 空 | 委托 blade-oauth 取用户 Gitea PAT 的内网地址（与 SECRET 同配才启用委托模式） |
-| `BLADE_HUB_BO_INTERNAL_SECRET` | 空 | 调 bo 内部接口的共享密钥（X-Internal-Secret） |
-| `BLADE_HUB_BLADE_OS_BASE_URL` | 空 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
+| `BLADE_HUB_BO_INTERNAL_SECRET` | 空 | 调 bo 内部接口的共享密钥（X-Internal-Secret）；与 `BLADE_SERVICE_OAUTH_URL` 同配才启用委托模式 |
 | `BLADE_HUB_BLADE_OS_SERVICE_TOKEN` | 空 | blade-os service token（Bearer） |
 | `BLADE_HUB_BLADE_OS_HTTP_TIMEOUT` | `15` | blade-os 请求超时（秒） |
-| `BLADE_HUB_BLADE_OS_PUBLIC_BASE_URL` | 空 | 〔可选〕浏览器跳 blade-os「镜像管理」地址；留空则按请求推断 |
-| `BLADE_HUB_SELF_PUBLIC_BASE_URL` | 空 | 〔可选〕blade-os 回拉本服务归档的基址；留空则用请求 base url |
 | `BLADE_HUB_LOCAL_DATA_PATH` | `./data/local` | 本地文件夹模式根目录（skills/ + solutions/） |
 | `BLADE_HUB_APP_VERSION` | 空 | 镜像版本号（CI 由 git tag 注入），侧边栏展示 |
 
@@ -121,7 +133,7 @@ data/
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `VITE_API_TARGET` | `http://localhost:${BLADE_HUB_PORT:-8010}` | Vite dev server `/api` 代理目标（仅 dev） |
+| `VITE_API_TARGET` | `http://localhost:${BLADE_HUB_PORT:-8010}` | Vite dev server `/api` 与 `/config.json` 代理目标（仅 dev） |
 
 ## 搜索机制
 
