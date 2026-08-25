@@ -143,6 +143,11 @@ class Indexer:
         snap = await asyncio.to_thread(self.store.claim, doc_id)
         if snap is None:
             return  # 已被别的循环/事件改走
+        # 只在真正跑到终态（成功/CAS 放弃/失败）时才清理本地暂存文件；应用关闭时
+        # stop() 会 cancel 这个任务，asyncio.CancelledError 会跳过下面所有赋值直接进
+        # finally——此时文档还停在 indexing，不能删文件，否则重启重置回 pending 后
+        # _fetch() 会发现文件已经没了，永久失败。
+        terminal = False
         try:
             data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
@@ -164,18 +169,22 @@ class Indexer:
             )
             if not written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
+                terminal = True  # 新事件已经带着新内容把文档改回 pending，这份旧快照的文件可以删了
                 return
             await asyncio.to_thread(self.store.mark_ready, doc_id, content_hash)
+            terminal = True
             logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], len(chunks))
         except UnsupportedFile as exc:
             await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", str(exc), only_if_indexing=True)
+            terminal = True
         except Exception as exc:
             logger.warning("kb: 文档 %s 索引失败: %s", snap.get("path"), exc)
             await asyncio.to_thread(
                 self.store.set_document_status, doc_id, "failed", f"{type(exc).__name__}: {exc}", only_if_indexing=True
             )
+            terminal = True
         finally:
-            if snap.get("local_path"):
+            if terminal and snap.get("local_path"):
                 try:
                     Path(snap["local_path"]).unlink(missing_ok=True)
                 except OSError:

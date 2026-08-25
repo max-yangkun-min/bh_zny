@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from pathlib import Path
@@ -120,6 +121,79 @@ def test_store_like_escape_and_cas(tmp_path):
     s.add_shares(kb["id"], ["v"], "u")
     s.remove_share(kb["id"], "v")
     assert s.get_collection(kb["id"])["visibility"] == "private"
+    s.close()
+
+
+def test_search_candidate_limit_prefilters_ready(tmp_path):
+    """候选池按 status='ready' 预过滤，不是查完 LIMIT 再筛：一份 failed 文档如果留着旧切片、
+    且排名比新文档靠前，不能把 candidates 配额占满导致新文档搜不到（codex 二轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    stale_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="stale.md", title="stale", mtime=1, size=1)
+    s.claim(stale_id)
+    s.replace_chunks(stale_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率")], None)
+    s.mark_ready(stale_id, "h1")
+    # 后续刷新失败：ready → pending(新事件) → indexing(claim) → failed，旧切片全程没清
+    # （这就是要挡的场景：kb_chunks 里还留着这份文档 ready 时代的切片）
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="stale.md", title="stale", mtime=2, size=1)
+    s.claim(stale_id)
+    s.set_document_status(stale_id, "failed", "boom", only_if_indexing=True)
+    fresh_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="fresh.md", title="fresh", mtime=1, size=1)
+    s.claim(fresh_id)
+    s.replace_chunks(fresh_id, kb["id"], [ChunkIn(0, "毛利率 变化")], None)
+    s.mark_ready(fresh_id, "h2")
+    # candidates=1：如果 failed 文档的切片没在 LIMIT 前被挡掉，稳赢 bm25 排名会独占唯一候选名额
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", candidates=1)
+    assert len(hits) == 1
+    assert hits[0].doc_id == fresh_id
+    s.close()
+
+
+def test_delete_pending_upload_removes_local_file(tmp_path):
+    """删一份还没被 indexer 认领（pending）的上传文档要把本地暂存文件一起清掉，否则 worker
+    永远认领不到这份已经不存在的任务，文件永久残留（codex 二轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    local = tmp_path / "pending_upload.bin"
+    local.write_bytes(b"data")
+    s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
+    )
+    assert local.exists()
+    assert s.delete_document_by_path(src["id"], "f.bin") is True
+    assert not local.exists()
+    s.close()
+
+
+async def test_indexer_cancel_keeps_indexing_file_for_retry(tmp_path, monkeypatch):
+    """索引中途被 cancel（应用关闭/重启）不能删本地文件：文档还停在 indexing，重启会被
+    reset_stuck_indexing 拉回 pending 重试，这时候文件必须还在，否则永久 failed（codex 二轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    local = tmp_path / "in_flight.bin"
+    local.write_bytes(b"data")
+    doc_id, _ = s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
+    )
+    idx = pipeline.Indexer(s)
+    doc = s.next_pending()
+    started = asyncio.Event()
+
+    async def hang_fetch(self, snap):
+        started.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(pipeline.Indexer, "_fetch", hang_fetch)
+    task = asyncio.create_task(idx.process(doc))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert local.exists()
+    assert s.get_document(doc_id)["status"] == "indexing"
     s.close()
 
 

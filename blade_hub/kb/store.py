@@ -520,12 +520,12 @@ class KBStore:
     def delete_document_by_path(self, source_id: int, path: str) -> bool:
         with self._lock:
             row = self._w.execute(
-                "SELECT id FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
+                "SELECT id, local_path, status FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
             ).fetchone()
             if not row:
                 # 目录删除：删前缀下全部
                 rows = self._w.execute(
-                    "SELECT id FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
+                    "SELECT id, local_path, status FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
                     (source_id, _like_escape(path.rstrip("/")) + "/%"),
                 ).fetchall()
                 if not rows:
@@ -539,6 +539,7 @@ class KBStore:
                 except Exception:
                     self._w.execute("ROLLBACK")
                     raise
+                self._cleanup_local_paths(rows)
                 return True
             self._w.execute("BEGIN")
             try:
@@ -548,7 +549,20 @@ class KBStore:
             except Exception:
                 self._w.execute("ROLLBACK")
                 raise
+            self._cleanup_local_paths([row])
             return True
+
+    @staticmethod
+    def _cleanup_local_paths(rows: Iterable[sqlite3.Row]) -> None:
+        """删文档行时顺手删还没被 worker 认领的本地暂存文件（indexing 态留给 worker 自己
+        claim() 拿到的快照在 finally 里兜底删，这里删了可能跟它正在读的文件抢跑）。"""
+        for r in rows:
+            local_path = r["local_path"]
+            if local_path and r["status"] != "indexing":
+                try:
+                    Path(local_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def get_document(self, doc_id: int) -> dict | None:
         conn = self._read()
@@ -722,19 +736,28 @@ class KBStore:
             q = ",".join("?" * len(kb_ids))
             bm25: dict[int, float] = {}
             vec: dict[int, float] = {}
+            # ready 过滤放在候选 LIMIT/k **之前**：过期/失败文档的旧切片如果留到候选阶段
+            # 之后才用 d.status='ready' 挡，会把真正命中的新切片挤出候选池（尤其小 top_k
+            # 场景），而不只是最终结果里混进几条脏数据。
             if mode in ("hybrid", "bm25"):
                 fq = fts_query(query)
                 if fq:
                     rows = conn.execute(
                         f"SELECT c.id AS id, bm25(kb_chunks_fts) AS s FROM kb_chunks_fts"
                         f" JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid"
-                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) ORDER BY s LIMIT ?",
+                        f" JOIN kb_documents d ON d.id = c.doc_id"
+                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) AND d.status='ready'"
+                        f" ORDER BY s LIMIT ?",
                         (fq, *kb_ids, candidates),
                     ).fetchall()
                     bm25 = {int(r["id"]): float(r["s"]) for r in rows}
             if mode in ("hybrid", "vector") and query_vec is not None and self.vector_enabled:
+                # sqlite-vec 的 KNN 只认识字面量/子查询 IN 列表做候选前置过滤（NOT IN、单个
+                # `=` 都不会被下推，实测直接吞成空结果），子查询 IN 没有这个问题。
                 rows = conn.execute(
-                    f"SELECT rowid, distance FROM kb_chunks_vec WHERE embedding MATCH ? AND k=? AND kb_id IN ({q})",
+                    f"SELECT rowid, distance FROM kb_chunks_vec WHERE embedding MATCH ? AND k=? AND kb_id IN ({q})"
+                    f" AND rowid IN (SELECT ch.id FROM kb_chunks ch JOIN kb_documents d ON d.id=ch.doc_id"
+                    f" WHERE d.status='ready')",
                     (sqlite_vec.serialize_float32(list(query_vec)), candidates, *kb_ids),
                 ).fetchall()
                 vec = {int(r["rowid"]): float(r["distance"]) for r in rows}
