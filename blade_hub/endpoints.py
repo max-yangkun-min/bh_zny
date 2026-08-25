@@ -33,6 +33,15 @@ _SERVICE_ENV_RE = re.compile(r"BLADE_SERVICE_[A-Z0-9_]+_URL")
 # 显式写成这些值才允许用内部表投影公开表；其余（含未设置、拼错）一律按生产处理。
 _DEV_ENVS = {"dev", "development", "local", "test"}
 
+# 允许 base URL 自带 query 的服务——**唯一判据是「消费者是否结构化合并」**，
+# 不是「这个服务重不重要」。目前只有 agent：
+#   · 后端 _open_solution_url() 用 urlsplit 拆开再合并；
+#   · 前端 buildBaSkillEditUrl() 用 URL 构造。
+# 两者都能正确保留 ?tenant=acme。其余服务（os 的「上传镜像」跳转等）都是
+# `${base}/#open-app?id=...` 这类裸拼接，base 带 query 会被污染成 ?tenant=acme/。
+# 将来某个服务的消费者改成结构化合并了，再往这里加。
+_QUERY_OK_SERVICES = frozenset({"agent"})
+
 # 服务名以外、同样要从 .env 补读的键（都无 BLADE_HUB_ 前缀，pydantic 不管）。
 _DOTENV_EXTRA_KEYS = {"BLADE_ENDPOINTS_FILE", "BLADE_ENV"}
 
@@ -93,9 +102,8 @@ def _normalize(raw: str, *, allow_query: bool = False) -> str:
     # path 是 ``/``，整条 API 路径跑进了 query 里。取 PAT、license 校验、BO 探活
     # 全是这种裸拼接，所以**内部投影一律不许带 query**。
     #
-    # 公开投影放行：那边唯一带 query 的用法是 agent 的 ``?tenant=acme``，由
-    # _open_solution_url() / buildBaSkillEditUrl() 用 URL 结构化合并（不是裸拼接），
-    # 是有意支持的多租户编辑器地址。
+    # 公开投影里也只有 _QUERY_OK_SERVICES 里的服务放行（见那里的说明）：
+    # 判据是消费者是否结构化合并，不是投影本身。
     if not allow_query and "?" in value:
         logger.warning("忽略非法地址 %r——内部投影的 base URL 不能带 ? query（会被拼接吞掉）", raw)
         return ""
@@ -211,8 +219,12 @@ def load_public_endpoints() -> dict[str, str]:
         # 变成 "None"/"False" 这种非空假地址，前端据此显示入口、后端据此生成坏链。
         out: dict[str, str] = {}
         for k, v in services.items():
-            # 公开投影允许 query：agent 的 ?tenant=acme 由调用方结构化合并。
-            if k in SERVICE_NAMES and isinstance(v, str) and (url := _normalize(v, allow_query=True)):
+            # 公开投影按服务放行 query：只有消费者结构化合并的服务才允许。
+            if (
+                k in SERVICE_NAMES
+                and isinstance(v, str)
+                and (url := _normalize(v, allow_query=k in _QUERY_OK_SERVICES))
+            ):
                 out[k] = url
         return out
 

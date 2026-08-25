@@ -122,7 +122,17 @@ def test_query_allowed_only_on_public_projection(monkeypatch, tmp_path):
     monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://bo:8080?tenant=x")
     assert optional_service_url("oauth") is None
 
-    _write_public(monkeypatch, tmp_path, {"agent": "https://ba.example.com/agent?tenant=acme"})
+    # 公开投影也不是一刀切放行：判据是「消费者是否结构化合并」，目前只有 agent。
+    # os 的「上传镜像」跳转是 `${base}/#open-app?id=...` 裸拼接，base 带 query
+    # 会被污染成 ?tenant=acme/。
+    _write_public(
+        monkeypatch,
+        tmp_path,
+        {
+            "agent": "https://ba.example.com/agent?tenant=acme",
+            "os": "https://os.example.com?tenant=acme",
+        },
+    )
     assert load_public_endpoints() == {"agent": "https://ba.example.com/agent?tenant=acme"}
 
 
