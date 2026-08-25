@@ -89,10 +89,14 @@ class Indexer:
 
     async def _loop(self) -> None:
         while not self._stop:
+            # clear 放在查库**之前**：kick() 可能正好落在"查完发现没有行、协程还没恢复"这个
+            # 窗口——查完之后再 clear 会把这次并发唤醒直接吞掉，新入队的文档只能傻等
+            # idle_poll 超时。clear 提前后，这期间的 kick() 会重新把 _wake 置位，wait()
+            # 立刻返回，不会漏掉。
+            self._wake.clear()
             exclude = [self._last_owner] if self._last_owner is not None else []
             doc = await asyncio.to_thread(self.store.next_pending, exclude)
             if doc is None:
-                self._wake.clear()
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=self._idle_poll)
                 except asyncio.TimeoutError:

@@ -519,34 +519,37 @@ class KBStore:
     def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
         """文件重命名走精确匹配；bos 目录重命名事件传的是目录路径，不会精确等于任何一份
         文档的 path，退化成对旧目录前缀做批量替换（转义 LIKE 通配符，一个事务原子提交）。
-        重命名的正好是这个 source 自己的 root_path 时，root_path 也要跟着改，否则
-        /sources/lookup 拿新路径去比对过时的旧 root 会判定"不属于这个库"。"""
+        重命名的正好是这个 source 自己的 root_path 时 root_path 也要跟着改——单文件订阅场景
+        被订阅的文件本身就是 root_path，这时候走的是精确匹配分支，不能提前 return 漏掉。"""
         with self._lock:
             now = _now()
-            cur = self._w.execute(
-                "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE source_id=? AND path=?",
-                (new_path, Path(new_path).name, now, source_id, old_path),
-            )
-            if cur.rowcount > 0:
-                return True
-            old_prefix = old_path.rstrip("/") + "/"
-            rows = self._w.execute(
-                "SELECT id, path FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
-                (source_id, _like_escape(old_path.rstrip("/")) + "/%"),
-            ).fetchall()
             src_row = self._w.execute("SELECT root_path FROM kb_sources WHERE id=?", (source_id,)).fetchone()
             root_matches = bool(src_row) and src_row["root_path"].rstrip("/") == old_path.rstrip("/")
-            if not rows and not root_matches:
-                return False
-            new_prefix = new_path.rstrip("/") + "/"
             self._w.execute("BEGIN")
             try:
-                for r in rows:
-                    new_p = new_prefix + r["path"][len(old_prefix):]
-                    self._w.execute(
-                        "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE id=?",
-                        (new_p, Path(new_p).name, now, r["id"]),
-                    )
+                cur = self._w.execute(
+                    "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE source_id=? AND path=?",
+                    (new_path, Path(new_path).name, now, source_id, old_path),
+                )
+                matched = cur.rowcount > 0
+                if not matched:
+                    old_prefix = old_path.rstrip("/") + "/"
+                    rows = self._w.execute(
+                        "SELECT id, path FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
+                        (source_id, _like_escape(old_path.rstrip("/")) + "/%"),
+                    ).fetchall()
+                    if rows:
+                        matched = True
+                        new_prefix = new_path.rstrip("/") + "/"
+                        for r in rows:
+                            new_p = new_prefix + r["path"][len(old_prefix):]
+                            self._w.execute(
+                                "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE id=?",
+                                (new_p, Path(new_p).name, now, r["id"]),
+                            )
+                if not matched and not root_matches:
+                    self._w.execute("ROLLBACK")
+                    return False
                 if root_matches:
                     self._w.execute("UPDATE kb_sources SET root_path=? WHERE id=?", (new_path.rstrip("/"), source_id))
                 self._w.execute("COMMIT")
@@ -758,7 +761,7 @@ class KBStore:
         query_vec: Sequence[float] | None,
         top_k: int = 8,
         mode: str = "hybrid",
-        candidates: int = 30,
+        candidates: int = 0,
         doc_ids: Sequence[int] | None = None,
         path_prefix: str = "",
     ) -> list[Hit]:
@@ -767,6 +770,10 @@ class KBStore:
             return []
         if query_vec is not None and len(query_vec) != self._vec_dim:
             query_vec = None  # 换了 embedding 模型/维度：不查向量，只 BM25（不炸）
+        if candidates <= 0:
+            # 候选池要跟着 top_k 走：固定常量会让 BM25-only 永远出不了超过这个常量的结果，
+            # hybrid 去重后也一样卡死，跟调用方要多少条（含 rerank 上层放大过的 top_k）无关。
+            candidates = max(30, top_k)
         conn = self._read()
         try:
             q = ",".join("?" * len(kb_ids))

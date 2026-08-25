@@ -73,6 +73,10 @@ export default function GlobalSearch() {
     () =>
       term
         ? allResources
+            // knowledgebase 类型资源的独立管理页（/knowledge-bases）已下线，改用能力中心
+            // /kb（原生知识库子系统，非 resources 注册表驱动）；旧 resources 表里如果还留着
+            // 这类行，没有路由可跳，搜到也没法点，过滤掉别让用户点进 /data-sources 迷路。
+            .filter((r) => r.type !== "knowledgebase")
             .filter((r) => `${r.name} ${r.type} ${r.subtype} ${r.driver ?? ""}`.toLowerCase().includes(term))
             .slice(0, 6)
         : [],

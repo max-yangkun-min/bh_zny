@@ -16,7 +16,8 @@ from blade_hub.config import settings
 from blade_hub.kb import embedding as emb_mod
 from blade_hub.kb import pipeline
 from blade_hub.kb.chunk import chunk_pages
-from blade_hub.kb.parse import parse_bytes
+from blade_hub.kb import parse as parse_mod
+from blade_hub.kb.parse import UnsupportedFile, parse_bytes
 from blade_hub.kb.router import _read_bounded
 from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
@@ -66,6 +67,25 @@ def test_parse_docx_via_zip(tmp_path):
             "<w:body><w:p><w:r><w:t>你好</w:t></w:r><w:r><w:t>世界</w:t></w:r></w:p></w:body></w:document>",
         )
     assert parse_bytes("x.docx", p.read_bytes()) == [(None, "你好世界")]
+
+
+def test_docx_zip_bomb_rejected(tmp_path, monkeypatch):
+    """体积很小但解压后巨大的 zip（zip bomb）不能靠 z.read() 一次性读进内存再判断长度；
+    解压后大小超过上限要在流式读取途中就中断（codex 五轮 review：P1 内存耗尽风险）。"""
+    import zipfile
+
+    monkeypatch.setattr(parse_mod, "_MAX_DOCX_XML_BYTES", 1024)
+    p = tmp_path / "bomb.docx"
+    huge_xml = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>" + "毛" * 2_000_000 + "</w:t></w:r></w:p></w:body></w:document>"
+    )
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", huge_xml)
+    # 压缩后体积远小于解压后大小（典型 zip bomb 特征），验证不是靠压缩包大小卡住的
+    assert p.stat().st_size < 1024 * 50
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("bomb.docx", p.read_bytes())
 
 
 # ------------------------------------------------------------------ store
@@ -323,6 +343,69 @@ def test_rename_document_updates_source_root_path(tmp_path):
     src2 = s.add_source(kb["id"], type="bos_file", root_path="empty/old", subscription_id="y")
     assert s.rename_document(src2["id"], "empty/old", "empty/new") is True
     assert s.get_source(src2["id"])["root_path"] == "empty/new"
+    s.close()
+
+
+def test_search_candidates_scale_with_top_k(tmp_path):
+    """候选池大小不能是写死的常量：默认不传 candidates 时要跟着 top_k 走，否则不管调用
+    方要多少条，BM25-only 永远出不了超过固定候选数的结果（codex 五轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    for i in range(50):
+        doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path=f"d{i}.md", title="", mtime=1, size=1)
+        s.claim(doc_id)
+        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率")], None)
+        s.mark_ready(doc_id, f"h{i}")
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", top_k=50)
+    assert len(hits) == 50
+    s.close()
+
+
+def test_rename_single_file_source_root_updates(tmp_path):
+    """单文件 BOS 订阅场景下，被订阅文件本身既是文档又是 source 的 root_path；重命名走
+    精确匹配分支，不能在 root_path 同步之前提前 return 漏掉（codex 五轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="docs/report.md", subscription_id="x")
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/report.md", title="report", mtime=1, size=1)
+    assert s.rename_document(src["id"], "docs/report.md", "docs/report-v2.md") is True
+    assert s.get_source(src["id"])["root_path"] == "docs/report-v2.md"
+    s.close()
+
+
+async def test_indexer_kick_during_empty_query_not_lost(tmp_path):
+    """kick() 如果正好落在 next_pending() 查完发现没有行、协程还没恢复的窗口，旧实现是查完
+    才 clear，会把这次并发唤醒直接吞掉，新入队的文档要等 idle_poll 超时才会被处理；
+    clear 提前到查询之前就不会丢（codex 五轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    idx = pipeline.Indexer(s, idle_poll=5.0)
+    calls = 0
+    second_call_done = asyncio.Event()
+
+    def fake_next_pending(exclude=()):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            idx.kick()  # 模拟并发 kick 落在"查完没有行、协程还没恢复"这个窗口
+        else:
+            second_call_done.set()
+        return None
+
+    s.next_pending = fake_next_pending
+    task = asyncio.create_task(idx._loop())
+    try:
+        # 没修之前这次 kick 会被吞掉，只能等 5s idle_poll；修好之后应该几乎立刻重新查询
+        await asyncio.wait_for(second_call_done.wait(), timeout=2.0)
+    finally:
+        idx._stop = True
+        idx._wake.set()
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    assert calls >= 2
     s.close()
 
 

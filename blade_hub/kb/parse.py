@@ -52,10 +52,34 @@ def _html_to_text(raw: str) -> str:
     return html.unescape(_HTML_RE.sub(" ", raw))
 
 
+_MAX_DOCX_XML_BYTES = 50 * 1024 * 1024
+_ZIP_READ_CHUNK = 1024 * 1024
+
+
+def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
+    """流式解压 zip 条目，边读边计数，一超过上限立刻中断——不能只信 ZipInfo.file_size
+    就直接 z.read() 整个 entry：这个字段是压缩包自己声明的，可以撒谎；体积很小但解压
+    后巨大的 zip bomb 或损坏文档都能靠一次性 read() 把进程内存撑爆。"""
+    info = z.getinfo(name)
+    if info.file_size > limit:
+        raise UnsupportedFile(f"{name} 解压后过大")
+    buf = bytearray()
+    with z.open(name) as entry:
+        while True:
+            chunk = entry.read(_ZIP_READ_CHUNK)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) > limit:
+                raise UnsupportedFile(f"{name} 解压后超过上限")
+    return bytes(buf)
+
+
 def _docx_to_text(data: bytes) -> str:
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        root = ET.fromstring(z.read("word/document.xml"))
+        xml_bytes = _read_zip_entry_bounded(z, "word/document.xml", _MAX_DOCX_XML_BYTES)
+        root = ET.fromstring(xml_bytes)
     paras: list[str] = []
     for p in root.iter(f"{ns}p"):
         txt = "".join(t.text or "" for t in p.iter(f"{ns}t"))
