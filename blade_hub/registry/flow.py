@@ -326,7 +326,10 @@ def _default_desc(step: dict) -> str:
     if stype == "agent":
         return _snippet(step.get("prompt") or "")
     if stype in ("command", "choice"):
-        return _snippet(step.get("command") or step.get("prompt") or "")
+        # 与 _emit/_validate_choice 同款按 strip 选条件源:空白 command 的 choice
+        # 实际走 prompt,desc 也得跟着走 prompt 而不是退回裸 id
+        command = str(step.get("command") or "")
+        return _snippet(command if command.strip() else step.get("prompt") or "")
     return ""
 
 
