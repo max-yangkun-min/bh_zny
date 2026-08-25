@@ -28,6 +28,11 @@ import SolutionDetailPage from "./pages/SolutionDetailPage";
 import SolutionListPage from "./pages/SolutionListPage";
 import SolutionUploadPage from "./pages/SolutionUploadPage";
 import UploadPage from "./pages/UploadPage";
+import RegistryMarketListPage from "./pages/RegistryMarketListPage";
+import RegistryDetailPage from "./pages/RegistryDetailPage";
+import WorkflowBuilderPage from "./pages/WorkflowBuilderPage";
+import HookBuilderPage from "./pages/HookBuilderPage";
+import { HOOK_KIND, PLUGIN_KIND, WORKFLOW_KIND } from "./registryKinds";
 
 function AppShell() {
   return (
@@ -58,6 +63,15 @@ export default function App() {
           <Route path="/software-factory" element={<SoftwareFactoryListPage />} />
           <Route path="/software-factory/upload" element={<SoftwareFactoryUploadPage />} />
           <Route path="/software-factory/:owner/:slug" element={<SoftwareFactoryDetailPage />} />
+          <Route path="/plugins" element={<RegistryMarketListPage kind={PLUGIN_KIND} />} />
+          <Route path="/plugins/:name" element={<RegistryDetailPage kind={PLUGIN_KIND} />} />
+          <Route path="/workflows" element={<RegistryMarketListPage kind={WORKFLOW_KIND} />} />
+          <Route path="/workflows/new" element={<WorkflowBuilderPage />} />
+          <Route path="/workflows/:name/edit" element={<WorkflowBuilderPage />} />
+          <Route path="/workflows/:name" element={<RegistryDetailPage kind={WORKFLOW_KIND} />} />
+          <Route path="/hooks" element={<RegistryMarketListPage kind={HOOK_KIND} />} />
+          <Route path="/hooks/new" element={<HookBuilderPage />} />
+          <Route path="/hooks/:name" element={<RegistryDetailPage kind={HOOK_KIND} />} />
           <Route path="/tools" element={<ToolListPage />} />
           <Route path="/tools/register" element={<ToolRegisterPage />} />
           <Route path="/tools/:id/edit" element={<StreamToolEditPage />} />

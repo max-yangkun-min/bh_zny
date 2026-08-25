@@ -1,0 +1,10 @@
+{
+  "name": "stopsound",
+  "display_name": "回合结束提示音",
+  "version": "0.1.0",
+  "description": "每轮回答结束播放系统提示音(macOS runtime;Linux 沙盒静默跳过)",
+  "keywords": ["demo"],
+  "hooks": {
+    "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "afplay /System/Library/Sounds/Glass.aiff 2>/dev/null || true", "timeout": 10}]}]
+  }
+}

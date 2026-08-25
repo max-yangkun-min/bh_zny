@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # ---- 文件读取上限（影响单文件下载/展示） ----
     max_file_read_bytes: int = 3 * 1024 * 1024  # 3 MB
 
+    # ---- 插件 / 工作流 / Hook 注册表的文件包目录（元数据在 resources DB）----
+    registry_data_dir: str = "./data/registry"
+
     # ---- Auth ----
     auth_db_path: str = "./data/auth.db"
 

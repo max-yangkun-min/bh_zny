@@ -1,0 +1,44 @@
+"""三类资源的配置——plugin / workflow / hook 只是 RegistryKind 的三个实例。
+
+设计文档 §2.2。除此文件外,代码里不允许出现 ``if kind == "hooks"`` 这类特判;
+类型差异全部通过这里的字段与回调表达。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+HOOK_EVENTS = ("ChatStart", "SkillStart", "PreToolUse", "PostToolUse", "SkillEnd", "Stop")
+
+# 文件白名单:后缀 + 允许出现的顶层目录。不维护敏感文件黑名单(设计 §2.3 第 2 条)。
+_TEXT_SUFFIXES = (".md", ".json", ".py", ".sh", ".txt", ".yaml", ".yml", ".toml", ".csv")
+_ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryKind:
+    slug: str  # 路由段 & 落盘目录:plugins / workflows / hooks
+    label: str
+    manifest: str
+    # 顶层允许的目录名;根目录文件只按后缀白名单
+    allowed_dirs: tuple[str, ...]
+    # kind 专属校验:拿到 (files, manifest) 返回 extras(详情页差异信息)
+    validate_extra: Callable[[dict[str, bytes], dict], dict]
+    # 分发时注入的派生文件(DSL workflow 的 main.py);None = 无
+    derive_files: Callable[[dict[str, bytes], dict], dict[str, bytes]] | None = None
+    allowed_suffixes: tuple[str, ...] = field(default=_TEXT_SUFFIXES + _ASSET_SUFFIXES)
+
+
+def path_allowed(kind: RegistryKind, path: str) -> bool:
+    parts = path.split("/")
+    if len(parts) > 1 and parts[0] not in kind.allowed_dirs:
+        return False
+    name = parts[-1]
+    if name == kind.manifest or name in ("SKILL.md", "mcp.json"):
+        return True
+    return name.lower().endswith(kind.allowed_suffixes)
