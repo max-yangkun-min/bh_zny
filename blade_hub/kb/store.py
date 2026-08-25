@@ -32,10 +32,6 @@ _RRF_K = 60
 _TOKEN_RE = re.compile(r"[\w一-鿿]+")
 
 
-def _like_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -168,6 +164,7 @@ class KBStore:
         with self._lock:
             self._w.executescript(_SCHEMA)
             self._w.commit()
+            self._ensure_bos_subscription_unique()
         with self._lock:
             if self._get_meta("schema_version") is None:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
@@ -312,7 +309,13 @@ class KBStore:
         return subs
 
     def visible_kb_ids(self, user_id: str | None) -> list[int]:
-        """可见 = 自己的 + 公共 + 分享给我的。匿名（auth 关）：全部。"""
+        """可见 = 自己的 + 公共 + （visibility='shared' 前提下）分享给我的。匿名（auth 关）：全部。
+
+        share 行只在 ``visibility='shared'`` 时才算数：库被 PATCH 回 private 后，
+        历史 share 行还留着，如果这里只看 kb_shares 就会出现"显示为私有、但所有历史
+        被分享者仍能读能搜"的权限失效。改 visibility 是可逆操作（改回 shared 名单还在），
+        所以选择在这里加条件、而不是在转私有时把名单删掉。
+        """
         conn = self._read()
         try:
             if user_id is None:
@@ -320,7 +323,9 @@ class KBStore:
             else:
                 rows = conn.execute(
                     "SELECT id FROM kb_collections WHERE owner_user_id=? OR owner_user_id IS NULL"
-                    " OR visibility='public' OR id IN (SELECT kb_id FROM kb_shares WHERE recipient_user_id=?)",
+                    " OR visibility='public'"
+                    " OR (visibility='shared'"
+                    "     AND id IN (SELECT kb_id FROM kb_shares WHERE recipient_user_id=?))",
                     (user_id, user_id),
                 ).fetchall()
             return [int(r["id"]) for r in rows]
@@ -350,11 +355,24 @@ class KBStore:
 
     # ----------------------------------------------------------------- shares
     def add_shares(self, kb_id: int, recipient_ids: Iterable[str], sharer_id: str) -> None:
-        now = _now()
+        """加分享名单；库还是 private 的话顺带翻成 shared。
+
+        翻转必须和写 share 行在一起：``visible_kb_ids()`` 只在 ``visibility='shared'``
+        时才认 share 行，把翻转留给调用方（早先只有路由层做）就会出现"名单写进去了、
+        被分享者却看不见"的静默失效。
+        """
+        rows = [(kb_id, r, sharer_id, _now()) for r in recipient_ids]
+        if not rows:
+            return
         with self._lock:
             self._w.executemany(
                 "INSERT OR IGNORE INTO kb_shares(kb_id,recipient_user_id,sharer_user_id,created_at) VALUES(?,?,?,?)",
-                [(kb_id, r, sharer_id, now) for r in recipient_ids],
+                rows,
+            )
+            self._w.execute(
+                "UPDATE kb_collections SET visibility='shared', updated_at=?"
+                " WHERE id=? AND visibility='private'",
+                (_now(), kb_id),
             )
 
     def remove_share(self, kb_id: int, recipient_id: str) -> None:
@@ -374,6 +392,33 @@ class KBStore:
             self._close_read(conn)
 
     # ---------------------------------------------------------------- sources
+    def _ensure_bos_subscription_unique(self) -> None:
+        """(kb_id, bos_subscription_id) 上建部分唯一索引，先清掉历史重复行。
+
+        没有这个约束时 bos 并发重试会各自"查不到→插入"，产出两条活跃 source；之后按
+        subscription 删只删掉一条并返回 204，另一条继续收事件。索引是部分索引（只约束
+        ``bos_subscription_id != ''``）——upload 类型的 source 该列恒为空串，一个库允许多条。
+        """
+        dupes = self._w.execute(
+            "SELECT kb_id, bos_subscription_id, MIN(id) AS keep_id, COUNT(*) AS n FROM kb_sources"
+            " WHERE bos_subscription_id != '' GROUP BY kb_id, bos_subscription_id HAVING n > 1"
+        ).fetchall()
+        for d in dupes:
+            # 保留最早那条，其余删掉（文档随外键级联删）——bos 侧会按 last_pushed_at
+            # 对账补推，内容会重新落到保留的那条 source 上，不会永久少数据。
+            logger.warning(
+                "kb: 清理重复 source（kb_id=%s subscription=%s 共 %s 条，保留 id=%s）",
+                d["kb_id"], d["bos_subscription_id"], d["n"], d["keep_id"],
+            )
+            self._w.execute(
+                "DELETE FROM kb_sources WHERE kb_id=? AND bos_subscription_id=? AND id!=?",
+                (d["kb_id"], d["bos_subscription_id"], d["keep_id"]),
+            )
+        self._w.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_sources_kb_sub"
+            " ON kb_sources(kb_id, bos_subscription_id) WHERE bos_subscription_id != ''"
+        )
+
     def add_source(self, kb_id: int, *, type: str, root_path: str = "", subscription_id: str = "") -> dict:
         with self._lock:
             cur = self._w.execute(
@@ -381,6 +426,26 @@ class KBStore:
                 (kb_id, type, root_path, subscription_id, _now()),
             )
         return self.get_source(int(cur.lastrowid))  # type: ignore[arg-type]
+
+    def add_bos_source_idempotent(self, kb_id: int, *, root_path: str, subscription_id: str) -> dict:
+        """建 bos_file source，同 (kb_id, subscription_id) 已存在就返回现有那条。
+
+        用 INSERT ON CONFLICT DO NOTHING + 回读，而不是"先查后插"：后者两个并发请求
+        会双双查到"不存在"然后都插入。唯一索引 + 单条语句让竞争在库里裁决。
+        """
+        with self._lock:
+            self._w.execute(
+                "INSERT INTO kb_sources(kb_id,type,root_path,bos_subscription_id,created_at)"
+                " VALUES(?,'bos_file',?,?,?)"
+                " ON CONFLICT(kb_id, bos_subscription_id) WHERE bos_subscription_id != ''"
+                " DO NOTHING",
+                (kb_id, root_path, subscription_id, _now()),
+            )
+            row = self._w.execute(
+                "SELECT * FROM kb_sources WHERE kb_id=? AND bos_subscription_id=?",
+                (kb_id, subscription_id),
+            ).fetchone()
+        return dict(row)
 
     def get_source(self, source_id: int) -> dict | None:
         conn = self._read()
@@ -518,7 +583,11 @@ class KBStore:
 
     def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
         """文件重命名走精确匹配；bos 目录重命名事件传的是目录路径，不会精确等于任何一份
-        文档的 path，退化成对旧目录前缀做批量替换（转义 LIKE 通配符，一个事务原子提交）。
+        文档的 path，退化成对旧目录前缀做批量替换（一个事务原子提交）。前缀比较用
+        ``substr(path,1,n)=?`` 而不是 LIKE：SQLite 的 LIKE 默认对 ASCII 大小写不敏感，
+        在大小写敏感的 bos 文件系统上会把 ``Foo/`` 下的文档一起卷进 ``foo/`` 的操作里，
+        且与同函数里大小写敏感的精确路径比较自相矛盾；substr 走 BINARY collation，
+        顺带也不用再转义 LIKE 通配符。
         重命名的正好是这个 source 自己的 root_path 时 root_path 也要跟着改——单文件订阅场景
         被订阅的文件本身就是 root_path，这时候走的是精确匹配分支，不能提前 return 漏掉。"""
         with self._lock:
@@ -535,8 +604,9 @@ class KBStore:
                 if not matched:
                     old_prefix = old_path.rstrip("/") + "/"
                     rows = self._w.execute(
-                        "SELECT id, path FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
-                        (source_id, _like_escape(old_path.rstrip("/")) + "/%"),
+                        "SELECT id, path FROM kb_documents WHERE source_id=?"
+                        " AND substr(path, 1, ?) = ?",
+                        (source_id, len(old_prefix), old_prefix),
                     ).fetchall()
                     if rows:
                         matched = True
@@ -565,9 +635,11 @@ class KBStore:
             ).fetchone()
             if not row:
                 # 目录删除：删前缀下全部
+                prefix = path.rstrip("/") + "/"
                 rows = self._w.execute(
-                    "SELECT id, local_path, status FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
-                    (source_id, _like_escape(path.rstrip("/")) + "/%"),
+                    "SELECT id, local_path, status FROM kb_documents WHERE source_id=?"
+                    " AND substr(path, 1, ?) = ?",
+                    (source_id, len(prefix), prefix),
                 ).fetchall()
                 if not rows:
                     return False
@@ -788,8 +860,8 @@ class KBStore:
                 extra_where.append(f"d.id IN ({','.join('?' * len(doc_ids))})")
                 extra_params.extend(doc_ids)
             if path_prefix:
-                extra_where.append("d.path LIKE ? ESCAPE '\\'")
-                extra_params.append(_like_escape(path_prefix) + "%")
+                extra_where.append("substr(d.path, 1, ?) = ?")
+                extra_params.extend((len(path_prefix), path_prefix))
             extra_sql = (" AND " + " AND ".join(extra_where)) if extra_where else ""
             if mode in ("hybrid", "bm25"):
                 fq = fts_query(query)

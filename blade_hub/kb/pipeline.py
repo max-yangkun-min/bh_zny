@@ -25,6 +25,34 @@ logger = logging.getLogger(__name__)
 
 _MAX_FETCH_BYTES = 50 * 1024 * 1024
 
+
+def content_url_allowed(url: str) -> bool:
+    """``content_url`` 是否允许拉取——origin 必须精确等于内部投影里的 bos 地址。
+
+    bos 事件里的 ``content_url`` 是它自己签发的下载链接，永远落在自己 origin 上；
+    放开成"任意 http(s) 地址"等于把索引器变成一个能被调用方指挥的内网请求代理
+    （抓到的正文还会进索引、能被搜索读出来）。禁重定向只挡住了重定向型 SSRF，
+    挡不住直接写内网地址，所以这里按 origin 白名单做硬门。
+    bos 没配 = 没有任何允许的 origin，一律拒绝（fail closed）。
+    """
+    base = optional_service_url("os")
+    if not base:
+        return False
+    try:
+        parts, bos = urlsplit(url), urlsplit(base)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False
+    # 比 scheme + netloc（含端口）整体，不做前缀/后缀匹配：``bos.example.com.evil.tld``
+    # 这类同前缀域名必须判否。netloc 里可能带 userinfo，用 hostname/port 拆开比更稳。
+    try:
+        same_host = (parts.hostname or "").lower() == (bos.hostname or "").lower()
+        same_port = parts.port == bos.port
+    except ValueError:
+        return False
+    return parts.scheme == bos.scheme and same_host and same_port
+
 _store: KBStore | None = None
 _indexer: "Indexer | None" = None
 
@@ -119,19 +147,13 @@ class Indexer:
         url = doc.get("content_url") or ""
         if not url:
             raise RuntimeError("文档没有可拉取的内容来源")
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            raise RuntimeError(f"content_url 非法: {url[:80]}")
+        if not content_url_allowed(url):
+            # 只校验 scheme 不够：调用方（auth 关时甚至是匿名的 require_service）能拿
+            # 到 subscription_id 后入队任意内网地址，抓回来的内容会被索引、再从搜索
+            # 接口读出去——SSRF + 数据外泄。硬门：origin 必须精确等于配置的 bos。
+            raise RuntimeError(f"content_url 不在允许的 bos origin 内: {url[:80]}")
         headers = {}
-        # 只有 origin 完全等于内部投影配置的 bos 地址才带 bos 服务票（防 host 前缀伪造把票
-        # 送到别处）。这是后端互调的地址比对，走内部投影，不查公开表。
-        bos_internal = optional_service_url("os")
-        bos = urlsplit(bos_internal) if bos_internal else None
-        if (
-            settings.blade_os_service_token
-            and bos is not None
-            and (parts.scheme, parts.netloc.lower()) == (bos.scheme, bos.netloc.lower())
-        ):
+        if settings.blade_os_service_token:
             headers["Authorization"] = f"Bearer {settings.blade_os_service_token}"
         # 不跟随重定向（避免跳到别的 origin 带票/内网探测），流式读并封顶。
         async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout * 4, follow_redirects=False) as c:

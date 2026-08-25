@@ -248,7 +248,15 @@ export default function KbDetailPage() {
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {kb.visibility === "public" && <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-300">公共</span>}
-            {kb.shares.length === 0 && kb.visibility !== "public" && <span className="text-sm text-gray-500">仅自己可见</span>}
+            {/* 分享名单只有 owner 拿得到（后端对非 owner 返回空列表，避免被分享者互相枚举），
+                所以「仅自己可见」这种基于名单为空的判断只能给 owner 看；非 owner 看到的
+                shared 库一律是「别人分享给我的」。 */}
+            {canEdit && kb.shares.length === 0 && kb.visibility !== "public" && (
+              <span className="text-sm text-gray-500">仅自己可见</span>
+            )}
+            {!canEdit && kb.visibility === "shared" && (
+              <span className="text-sm text-gray-500">他人分享给我</span>
+            )}
             {kb.shares.map((u) => (
               <span key={u} className="inline-flex items-center gap-1 rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs text-gray-300">
                 {u}

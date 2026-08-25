@@ -18,7 +18,7 @@ from ..endpoints import public_service_url
 from .deps import Caller, require_service, user_or_service
 from .embedding import get_embedder, get_reranker, NoneEmbedder
 from .parse import SUPPORTED_EXT
-from .pipeline import get_indexer, get_store, notify_bos_unsubscribe
+from .pipeline import content_url_allowed, get_indexer, get_store, notify_bos_unsubscribe
 from .schemas import (
     CollectionCreate,
     CollectionDetail,
@@ -185,14 +185,19 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
     store = get_store()
     sources = await asyncio.to_thread(store.list_sources, kb_id)
     counts = await asyncio.to_thread(store.status_counts, kb_id)
-    shares = await asyncio.to_thread(store.list_shares, kb_id)
     listing = await asyncio.to_thread(store.list_collections, user_id)
     me = next((r for r in listing if r["id"] == kb_id), kb)
+    # 分享名单只给 owner：被分享者之间互相枚举、public 库被任何登录用户枚举，都是
+    # 不必要的信息泄露。只读访问者拿到空列表（字段保留，前端不用分支）。
+    shares: list[str] = []
+    if store.can_edit(kb, user_id):
+        rows = await asyncio.to_thread(store.list_shares, kb_id)
+        shares = _display_names([r["recipient_user_id"] for r in rows])
     return CollectionDetail(
         **{**kb, "doc_count": me.get("doc_count", 0), "ready_count": me.get("ready_count", 0)},
         sources=[SourceOut(**s) for s in sources],
         status=counts,
-        shares=_display_names([s["recipient_user_id"] for s in shares]),
+        shares=shares,
     )
 
 
@@ -246,9 +251,8 @@ async def add_shares(kb_id: int, body: SharesIn, user_id: str | None = Depends(r
         if uid is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"用户不存在: {r}")
         ids.append(uid)
+    # private → shared 的翻转在 store.add_shares 里跟写名单一起做（见那里的说明）。
     await asyncio.to_thread(store.add_shares, kb_id, ids, user_id or "")
-    if kb["visibility"] == "private":
-        await asyncio.to_thread(store.update_collection, kb_id, visibility="shared")
     return None
 
 
@@ -282,11 +286,14 @@ async def add_bos_source(kb_id: int, body: SourceCreateBosFile, caller: Caller =
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     store = get_store()
-    existing = await asyncio.to_thread(store.find_source_by_subscription, kb_id, body.subscription_id)
-    if existing:
-        return SourceOut(**{**existing, "doc_count": 0})
+    # 幂等靠库里的唯一约束 + ON CONFLICT，不做"先查后插"——bos 并发重试时两个请求会
+    # 双双查到"不存在"然后各插一条，产生重复的活跃 source（之后按 subscription 删只
+    # 删得掉一条，另一条继续收事件）。
     row = await asyncio.to_thread(
-        store.add_source, kb_id, type="bos_file", root_path=body.root_path, subscription_id=body.subscription_id
+        store.add_bos_source_idempotent,
+        kb_id,
+        root_path=body.root_path,
+        subscription_id=body.subscription_id,
     )
     return SourceOut(**{**row, "doc_count": 0})
 
@@ -329,26 +336,53 @@ async def upload_files(
     store = get_store()
     updir = Path(settings.kb_upload_dir)
     updir.mkdir(parents=True, exist_ok=True)
+    # 两段式：先把整批都校验 + 落到暂存盘，全过了才写文档行。混着做的话
+    # 「第一个文件合法、第三个超限」会变成：调用方收到 413/415 且拿不到任何 document
+    # id，但前两个文件已经入库并会被索引——请求语义是整体失败，实际却部分生效。
+    staged: list[tuple[str, Path, int]] = []  # (name, local_path, size)
+    try:
+        for f in files:
+            name = PurePosixPath(f.filename or "file").name
+            if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
+                raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
+            data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
+            local = updir / f"{uuid.uuid4().hex}_{name}"
+            await asyncio.to_thread(local.write_bytes, data)
+            staged.append((name, local, len(data)))
+    except BaseException:
+        # 校验失败（也包括客户端断连导致的 cancel）：把这一批已经落盘的暂存文件删干净，
+        # 否则它们既没有文档行引用、也没人认领，会永久留在 kb_upload_dir 里。
+        for _, local, _size in staged:
+            try:
+                local.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
     out: list[dict] = []
-    for f in files:
-        name = PurePosixPath(f.filename or "file").name
-        if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
-            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
-        data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
-        local = updir / f"{uuid.uuid4().hex}_{name}"
-        await asyncio.to_thread(local.write_bytes, data)
-        doc_id, _ = await asyncio.to_thread(
-            store.upsert_document,
-            kb_id=kb_id,
-            source_id=src["id"],
-            path=name,
-            title=name,
-            mtime=int(time.time()),
-            size=len(data),
-            local_path=str(local),
-            force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
-        )
-        out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
+    try:
+        for name, local, size in staged:
+            doc_id, _ = await asyncio.to_thread(
+                store.upsert_document,
+                kb_id=kb_id,
+                source_id=src["id"],
+                path=name,
+                title=name,
+                mtime=int(time.time()),
+                size=size,
+                local_path=str(local),
+                force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
+            )
+            out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
+    except BaseException:
+        # 写文档行中途出错：已经写进去的那些行归 indexer 正常处理（文件还在），
+        # 剩下没被任何行引用的暂存文件要清掉。
+        for name, local, _size in staged[len(out):]:
+            try:
+                local.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     get_indexer().kick()
     return [DocumentOut(**d, reindexable=False) for d in out]
 
@@ -428,6 +462,14 @@ async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(r
         if ev.op == "upsert":
             if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
                 continue  # 图片/压缩包等直接跳过，不算错
+            # content_url 的 origin 必须是配置的 bos——在入队前就挡掉，别等索引器拉取
+            # 时才失败（那时错误只落在文档的 error 字段里，调用方看不见）。真正的安全
+            # 硬门在 pipeline._fetch 里，这里是让误配/攻击立刻可见。
+            if ev.content_url and not content_url_allowed(ev.content_url):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    f"content_url 不在允许的 bos origin 内: {ev.content_url[:80]}",
+                )
             _, changed = await asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id,

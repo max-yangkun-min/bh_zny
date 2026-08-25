@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -410,6 +411,61 @@ async def test_indexer_kick_during_empty_query_not_lost(tmp_path):
     s.close()
 
 
+def test_private_visibility_revokes_share_access(tmp_path):
+    """把已分享的库改回 private 后，历史被分享者必须立刻看不见——share 行还留着
+    （改回 shared 名单还在，可逆），但 visible_kb_ids 只在 shared 时认它们
+    （codex 六轮 review：P1 权限失效）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    s.add_shares(kb["id"], ["u2"], "u1")
+    assert s.get_collection(kb["id"])["visibility"] == "shared"  # add_shares 自己翻的
+    assert s.visible_kb_ids("u2") == [kb["id"]]
+    s.update_collection(kb["id"], visibility="private")
+    assert s.visible_kb_ids("u2") == []
+    # 可逆：改回 shared，名单还在，访问恢复
+    s.update_collection(kb["id"], visibility="shared")
+    assert s.visible_kb_ids("u2") == [kb["id"]]
+    s.close()
+
+
+def test_prefix_predicates_are_case_sensitive(tmp_path):
+    """SQLite LIKE 默认对 ASCII 大小写不敏感；大小写敏感的 bos 文件系统上同时存在
+    foo/ 和 Foo/ 时，删 foo 不能连 Foo 下的文档一起删（codex 六轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="", subscription_id="x")
+    lower, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="foo/a.md", title="a", mtime=1, size=1)
+    upper, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="Foo/b.md", title="b", mtime=1, size=1)
+    assert s.delete_document_by_path(src["id"], "foo") is True
+    assert s.get_document(lower) is None
+    assert s.get_document(upper) is not None  # 大小写不同的另一棵树不能被误删
+    # rename 的前缀分支同理
+    other, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="bar/c.md", title="c", mtime=1, size=1)
+    keep, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="Bar/d.md", title="d", mtime=1, size=1)
+    assert s.rename_document(src["id"], "bar", "baz") is True
+    assert s.get_document(other)["path"] == "baz/c.md"
+    assert s.get_document(keep)["path"] == "Bar/d.md"
+    s.close()
+
+
+def test_bos_source_creation_is_atomically_idempotent(tmp_path):
+    """同 (kb_id, subscription_id) 只能有一条 source：靠唯一约束 + ON CONFLICT，
+    而不是"先查后插"（并发重试会双双查到不存在然后各插一条，codex 六轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    a = s.add_bos_source_idempotent(kb["id"], root_path="docs", subscription_id="sub-1")
+    b = s.add_bos_source_idempotent(kb["id"], root_path="docs", subscription_id="sub-1")
+    assert a["id"] == b["id"]
+    assert len(s.list_sources(kb["id"])) == 1
+    # 绕过幂等入口直接插重复行也必须被库拦下
+    with pytest.raises(sqlite3.IntegrityError):
+        s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub-1")
+    # upload 类型 subscription 恒为空串，部分唯一索引不能误伤（一个库允许多条）
+    s.add_source(kb["id"], type="upload")
+    s.add_source(kb["id"], type="upload")
+    s.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")
@@ -437,7 +493,9 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_upload_dir", str(tmp_path / "up"))
     monkeypatch.setattr(settings, "rerank_enabled", False)
-    monkeypatch.delenv("BLADE_SERVICE_OS_URL", raising=False)  # 内部 os 地址不配（测公开/内部不互相顶替）
+    # 内部/公开两套地址**故意不同**：内部 bos.internal（后端拉 content_url、比对
+    # origin 用），公开 bos.test（preview_url 用）。任何一边错用另一边都会被断言抓到。
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos.internal")
     endpoints_file = tmp_path / "endpoints.json"
     endpoints_file.write_text(json.dumps({"services": {"os": "http://bos.test"}}), encoding="utf-8")
     monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(endpoints_file))
@@ -523,7 +581,10 @@ async def test_upload_index_search_and_permissions(api):
     r = await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["bob"]}, headers=api["alice"])
     assert r.status_code == 204
     detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
-    assert detail["visibility"] == "shared" and detail["shares"] == ["bob"]
+    # 被分享者能看到库、但看不到分享名单（否则被分享者之间可互相枚举）；owner 才看得到
+    assert detail["visibility"] == "shared" and detail["shares"] == []
+    owner_detail = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()
+    assert owner_detail["shares"] == ["bob"]
     assert (await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["nobody"]}, headers=api["alice"])).status_code == 404
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"]
     assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 403
@@ -635,6 +696,55 @@ async def test_reindex_rejects_active_indexing_document(api):
     r = await c.post(f"/api/kb/{kb_id}/documents/{doc_id}/reindex", headers=api["alice"])
     assert r.status_code == 409
     assert (await asyncio.to_thread(store.get_document, doc_id))["status"] == "indexing"
+
+
+async def test_content_url_must_match_bos_origin(api):
+    """content_url 只校验 scheme 不够：调用方能拿到 subscription_id 后入队任意内网
+    地址，抓回的正文会进索引再被搜出去（SSRF + 数据外泄）。origin 必须精确等于配置的
+    bos，且不能被同前缀域名绕过（codex 六轮 review：P1）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
+
+    async def push(url):
+        ev = {"subscription_id": "s1", "events": [
+            {"op": "upsert", "path": "d/x.md", "mtime": 1, "size": 1, "content_url": url}
+        ]}
+        return await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])
+
+    # 内网直连、同前缀域名、别的端口、非 http scheme —— 一律拒
+    for bad in (
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost:8010/api/kb",
+        "http://bos.internal.evil.tld/dl",
+        "http://bos.internal:9999/dl",
+        "file:///etc/passwd",
+    ):
+        assert (await push(bad)).status_code == 422, bad
+    # 配置的 bos origin 放行（fixture 里内部投影 = http://bos.internal）
+    assert (await push("http://bos.internal/dl?token=t")).status_code == 202
+    # 索引器侧的硬门独立于入口校验：直接喂给 _fetch 也必须拒
+    idx = pipeline.Indexer(api["store"])
+    with pytest.raises(RuntimeError, match="bos origin"):
+        await idx._fetch({"content_url": "http://169.254.169.254/"})
+
+
+async def test_upload_batch_is_all_or_nothing(api):
+    """一批里有非法文件时整批不落地：否则调用方收到 415/413、拿不到任何 document id，
+    但前面的文件已经入库并会被索引（codex 六轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    files = [
+        ("files", ("ok.md", b"hello", "text/markdown")),
+        ("files", ("bad.exe", b"binary", "application/octet-stream")),
+    ]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    assert r.status_code == 415
+    # 合法的那个也不能留下：既没有文档行，也没有暂存文件
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+    updir = Path(settings.kb_upload_dir)
+    assert not updir.exists() or list(updir.iterdir()) == []
 
 
 async def test_unsupported_upload_and_failed_doc(api):
