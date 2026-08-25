@@ -52,6 +52,11 @@ def _normalize(raw: str) -> str:
         # 判 hostname 而非 netloc：``http://:8080`` 的 netloc 是 ":8080"（非空）但
         # 没有主机名，混过 netloc 检查后会拼出连不上的地址。
         host = parsed.hostname
+        # 端口也要在这里碰一下：urllib 只在**访问 .port 时**才报畸形端口，
+        # 光看 hostname 的话 ``http://gitea:bad`` 会被判成已配置，然后在
+        # httpx.AsyncClient(base_url=...) 构造时抛 InvalidURL——用一个「已配置」
+        # 的坏值把请求打崩，而不是走「未配置」的降级分支。
+        parsed.port
     except ValueError:
         # urlparse 对畸形的方括号主机（``http://[bad``）直接抛 ValueError。
         # 这里必须接住：本模块在 import 期就会跑（_load_dotenv），漏接会让进程起不来；

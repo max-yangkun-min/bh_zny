@@ -67,7 +67,17 @@ def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
     （_load_dotenv），漏接会让进程起不来；公开表里出现同样的值则让 /config.json
     返 500。``http://:8080`` 的 netloc 非空但没有 hostname，也必须判掉。
     """
-    bad = ["http://[bad", "http://:8080", "http://", "://x", "http:///path"]
+    # 端口畸形的两种：非数字、超范围。urllib 只在访问 .port 时才报，
+    # 光判 hostname 会放行，下游 httpx 构造时才抛 InvalidURL。
+    bad = [
+        "http://[bad",
+        "http://:8080",
+        "http://",
+        "://x",
+        "http:///path",
+        "http://gitea:bad",
+        "http://gitea:99999",
+    ]
     for v in bad:
         monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", v)
         assert optional_service_url("gitea") is None, f"{v!r} 应视为未配置"
