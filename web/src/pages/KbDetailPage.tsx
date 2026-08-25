@@ -18,7 +18,7 @@ import {
   deleteKbDocument,
   deleteKbSource,
   getKb,
-  listKbDocuments,
+  listAllKbDocuments,
   reindexKbDocument,
   removeKbShare,
   searchKb,
@@ -71,7 +71,7 @@ export default function KbDetailPage() {
 
   const load = useCallback(async () => {
     try {
-      const [d, ds] = await Promise.all([getKb(kbId), listKbDocuments(kbId)]);
+      const [d, ds] = await Promise.all([getKb(kbId), listAllKbDocuments(kbId)]);
       setKb(d);
       setDocs(ds);
       setError(null);
@@ -84,8 +84,12 @@ export default function KbDetailPage() {
     void load();
   }, [load]);
 
-  // 有排队/索引中的文档时轮询
-  const busy = docs.some((d) => d.status === "pending" || d.status === "indexing");
+  // 有排队/索引中的文档时轮询。计数取详情接口的 status（对**全量**文档统计，不受
+  // 文档列表分页影响）——只看已加载的那几页的话，超出部分还在 pending 时轮询会提前停，
+  // 用户看到的状态就永远停在半路。详情还没到手时退回按已加载列表判断。
+  const busy = kb
+    ? (kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0
+    : docs.some((d) => d.status === "pending" || d.status === "indexing");
   useEffect(() => {
     if (!busy) return;
     const t = setInterval(() => void load(), 2000);

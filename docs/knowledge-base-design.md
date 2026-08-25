@@ -183,7 +183,8 @@ GET    /api/v1/files/internal/download?token=…    一次性签名链接（或�
   - `BLADE_HUB_EMBEDDING_PROVIDER` / `BLADE_HUB_EMBEDDING_MODEL` / `BLADE_HUB_EMBEDDING_BASE_URL` / `BLADE_HUB_EMBEDDING_API_KEY`
   - `BLADE_HUB_RERANK_ENABLED` / `BLADE_HUB_RERANK_MODEL`
   - `BLADE_HUB_KB_TRUSTED_SERVICE_CLIENTS`（默认 `blade-os`）
-- bh 镜像预置 `bge-small-zh-v1.5` + `bge-reranker-base` 权重（`FASTEMBED_CACHE_PATH=/app/models`）；`pip` 增 `sqlite-vec pypdf`，optional `kb-local=[fastembed]`。
+- bh 镜像**只预置 embedding 权重** `bge-small-zh-v1.5`（`FASTEMBED_CACHE_PATH=/app/models`）；`pip` 增 `sqlite-vec pypdf`，optional `kb-local=[fastembed]`。
+- **reranker 权重不进镜像**：`bge-reranker-base` 有 1.1GB，而 `BLADE_HUB_RERANK_ENABLED` 默认关（CPU 上太慢，见 §4），为一个默认关闭的能力让每个镜像都胖 1.1GB 不划算。要开重排的部署**必须自备权重**——把模型放进挂载到 `FASTEMBED_CACHE_PATH`（默认 `/app/models`）的卷里再开开关。**离线盒子尤其注意**：不预置权重也不预先挂载就打开开关，进程起得来、直到第一次触发重排才会因为下不动模型而失败。
 - bo：注册 blade-os → skill-registry 的 client_credentials 受众；skill-registry 的 `exchange_audiences` 含 blade-os（换票用）。
 - bos：`services[]` 无新增（引擎在 bh 进程内）。
 

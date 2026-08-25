@@ -467,6 +467,51 @@ def test_bos_source_creation_is_atomically_idempotent(tmp_path):
     s.close()
 
 
+async def test_cancel_deletes_superseded_file_but_keeps_current(tmp_path, monkeypatch):
+    """「替换」和「关机」两个各自正确的行为叠加出的泄漏：索引中的文件被同名重传替换时，
+    upsert_document 有意把旧文件留给当前 worker；worker 又在被 cancel 时有意跳过清理。
+    重启后行只指向新文件，旧文件两头没人管、永久泄漏（codex 九轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    old_file = tmp_path / "old.bin"
+    old_file.write_bytes(b"old")
+    doc_id, _ = s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin",
+        mtime=1, size=3, local_path=str(old_file),
+    )
+    idx = pipeline.Indexer(s)
+    doc = s.next_pending()
+    started = asyncio.Event()
+
+    async def hang_fetch(self, snap):
+        started.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(pipeline.Indexer, "_fetch", hang_fetch)
+    task = asyncio.create_task(idx.process(doc))
+    await started.wait()
+    assert s.get_document(doc_id)["status"] == "indexing"
+
+    # 索引期间同名文件被重新上传：行换成新文件，旧文件按约定留给当前 worker
+    new_file = tmp_path / "new.bin"
+    new_file.write_bytes(b"new")
+    s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin",
+        mtime=2, size=3, local_path=str(new_file), force=True,
+    )
+    assert old_file.exists()  # 还没删——正等着 worker 处理
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # 行已经不指向旧文件了 → 取消时必须把它删掉，否则永久泄漏
+    assert not old_file.exists()
+    # 新文件是重启后重试的唯一内容来源，绝不能被误删
+    assert new_file.exists()
+    s.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")

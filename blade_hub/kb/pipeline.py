@@ -213,11 +213,29 @@ class Indexer:
             )
             terminal = True
         finally:
-            if terminal and snap.get("local_path"):
+            local = snap.get("local_path")
+            if local and (terminal or not self._still_owns(doc_id, local)):
+                # terminal：跑完了（ready / failed / CAS 放弃），这份快照的文件没人再要。
+                # 非 terminal（被 cancel，如关机）：本来要把文件留给重启后的重试——但只有
+                # 「文档行还指着这份文件」时这个理由才成立。如果索引期间同名文件被重新
+                # 上传，upsert_document 会把行换成新文件、并**有意**不删这份旧的（说好留给
+                # 本 worker 处理）；这时候再跳过清理，旧文件就两头没人管、永久泄漏。
                 try:
-                    Path(snap["local_path"]).unlink(missing_ok=True)
+                    Path(local).unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    def _still_owns(self, doc_id: int, local_path: str) -> bool:
+        """文档行是否仍然指向这份暂存文件（决定被取消时该不该删它）。
+
+        同步调用：这条路径跑在取消/关机时的 finally 里，再 await 一次 to_thread 有被
+        二次取消、清理跑不完的风险；这只是一次带索引的单行 SELECT，直接调就好。
+        """
+        try:
+            row = self.store.get_document(doc_id)
+        except Exception:  # 库都读不了就别在关机路径上再抛错，宁可漏删也别盖掉原异常
+            return True
+        return bool(row) and row.get("local_path") == local_path
 
 
 def get_indexer() -> Indexer:

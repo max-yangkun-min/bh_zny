@@ -83,7 +83,31 @@ export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
 export const updateKb = (id: number, body: Partial<Pick<KbCollection, "name" | "description" | "visibility">>) =>
   fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });
 export const deleteKb = (id: number) => fetchJSON<void>(`${BASE}/${id}`, { method: "DELETE" });
-export const listKbDocuments = (id: number) => fetchJSON<KbDocument[]>(`${BASE}/${id}/documents`);
+// 后端默认 limit=200，不传分页参数就永远只看得到前 200 份——超出的文档在 UI 上
+// 既列不出来，也就够不着它们的失败原因/重建索引/删除入口。
+export const listKbDocuments = (id: number, opts?: { limit?: number; offset?: number }) => {
+  const q = new URLSearchParams();
+  if (opts?.limit !== undefined) q.set("limit", String(opts.limit));
+  if (opts?.offset !== undefined) q.set("offset", String(opts.offset));
+  const qs = q.toString();
+  return fetchJSON<KbDocument[]>(`${BASE}/${id}/documents${qs ? `?${qs}` : ""}`);
+};
+
+const DOC_PAGE = 200;
+// 安全上限：别让一个异常大的库把浏览器拖死。到顶了就停，UI 侧靠详情接口的 status
+// 计数（对全量统计，不受分页影响）仍然能反映真实总数。
+const DOC_MAX_PAGES = 25;
+
+/** 逐页拉完整个文档列表。翻页终止条件用"这一页不满"，不依赖响应头。 */
+export async function listAllKbDocuments(id: number): Promise<KbDocument[]> {
+  const all: KbDocument[] = [];
+  for (let page = 0; page < DOC_MAX_PAGES; page++) {
+    const batch = await listKbDocuments(id, { limit: DOC_PAGE, offset: page * DOC_PAGE });
+    all.push(...batch);
+    if (batch.length < DOC_PAGE) break;
+  }
+  return all;
+}
 export const deleteKbDocument = (id: number, docId: number) =>
   fetchJSON<void>(`${BASE}/${id}/documents/${docId}`, { method: "DELETE" });
 export const reindexKbDocument = (id: number, docId: number) =>
