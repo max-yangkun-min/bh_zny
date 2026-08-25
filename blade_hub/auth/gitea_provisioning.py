@@ -26,6 +26,7 @@ import httpx
 from blade_auth_client import CasdoorClaims
 
 from ..config import settings
+from ..endpoints import service_url
 from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
 from ..gitea.errors import GiteaError
 from ..gitea.runtime import get_gitea_client
@@ -134,7 +135,7 @@ async def fetch_gitea_pat_from_bo(user_id: str) -> tuple[str, str]:
         - bo 不可达 / 其它错误 → raise（调用方可回退本地缓存做 best-effort 可用性）。
     每次都问 bo，使撤销/重签即时生效——不依赖 bh 本地缓存的陈旧 PAT。
     """
-    url = settings.bo_internal_url.rstrip("/") + "/api/v1/internal/gitea/pat"
+    url = service_url("oauth") + "/api/v1/internal/gitea/pat"
     # trust_env=False：这是带 X-Internal-Secret 的内部服务调用，别被部署/开发 shell 里的
     # HTTP(S)_PROXY 劫持去走代理（既有 gitea 内部客户端同样 trust_env=False）。
     async with httpx.AsyncClient(

@@ -14,6 +14,8 @@ from typing import Annotated
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
+from .endpoints import optional_service_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -80,7 +82,7 @@ class Settings(BaseSettings):
     # ---- Gitea 后端 ----
     # 所有 skill 内容、版本、组织、用户 star 全部委托给外部 Gitea 实例。
     # 应用本身只做"业务编排 + 鉴权代理"，无本地文件系统/索引/版本表。
-    gitea_base_url: str = ""  # 例: http://gitea.internal:3000
+    # 地址走内部投影 BLADE_SERVICE_GITEA_URL（见 endpoints.py），这里只留凭据。
     gitea_admin_token: str = ""  # 用于建用户、签 PAT、bootstrap 预置 org/repo
     # provisioning 跑在认证热路径，Gitea 不可达时不应卡住每个请求 30s
     gitea_http_timeout: float = 10.0
@@ -90,54 +92,34 @@ class Settings(BaseSettings):
     # 预置 org / skill 的 YAML 清单路径；缺省时启动 bootstrap 跳过。
     presets_yaml_path: str = "./configs/presets.yaml"
 
-    # ---- 前端运行时配置（经 /api/runtime 下发，前端不再 build 时烤）----
-    # blade-agent 站点地址（裸 origin，含 scheme/host，可带反代子路径如 /agent，但**别带
-    # /chat、/studio 等具体路由**——那些由代码派生），浏览器可达。
-    # 配了才显示相关入口，由代码派生三条 path：
-    #   技能编辑     {base}/studio/skill-editor?skill_id=org/name
-    #   方案对话     {base}/open-solution?id=org/name      （界面+skill 假上线外链）
-    #   资源 AI 辅助  {base}/chat?mode=embed&intent=...      （详情页内嵌聊天 iframe）
-    # 留空则上述入口全部隐藏。每套部署各自配 env BLADE_HUB_BLADE_AGENT_URL，
-    # 同一镜像即可对不同 box，不必 build 时写死。
-    blade_agent_url: str = ""
-
     # ---- 委托给 Blade OAuth(bo) 经纪人取 Gitea PAT ----
-    # 两者都配了 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
+    # 内部投影里有 oauth 地址、且配了密钥 → provisioning 不再自己建号签 PAT，而是带 sub + 内部密钥调 bo 的
     # POST /api/v1/internal/gitea/pat 取该用户的 Gitea 账号 + PAT（由 bo 统一管理）。
     # 留空则维持本地自建逻辑（需 gitea_admin_token）。
-    bo_internal_url: str = ""
     bo_internal_secret: str = ""
 
     def delegate_pat_to_bo(self) -> bool:
-        return bool(self.bo_internal_url.strip() and self.bo_internal_secret.strip())
+        return bool(optional_service_url("oauth") and self.bo_internal_secret.strip())
 
     # ---- 整机 license 校验门 ----
-    # 每个已认证请求校验 bo 的证书状态（invalid → 403）。license_url 留空则回退
-    # bo_internal_url。两者与 token 任一为空 → 门不启用（fail-open，local/dev 一致）。
-    license_url: str = ""
+    # 每个已认证请求校验 bo 的证书状态（invalid → 403）。地址取内部投影的 oauth；
+    # 地址与 token 任一为空 → 门不启用（fail-open，local/dev 一致）。
     license_service_token: str = ""
 
     def license_base_url(self) -> str:
-        return (self.license_url or self.bo_internal_url).strip()
+        return optional_service_url("oauth") or ""
 
     # ---- Blade OS 部署集成（解决方案"上线/部署"调 os 能力） ----
-    # 配了 base_url 才开放 solution 的部署端点;部署时调 blade-os
+    # 内部投影里有 os 地址才开放 solution 的部署端点;部署时调 blade-os
     # POST /api/v1/services/managed{kind:deployment},由 blade-os 回拉归档起 compose。
-    blade_os_base_url: str = ""  # 例: http://blade-os.internal:8000
     blade_os_service_token: str = ""  # blade-os 的 service token(Bearer)
     blade_os_http_timeout: float = 15.0
-    # 浏览器可达的 blade-os 地址(给前端「上传镜像」跳转用)。留空则按请求 host
-    # 的 hostname + blade_os_base_url 的端口推断(box 风格,跨机器访问免硬编码)。
-    blade_os_public_base_url: str = ""
-    # blade-os 回拉解决方案归档的地址(它能访问到的本服务公网/内网基址);
-    # 留空则部署时回退用请求的 base url。
-    self_public_base_url: str = ""
 
     def blade_os_enabled(self) -> bool:
-        return bool(self.blade_os_base_url.strip())
+        return bool(optional_service_url("os"))
 
     # ---- 本地模式 ----
-    # `gitea_base_url` 未配时 fallback 到本地文件夹后端——一个 root 下挂
+    # gitea 内部地址未配时 fallback 到本地文件夹后端——一个 root 下挂
     # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、
     # 无 star/team/release/diff/fork，敏捷开发临时调试用。
     local_data_path: str = "./data/local"
@@ -148,8 +130,8 @@ class Settings(BaseSettings):
     software_factory_org: str = "software-factory"
 
     def runtime_mode(self) -> str:
-        """`gitea` 或 `local`——Gitea base url 配了就是 gitea，否则 local。"""
-        return "gitea" if self.gitea_base_url.strip() else "local"
+        """`gitea` 或 `local`——Gitea 内部地址配了就是 gitea，否则 local。"""
+        return "gitea" if optional_service_url("gitea") else "local"
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -178,41 +160,49 @@ class Settings(BaseSettings):
         return Path(self.oauth_config_yaml_path).is_file()
 
     @model_validator(mode="after")
-    def _warn_legacy_blade_agent_base_url(self):
-        # 旧 SKILL_REGISTRY_BLADE_AGENT_BASE_URL(内网基址)已删、且**没**并入 blade_agent_url
-        # 的 alias——它是内网地址,不能直接当浏览器可达地址下发(会 fail-silent)。只配过它
-        # 的老部署升级后 BA 入口会隐藏、embedded 方案上线 503;启动时显式 warning,把静默失败
-        # 变成可诊断。详见 issue #187。
-        if self.blade_agent_url.strip():
-            return self
+    def _warn_legacy_address_vars(self):
+        """旧地址变量已全部让位给服务表（BLADE_SERVICE_*_URL / endpoints.json）。
+
+        不做回退——只配旧变量的部署升级后相关功能会静默隐藏或 503。启动时把它们点名
+        警告，把静默失败变成可诊断。"""
         import os
 
-        key = "SKILL_REGISTRY_BLADE_AGENT_BASE_URL"
-        present = bool(os.environ.get(key))
-        if not present:
-            # extra='ignore' 把 .env 里的旧 key 静默丢弃、且不写进 os.environ——单查
-            # os.environ 会漏掉把旧变量留在 .env(而非 export)的部署,所以补查 env_file。
-            env_file = self.model_config.get("env_file") or ".env"
-            try:
-                for raw in Path(env_file).read_text(encoding="utf-8").splitlines():
-                    line = raw.strip()
-                    if (
-                        line
-                        and not line.startswith("#")
-                        and line.split("=", 1)[0].strip().upper() == key
-                    ):
-                        present = True
-                        break
-            except OSError:
-                pass
-        if present:
+        legacy = {
+            "BLADE_HUB_GITEA_BASE_URL": "BLADE_SERVICE_GITEA_URL",
+            "BLADE_HUB_BO_INTERNAL_URL": "BLADE_SERVICE_OAUTH_URL",
+            "BLADE_HUB_LICENSE_URL": "BLADE_SERVICE_OAUTH_URL",
+            "BLADE_HUB_BLADE_OS_BASE_URL": "BLADE_SERVICE_OS_URL",
+            "BLADE_HUB_SELF_PUBLIC_BASE_URL": "BLADE_SERVICE_HUB_URL",
+            "BLADE_HUB_BLADE_AGENT_URL": "endpoints.json 的 services.agent",
+            "BLADE_HUB_BLADE_OS_PUBLIC_BASE_URL": "endpoints.json 的 services.os",
+            "SKILL_REGISTRY_BLADE_AGENT_BASE_URL": "endpoints.json 的 services.agent",
+        }
+        env_file_keys: set[str] = set()
+        # extra='ignore' 把 .env 里的旧 key 静默丢弃、且不写进 os.environ——单查
+        # os.environ 会漏掉把旧变量留在 .env(而非 export)的部署，所以补查 env_file。
+        try:
+            raw_env = Path(self.model_config.get("env_file") or ".env").read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            raw_env = ""
+        for raw in raw_env.splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#") and "=" in line:
+                env_file_keys.add(line.split("=", 1)[0].strip().upper())
+
+        stale = [
+            f"{old} → {new}"
+            for old, new in legacy.items()
+            if os.environ.get(old) or old in env_file_keys
+        ]
+        if stale:
             logger.warning(
-                "检测到已废弃的 SKILL_REGISTRY_BLADE_AGENT_BASE_URL,但未配 "
-                "BLADE_HUB_BLADE_AGENT_URL——BA 编辑/对话/AI 辅助入口将隐藏,"
-                "embedded 方案上线会 503;请改配 BLADE_HUB_BLADE_AGENT_URL "
-                "为浏览器可达的 blade-agent 地址(见 .env.example)。"
+                "检测到已废弃的地址变量，它们不再生效；请改配服务表：%s。"
+                "内部地址走 BLADE_SERVICE_*_URL，用户可见地址走部署器渲染的 "
+                "endpoints.json（容器内 /etc/blade/endpoints.json）。",
+                "；".join(stale),
             )
         return self
-
 
 settings = Settings()

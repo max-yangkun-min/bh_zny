@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+      # 稳定线（release/2608 等）的 PR 同样要跑 CI——之前只认 main，
+      # 打到 release/** 的 PR 一个 check 都不触发，等于无验证合入。
+      - 'release/**'
 
 concurrency:
   group: blade-hub-ci-${{ github.event.pull_request.number || github.head_ref }}

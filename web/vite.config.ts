@@ -17,7 +17,9 @@ export default defineConfig({
   server: {
     port: 6173,
     proxy: {
+      // /api 与 /config.json 同去处：后端在哪，环境视图就从哪来。
       '/api': { target: apiTarget },
+      '/config.json': { target: apiTarget },
     },
   },
 })

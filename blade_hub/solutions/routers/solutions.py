@@ -28,6 +28,7 @@ from fastapi import (
 )
 
 from ...config import settings
+from ...endpoints import ServiceNotConfigured, public_service_url, service_url
 from ...gitea import service as gitea_service
 from ...reserved_orgs import is_reserved_org
 from ...gitea.errors import GiteaError, GiteaNotFound
@@ -340,24 +341,6 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
         for o in orgs
     ]
     return {"orgs": orgs, "org_options": options}
-
-
-@router.get("/integrations")
-async def solution_integrations(request: Request):
-    """前端集成信息:blade-os 的浏览器可达地址(「上传镜像」按钮跳转用)。
-
-    配了 blade_os_public_base_url 用它;否则按当前请求 host 的 hostname +
-    blade_os_base_url 的端口推断(blade_hub 与 blade-os 同机不同端口的常见布局)。
-    """
-    url = settings.blade_os_public_base_url.strip()
-    if not url and settings.blade_os_base_url.strip():
-        from urllib.parse import urlparse
-
-        port = urlparse(settings.blade_os_base_url).port
-        host = request.url.hostname or "localhost"
-        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
-        url = f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
-    return {"blade_os_url": url or None}
 
 
 @router.get("", response_model=SolutionListResponse)
@@ -893,15 +876,19 @@ async def get_solution_logo(
 # ---------------------------------------------------------------------------
 
 
-def _registry_base(request: Request) -> str:
-    """blade-os 回拉本服务归档的基址:优先配置,回退当前请求 base url。"""
-    base = settings.self_public_base_url.strip()
-    return base.rstrip("/") if base else str(request.base_url).rstrip("/")
+def _registry_base() -> str:
+    """blade-os 回拉本服务归档的基址——内部投影的 hub(服务端互调,不走反代)。
+
+    不再回退 ``request.base_url``:那是按请求推导地址,浏览器访问的 host 未必是
+    blade-os 能回连的地址,推错了表现为部署静默拉不到归档。"""
+    return service_url("hub")
 
 
 def _blade_agent_base() -> str:
-    """浏览器可达的 blade-agent 基址(界面+skill 假上线外链用)。空=未配。"""
-    return settings.blade_agent_url.strip().rstrip("/")
+    """浏览器可达的 blade-agent 基址(界面+skill 假上线外链用)——公开投影。
+
+    这个地址会写进 solution 的外链给用户点,必须查公开表,绝不能拿内部地址顶。"""
+    return public_service_url("agent") or ""
 
 
 def _open_solution_url(base: str, org: str, solution_name: str) -> str:
@@ -1081,7 +1068,7 @@ async def deploy_solution(
         if sol_type == "custom":
             # 服务型:compose 上线,blade-os 回拉归档起容器,链接 = service_url。
             row = await blade_os.deploy(
-                org, solution_name, registry_base=_registry_base(request), title=title,
+                org, solution_name, registry_base=_registry_base(), title=title,
             )
             # custom 异步部署：起来后由 status.service_url 决定是否推图标（见下方 fan-out）。
         else:
@@ -1090,7 +1077,7 @@ async def deploy_solution(
             if not agent_base:
                 raise HTTPException(
                     status_code=503,
-                    detail="未配置 blade-agent 地址(BLADE_HUB_BLADE_AGENT_URL)",
+                    detail="未配置 blade-agent 的公开地址(endpoints.json 的 services.agent)",
                 )
             # /open-solution?id=<org>/<name>:blade-agent 深链。带上 org/name 让 blade-agent
             # 本地没有该 solution 时,凭 X-Service-Token 从本服务下载并热加载注册后再进对话页
@@ -1101,6 +1088,9 @@ async def deploy_solution(
             )
             deploy_link = agent_url
     except blade_os.BladeOsNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ServiceNotConfigured as exc:
+        # 本服务的内部地址没配 → blade-os 回拉不到归档。明确失败，不猜地址。
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 上线失败 %s/%s", org, solution_name)

@@ -356,7 +356,7 @@ async def run_bootstrap() -> dict[str, Any]:
     """启动期一次性 bootstrap。lifespan 调用一次，Gitea 不可达时记 warning 但不抛。"""
     client = get_gitea_client()
     if client is None:
-        logger.info("Gitea 未配置（GITEA_BASE_URL 缺）；跳过 bootstrap")
+        logger.info("Gitea 未配置（BLADE_SERVICE_GITEA_URL 缺）；跳过 bootstrap")
         return {"skipped": True, "reason": "gitea-not-configured"}
 
     admin_token = settings.gitea_admin_token

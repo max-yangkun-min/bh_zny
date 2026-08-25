@@ -1,0 +1,9 @@
+{
+  "_comment": "公开投影：浏览器可达的用户可见地址。生产由部署器渲染成 /opt/blade/endpoints.json，只读挂载为容器内 /etc/blade/endpoints.json，本服务经 GET /config.json 原样下发给浏览器。内部地址（docker 服务名/内网 IP）绝不能写进这里。",
+  "services": {
+    "os": "http://192.168.130.22",
+    "hub": "http://192.168.130.22:8010",
+    "agent": "http://192.168.130.22:8020",
+    "oauth": "http://192.168.130.22:8080"
+  }
+}

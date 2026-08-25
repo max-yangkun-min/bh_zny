@@ -139,12 +139,11 @@ async def test_result_cached_within_token_ttl(monkeypatch):
 
 
 def test_config_reads_from_settings(monkeypatch):
-    """license 配置经 Settings（读 .env），不直接 os.environ。"""
+    """license 地址取内部服务表，token 经 Settings（读 .env）。"""
     from blade_hub import config
 
-    monkeypatch.setattr(config.settings, "license_url", "", raising=False)
-    monkeypatch.setattr(config.settings, "bo_internal_url", "http://bo:8080", raising=False)
+    monkeypatch.setenv("BLADE_SERVICE_OAUTH_URL", "http://bo:8080")
     monkeypatch.setattr(config.settings, "license_service_token", "bk-token", raising=False)
     client = LicenseClient()
-    assert client._base_url == "http://bo:8080"  # 回退到 bo_internal_url
+    assert client._base_url == "http://bo:8080"
     assert client.is_configured()
