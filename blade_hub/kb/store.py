@@ -425,6 +425,46 @@ class KBStore:
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_sources_kb_sub"
             " ON kb_sources(kb_id, bos_subscription_id) WHERE bos_subscription_id != ''"
         )
+        # upload source 每个库只该有一条（bos_subscription_id 恒为空串，上面那个部分索引
+        # 管不到它）。两个上传请求并发时都可能先查到"没有"再各插一条，之后同名文件并发
+        # 上传就落成两份内容冲突的文档，而不是覆盖语义。
+        up_dupes = self._w.execute(
+            "SELECT kb_id, MIN(id) AS keep_id, COUNT(*) AS n FROM kb_sources"
+            " WHERE type='upload' GROUP BY kb_id HAVING n > 1"
+        ).fetchall()
+        for d in up_dupes:
+            # 把重复 source 上的文档并到保留的那条，再删空壳——upload 的原文件索引完就删了，
+            # 直接删 source 会连带删掉用户已经索引好的文档，不能像 bos 那样靠对账补回来。
+            logger.warning(
+                "kb: 合并重复的 upload source（kb_id=%s 共 %s 条，保留 id=%s）",
+                d["kb_id"], d["n"], d["keep_id"],
+            )
+            dup_ids = [
+                r["id"] for r in self._w.execute(
+                    "SELECT id FROM kb_sources WHERE kb_id=? AND type='upload' AND id!=?",
+                    (d["kb_id"], d["keep_id"]),
+                )
+            ]
+            for dup in dup_ids:
+                for doc in self._w.execute(
+                    "SELECT id, path FROM kb_documents WHERE source_id=?", (dup,)
+                ).fetchall():
+                    clash = self._w.execute(
+                        "SELECT id FROM kb_documents WHERE source_id=? AND path=?",
+                        (d["keep_id"], doc["path"]),
+                    ).fetchone()
+                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引）
+                        self._delete_doc_index(int(doc["id"]))
+                        self._w.execute("DELETE FROM kb_documents WHERE id=?", (doc["id"],))
+                    else:
+                        self._w.execute(
+                            "UPDATE kb_documents SET source_id=? WHERE id=?", (d["keep_id"], doc["id"])
+                        )
+                self._w.execute("DELETE FROM kb_sources WHERE id=?", (dup,))
+        self._w.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_sources_kb_upload"
+            " ON kb_sources(kb_id) WHERE type='upload'"
+        )
 
     def add_source(self, kb_id: int, *, type: str, root_path: str = "", subscription_id: str = "") -> dict:
         with self._lock:
@@ -433,6 +473,23 @@ class KBStore:
                 (kb_id, type, root_path, subscription_id, _now()),
             )
         return self.get_source(int(cur.lastrowid))  # type: ignore[arg-type]
+
+    def get_or_create_upload_source(self, kb_id: int) -> dict:
+        """取该库的 upload source，没有就建——靠唯一索引 + ON CONFLICT 裁决并发。
+
+        不能"先 list 再 add"：两个并发上传请求会双双查到"没有"然后各插一条。
+        """
+        with self._lock:
+            self._w.execute(
+                "INSERT INTO kb_sources(kb_id,type,root_path,bos_subscription_id,created_at)"
+                " VALUES(?,'upload','','',?)"
+                " ON CONFLICT(kb_id) WHERE type='upload' DO NOTHING",
+                (kb_id, _now()),
+            )
+            row = self._w.execute(
+                "SELECT * FROM kb_sources WHERE kb_id=? AND type='upload'", (kb_id,)
+            ).fetchone()
+        return dict(row)
 
     def add_bos_source_idempotent(self, kb_id: int, *, root_path: str, subscription_id: str) -> dict:
         """建 bos_file source，同 (kb_id, subscription_id) 已存在就返回现有那条。
@@ -588,6 +645,28 @@ class KBStore:
             )
             return int(cur.lastrowid), True  # type: ignore[arg-type]
 
+    def _displace_destination(
+        self, source_id: int, new_path: str, *, exclude_path: str | None = None, exclude_id: int | None = None
+    ) -> None:
+        """重命名前腾空目标路径：把目标位置已有的那份文档连同索引一起删掉。
+
+        bos 的 rename 覆盖已有文件是合法操作（目录移动时子孙路径也可能撞上目标下已有的
+        文件）。不先腾位置的话 UPDATE 会撞 ``UNIQUE(source_id, path)``，events 接口直接
+        500，而且源和目标两边都留下脏行。必须在**重命名所在的同一个事务里**做，中途失败
+        整体回滚。语义上等价于 bos 侧那条 rename-over-existing 改成 delete + upsert。
+        """
+        row = self._w.execute(
+            "SELECT id, path FROM kb_documents WHERE source_id=? AND path=?", (source_id, new_path)
+        ).fetchone()
+        if not row:
+            return
+        if exclude_path is not None and row["path"] == exclude_path:
+            return  # 改成自己现在的名字，不用动
+        if exclude_id is not None and int(row["id"]) == exclude_id:
+            return
+        self._delete_doc_index(int(row["id"]))
+        self._w.execute("DELETE FROM kb_documents WHERE id=?", (row["id"],))
+
     def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
         """文件重命名走精确匹配；bos 目录重命名事件传的是目录路径，不会精确等于任何一份
         文档的 path，退化成对旧目录前缀做批量替换（一个事务原子提交）。前缀比较用
@@ -603,6 +682,7 @@ class KBStore:
             root_matches = bool(src_row) and src_row["root_path"].rstrip("/") == old_path.rstrip("/")
             self._w.execute("BEGIN")
             try:
+                self._displace_destination(source_id, new_path, exclude_path=old_path)
                 cur = self._w.execute(
                     "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE source_id=? AND path=?",
                     (new_path, Path(new_path).name, now, source_id, old_path),
@@ -620,6 +700,7 @@ class KBStore:
                         new_prefix = new_path.rstrip("/") + "/"
                         for r in rows:
                             new_p = new_prefix + r["path"][len(old_prefix):]
+                            self._displace_destination(source_id, new_p, exclude_id=int(r["id"]))
                             self._w.execute(
                                 "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE id=?",
                                 (new_p, Path(new_p).name, now, r["id"]),

@@ -461,9 +461,15 @@ def test_bos_source_creation_is_atomically_idempotent(tmp_path):
     # 绕过幂等入口直接插重复行也必须被库拦下
     with pytest.raises(sqlite3.IntegrityError):
         s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub-1")
-    # upload 类型 subscription 恒为空串，部分唯一索引不能误伤（一个库允许多条）
-    s.add_source(kb["id"], type="upload")
-    s.add_source(kb["id"], type="upload")
+    # upload source 每个库也只能有一条（bos 那个部分索引管不到它，另有一个 type='upload'
+    # 的部分索引）——并发上传各建一条会让同名文件落成两份内容冲突的文档，而不是覆盖。
+    up1 = s.get_or_create_upload_source(kb["id"])
+    up2 = s.get_or_create_upload_source(kb["id"])
+    assert up1["id"] == up2["id"]
+    with pytest.raises(sqlite3.IntegrityError):
+        s.add_source(kb["id"], type="upload")
+    # 两个索引互不干扰：bos source 和 upload source 在同一个库里可以共存
+    assert {r["type"] for r in s.list_sources(kb["id"])} == {"bos_file", "upload"}
     s.close()
 
 
@@ -509,6 +515,37 @@ async def test_cancel_deletes_superseded_file_but_keeps_current(tmp_path, monkey
     assert not old_file.exists()
     # 新文件是重启后重试的唯一内容来源，绝不能被误删
     assert new_file.exists()
+    s.close()
+
+
+def test_rename_over_existing_destination(tmp_path):
+    """bos 的 rename 覆盖已有文件是合法操作：目标位置已有文档时要在同一个事务里先腾位置，
+    否则撞 UNIQUE(source_id,path) 让 events 直接 500、两边还留脏行（codex 十轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="", subscription_id="x")
+    victim, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="b.md", title="b", mtime=1, size=1)
+    s.claim(victim)
+    s.replace_chunks(victim, kb["id"], [ChunkIn(0, "旧目标内容")], None)
+    s.mark_ready(victim, "h")
+    mover, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1)
+
+    assert s.rename_document(src["id"], "a.md", "b.md") is True
+    assert s.get_document(victim) is None          # 目标那份被替换掉
+    assert s.get_document(mover)["path"] == "b.md"  # 源那份搬过去了
+    assert len(s.list_documents(kb["id"])) == 1     # 不留脏行
+    # 被替换文档的切片也要一起清掉，否则会被搜出来（内容已经不存在了）
+    assert s.search(kb_ids=[kb["id"]], query="旧目标内容", query_vec=None, mode="bm25") == []
+
+    # 目录移动时子孙撞上目标下已有文件，同样要能处理
+    m1, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="src/x.md", title="x", mtime=1, size=1)
+    dst_hit, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="dst/x.md", title="x", mtime=1, size=1)
+    assert s.rename_document(src["id"], "src", "dst") is True
+    assert s.get_document(dst_hit) is None
+    assert s.get_document(m1)["path"] == "dst/x.md"
+    # 改成自己现在的名字不应该把自己删掉
+    assert s.rename_document(src["id"], "b.md", "b.md") is True
+    assert s.get_document(mover) is not None
     s.close()
 
 
@@ -900,6 +937,28 @@ async def test_collection_name_normalized_on_update(api):
     # 正常改名：两边空白被 strip 掉后落库
     r = await c.patch(f"/api/kb/{bar}", json={"name": "  baz  "}, headers=api["alice"])
     assert r.status_code == 200 and r.json()["name"] == "baz"
+
+
+async def test_upload_source_created_once_under_concurrency(api):
+    """并发上传打到同一个还没有 upload source 的库时，只能建出一条 source——各建一条
+    的话同名文件会落成两份内容冲突的文档而不是覆盖（codex 十轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+
+    async def up(tag: bytes):
+        return await c.post(
+            f"/api/kb/{kb_id}/upload",
+            files={"files": ("same.md", tag, "text/markdown")},
+            headers=api["alice"],
+        )
+
+    rs = await asyncio.gather(up(b"aaa"), up(b"bbb"), up(b"ccc"))
+    assert all(r.status_code == 202 for r in rs)
+    sources = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"]
+    assert len([s for s in sources if s["type"] == "upload"]) == 1
+    # 同名文件是覆盖语义，只该有一份文档
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert len([d for d in docs if d["path"] == "same.md"]) == 1
 
 
 async def test_unsupported_upload_and_failed_doc(api):

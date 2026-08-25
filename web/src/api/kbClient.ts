@@ -94,11 +94,22 @@ export const listKbDocuments = (id: number, opts?: { limit?: number; offset?: nu
 };
 
 const DOC_PAGE = 200;
-// 安全上限：别让一个异常大的库把浏览器拖死。到顶了就停，UI 侧靠详情接口的 status
-// 计数（对全量统计，不受分页影响）仍然能反映真实总数。
 const DOC_MAX_PAGES = 25;
+/**
+ * 文档列表在前端的**有意上限**：25 页 x 200 = 5000 份，不是疏漏。
+ *
+ * 这个页面把文档渲染成一张普通表格（没有虚拟滚动），一次性塞进上万行会把浏览器拖死；
+ * 而且全量拉取要发几十个串行请求。超过这个数的库要真正可用，需要的是虚拟滚动或
+ * 服务端按状态/路径筛选，而不是把上限调大——调大只是把卡顿推到更后面。见 issue。
+ *
+ * **超出时用户看到什么**：状态计数条（ready/pending/indexing/failed）取自详情接口，
+ * 是对**全量**文档统计的，所以总数始终如实显示；表格下方另有一行明确的截断提示，
+ * 说明只列出了前 5000 份。也就是说数字不会骗人，且"没列全"这件事是写出来的、
+ * 不用用户自己数行数。
+ */
+export const DOC_LIST_CAP = DOC_PAGE * DOC_MAX_PAGES;
 
-/** 逐页拉完整个文档列表。翻页终止条件用"这一页不满"，不依赖响应头。 */
+/** 逐页拉完整个文档列表（至多 DOC_LIST_CAP 份）。翻页终止条件用"这一页不满"，不依赖响应头。 */
 export async function listAllKbDocuments(id: number): Promise<KbDocument[]> {
   const all: KbDocument[] = [];
   for (let page = 0; page < DOC_MAX_PAGES; page++) {

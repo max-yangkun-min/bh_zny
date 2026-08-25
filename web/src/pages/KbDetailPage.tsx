@@ -19,6 +19,7 @@ import {
   deleteKbSource,
   getKb,
   listAllKbDocuments,
+  DOC_LIST_CAP,
   reindexKbDocument,
   removeKbShare,
   searchKb,
@@ -385,6 +386,13 @@ export default function KbDetailPage() {
           </tbody>
         </table>
       </div>
+      {docs.length >= DOC_LIST_CAP && (
+        // 截断是有意的上限（见 kbClient.DOC_LIST_CAP），但不能默默停——上面的状态计数
+        // 是全量的，用户光看数字不会知道表格只列了前 5000 份。
+        <p className="mt-2 text-xs text-amber-300/80">
+          文档较多，此处仅列出前 {DOC_LIST_CAP} 份；上方状态统计仍为全量。按状态筛选或使用搜索可定位其余文档。
+        </p>
+      )}
     </div>
   );
 }

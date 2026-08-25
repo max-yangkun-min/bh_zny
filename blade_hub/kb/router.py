@@ -341,11 +341,10 @@ async def _read_bounded(f: UploadFile, limit: int, name: str) -> bytes:
 
 
 async def _upload_source(kb_id: int) -> dict:
-    store = get_store()
-    for s in await asyncio.to_thread(store.list_sources, kb_id):
-        if s["type"] == "upload":
-            return s
-    return await asyncio.to_thread(store.add_source, kb_id, type="upload")
+    # 幂等交给库里的唯一索引 + ON CONFLICT：原来的"先 list 再 add"在两个上传请求并发
+    # 打到同一个还没有 upload source 的库时，会双双查到"没有"然后各建一条，之后同名文件
+    # 并发上传就落成两份内容冲突的文档，而不是覆盖语义。
+    return await asyncio.to_thread(get_store().get_or_create_upload_source, kb_id)
 
 
 @router.post("/{kb_id}/upload", response_model=list[DocumentOut], status_code=202)
@@ -399,6 +398,11 @@ async def upload_files(
         raise
 
     out: list[dict] = []
+    # 单独记"文档行已提交"的条数，不能用 len(out)：out 是在**第二个 await**（回读文档）
+    # 之后才追加的，如果在 upsert 提交之后、回读完成之前被取消或读失败，len(out) 还认为
+    # 这份暂存文件没人引用，清理逻辑就把它删了——可 pending 行已经指向它，indexer 之后
+    # 必然因为内容源消失而失败。
+    committed = 0
     try:
         for name, local, size in staged:
             doc_id, _ = await asyncio.to_thread(
@@ -412,11 +416,12 @@ async def upload_files(
                 local_path=str(local),
                 force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
             )
+            committed += 1  # 行已落库并引用 local，从这一刻起这份文件归 indexer 管
             out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
     except BaseException:
-        # 写文档行中途出错：已经写进去的那些行归 indexer 正常处理（文件还在），
+        # 写文档行中途出错：已经提交的那些行归 indexer 正常处理（文件必须留着），
         # 剩下没被任何行引用的暂存文件要清掉。
-        for name, local, _size in staged[len(out):]:
+        for name, local, _size in staged[committed:]:
             try:
                 local.unlink(missing_ok=True)
             except OSError:
