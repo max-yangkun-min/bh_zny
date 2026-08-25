@@ -291,6 +291,41 @@ def test_search_filters_pushed_before_candidate_limit(tmp_path):
     s.close()
 
 
+def test_delete_source_cleans_pending_upload_files(tmp_path):
+    """通用 source 删除接口删一个包含 pending 文档的 upload source 时，要把还没被 indexer
+    认领的本地暂存文件一起清掉，和 delete_document_by_path/delete_collection 同一类问题
+    （codex 四轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    local = tmp_path / "pending.bin"
+    local.write_bytes(b"data")
+    s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
+    )
+    assert local.exists()
+    s.delete_source(src["id"])
+    assert not local.exists()
+    s.close()
+
+
+def test_rename_document_updates_source_root_path(tmp_path):
+    """bos 目录重命名事件重命名的正好是某个 source 自己的 root_path 时，root_path 要跟着
+    改，否则 /sources/lookup 拿新路径比对过时的旧 root 会判定不属于这个库
+    （codex 四轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="docs/old", subscription_id="x")
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/old/a.md", title="a", mtime=1, size=1)
+    assert s.rename_document(src["id"], "docs/old", "docs/new") is True
+    assert s.get_source(src["id"])["root_path"] == "docs/new"
+    # 空根目录（还没有任何文档）改名也要同步 root_path
+    src2 = s.add_source(kb["id"], type="bos_file", root_path="empty/old", subscription_id="y")
+    assert s.rename_document(src2["id"], "empty/old", "empty/new") is True
+    assert s.get_source(src2["id"])["root_path"] == "empty/new"
+    s.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")
@@ -495,6 +530,23 @@ async def test_bos_events_flow(api, monkeypatch):
     monkeypatch.setattr("blade_hub.kb.router.notify_bos_unsubscribe", fake_notify)
     assert (await c.delete(f"/api/kb/{kb_id}", headers=api["alice"])).status_code == 204
     assert called == ["sub-1"]
+
+
+async def test_reindex_rejects_active_indexing_document(api):
+    """对正在 indexing 的上传文档发起 reindex 会把行改回 pending，但活跃 worker 随后 CAS
+    校验失败、把这次当终态失败删掉 local_path——而这份文件正是新排队重试唯一的内容来源，
+    重试必然失败。indexing 中直接拒绝（codex 四轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    files = {"files": ("a.md", b"hello", "text/markdown")}
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    doc_id = r.json()[0]["id"]
+    store = api["store"]
+    snap = await asyncio.to_thread(store.claim, doc_id)
+    assert snap and snap["status"] == "indexing"
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc_id}/reindex", headers=api["alice"])
+    assert r.status_code == 409
+    assert (await asyncio.to_thread(store.get_document, doc_id))["status"] == "indexing"
 
 
 async def test_unsupported_upload_and_failed_doc(api):

@@ -417,18 +417,19 @@ class KBStore:
 
     def delete_source(self, source_id: int) -> None:
         with self._lock:
+            rows = self._w.execute(
+                "SELECT id, local_path, status FROM kb_documents WHERE source_id=?", (source_id,)
+            ).fetchall()
             self._w.execute("BEGIN")
             try:
-                doc_ids = [
-                    r["id"] for r in self._w.execute("SELECT id FROM kb_documents WHERE source_id=?", (source_id,))
-                ]
-                for did in doc_ids:
-                    self._delete_doc_index(did)
+                for r in rows:
+                    self._delete_doc_index(int(r["id"]))
                 self._w.execute("DELETE FROM kb_sources WHERE id=?", (source_id,))
                 self._w.execute("COMMIT")
             except Exception:
                 self._w.execute("ROLLBACK")
                 raise
+            self._cleanup_local_paths(rows)
 
     def touch_source(self, source_id: int) -> None:
         with self._lock:
@@ -517,7 +518,9 @@ class KBStore:
 
     def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
         """文件重命名走精确匹配；bos 目录重命名事件传的是目录路径，不会精确等于任何一份
-        文档的 path，退化成对旧目录前缀做批量替换（转义 LIKE 通配符，一个事务原子提交）。"""
+        文档的 path，退化成对旧目录前缀做批量替换（转义 LIKE 通配符，一个事务原子提交）。
+        重命名的正好是这个 source 自己的 root_path 时，root_path 也要跟着改，否则
+        /sources/lookup 拿新路径去比对过时的旧 root 会判定"不属于这个库"。"""
         with self._lock:
             now = _now()
             cur = self._w.execute(
@@ -531,7 +534,9 @@ class KBStore:
                 "SELECT id, path FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
                 (source_id, _like_escape(old_path.rstrip("/")) + "/%"),
             ).fetchall()
-            if not rows:
+            src_row = self._w.execute("SELECT root_path FROM kb_sources WHERE id=?", (source_id,)).fetchone()
+            root_matches = bool(src_row) and src_row["root_path"].rstrip("/") == old_path.rstrip("/")
+            if not rows and not root_matches:
                 return False
             new_prefix = new_path.rstrip("/") + "/"
             self._w.execute("BEGIN")
@@ -542,6 +547,8 @@ class KBStore:
                         "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE id=?",
                         (new_p, Path(new_p).name, now, r["id"]),
                     )
+                if root_matches:
+                    self._w.execute("UPDATE kb_sources SET root_path=? WHERE id=?", (new_path.rstrip("/"), source_id))
                 self._w.execute("COMMIT")
             except Exception:
                 self._w.execute("ROLLBACK")

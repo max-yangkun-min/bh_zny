@@ -413,6 +413,11 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
     if not doc["content_url"] and not doc["local_path"]:
         raise HTTPException(status.HTTP_409_CONFLICT, "上传的文件索引后不保留原件，无法重新索引；请重新上传")
+    if doc["status"] == "indexing":
+        # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
+        # 校验失败、当成终态清理掉 local_path——而这份文件正是新排队的这次重试唯一的内容
+        # 来源，重试必然找不到文件永久失败。索引中直接拒绝，等它跑完（很快）再重试。
+        raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
     await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()
     return {"ok": True}
