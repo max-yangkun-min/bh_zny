@@ -474,7 +474,8 @@ class KBStore:
         """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, mtime, size, status FROM kb_documents WHERE source_id=? AND path=?", (source_id, path)
+                "SELECT id, mtime, size, status, local_path FROM kb_documents WHERE source_id=? AND path=?",
+                (source_id, path),
             ).fetchone()
             now = _now()
             if (
@@ -486,6 +487,15 @@ class KBStore:
             ):
                 return int(row["id"]), False
             if row:
+                # 覆盖一份还没被 indexer 认领（非 indexing）的旧 local_path：indexing 态由
+                # worker 用自己 claim() 时拿到的快照兜底删除，这里不重复删；pending/failed
+                # 态没人再引用旧文件，这里不删就永久泄漏磁盘（重复同名上传最多可攒 50MB/次）。
+                old_local = row["local_path"]
+                if old_local and old_local != local_path and row["status"] != "indexing":
+                    try:
+                        Path(old_local).unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 self._w.execute(
                     "UPDATE kb_documents SET title=?, mtime=?, size=?, content_url=?, local_path=?, content_hash=?,"
                     " status='pending', error='', updated_at=? WHERE id=?",
@@ -741,7 +751,7 @@ class KBStore:
                 f"SELECT ch.id, ch.kb_id, ch.doc_id, ch.text, ch.meta_json, d.title, d.path, c.name AS kb_name,"
                 f" s.type AS source_type FROM kb_chunks ch"
                 f" JOIN kb_documents d ON d.id=ch.doc_id JOIN kb_collections c ON c.id=ch.kb_id"
-                f" JOIN kb_sources s ON s.id=d.source_id WHERE ch.id IN ({qq})",
+                f" JOIN kb_sources s ON s.id=d.source_id WHERE ch.id IN ({qq}) AND d.status='ready'",
                 ids,
             ).fetchall()
             hits: list[Hit] = []

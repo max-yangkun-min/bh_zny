@@ -74,6 +74,10 @@ def test_store_replace_search_delete(tmp_path):
     assert changed
     assert s.ensure_vec_dim(4)
     s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率下降 原材料涨价"), ChunkIn(1, "技能注册流程")], [[1, 0, 0, 0], [0, 1, 0, 0]])
+    # search 只返回 ready 文档的切片（真实流水线里 claim→replace_chunks→mark_ready 才转 ready）
+    assert s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=[1, 0, 0, 0]) == []
+    assert s.claim(doc_id) is not None
+    s.mark_ready(doc_id, "hash1")
     hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=[1, 0, 0, 0])
     assert hits[0].text.startswith("毛利率")
     # 幂等：同 mtime/size 不重排

@@ -105,9 +105,21 @@ def _display_names(user_ids: list[str]) -> list[str]:
 
 
 def _bos_public_base(request: Request) -> str:
-    base = settings.blade_os_public_base_url.strip() or settings.blade_os_base_url.strip()
-    if not base:
+    """浏览器可达的 bos 地址：配了 blade_os_public_base_url 用它；否则按当前请求 host 的
+    hostname + blade_os_base_url 的端口推断（同 solutions.solution_integrations 的做法，
+    bh 与 blade-os 同机不同端口是常见布局，内部 hostname 浏览器通常解析不了）。"""
+    base = settings.blade_os_public_base_url.strip()
+    if base:
+        return base.rstrip("/")
+    internal = settings.blade_os_base_url.strip()
+    if not internal:
         return ""
+    from urllib.parse import urlparse
+
+    port = urlparse(internal).port
+    host = request.url.hostname or "localhost"
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    base = f"{scheme}://{host}:{port}" if port else f"{scheme}://{host}"
     return base.rstrip("/")
 
 
