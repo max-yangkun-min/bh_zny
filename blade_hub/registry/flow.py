@@ -313,11 +313,28 @@ def _sh_call(command: str) -> str:
     return f"await wf.sh({text!r}, env=_env(ctx, {ids!r}))"
 
 
+def _snippet(text: str, limit: int = 24) -> str:
+    """压成单行短摘要,超长截断加省略号。"""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _default_desc(step: dict) -> str:
+    """步骤没写 description 时的兜底:取提示词/命令摘要,别让前端顶着裸 id
+    (步骤卡标题、时间线徽标、wf.log 全用这个 desc,裸 s1/s2 没有信息量)。"""
+    stype = step.get("type")
+    if stype == "agent":
+        return _snippet(step.get("prompt") or "")
+    if stype in ("command", "choice"):
+        return _snippet(step.get("command") or step.get("prompt") or "")
+    return ""
+
+
 def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
     last_id: str | None = None
     for step in steps:
         sid, stype = step["id"], step["type"]
-        desc = step.get("description") or sid
+        desc = step.get("description") or _default_desc(step) or sid
         if stype == "agent":
             lines.append(f"{indent}wf.log({f'步骤 {sid}:{desc}'!r})")
             kwargs = f", description={desc!r}"
