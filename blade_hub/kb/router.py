@@ -302,6 +302,23 @@ async def add_bos_source(kb_id: int, body: SourceCreateBosFile, caller: Caller =
     return SourceOut(**{**row, "doc_count": 0})
 
 
+_UPLOAD_READ_CHUNK = 1024 * 1024
+
+
+async def _read_bounded(f: UploadFile, limit: int, name: str) -> bytes:
+    """分块读，边读边计数，一超过上限立刻中断——不读完整个文件再判断长度，防止没有
+    上游请求体限制的部署被超大/并发上传撑爆内存。"""
+    buf = bytearray()
+    while True:
+        chunk = await f.read(_UPLOAD_READ_CHUNK)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{name} 超过 50MB")
+    return bytes(buf)
+
+
 async def _upload_source(kb_id: int) -> dict:
     store = get_store()
     for s in await asyncio.to_thread(store.list_sources, kb_id):
@@ -328,9 +345,7 @@ async def upload_files(
         name = PurePosixPath(f.filename or "file").name
         if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
-        data = await f.read()
-        if len(data) > _MAX_UPLOAD_BYTES:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{name} 超过 50MB")
+        data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
         local = updir / f"{uuid.uuid4().hex}_{name}"
         await asyncio.to_thread(local.write_bytes, data)
         doc_id, _ = await asyncio.to_thread(

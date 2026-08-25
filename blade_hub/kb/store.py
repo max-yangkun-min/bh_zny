@@ -293,6 +293,11 @@ class KBStore:
                 )
                 if r["bos_subscription_id"]
             ]
+            # 还没被 indexer 认领的上传文件在 DB 行级联删掉之后 worker 再也认领不到，得先
+            # 把 local_path 收集出来，事务提交后再删（indexing 态照旧留给 worker 自己兜底）。
+            pending_uploads = self._w.execute(
+                "SELECT local_path, status FROM kb_documents WHERE kb_id=? AND local_path != ''", (kb_id,)
+            ).fetchall()
             self._w.execute("BEGIN")
             try:
                 if self.vector_enabled:
@@ -303,6 +308,7 @@ class KBStore:
             except Exception:
                 self._w.execute("ROLLBACK")
                 raise
+            self._cleanup_local_paths(pending_uploads)
         return subs
 
     def visible_kb_ids(self, user_id: str | None) -> list[int]:
@@ -510,12 +516,37 @@ class KBStore:
             return int(cur.lastrowid), True  # type: ignore[arg-type]
 
     def rename_document(self, source_id: int, old_path: str, new_path: str) -> bool:
+        """文件重命名走精确匹配；bos 目录重命名事件传的是目录路径，不会精确等于任何一份
+        文档的 path，退化成对旧目录前缀做批量替换（转义 LIKE 通配符，一个事务原子提交）。"""
         with self._lock:
+            now = _now()
             cur = self._w.execute(
                 "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE source_id=? AND path=?",
-                (new_path, Path(new_path).name, _now(), source_id, old_path),
+                (new_path, Path(new_path).name, now, source_id, old_path),
             )
-            return cur.rowcount > 0
+            if cur.rowcount > 0:
+                return True
+            old_prefix = old_path.rstrip("/") + "/"
+            rows = self._w.execute(
+                "SELECT id, path FROM kb_documents WHERE source_id=? AND path LIKE ? ESCAPE '\\'",
+                (source_id, _like_escape(old_path.rstrip("/")) + "/%"),
+            ).fetchall()
+            if not rows:
+                return False
+            new_prefix = new_path.rstrip("/") + "/"
+            self._w.execute("BEGIN")
+            try:
+                for r in rows:
+                    new_p = new_prefix + r["path"][len(old_prefix):]
+                    self._w.execute(
+                        "UPDATE kb_documents SET path=?, title=?, updated_at=? WHERE id=?",
+                        (new_p, Path(new_p).name, now, r["id"]),
+                    )
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
+            return True
 
     def delete_document_by_path(self, source_id: int, path: str) -> bool:
         with self._lock:
@@ -729,16 +760,23 @@ class KBStore:
             return []
         if query_vec is not None and len(query_vec) != self._vec_dim:
             query_vec = None  # 换了 embedding 模型/维度：不查向量，只 BM25（不炸）
-        if doc_ids or path_prefix:
-            candidates = max(candidates, 300)  # 过滤在候选之后做，放宽候选避免漏掉
         conn = self._read()
         try:
             q = ",".join("?" * len(kb_ids))
             bm25: dict[int, float] = {}
             vec: dict[int, float] = {}
-            # ready 过滤放在候选 LIMIT/k **之前**：过期/失败文档的旧切片如果留到候选阶段
-            # 之后才用 d.status='ready' 挡，会把真正命中的新切片挤出候选池（尤其小 top_k
-            # 场景），而不只是最终结果里混进几条脏数据。
+            # doc_ids/path_prefix 和 ready 过滤一样下推到候选 LIMIT/k **之前**：排名更靠
+            # 前但不在过滤范围内的候选如果先占满候选池，真正匹配的 chunk 会在后面 Python
+            # 层过滤时被整体挤掉——不能靠临时扩大 candidates 兜底（挡不住极端排名分布）。
+            extra_where: list[str] = []
+            extra_params: list[Any] = []
+            if doc_ids:
+                extra_where.append(f"d.id IN ({','.join('?' * len(doc_ids))})")
+                extra_params.extend(doc_ids)
+            if path_prefix:
+                extra_where.append("d.path LIKE ? ESCAPE '\\'")
+                extra_params.append(_like_escape(path_prefix) + "%")
+            extra_sql = (" AND " + " AND ".join(extra_where)) if extra_where else ""
             if mode in ("hybrid", "bm25"):
                 fq = fts_query(query)
                 if fq:
@@ -746,9 +784,9 @@ class KBStore:
                         f"SELECT c.id AS id, bm25(kb_chunks_fts) AS s FROM kb_chunks_fts"
                         f" JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid"
                         f" JOIN kb_documents d ON d.id = c.doc_id"
-                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) AND d.status='ready'"
+                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) AND d.status='ready'{extra_sql}"
                         f" ORDER BY s LIMIT ?",
-                        (fq, *kb_ids, candidates),
+                        (fq, *kb_ids, *extra_params, candidates),
                     ).fetchall()
                     bm25 = {int(r["id"]): float(r["s"]) for r in rows}
             if mode in ("hybrid", "vector") and query_vec is not None and self.vector_enabled:
@@ -757,8 +795,8 @@ class KBStore:
                 rows = conn.execute(
                     f"SELECT rowid, distance FROM kb_chunks_vec WHERE embedding MATCH ? AND k=? AND kb_id IN ({q})"
                     f" AND rowid IN (SELECT ch.id FROM kb_chunks ch JOIN kb_documents d ON d.id=ch.doc_id"
-                    f" WHERE d.status='ready')",
-                    (sqlite_vec.serialize_float32(list(query_vec)), candidates, *kb_ids),
+                    f" WHERE d.status='ready'{extra_sql})",
+                    (sqlite_vec.serialize_float32(list(query_vec)), candidates, *kb_ids, *extra_params),
                 ).fetchall()
                 vec = {int(r["rowid"]): float(r["distance"]) for r in rows}
             fused: dict[int, float] = {}

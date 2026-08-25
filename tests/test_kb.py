@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport
 
 from blade_hub.config import settings
@@ -16,6 +17,7 @@ from blade_hub.kb import embedding as emb_mod
 from blade_hub.kb import pipeline
 from blade_hub.kb.chunk import chunk_pages
 from blade_hub.kb.parse import parse_bytes
+from blade_hub.kb.router import _read_bounded
 from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
 
@@ -194,6 +196,98 @@ async def test_indexer_cancel_keeps_indexing_file_for_retry(tmp_path, monkeypatc
         await task
     assert local.exists()
     assert s.get_document(doc_id)["status"] == "indexing"
+    s.close()
+
+
+async def test_read_bounded_stops_before_reading_whole_file():
+    """超限时要在读到超限的那个 chunk 就中断，不能先把整份文件读进内存再判断长度
+    （codex 三轮 review：没有上游请求体限制时可被超大/并发上传撑爆内存）。"""
+
+    class FakeUpload:
+        def __init__(self, total: int):
+            self.total = total
+            self.sent = 0
+
+        async def read(self, size: int) -> bytes:
+            if self.sent >= self.total:
+                return b""
+            n = min(size, self.total - self.sent)
+            self.sent += n
+            return b"x" * n
+
+    big = FakeUpload(total=10 * 1024 * 1024)
+    with pytest.raises(HTTPException) as exc_info:
+        await _read_bounded(big, limit=1024, name="big.txt")
+    assert exc_info.value.status_code == 413
+    # 中断时只多读了一个 chunk（1MiB），远没有把 10MiB 的"文件"读完
+    assert big.sent < big.total
+
+    small = FakeUpload(total=30)
+    data = await _read_bounded(small, limit=1024, name="ok.txt")
+    assert data == b"x" * 30
+
+
+def test_rename_document_directory_prefix(tmp_path):
+    """bos 目录重命名事件传的是目录路径，不会精确等于任何一份文档的 path；要退化成对旧
+    前缀批量替换所有子孙路径，而不是静默不生效（codex 三轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="x")
+    a, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/old/a.md", title="a", mtime=1, size=1)
+    b, _ = s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="docs/old/sub/b.md", title="b", mtime=1, size=1
+    )
+    # 目录本身不是任何文档的 path：精确匹配必然落空，要走前缀替换分支
+    assert s.rename_document(src["id"], "docs/old", "docs/new") is True
+    assert s.get_document(a)["path"] == "docs/new/a.md"
+    assert s.get_document(b)["path"] == "docs/new/sub/b.md"
+    # 文件重命名走精确匹配那条老路径，不受影响
+    c, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/new/a.md.bak", title="", mtime=1, size=1)
+    assert s.rename_document(src["id"], "docs/new/a.md.bak", "docs/new/a.md.old") is True
+    assert s.get_document(c)["path"] == "docs/new/a.md.old"
+    # 完全不存在的路径：既不精确匹配也没有子孙，返回 False
+    assert s.rename_document(src["id"], "docs/nope", "docs/whatever") is False
+    s.close()
+
+
+def test_delete_collection_cleans_pending_upload_files(tmp_path):
+    """删 collection 级联删文档行时，还没被 indexer 认领的本地暂存文件要一起清掉，
+    否则 worker 永远认领不到已经不存在的任务，文件永久残留（codex 三轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    local = tmp_path / "pending.bin"
+    local.write_bytes(b"data")
+    s.upsert_document(
+        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
+    )
+    assert local.exists()
+    assert s.delete_collection(kb["id"]) == []
+    assert not local.exists()
+    s.close()
+
+
+def test_search_filters_pushed_before_candidate_limit(tmp_path):
+    """doc_ids/path_prefix 过滤要下推到候选 LIMIT 之前：排名更靠前但不在过滤范围内的
+    候选如果先占满候选池，会把真正匹配过滤条件的 chunk 整体挤掉（codex 三轮 review）。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"], type="upload")
+    # 300 份不相关但排名更高的文档（塞满旧的固定候选池），外加 1 份真正想要的目标文档
+    for i in range(300):
+        doc_id, _ = s.upsert_document(
+            kb_id=kb["id"], source_id=src["id"], path=f"noise{i}.md", title="", mtime=1, size=1
+        )
+        s.claim(doc_id)
+        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率 毛利率")], None)
+        s.mark_ready(doc_id, f"h{i}")
+    target_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="target.md", title="", mtime=1, size=1)
+    s.claim(target_id)
+    s.replace_chunks(target_id, kb["id"], [ChunkIn(0, "毛利率")], None)
+    s.mark_ready(target_id, "ht")
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", doc_ids=[target_id])
+    assert len(hits) == 1
+    assert hits[0].doc_id == target_id
     s.close()
 
 
