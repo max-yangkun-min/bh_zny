@@ -47,8 +47,17 @@ def _normalize(raw: str) -> str:
     value = (raw or "").strip().rstrip("/")
     if not value:
         return ""
-    parsed = urlparse(value)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urlparse(value)
+        # 判 hostname 而非 netloc：``http://:8080`` 的 netloc 是 ":8080"（非空）但
+        # 没有主机名，混过 netloc 检查后会拼出连不上的地址。
+        host = parsed.hostname
+    except ValueError:
+        # urlparse 对畸形的方括号主机（``http://[bad``）直接抛 ValueError。
+        # 这里必须接住：本模块在 import 期就会跑（_load_dotenv），漏接会让进程起不来；
+        # 公开表里出现同样的值则让 /config.json 返 500，而不是「按未配置处理」。
+        parsed, host = None, None
+    if parsed is None or parsed.scheme not in ("http", "https") or not host:
         logger.warning("忽略非法地址 %r——必须是带 scheme 与 host 的绝对 http(s) URL", raw)
         return ""
     return value

@@ -60,6 +60,22 @@ def test_unknown_service_name_rejected():
         service_url("bh")  # compose 服务 ID 不是服务名
 
 
+def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
+    """畸形值必须走「未配置」分支，绝不能让 urlparse 的 ValueError 冒出去。
+
+    ``http://[bad`` 会让 urlparse 抛 ValueError——本模块 import 期就会跑
+    （_load_dotenv），漏接会让进程起不来；公开表里出现同样的值则让 /config.json
+    返 500。``http://:8080`` 的 netloc 非空但没有 hostname，也必须判掉。
+    """
+    bad = ["http://[bad", "http://:8080", "http://", "://x", "http:///path"]
+    for v in bad:
+        monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", v)
+        assert optional_service_url("gitea") is None, f"{v!r} 应视为未配置"
+
+    _write_public(monkeypatch, tmp_path, {"gitea": "http://[bad", "hub": "http://:8080"})
+    assert load_public_endpoints() == {}
+
+
 def test_public_comes_from_file(monkeypatch, tmp_path):
     _write_public(monkeypatch, tmp_path, {"agent": "https://agent.example.com/"})
     assert public_service_url("agent") == "https://agent.example.com"
