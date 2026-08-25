@@ -2,9 +2,25 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 Visibility = Literal["private", "shared", "public"]
+
+
+def _normalized_name(v: str | None) -> str | None:
+    """库名统一 strip；纯空白视为非法。
+
+    建库存的是 ``name.strip()``，改名以前存的是 PATCH 原值——两边不一致的话，已有 ``foo``
+    时把别的库改名成 ``" foo "`` 能绕过 (owner, name) 唯一索引，落出一个肉眼完全重复的
+    名字；纯空白也能过 min_length=1 校验、变成一个空白标签。归一化放在 schema 上，
+    建/改两条路径共用同一套规则。
+    """
+    if v is None:
+        return None
+    v = v.strip()
+    if not v:
+        raise ValueError("名称不能为空或纯空白")
+    return v
 
 
 class CollectionCreate(BaseModel):
@@ -12,11 +28,15 @@ class CollectionCreate(BaseModel):
     description: str = Field(default="", max_length=2000)
     visibility: Visibility = "private"
 
+    _strip_name = field_validator("name")(_normalized_name)
+
 
 class CollectionUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
     visibility: Visibility | None = None
+
+    _strip_name = field_validator("name")(_normalized_name)
 
 
 class CollectionOut(BaseModel):

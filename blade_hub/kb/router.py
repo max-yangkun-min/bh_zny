@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/kb", tags=["kb"])
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# 单文件上限挡不住"很多个各自合规的文件"：一个 multipart 请求可以塞任意多个 50MB 文件，
+# 整批在 kick indexer 之前就全落到 kb_upload_dir 了，足以撑爆数据卷（连带打挂库和服务）。
+# 所以再加一层整批的件数 + 总字节上限。
+_MAX_UPLOAD_FILES = 50
+_MAX_UPLOAD_BATCH_BYTES = 200 * 1024 * 1024
 async def kb_reader(request: Request) -> str | None:
     """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
     uid = await optional_user_id_strict_token(request)
@@ -359,13 +364,27 @@ async def upload_files(
     # 两段式：先把整批都校验 + 落到暂存盘，全过了才写文档行。混着做的话
     # 「第一个文件合法、第三个超限」会变成：调用方收到 413/415 且拿不到任何 document
     # id，但前两个文件已经入库并会被索引——请求语义是整体失败，实际却部分生效。
+    if len(files) > _MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"一次最多上传 {_MAX_UPLOAD_FILES} 个文件（本次 {len(files)} 个）",
+        )
     staged: list[tuple[str, Path, int]] = []  # (name, local_path, size)
+    total = 0
     try:
         for f in files:
             name = PurePosixPath(f.filename or "file").name
             if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
                 raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
             data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
+            # 总量在**写盘之前**判：单文件已被 _read_bounded 卡在 50MB，所以内存占用有界，
+            # 而磁盘占用严格不超过上限（不会先写下去再发现超了）。
+            total += len(data)
+            if total > _MAX_UPLOAD_BATCH_BYTES:
+                raise HTTPException(
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限",
+                )
             local = updir / f"{uuid.uuid4().hex}_{name}"
             await asyncio.to_thread(local.write_bytes, data)
             staged.append((name, local, len(data)))
@@ -476,20 +495,23 @@ async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(r
     src = await asyncio.to_thread(store.find_source_by_subscription, kb_id, body.subscription_id)
     if src is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "订阅不存在或已撤销")
+    # 先整批校验、再整批应用：混着做的话「第 3 条 content_url 非法」会变成前两条已经
+    # 提交生效、后面的合法事件全被跳过、响应里还没有 accepted 计数——发送方若把校验
+    # 失败当作不可重试就会丢掉后半段，并且看到一个没有文档说明的部分生效状态。
+    # content_url 的 origin 必须是配置的 bos。真正的安全硬门在 pipeline._fetch 里，
+    # 这里是让误配/攻击在入队前就对调用方可见。
+    for ev in body.events:
+        if ev.op == "upsert" and ev.content_url and not content_url_allowed(ev.content_url):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"content_url 不在允许的 bos origin 内: {ev.content_url[:80]}",
+            )
     accepted = 0
     queued = 0
     for ev in body.events:
         if ev.op == "upsert":
             if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
                 continue  # 图片/压缩包等直接跳过，不算错
-            # content_url 的 origin 必须是配置的 bos——在入队前就挡掉，别等索引器拉取
-            # 时才失败（那时错误只落在文档的 error 字段里，调用方看不见）。真正的安全
-            # 硬门在 pipeline._fetch 里，这里是让误配/攻击立刻可见。
-            if ev.content_url and not content_url_allowed(ev.content_url):
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    f"content_url 不在允许的 bos origin 内: {ev.content_url[:80]}",
-                )
             _, changed = await asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id,

@@ -20,6 +20,7 @@ from blade_hub.kb import pipeline
 from blade_hub.kb.chunk import chunk_pages
 from blade_hub.kb import parse as parse_mod
 from blade_hub.kb.parse import UnsupportedFile, parse_bytes
+from blade_hub.kb import router as router_mod
 from blade_hub.kb.router import _read_bounded
 from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
@@ -785,6 +786,75 @@ async def test_documents_pagination(api):
     # 分页必须无重、无漏（updated_at 大量并列，靠 id 做次级排序键才稳定）
     assert len(ids) == 7 and len(set(ids)) == 7
     assert set(ids) == {d["id"] for d in (await page(limit=100)).json()}
+
+
+async def test_upload_batch_aggregate_caps(api, monkeypatch):
+    """单文件 50MB 上限挡不住"很多个各自合规的文件"——整批还要有件数和总字节上限，
+    否则一个 multipart 请求就能把数据卷写满（codex 八轮 review：P1）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    updir = Path(settings.kb_upload_dir)
+
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_FILES", 3)
+    files = [("files", (f"f{i}.md", b"x", "text/markdown")) for i in range(4)]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    assert r.status_code == 413 and "最多上传" in r.text
+    # 件数超限是在读取任何文件之前就拒绝的，不该留下任何暂存文件
+    assert not updir.exists() or list(updir.iterdir()) == []
+
+    # 总字节上限：每个文件都合规，但加起来超了
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
+    files = [("files", (f"g{i}.md", b"xxxx", "text/markdown")) for i in range(3)]  # 4+4+4 > 10
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    assert r.status_code == 413 and "整批" in r.text
+    # 整批失败 → 已暂存的也要清干净、且一份文档行都不能留
+    assert not updir.exists() or list(updir.iterdir()) == []
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+
+    # 刚好在上限内仍然正常
+    files = [("files", ("h.md", b"xxxx", "text/markdown"))]
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])).status_code == 202
+
+
+async def test_event_batch_validated_before_any_mutation(api):
+    """混合批次里靠后的 upsert 带非法 content_url 时，前面的事件不能已经提交生效
+    ——整批先校验再应用，否则发送方会看到未定义的部分生效状态（codex 八轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
+    # 先放一份进去，用来验证批次里的 delete 也不会被提前执行
+    seed = {"subscription_id": "s1", "events": [
+        {"op": "upsert", "path": "d/keep.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/a"}
+    ]}
+    assert (await c.post(f"/api/kb/{kb_id}/events", json=seed, headers=api["svc"])).status_code == 202
+
+    mixed = {"subscription_id": "s1", "events": [
+        {"op": "upsert", "path": "d/new.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/b"},
+        {"op": "delete", "path": "d/keep.md"},
+        {"op": "upsert", "path": "d/bad.md", "mtime": 1, "size": 1, "content_url": "http://169.254.169.254/"},
+    ]}
+    r = await c.post(f"/api/kb/{kb_id}/events", json=mixed, headers=api["svc"])
+    assert r.status_code == 422
+    paths = {d["path"] for d in (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()}
+    assert paths == {"d/keep.md"}  # 前面的 upsert 没生效，delete 也没执行
+
+
+async def test_collection_name_normalized_on_update(api):
+    """建库存的是 strip 后的名字，改名也必须一致：否则 " foo " 能绕过 (owner,name)
+    唯一索引落出肉眼重复的名字；纯空白名字也要拒（codex 八轮 review）。"""
+    c = api["c"]
+    assert (await c.post("/api/kb", json={"name": "foo"}, headers=api["alice"])).status_code == 201
+    bar = (await c.post("/api/kb", json={"name": "bar"}, headers=api["alice"])).json()["id"]
+    # 带空白的重名要被唯一索引挡住（归一化后 == "foo"），不能悄悄建出第二个 foo
+    r = await c.patch(f"/api/kb/{bar}", json={"name": "  foo  "}, headers=api["alice"])
+    assert r.status_code == 409
+    # 纯空白名字直接 422
+    assert (await c.patch(f"/api/kb/{bar}", json={"name": "   "}, headers=api["alice"])).status_code == 422
+    assert (await c.post("/api/kb", json={"name": "   "}, headers=api["alice"])).status_code == 422
+    # 正常改名：两边空白被 strip 掉后落库
+    r = await c.patch(f"/api/kb/{bar}", json={"name": "  baz  "}, headers=api["alice"])
+    assert r.status_code == 200 and r.json()["name"] == "baz"
 
 
 async def test_unsupported_upload_and_failed_doc(api):

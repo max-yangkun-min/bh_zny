@@ -272,6 +272,13 @@ class KBStore:
 
     def update_collection(self, kb_id: int, **fields: Any) -> dict | None:
         allowed = {k: v for k, v in fields.items() if k in {"name", "description", "visibility"} and v is not None}
+        if "name" in allowed:
+            # 和 create_collection 的 name.strip() 对齐：两边不一致的话 " foo " 能绕过
+            # (owner, name) 唯一索引，落出肉眼重复的名字。schema 层已经归一化过，这里
+            # 是给直接调 store 的调用方兜底（API 边界之外也保持同一套规则）。
+            allowed["name"] = str(allowed["name"]).strip()
+            if not allowed["name"]:
+                raise ValueError("名称不能为空或纯空白")
         if not allowed:
             return self.get_collection(kb_id)
         allowed["updated_at"] = _now()
