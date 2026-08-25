@@ -77,6 +77,12 @@ def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
         "http:///path",
         "http://gitea:bad",
         "http://gitea:99999",
+        # 空白/控制字符：urlparse 不判非法，且换行会被它静默剥掉——查 hostname
+        # 看不见，但返回的原始值里换行还在，会被带进下游 base_url。
+        "http://bad host",
+        "http://bad\nhost",
+        "http://bad\thost",
+        "http://ba\\d",
     ]
     for v in bad:
         monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", v)
@@ -84,6 +90,13 @@ def test_malformed_url_is_unconfigured_not_crash(monkeypatch, tmp_path):
 
     _write_public(monkeypatch, tmp_path, {"gitea": "http://[bad", "hub": "http://:8080"})
     assert load_public_endpoints() == {}
+
+
+def test_normalize_keeps_ipv6_and_idn(monkeypatch):
+    """黑名单只挡空白/控制字符，别误伤 IPv6 与 IDN——方案原文明确不为这类边界堆校验。"""
+    for good in ["http://[::1]:8080", "http://xn--fsq.com", "https://hub.example.com:443"]:
+        monkeypatch.setenv("BLADE_SERVICE_HUB_URL", good)
+        assert optional_service_url("hub") == good, f"{good!r} 不该被判非法"
 
 
 def test_public_comes_from_file(monkeypatch, tmp_path):

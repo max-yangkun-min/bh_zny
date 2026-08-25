@@ -47,6 +47,17 @@ def _normalize(raw: str) -> str:
     value = (raw or "").strip().rstrip("/")
     if not value:
         return ""
+    # 整串不得含空白或控制字符。必须在 urlparse 之前查 value 而不是查 hostname：
+    #   · ``http://bad host`` 的 hostname 是 "bad host"，urlparse 不判非法，
+    #     会被当成已配置，然后每次请求都在 DNS 解析处失败——比明确「未配置」难查；
+    #   · ``http://bad\nhost`` 更隐蔽：urlparse 按 WHATWG 静默剥掉换行/tab，查
+    #     hostname 完全看不出来，而这里返回的是**原始 value**，换行会被原样带进
+    #     下游的 base_url。
+    # 故意只做这一层黑名单，不写 RFC 主机名校验器：方案原文写明不为 punycode /
+    # IPvFuture 这类边界堆复杂校验。IPv6（[::1]）与 IDN 照常放行。
+    if any(c.isspace() or ord(c) < 0x20 or c == "\\" for c in value):
+        logger.warning("忽略非法地址 %r——含空白、换行或控制字符", raw)
+        return ""
     try:
         parsed = urlparse(value)
         # 判 hostname 而非 netloc：``http://:8080`` 的 netloc 是 ":8080"（非空）但
