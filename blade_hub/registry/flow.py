@@ -382,7 +382,9 @@ def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
             lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{then_last}", "")')
             lines.append(f"{indent}else:")
             if step.get("else_stop"):
-                lines.append(f"{indent}    wf.log({f'步骤 {sid}:条件不满足,结束流程'!r})")
+                # 不带「步骤 <id>:」前缀:三端解析器(ba/前端)会把该前缀认成一个新步骤,
+                # else_stop 的提示行变成幻影步骤卡还参与卡片配对
+                lines.append(f"{indent}    wf.log({f'条件不满足,结束流程({sid})'!r})")
                 lines.append(f"{indent}    return _fmt({step.get('else_output') or ''!r}, ctx)")
             elif step.get("else"):
                 else_last = _emit(lines, step["else"], indent=indent + "    ")
