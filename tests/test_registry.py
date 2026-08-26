@@ -172,6 +172,15 @@ def test_flow_end_step_compiles_to_return():
     ]))))
     compile(src2, "main.py", "exec")
     assert 'return str(ctx.get("a", ""))' in src2
+    # 分支首步就是无 output 的 end:继承外层前序步骤,不是空串
+    src3 = compile_flow(parse_flow(_j(_flow([
+        {"id": "a", "type": "agent", "prompt": "x"},
+        {"id": "c", "type": "choice", "command": "test -f x",
+         "then": [{"id": "t", "type": "command", "command": "true"}],
+         "else": [{"id": "e3", "type": "end"}]},
+    ]))))
+    compile(src3, "main.py", "exec")
+    assert src3.count('return str(ctx.get("a", ""))') >= 1
 
 
 def test_shell_command_env_substitution():

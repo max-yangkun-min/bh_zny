@@ -182,6 +182,7 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "end":
             if (step.get("output") or "").strip():
                 _check_template(step["output"], current, f"步骤 {sid} 的 output")
+            continue  # end 不产出值,sid 不进可引用集(否则 result 能引到一个永不存在的键)
         elif stype == "parallel":
             produced: set[str] = set()
             for branch in step["branches"]:
@@ -347,8 +348,9 @@ def _default_desc(step: dict) -> str:
     return ""
 
 
-def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
-    last_id: str | None = None
+def _emit(lines: list[str], steps: list, *, indent: str, last_id: str | None = None) -> str | None:
+    # last_id 由 choice 分支继承外层前序步骤:分支首步是无 output 的 end 时,
+    # 「默认取上一步结果」才指向条件前那一步,而不是空串
     for step in steps:
         sid, stype = step["id"], step["type"]
         desc = step.get("description") or _default_desc(step) or sid
@@ -389,7 +391,7 @@ def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
                 )
                 lines.append(f'{indent}_c_{sid} = _a_{sid}.startswith("yes") or _a_{sid}.startswith("是")')
             lines.append(f"{indent}if _c_{sid}:")
-            then_last = _emit(lines, step["then"], indent=indent + "    ")
+            then_last = _emit(lines, step["then"], indent=indent + "    ", last_id=last_id)
             lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{then_last}", "")')
             lines.append(f"{indent}else:")
             if step.get("else_stop"):
@@ -398,7 +400,7 @@ def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
                 lines.append(f"{indent}    wf.log({f'条件不满足,结束流程({sid})'!r})")
                 lines.append(f"{indent}    return _fmt({step.get('else_output') or ''!r}, ctx)")
             elif step.get("else"):
-                else_last = _emit(lines, step["else"], indent=indent + "    ")
+                else_last = _emit(lines, step["else"], indent=indent + "    ", last_id=last_id)
                 lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{else_last}", "")')
             else:
                 lines.append(f'{indent}    ctx["{sid}"] = ""')

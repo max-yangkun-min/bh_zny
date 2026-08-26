@@ -9,7 +9,7 @@ import SkillPicker from "../components/SkillPicker";
 import { workflowsApi } from "../api/registryClient";
 import { allRefs, refsBefore } from "../flowRefs";
 import { useAuth } from "../AuthContext";
-import { findById, insertAt, mapById, moveTo, newStep, nextId, type BranchKey } from "../flowDraft";
+import { endPlacementError, findById, insertAt, mapById, moveTo, newStep, nextId, type BranchKey } from "../flowDraft";
 
 // 工作流可视化 builder(画布中心式,design/resource-builders.pen):
 // 左=节点库(拖入画布或分支列) 中=流程画布(节点即卡片,拖拽排序,点选) 右=属性检查器。
@@ -108,6 +108,17 @@ export default function WorkflowBuilderPage() {
     if (type === "end" && typeof target.key === "number") {
       setMsg("结束节点不能放进并行分支");
       return;
+    }
+    {
+      const parent = findById(steps, target.parentId);
+      const list = target.parentId === null
+        ? steps
+        : (target.key === "then" ? parent?.then : target.key === "else" ? parent?.else : parent?.branches?.[target.key as number]) ?? [];
+      const err = endPlacementError(list, target.index, type);
+      if (err) {
+        setMsg(err);
+        return;
+      }
     }
     const step = newStep(type, nextId(steps));
     setSteps((ss) => insertAt(ss, target.parentId, target.key, target.index, step));

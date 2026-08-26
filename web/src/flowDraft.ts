@@ -69,6 +69,14 @@ export function findById(steps: FlowStep[], id: string | null): FlowStep | null 
   return hit;
 }
 
+/** end 位置不变量:end 必须是所在列表最后一步,任何节点不能落在 end 之后。返回违规提示或 null。 */
+export function endPlacementError(list: FlowStep[], index: number, type: FlowStep["type"]): string | null {
+  const endIdx = list.findIndex((s) => s.type === "end");
+  if (endIdx !== -1 && index > endIdx) return "结束节点后面不能再放步骤";
+  if (type === "end" && index < list.length) return "结束节点必须放在最后";
+  return null;
+}
+
 function branchList(parent: FlowStep, key: BranchKey): FlowStep[] {
   if (key === "then") return parent.then ?? [];
   if (key === "else") return parent.else ?? [];
@@ -99,5 +107,7 @@ export function moveTo(steps: FlowStep[], id: string, parentId: string | null, k
   const sourceList = parentId === null ? steps : branchList(findById(steps, parentId)!, key);
   const sourceIdx = sourceList.findIndex((s) => s.id === id);
   const target = sourceIdx !== -1 && sourceIdx < index ? index - 1 : index;
+  const destList = sourceList.filter((s) => s.id !== id);
+  if (endPlacementError(destList, target, step.type)) return steps;
   return insertAt(removeById(steps, id), parentId, key, target, step);
 }
