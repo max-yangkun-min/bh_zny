@@ -19,6 +19,7 @@ from .config import settings
 from . import database as _db
 from .database import configure_database, init_db
 from .endpoints import load_public_endpoints, optional_service_url
+from .kb.parse import SUPPORTED_EXT
 from .registry.router import build_all as build_registry_routers
 from .registry.seed import seed_builtin
 from .gitea.crypto import assert_encryption_ready
@@ -215,6 +216,10 @@ async def runtime_info():
         "app_version": _app_version(),
         # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
         "auth_mock": _auth_mock(),
+        # 知识库可上传的扩展名——由后端 SUPPORTED_EXT 直出，前端 <input accept> 直接用。
+        # 两边各维护一份手写清单必然跑偏（前端漏了 .py/.go/.sql 等，用户在选择框里
+        # 根本选不中这些其实支持的文件），所以这里定单一真值来源。
+        "kb_supported_ext": sorted(SUPPORTED_EXT),
     }
 
 

@@ -595,6 +595,61 @@ def test_startup_dedupe_with_vectors_enabled(tmp_path):
     s2.close()
 
 
+def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
+    """启动迁移丢弃 source/文档时，必须一并清掉 kb_chunks_vec 和 local_path 暂存文件。
+
+    kb_chunks_vec 是 vec0 虚表，没有外键也没有删除触发器——**不受级联保护**：只删
+    kb_sources 的话文档和切片被级联带走，embedding 却永久留下，之后每次 KNN 都要扫这些
+    再也匹配不到文档的死行。暂存文件同理：启动阶段没有任何 worker 会来接手清理
+    （codex 十二轮 review）。"""
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    assert s.ensure_vec_dim(4) and s.vector_enabled
+    kb = s.create_collection(owner_user_id="u1", name="库")
+
+    def vec_rows() -> int:
+        return int(s._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_vec").fetchone()["n"])
+
+    keep = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
+    kept_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=keep["id"], path="d/keep.md", title="k", mtime=1, size=1)
+    s.claim(kept_doc)
+    s.replace_chunks(kept_doc, kb["id"], [ChunkIn(0, "苹果")], [[1, 0, 0, 0]])
+    s.mark_ready(kept_doc, "h")
+
+    # 造"迁移之前"的脏状态：去掉唯一索引，插一条重复 bos source，带一份**向量化**文档
+    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_sub")
+    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_upload")
+    dup = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
+    dup_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=dup["id"], path="d/dup.md", title="x", mtime=1, size=1)
+    s.claim(dup_doc)
+    s.replace_chunks(dup_doc, kb["id"], [ChunkIn(0, "香蕉")], [[0, 1, 0, 0]])
+    s.mark_ready(dup_doc, "h2")
+
+    # 再造一条重复 upload source，带一份撞路径、且还挂着暂存文件的 pending 文档
+    up_keep = s.add_source(kb["id"], type="upload")
+    s.upsert_document(kb_id=kb["id"], source_id=up_keep["id"], path="same.md", title="s", mtime=1, size=1)
+    up_dup = s.add_source(kb["id"], type="upload")
+    staged = tmp_path / "staged.bin"
+    staged.write_bytes(b"x")
+    s.upsert_document(
+        kb_id=kb["id"], source_id=up_dup["id"], path="same.md", title="s",
+        mtime=1, size=1, local_path=str(staged),
+    )
+    assert vec_rows() == 2 and staged.exists()
+    s.close()
+
+    s2 = KBStore(db)  # 重开 = 跑启动迁移
+    assert [r["id"] for r in s2.list_sources(kb["id"]) if r["type"] == "bos_file"] == [keep["id"]]
+    assert s2.get_document(dup_doc) is None
+    # 被丢弃文档的 embedding 不能留在 vec 虚表里（级联管不到它）
+    assert int(s2._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_vec").fetchone()["n"]) == 1
+    assert s2.search(kb_ids=[kb["id"]], query="香蕉", query_vec=None, mode="bm25") == []
+    assert s2.search(kb_ids=[kb["id"]], query="苹果", query_vec=None, mode="bm25")
+    # 被丢弃的 upload 文档的暂存文件也要删掉（启动阶段没有 worker 会来兜底）
+    assert not staged.exists()
+    s2.close()
+
+
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")

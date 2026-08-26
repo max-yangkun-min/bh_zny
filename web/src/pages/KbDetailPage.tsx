@@ -53,7 +53,7 @@ export default function KbDetailPage() {
   const kbId = Number(id);
   const navigate = useNavigate();
   const { authEnabled, user } = useAuth();
-  const { bladeAgentUrl } = useRuntime();
+  const { bladeAgentUrl, kbSupportedExt } = useRuntime();
   const { confirm, dialog } = useConfirm();
 
   const [kb, setKb] = useState<KbDetail | null>(null);
@@ -70,11 +70,16 @@ export default function KbDetailPage() {
   const [shareName, setShareName] = useState("");
   const [shareErr, setShareErr] = useState<string | null>(null);
 
+  // 上一轮轮询的状态计数签名 + 是否还在飞行中（见下面轮询 effect 的说明）
+  const statusSigRef = useRef("");
+  const pollInFlightRef = useRef(false);
+
   const load = useCallback(async () => {
     try {
       const [d, ds] = await Promise.all([getKb(kbId), listAllKbDocuments(kbId)]);
       setKb(d);
       setDocs(ds);
+      statusSigRef.current = JSON.stringify(d.status);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
@@ -91,11 +96,32 @@ export default function KbDetailPage() {
   const busy = kb
     ? (kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0
     : docs.some((d) => d.status === "pending" || d.status === "indexing");
+  // 轮询只打**轻量的详情接口**（一个请求），不要每 2 秒重跑整份文档列表：接近 5000 份
+  // 上限的库里 load() 会翻 25 页、发 25 个请求并重渲染整张表，2 秒一轮根本跑不完，
+  // 没有 await 的轮次还会互相重叠堆积。只有状态计数真的变了（= 确实有文档换了状态）
+  // 才刷新表格；同时用 in-flight 标记跳过来不及的那一轮，杜绝堆积。
   useEffect(() => {
     if (!busy) return;
-    const t = setInterval(() => void load(), 2000);
+    const tick = async () => {
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const d = await getKb(kbId);
+        setKb(d);
+        const sig = JSON.stringify(d.status);
+        if (sig !== statusSigRef.current) {
+          statusSigRef.current = sig;
+          setDocs(await listAllKbDocuments(kbId));
+        }
+      } catch {
+        // 轮询失败不打断页面（也不覆盖已有内容），下一轮再来
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    };
+    const t = setInterval(() => void tick(), 2000);
     return () => clearInterval(t);
-  }, [busy, load]);
+  }, [busy, kbId]);
 
   const canEdit = !!kb && (!authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id);
 
@@ -188,7 +214,7 @@ export default function KbDetailPage() {
           )}
           {canEdit && (
             <>
-              <input ref={fileRef} type="file" multiple className="hidden" accept=".pdf,.docx,.md,.txt,.html,.htm,.csv,.json,.yaml,.yml,.log,.rst" onChange={(e) => void onUpload(e.target.files)} />
+              <input ref={fileRef} type="file" multiple className="hidden" accept={kbSupportedExt.length ? kbSupportedExt.join(",") : undefined} onChange={(e) => void onUpload(e.target.files)} />
               <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={headerActionClass}>
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                 <span>上传文件</span>

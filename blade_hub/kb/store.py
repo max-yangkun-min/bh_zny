@@ -415,16 +415,29 @@ class KBStore:
             " WHERE bos_subscription_id != '' GROUP BY kb_id, bos_subscription_id HAVING n > 1"
         ).fetchall()
         for d in dupes:
-            # 保留最早那条，其余删掉（文档随外键级联删）——bos 侧会按 last_pushed_at
-            # 对账补推，内容会重新落到保留的那条 source 上，不会永久少数据。
+            # 保留最早那条，其余删掉——bos 侧会按 last_pushed_at 对账补推，内容会重新落到
+            # 保留的那条 source 上，不会永久少数据。
             logger.warning(
                 "kb: 清理重复 source（kb_id=%s subscription=%s 共 %s 条，保留 id=%s）",
                 d["kb_id"], d["bos_subscription_id"], d["n"], d["keep_id"],
             )
+            # kb_chunks_vec 是 vec0 虚表：没有外键、也没有删除触发器，**不受级联保护**。
+            # 只删 source 的话 kb_documents/kb_chunks 会被级联带走，embedding 却永久留下，
+            # 之后每次 KNN 都要扫这些永远匹配不到文档的死行。所以先逐个文档清索引，
+            # 再删 source（同理见 delete_source / delete_collection）。
+            doomed = self._w.execute(
+                "SELECT d.id AS id, d.local_path AS local_path, d.status AS status FROM kb_sources s"
+                " JOIN kb_documents d ON d.source_id = s.id"
+                " WHERE s.kb_id=? AND s.bos_subscription_id=? AND s.id!=?",
+                (d["kb_id"], d["bos_subscription_id"], d["keep_id"]),
+            ).fetchall()
+            for doc in doomed:
+                self._delete_doc_index(int(doc["id"]))
             self._w.execute(
                 "DELETE FROM kb_sources WHERE kb_id=? AND bos_subscription_id=? AND id!=?",
                 (d["kb_id"], d["bos_subscription_id"], d["keep_id"]),
             )
+            self._cleanup_local_paths(doomed, force=True)  # 启动阶段，无 worker 可接手
         self._w.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_sources_kb_sub"
             " ON kb_sources(kb_id, bos_subscription_id) WHERE bos_subscription_id != ''"
@@ -450,21 +463,27 @@ class KBStore:
                 )
             ]
             for dup in dup_ids:
+                discarded = []
                 for doc in self._w.execute(
-                    "SELECT id, path FROM kb_documents WHERE source_id=?", (dup,)
+                    "SELECT id, path, local_path, status FROM kb_documents WHERE source_id=?", (dup,)
                 ).fetchall():
                     clash = self._w.execute(
                         "SELECT id FROM kb_documents WHERE source_id=? AND path=?",
                         (d["keep_id"], doc["path"]),
                     ).fetchone()
-                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引）
+                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引与暂存文件）
                         self._delete_doc_index(int(doc["id"]))
                         self._w.execute("DELETE FROM kb_documents WHERE id=?", (doc["id"],))
+                        discarded.append(doc)
                     else:
                         self._w.execute(
                             "UPDATE kb_documents SET source_id=? WHERE id=?", (d["keep_id"], doc["id"])
                         )
                 self._w.execute("DELETE FROM kb_sources WHERE id=?", (dup,))
+                # 被丢弃的文档如果还是 pending / 残留的 indexing，local_path 上挂着暂存文件；
+                # 删掉行就抹掉了唯一的引用，而这是**启动阶段**——还没有任何 worker 能来兜底
+                # 清理，不在这里删就永久泄漏（每份最多 50MB）。
+                self._cleanup_local_paths(discarded, force=True)
         self._w.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_sources_kb_upload"
             " ON kb_sources(kb_id) WHERE type='upload'"
@@ -758,12 +777,16 @@ class KBStore:
             return True
 
     @staticmethod
-    def _cleanup_local_paths(rows: Iterable[sqlite3.Row]) -> None:
+    def _cleanup_local_paths(rows: Iterable[sqlite3.Row], *, force: bool = False) -> None:
         """删文档行时顺手删还没被 worker 认领的本地暂存文件（indexing 态留给 worker 自己
-        claim() 拿到的快照在 finally 里兜底删，这里删了可能跟它正在读的文件抢跑）。"""
+        claim() 拿到的快照在 finally 里兜底删，这里删了可能跟它正在读的文件抢跑）。
+
+        ``force=True`` 连 indexing 态也删——只给**启动迁移**用：那时进程里还没有任何
+        worker，``indexing`` 只可能是上次没跑完留下的残迹，没人会来接手清理。
+        """
         for r in rows:
             local_path = r["local_path"]
-            if local_path and r["status"] != "indexing":
+            if local_path and (force or r["status"] != "indexing"):
                 try:
                     Path(local_path).unlink(missing_ok=True)
                 except OSError:

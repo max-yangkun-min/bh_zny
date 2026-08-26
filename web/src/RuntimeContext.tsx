@@ -11,6 +11,7 @@ interface RuntimeInfo {
   legacy_migration_enabled?: boolean;
   app_version?: string | null;
   auth_mock?: boolean;
+  kb_supported_ext?: string[];
 }
 
 interface RuntimeContextValue extends RuntimeInfo {
@@ -25,6 +26,9 @@ interface RuntimeContextValue extends RuntimeInfo {
   appVersion: string;
   // mock 鉴权：登出时不跳外部 SSO（mock 没有真 casdoor，跳了会 404 跳死）。
   authMock: boolean;
+  // 知识库可上传的扩展名（后端 SUPPORTED_EXT 直出）。空数组=后端没给，
+  // 上传框就不设 accept（宁可让用户选中后由服务端明确报 415，也别在前端误挡合法文件）。
+  kbSupportedExt: string[];
 }
 
 // 默认按 gitea 假定——后端探测前先 render 一下没问题（loaded=false 阻塞看用的话也行）。
@@ -38,6 +42,7 @@ const DEFAULT: RuntimeContextValue = {
   bladeOsUrl: "",
   appVersion: "",
   authMock: false,
+  kbSupportedExt: [],
 };
 
 const RuntimeContext = createContext<RuntimeContextValue>(DEFAULT);
@@ -71,6 +76,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           ...addresses,
           appVersion: (data.app_version ?? "").trim(),
           authMock: Boolean(data.auth_mock),
+          kbSupportedExt: Array.isArray(data.kb_supported_ext) ? data.kb_supported_ext : [],
         });
       })
       .catch(() => setInfo({ ...DEFAULT, loaded: true }));
