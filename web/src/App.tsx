@@ -7,9 +7,8 @@ import AgentRegisterPage from "./pages/AgentRegisterPage";
 import DataSourceDetailPage from "./pages/DataSourceDetailPage";
 import DataSourceListPage from "./pages/DataSourceListPage";
 import DataSourceRegisterPage from "./pages/DataSourceRegisterPage";
-import KnowledgeBaseDetailPage from "./pages/KnowledgeBaseDetailPage";
-import KnowledgeBaseListPage from "./pages/KnowledgeBaseListPage";
-import KnowledgeBaseRegisterPage from "./pages/KnowledgeBaseRegisterPage";
+import KbDetailPage from "./pages/KbDetailPage";
+import KbListPage from "./pages/KbListPage";
 import HomePage from "./pages/HomePage";
 import DashboardPage from "./pages/DashboardPage";
 import LoginPage from "./pages/LoginPage";
@@ -76,9 +75,8 @@ export default function App() {
           <Route path="/tools/register" element={<ToolRegisterPage />} />
           <Route path="/tools/:id/edit" element={<StreamToolEditPage />} />
           <Route path="/tools/:id" element={<ToolDetailPage />} />
-          <Route path="/knowledge-bases" element={<KnowledgeBaseListPage />} />
-          <Route path="/knowledge-bases/register" element={<KnowledgeBaseRegisterPage />} />
-          <Route path="/knowledge-bases/:id" element={<KnowledgeBaseDetailPage />} />
+          <Route path="/kb" element={<KbListPage />} />
+          <Route path="/kb/:id" element={<KbDetailPage />} />
           <Route path="/agents" element={<AgentListPage />} />
           <Route path="/agents/register" element={<AgentRegisterPage />} />
           <Route path="/agents/:id" element={<AgentDetailPage />} />

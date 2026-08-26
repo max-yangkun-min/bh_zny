@@ -24,7 +24,7 @@ const NAV: {
   { to: "/workflows", label: "工作流", icon: Workflow },
   { to: "/hooks", label: "Hook", icon: Webhook },
   { to: "/tools", label: "工具", icon: Wrench },
-  { to: "/knowledge-bases", label: "知识库", icon: BookOpen, beta: true },
+  { to: "/kb", label: "知识库", icon: BookOpen },
   { to: "/agents", label: "智能体", icon: Bot, beta: true },
 ];
 

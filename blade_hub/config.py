@@ -118,6 +118,29 @@ class Settings(BaseSettings):
     def blade_os_enabled(self) -> bool:
         return bool(optional_service_url("os"))
 
+    # ---- 知识库（docs/knowledge-base-design.md） ----
+    # 独立 SQLite 文件：元数据 + FTS5 + sqlite-vec 同库同事务。v1 即使主库走 PG，
+    # kb 仍是本地 sqlite（sqlite-vec 只能在 sqlite 里跑；PG 版 KBIndex 留待有客户要）。
+    kb_db_path: str = "./data/kb.db"
+    # 上传来源的原文件暂存目录（索引完即删）。
+    kb_upload_dir: str = "./data/kb_uploads"
+    # embedding：local=进程内 fastembed(bge)，openai_compatible=外部 /v1/embeddings，
+    # none=只用 BM25（无模型的盒子也能跑，只是没有语义召回）。
+    embedding_provider: str = "local"
+    # fastembed 内置的中文模型只有 bge-small-zh-v1.5（95MB, 512 维）和 jinaai/jina-embeddings-v2-base-zh
+    # （base 量级, 768 维, 8k 上下文）。要 bge-base/large 走 openai_compatible 接外部端点。
+    embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    embedding_base_url: str = ""  # openai_compatible 用，例 http://vllm:8000/v1
+    embedding_api_key: str = ""
+    # rerank 默认关：bge-reranker-base 在纯 CPU 上实测约 1s/对（20 候选 = 20s+），首次加载 60s+，
+    # 交互检索扛不住。有 GPU / 更快 CPU 的盒子再打开；关着时按 BM25+向量 RRF 融合分排序。
+    # ponytail: 想默认开需要更小的中文 reranker，fastembed 目前没有。
+    rerank_enabled: bool = False
+    rerank_model: str = "BAAI/bge-reranker-base"
+    # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
+    # client_id，token 里 sub=client:<id>）。逗号分隔。
+    kb_trusted_service_clients: str = "blade-os"
+
     # ---- 本地模式 ----
     # gitea 内部地址未配时 fallback 到本地文件夹后端——一个 root 下挂
     # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、

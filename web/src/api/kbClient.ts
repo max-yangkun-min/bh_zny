@@ -1,0 +1,149 @@
+// 知识库（/api/kb）客户端——契约见 docs/knowledge-base-design.md §3。
+import { buildApiUrl, fetchJSON, notifyUnauthorized } from "./http";
+
+const BASE = "/api/kb";
+
+export interface KbCollection {
+  id: number;
+  name: string;
+  description: string;
+  visibility: "private" | "shared" | "public";
+  owner_user_id: string | null;
+  doc_count: number;
+  ready_count: number;
+  embedding_model: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KbSource {
+  id: number;
+  kb_id: number;
+  type: "bos_file" | "upload";
+  root_path: string;
+  bos_subscription_id: string;
+  status: string;
+  doc_count: number;
+  last_event_at: string | null;
+  created_at: string;
+}
+
+export interface KbDocument {
+  id: number;
+  kb_id: number;
+  source_id: number;
+  reindexable: boolean;
+  path: string;
+  title: string;
+  mtime: number;
+  size: number;
+  status: "pending" | "indexing" | "ready" | "failed";
+  error: string;
+  chunk_count: number;
+  updated_at: string;
+}
+
+export interface KbDetail extends KbCollection {
+  sources: KbSource[];
+  status: Record<string, number>;
+  shares: string[];
+}
+
+export interface KbHit {
+  chunk_id: number;
+  kb_id: number;
+  kb_name: string;
+  doc_id: number;
+  title: string;
+  path: string;
+  score: number;
+  bm25: number | null;
+  vector: number | null;
+  rerank: number | null;
+  text: string;
+  meta: { page?: number; heading?: string };
+  preview_url: string | null;
+}
+
+export interface KbSearchOut {
+  took_ms: number;
+  hits: KbHit[];
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const listKbs = () => fetchJSON<KbCollection[]>(BASE);
+export const createKb = (body: { name: string; description?: string; visibility?: string }) =>
+  fetchJSON<KbCollection>(BASE, json(body));
+export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
+export const updateKb = (id: number, body: Partial<Pick<KbCollection, "name" | "description" | "visibility">>) =>
+  fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });
+export const deleteKb = (id: number) => fetchJSON<void>(`${BASE}/${id}`, { method: "DELETE" });
+// 后端默认 limit=200，不传分页参数就永远只看得到前 200 份——超出的文档在 UI 上
+// 既列不出来，也就够不着它们的失败原因/重建索引/删除入口。
+export const listKbDocuments = (id: number, opts?: { limit?: number; offset?: number }) => {
+  const q = new URLSearchParams();
+  if (opts?.limit !== undefined) q.set("limit", String(opts.limit));
+  if (opts?.offset !== undefined) q.set("offset", String(opts.offset));
+  const qs = q.toString();
+  return fetchJSON<KbDocument[]>(`${BASE}/${id}/documents${qs ? `?${qs}` : ""}`);
+};
+
+const DOC_PAGE = 200;
+const DOC_MAX_PAGES = 25;
+/**
+ * 文档列表在前端的**有意上限**：25 页 x 200 = 5000 份，不是疏漏。
+ *
+ * 这个页面把文档渲染成一张普通表格（没有虚拟滚动），一次性塞进上万行会把浏览器拖死；
+ * 而且全量拉取要发几十个串行请求。超过这个数的库要真正可用，需要的是虚拟滚动或
+ * 服务端按状态/路径筛选，而不是把上限调大——调大只是把卡顿推到更后面。见 issue。
+ *
+ * **超出时用户看到什么**：状态计数条（ready/pending/indexing/failed）取自详情接口，
+ * 是对**全量**文档统计的，所以总数始终如实显示；表格下方另有一行明确的截断提示，
+ * 说明只列出了前 5000 份。也就是说数字不会骗人，且"没列全"这件事是写出来的、
+ * 不用用户自己数行数。
+ */
+export const DOC_LIST_CAP = DOC_PAGE * DOC_MAX_PAGES;
+
+/** 逐页拉完整个文档列表（至多 DOC_LIST_CAP 份）。翻页终止条件用"这一页不满"，不依赖响应头。 */
+export async function listAllKbDocuments(id: number): Promise<KbDocument[]> {
+  const all: KbDocument[] = [];
+  for (let page = 0; page < DOC_MAX_PAGES; page++) {
+    const batch = await listKbDocuments(id, { limit: DOC_PAGE, offset: page * DOC_PAGE });
+    all.push(...batch);
+    if (batch.length < DOC_PAGE) break;
+  }
+  return all;
+}
+export const deleteKbDocument = (id: number, docId: number) =>
+  fetchJSON<void>(`${BASE}/${id}/documents/${docId}`, { method: "DELETE" });
+export const reindexKbDocument = (id: number, docId: number) =>
+  fetchJSON<{ ok: boolean }>(`${BASE}/${id}/documents/${docId}/reindex`, { method: "POST" });
+export const deleteKbSource = (id: number, sourceId: number) =>
+  fetchJSON<void>(`${BASE}/${id}/sources/${sourceId}`, { method: "DELETE" });
+export const addKbShares = (id: number, recipients: string[]) =>
+  fetchJSON<void>(`${BASE}/${id}/shares`, json({ recipients }));
+export const removeKbShare = (id: number, uid: string) =>
+  fetchJSON<void>(`${BASE}/${id}/shares/${encodeURIComponent(uid)}`, { method: "DELETE" });
+export const searchKb = (id: number, q: string, topK = 8) =>
+  fetchJSON<KbSearchOut>(`${BASE}/${id}/search`, json({ q, top_k: topK }));
+
+export async function uploadKbFiles(id: number, files: File[]): Promise<KbDocument[]> {
+  const form = new FormData();
+  for (const f of files) form.append("files", f);
+  const res = await fetch(buildApiUrl(`${BASE}/${id}/upload`), {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `上传失败: ${res.status}`);
+  }
+  return res.json();
+}

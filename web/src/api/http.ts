@@ -51,6 +51,27 @@ export function buildBaSkillEditUrl(skillId: string, base: string): string | nul
   return url.toString();
 }
 
+// 「用智能助手问这个知识库」：打开 BA 首页并预选该知识库。
+// 和 buildBaSkillEditUrl 同样用 URL + searchParams 构造：base 自带查询参数
+// （如 ?tenant=acme）时，裸字符串拼接会拼出 `...?tenant=acme/?kb=7`，kb 被吞进
+// tenant 的值里，租户上下文和知识库选择同时失效。
+export function buildBaKbAskUrl(kbId: number | string, base: string): string | null {
+  base = String(base ?? "").replace(/\/$/, "");
+  if (!base || kbId === "" || kbId === null || kbId === undefined) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  const basePath = parsed.pathname.replace(/\/$/, "");
+  const url = new URL(`${basePath}/`, parsed.origin);
+  url.search = parsed.search;
+  url.searchParams.set("kb", String(kbId));
+  return url.toString();
+}
+
 // 「新建 Skill」从零编辑：打开 BA 技能编辑器但不带 skill_id（= 新建一个空 skill）。
 // base 缺失/非法返回 null，调用方据此隐藏「新建 Skill」入口（只留「上传 Skill」）。
 export function buildBaSkillNewUrl(base: string): string | null {
