@@ -66,13 +66,39 @@ def parse_flow(raw: bytes | str) -> dict:
     total = _validate_steps(steps, seen, nested=False)
     if total > LIMITS.flow_steps:
         raise FlowError(f"步骤总数超过上限 {LIMITS.flow_steps}")
+    input_names = _validate_inputs(data.get("inputs"), seen)
     result = data.get("result")
     if result is not None and not isinstance(result, str):
         raise FlowError("result 必须是字符串")
-    available = _check_references(steps, set())
+    available = _check_references(steps, set(input_names))
     if isinstance(result, str):
         _check_template(result, available, "result")
     return data
+
+
+def _validate_inputs(inputs: Any, step_ids: set[str]) -> list[str]:
+    """顶层 inputs 声明(「开始」节点的参数):与步骤 id 同命名空间,同规则同上限。"""
+    if inputs is None:
+        return []
+    if not isinstance(inputs, list) or len(inputs) > 16:
+        raise FlowError("inputs 必须是数组(最多 16 个参数)")
+    names: list[str] = []
+    for item in inputs:
+        if not isinstance(item, dict):
+            raise FlowError("inputs 每项必须是对象")
+        name = item.get("name")
+        if not (isinstance(name, str) and STEP_ID_RE.fullmatch(name)):
+            raise FlowError(f"输入参数名非法: {name!r}(小写字母开头,字母/数字/下划线,≤32)")
+        if name in names:
+            raise FlowError(f"输入参数名重复: {name}")
+        if name in step_ids:
+            raise FlowError(f"输入参数 {name} 与步骤 id 重名")
+        _text(item, "description", name, required=False)
+        _text(item, "default", name, required=False)
+        if item.get("required") is not None and not isinstance(item["required"], bool):
+            raise FlowError(f"输入参数 {name} 的 required 必须是布尔")
+        names.append(name)
+    return names
 
 
 def _text(step: dict, key: str, sid: str, *, required: bool) -> str | None:
@@ -213,6 +239,8 @@ _HEADER = '''\
 """由 flow.json 编译生成——请勿手改;修改请编辑 flow.json(结构化工作流是源头)。"""
 
 import asyncio
+import json
+import os
 import re
 import sys
 
@@ -236,6 +264,7 @@ def _env(ctx, ids):
 
 
 async def main() -> str:
+    _inputs = json.loads(os.environ.get("BLADE_WORKFLOW_INPUTS") or "{}")
     ctx = {}
 '''
 
@@ -249,6 +278,15 @@ if __name__ == "__main__":
 def compile_flow(flow: dict) -> str:
     """校验过的 flow dict → main.py 源码。"""
     lines: list[str] = []
+    # 「开始」节点声明的输入:host 已在起跑前拦必填缺失,这里双保险 + 灌默认值进 ctx
+    for item in flow.get("inputs") or []:
+        name = item["name"]
+        default = str(item.get("default") or "")
+        if item.get("required") and not default:
+            lines.append(f'    if "{name}" not in _inputs:')
+            lines.append(f'        print("[workflow] 失败: 缺少必填输入 {name}", file=sys.stderr)')
+            lines.append("        sys.exit(1)")
+        lines.append(f'    ctx["{name}"] = str(_inputs.get("{name}", {default!r}))')
     last_id = _emit(lines, flow["steps"], indent="    ")
     result = flow.get("result")
     if isinstance(result, str) and result.strip():

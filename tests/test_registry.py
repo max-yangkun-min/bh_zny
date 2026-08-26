@@ -183,6 +183,36 @@ def test_flow_end_step_compiles_to_return():
     assert src3.count('return str(ctx.get("a", ""))') >= 1
 
 
+@pytest.mark.parametrize(
+    "inputs,msg",
+    [
+        ("no", "数组"),
+        ([{"name": "Bad-Name"}], "参数名非法"),
+        ([{"name": "topic"}, {"name": "topic"}], "重复"),
+        ([{"name": "a"}], "重名"),  # 与步骤 id 撞
+        ([{"name": "topic", "required": "yes"}], "布尔"),
+    ],
+)
+def test_flow_inputs_rejects(inputs, msg):
+    with pytest.raises(FlowError, match=msg):
+        parse_flow(_j({**_flow([{"id": "a", "type": "agent", "prompt": "x"}]), "inputs": inputs}))
+
+
+def test_flow_inputs_seed_ctx_and_are_referable():
+    flow = parse_flow(_j({**_flow([
+        {"id": "s1", "type": "agent", "prompt": "以{{topic}}为题写诗,风格{{style}}"},
+    ], result="{{s1}}"), "inputs": [
+        {"name": "topic", "description": "诗的主题", "required": True},
+        {"name": "style", "default": "现代"},
+    ]}))
+    src = compile_flow(flow)
+    compile(src, "main.py", "exec")
+    assert 'json.loads(os.environ.get("BLADE_WORKFLOW_INPUTS") or "{}")' in src
+    assert '''ctx["topic"] = str(_inputs.get("topic", ''))''' in src
+    assert '''ctx["style"] = str(_inputs.get("style", '现代'))''' in src
+    assert "缺少必填输入 topic" in src
+
+
 def test_shell_command_env_substitution():
     text, ids = shell_command("test $(printf '%s' \"{{joke}}\" | wc -c) -gt 20 && echo {{now}} '{{joke}}'")
     assert text == "test $(printf '%s' \"${BLADE_STEP_joke}\" | wc -c) -gt 20 && echo \"${BLADE_STEP_now}\" ''\"${BLADE_STEP_joke}\"''"
