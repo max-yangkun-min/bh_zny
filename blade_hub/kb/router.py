@@ -513,7 +513,19 @@ async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(r
     # content_url 的 origin 必须是配置的 bos。真正的安全硬门在 pipeline._fetch 里，
     # 这里是让误配/攻击在入队前就对调用方可见。
     for ev in body.events:
-        if ev.op == "upsert" and ev.content_url and not content_url_allowed(ev.content_url):
+        if ev.op != "upsert":
+            continue
+        if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
+            continue  # 和下面的应用循环一致：这类事件本来就会被跳过，不该在这里判错
+        if not ev.content_url:
+            # 空 content_url 以前直接放行：事件被算作已接受、返回 202 并入队，然后
+            # _fetch() 必然因为"没有可拉取的内容来源"把文档标成 failed。等于畸形批次
+            # 拿到成功响应，却在库里留下一堆注定失败的文档。这里当场拒掉。
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"upsert 事件缺少 content_url: {ev.path[:80]}",
+            )
+        if not content_url_allowed(ev.content_url):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 f"content_url 不在允许的 bos origin 内: {ev.content_url[:80]}",

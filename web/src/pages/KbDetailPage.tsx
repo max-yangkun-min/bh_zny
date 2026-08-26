@@ -107,12 +107,20 @@ export default function KbDetailPage() {
       pollInFlightRef.current = true;
       try {
         const d = await getKb(kbId);
-        setKb(d);
         const sig = JSON.stringify(d.status);
-        if (sig !== statusSigRef.current) {
-          statusSigRef.current = sig;
-          setDocs(await listAllKbDocuments(kbId));
+        if (sig === statusSigRef.current) {
+          setKb(d);  // 计数没变，表格不用动
+          return;
         }
+        // 计数变了：**先把表格拉到位，成功之后**才推进签名和 kb。
+        // 顺序反过来的话，listAllKbDocuments() 偶发失败时签名已经推进，下一轮看到
+        // 签名没变就跳过重试；而 setKb(d) 又可能正好把最后一个 pending 清零、让 busy
+        // 变 false 直接停掉轮询，表格就永久停在旧状态，只能靠用户手动刷新页面。
+        // 现在失败时三者都不动：busy 仍为真（kb 还是旧的），下一轮照常重试。
+        const ds = await listAllKbDocuments(kbId);
+        setDocs(ds);
+        setKb(d);
+        statusSigRef.current = sig;
       } catch {
         // 轮询失败不打断页面（也不覆盖已有内容），下一轮再来
       } finally {

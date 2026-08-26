@@ -1085,6 +1085,37 @@ async def test_lookup_paths_with_commas(api):
     assert list(r.json()) == [tricky]
 
 
+async def test_upsert_event_requires_content_url(api):
+    """upsert 事件缺 content_url 时必须当场 422：放行的话事件被算作已接受、返回 202 并
+    入队，然后 _fetch() 必然因为没有内容源把文档标成 failed——畸形批次拿到成功响应，
+    却在库里留下注定失败的文档（codex 十三轮 review）。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
+    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
+    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
+
+    async def push(events):
+        return await c.post(f"/api/kb/{kb_id}/events", json={"subscription_id": "s1", "events": events}, headers=api["svc"])
+
+    # 缺字段 / 空串都要拒，且整批不生效
+    for bad in ({"op": "upsert", "path": "d/a.md", "mtime": 1, "size": 1},
+                {"op": "upsert", "path": "d/a.md", "mtime": 1, "size": 1, "content_url": ""}):
+        r = await push([bad])
+        # 断言必须落到"缺少 content_url"这句话上：空串也会被 origin 校验拒掉并返回
+        # 另一句同样含 content_url 的错误，只查子串的话两种实现都能过，测不出区别。
+        assert r.status_code == 422 and "缺少 content_url" in r.text, r.text
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+
+    # 不支持的扩展名照旧是"跳过"而不是报错——预校验必须和应用循环的判定保持一致，
+    # 否则 bos 推一张没有 content_url 的图片就会把整批打成 422
+    r = await push([{"op": "upsert", "path": "d/pic.png", "mtime": 1, "size": 1}])
+    assert r.status_code == 202 and r.json()["accepted"] == 0
+
+    # 正常事件仍然放行
+    r = await push([{"op": "upsert", "path": "d/ok.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/x"}])
+    assert r.status_code == 202 and r.json()["accepted"] == 1
+
+
 async def test_unsupported_upload_and_failed_doc(api):
     c = api["c"]
     kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
