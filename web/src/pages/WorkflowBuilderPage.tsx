@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowDown, ArrowLeft, Bot, GitFork, GripVertical, Split, Square, Terminal, Trash2, Workflow } from "lucide-react";
-import type { FlowStep } from "../components/FlowChartView";
+import { ArrowDown, ArrowLeft, Bot, GitFork, GripVertical, Play, Split, Square, Terminal, Trash2, Workflow } from "lucide-react";
+import type { FlowInput, FlowStep } from "../components/FlowChartView";
 import { stepLabels, tokenPreview } from "../components/flowPreview";
 import RefEditor from "../components/RefEditor";
 import CommandEditor, { type CommandExample } from "../components/CommandEditor";
@@ -55,6 +55,7 @@ export default function WorkflowBuilderPage() {
   const [name, setName] = useState(routeName ?? "");
   const [description, setDescription] = useState("");
   const [steps, setSteps] = useState<FlowStep[]>([]);
+  const [inputs, setInputs] = useState<FlowInput[]>([]);
   const [result, setResult] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,6 +75,7 @@ export default function WorkflowBuilderPage() {
     setName(routeName ?? "");
     setDescription("");
     setSteps([]);
+    setInputs([]);
     setResult("");
     setSelectedId(null);
     setMsg(null);
@@ -84,6 +86,7 @@ export default function WorkflowBuilderPage() {
         if (myGen !== gen.current) return;
         const f = JSON.parse(flow.content);
         setSteps(Array.isArray(f?.steps) ? f.steps : []);
+        setInputs(Array.isArray(f?.inputs) ? f.inputs : []);
         setResult(typeof f?.result === "string" ? f.result : "");
         setDescription(detail.description);
         setLoaded(scopeKey);
@@ -147,7 +150,12 @@ export default function WorkflowBuilderPage() {
   async function onSave() {
     if (!editing && !name.trim()) return setMsg("请填写名称(小写字母/数字/-/_)");
     if (steps.length === 0) return setMsg("至少要有一个步骤");
-    const flowJson = JSON.stringify({ version: 1, steps, ...(result.trim() ? { result } : {}) }, null, 2) + "\n";
+    const cleanInputs = inputs.filter((p) => p.name.trim());
+    const flowJson = JSON.stringify(
+      { version: 1, ...(cleanInputs.length ? { inputs: cleanInputs } : {}), steps, ...(result.trim() ? { result } : {}) },
+      null,
+      2,
+    ) + "\n";
     setBusy(true);
     setMsg(null);
     try {
@@ -228,6 +236,18 @@ export default function WorkflowBuilderPage() {
             onDrop={(e) => onDrop(e, { parentId: null, key: 0, index: steps.length })}>
             {steps.length === 0 && <p className="py-10 text-center text-sm text-gray-600">从左侧拖一个节点进来(或点一下),开始编排</p>}
             <div className="mx-auto flex max-w-xl flex-col">
+              <div
+                onClick={(e) => { e.stopPropagation(); setSelectedId("__start__"); }}
+                className={`flex cursor-pointer items-center gap-2 rounded-xl border bg-gray-800 px-4 py-2.5 transition-colors ${
+                  selectedId === "__start__" ? "border-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.15)]" : "border-gray-700 hover:border-gray-600"}`}>
+                <Play className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span className="text-sm font-semibold text-gray-100">开始</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-gray-500">
+                  {inputs.length ? inputs.map((p) => p.name + (p.required ? "*" : "")).join(" · ") : "点击声明输入参数(可选)"}
+                </span>
+                <span className="shrink-0 rounded-full bg-emerald-500/10 px-2 py-px text-[10px] text-emerald-400">入口</span>
+              </div>
+              {steps.length > 0 && <ArrowDown className="mx-auto my-0.5 h-4 w-4 text-gray-600" />}
               <DropGap target={{ parentId: null, key: 0, index: 0 }} {...dnd} />
               {steps.map((step, i) => (
                 <div key={step.id} className="flex flex-col">
@@ -242,16 +262,18 @@ export default function WorkflowBuilderPage() {
 
           <section className="mt-4 rounded-xl border border-gray-700 bg-gray-800 p-4">
             <p className="mb-1.5 text-xs text-gray-400">最终输出(可选,留空 = 最后一步的输出)</p>
-            <RefEditor value={result} onChange={setResult} refs={allRefs(steps)}
+            <RefEditor value={result} onChange={setResult} refs={allRefs(steps, inputs)}
               placeholder="拼最终结果,插入各步骤的输出引用…" minHeightCls="min-h-[56px]" />
           </section>
         </div>
 
         <aside className="h-fit rounded-xl border border-gray-700 bg-gray-800 p-4 lg:sticky lg:top-4">
-          {!selected ? (
+          {selectedId === "__start__" ? (
+            <StartInspector inputs={inputs} onChange={setInputs} />
+          ) : !selected ? (
             <p className="py-8 text-center text-xs leading-relaxed text-gray-600">点选画布中的节点,在这里编辑<br />提示词 · 绑定技能 · 条件</p>
           ) : (
-            <Inspector step={selected} steps={steps} onPatch={updateSel} onDelete={() => deleteStep(selected.id)}
+            <Inspector step={selected} steps={steps} flowInputs={inputs} onPatch={updateSel} onDelete={() => deleteStep(selected.id)}
               onBranches={(n) => {
                 const bs = selected.branches ?? [];
                 updateSel({ branches: n > bs.length ? [...bs, []] : bs.slice(0, Math.max(2, n)) });
@@ -422,18 +444,59 @@ function BranchCol({
   );
 }
 
+function StartInspector({ inputs, onChange }: { inputs: FlowInput[]; onChange: (next: FlowInput[]) => void }) {
+  const patch = (i: number, p: Partial<FlowInput>) =>
+    onChange(inputs.map((it, idx) => (idx === i ? { ...it, ...p } : it)));
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <Play className="h-4 w-4 text-emerald-400" />
+        <span className="text-sm font-semibold text-gray-100">开始 · 输入参数</span>
+      </div>
+      <p className="text-[11px] leading-relaxed text-gray-500">
+        声明这个工作流的输入。智能体调用时按名称填写,缺必填会被提示补齐;步骤提示词/命令里直接引用参数取值。
+      </p>
+      {inputs.map((p, i) => (
+        <div key={i} className="space-y-1.5 rounded-lg border border-gray-700 p-2.5">
+          <div className="flex items-center gap-2">
+            <input className={`${inputCls} !py-1 w-32 font-mono !text-xs`} value={p.name}
+              onChange={(e) => patch(i, { name: e.target.value })} placeholder="参数名(如 topic)" />
+            <label className="flex cursor-pointer items-center gap-1 text-[11px] text-gray-400">
+              <input type="checkbox" checked={!!p.required}
+                onChange={(e) => patch(i, { required: e.target.checked || undefined })} /> 必填
+            </label>
+            <button onClick={() => onChange(inputs.filter((_, idx) => idx !== i))}
+              className="ml-auto text-gray-600 hover:text-red-400" title="删除参数"><Trash2 className="h-3.5 w-3.5" /></button>
+          </div>
+          <input className={`${inputCls} !py-1 w-full !text-xs`} value={p.description ?? ""}
+            onChange={(e) => patch(i, { description: e.target.value || undefined })} placeholder="说明(给调用方看)" />
+          <input className={`${inputCls} !py-1 w-full !text-xs`} value={p.default ?? ""}
+            onChange={(e) => patch(i, { default: e.target.value || undefined })} placeholder="默认值(可选;有默认即不算缺)" />
+        </div>
+      ))}
+      {inputs.length < 16 && (
+        <button onClick={() => onChange([...inputs, { name: "" }])}
+          className="w-full rounded-lg border border-dashed border-gray-600 py-1.5 text-xs text-gray-400 transition-colors hover:border-emerald-500 hover:text-emerald-400">
+          ＋ 添加参数
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Inspector({
-  step, steps, onPatch, onDelete, onBranches,
+  step, steps, flowInputs, onPatch, onDelete, onBranches,
 }: {
   step: FlowStep;
   steps: FlowStep[];
+  flowInputs: FlowInput[];
   onPatch: (patch: Partial<FlowStep>) => void;
   onDelete: () => void;
   onBranches: (n: number) => void;
 }) {
   const meta = TYPE_META[step.type];
   const Icon = meta.icon;
-  const refs = refsBefore(steps, step.id);
+  const refs = refsBefore(steps, step.id, flowInputs);
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">

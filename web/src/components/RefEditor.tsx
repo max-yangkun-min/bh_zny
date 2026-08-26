@@ -8,15 +8,16 @@ import { Plus } from "lucide-react";
 export interface RefOption {
   id: string;
   label: string;
-  kind: "agent" | "command" | "parallel" | "choice";
+  kind: "agent" | "command" | "parallel" | "choice" | "input";
 }
 
-const KIND_ICON: Record<RefOption["kind"], string> = { agent: "🤖", command: "＞_", parallel: "⑂", choice: "⑃" };
+const KIND_ICON: Record<RefOption["kind"], string> = { agent: "🤖", command: "＞_", parallel: "⑂", choice: "⑃", input: "▶" };
 const PILL_CLS: Record<RefOption["kind"], string> = {
   agent: "border-violet-500/40 bg-violet-500/10 text-violet-400",
   command: "border-amber-500/40 bg-amber-500/10 text-amber-400",
   parallel: "border-violet-500/40 bg-violet-500/10 text-violet-400",
   choice: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400",
+  input: "border-teal-500/40 bg-teal-500/10 text-teal-400",
 };
 const TOKEN_RE = /\{\{([a-z][a-z0-9_]{0,31})\}\}/g;
 
