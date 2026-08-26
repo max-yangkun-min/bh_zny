@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from .kinds import STEP_ID_RE
 from .limits import LIMITS
@@ -93,8 +94,14 @@ def _validate_inputs(inputs: Any, step_ids: set[str]) -> list[str]:
             raise FlowError(f"输入参数名重复: {name}")
         if name in step_ids:
             raise FlowError(f"输入参数 {name} 与步骤 id 重名")
-        _text(item, "description", name, required=False)
-        _text(item, "default", name, required=False)
+        for key in ("description", "default"):
+            value = item.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise FlowError(f"输入参数 {name} 的 {key} 必须是字符串")
+            if len(value) > LIMITS.flow_text:
+                raise FlowError(f"输入参数 {name} 的 {key} 过长")
         if item.get("required") is not None and not isinstance(item["required"], bool):
             raise FlowError(f"输入参数 {name} 的 required 必须是布尔")
         names.append(name)

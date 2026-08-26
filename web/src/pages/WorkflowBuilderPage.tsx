@@ -136,6 +136,27 @@ export default function WorkflowBuilderPage() {
     if (newType) addNew(newType, target);
     else if (moveId) setSteps((ss) => moveTo(ss, moveId, target.parentId, target.key, target.index));
   }
+  /** 改参数名时同步重写所有引用 {{old}}→{{new}},否则各步骤里留下孤儿胶囊。 */
+  function renameInput(index: number, next: string) {
+    const oldName = (inputs[index]?.name ?? "").trim();
+    setInputs((cur) => cur.map((it, i) => (i === index ? { ...it, name: next } : it)));
+    const newName = next.trim();
+    const legal = /^[a-z][a-z0-9_]{0,31}$/;
+    if (!oldName || oldName === newName || !legal.test(oldName) || !legal.test(newName)) return;
+    const rewrite = (s: string | undefined) => s?.split(`{{${oldName}}}`).join(`{{${newName}}}`);
+    const mapStep = (s: FlowStep): FlowStep => ({
+      ...s,
+      prompt: rewrite(s.prompt),
+      command: rewrite(s.command),
+      output: rewrite(s.output),
+      else_output: rewrite(s.else_output),
+      branches: s.branches?.map((b) => b.map(mapStep)),
+      then: s.then?.map(mapStep),
+      else: s.else?.map(mapStep),
+    });
+    setSteps((ss) => ss.map(mapStep));
+    setResult((r) => r.split(`{{${oldName}}}`).join(`{{${newName}}}`));
+  }
   function deleteStep(id: string) {
     setSteps((ss) => mapById(ss, id, (s) => s).filter((s) => s.id !== id).map((s) => {
       const next = { ...s };
@@ -150,7 +171,7 @@ export default function WorkflowBuilderPage() {
   async function onSave() {
     if (!editing && !name.trim()) return setMsg("请填写名称(小写字母/数字/-/_)");
     if (steps.length === 0) return setMsg("至少要有一个步骤");
-    const cleanInputs = inputs.filter((p) => p.name.trim());
+    const cleanInputs = inputs.map((p) => ({ ...p, name: p.name.trim() })).filter((p) => p.name);
     const flowJson = JSON.stringify(
       { version: 1, ...(cleanInputs.length ? { inputs: cleanInputs } : {}), steps, ...(result.trim() ? { result } : {}) },
       null,
@@ -269,7 +290,7 @@ export default function WorkflowBuilderPage() {
 
         <aside className="h-fit rounded-xl border border-gray-700 bg-gray-800 p-4 lg:sticky lg:top-4">
           {selectedId === "__start__" ? (
-            <StartInspector inputs={inputs} onChange={setInputs} />
+            <StartInspector inputs={inputs} onChange={setInputs} onRename={renameInput} />
           ) : !selected ? (
             <p className="py-8 text-center text-xs leading-relaxed text-gray-600">点选画布中的节点,在这里编辑<br />提示词 · 绑定技能 · 条件</p>
           ) : (
@@ -444,9 +465,16 @@ function BranchCol({
   );
 }
 
-function StartInspector({ inputs, onChange }: { inputs: FlowInput[]; onChange: (next: FlowInput[]) => void }) {
+function StartInspector({
+  inputs, onChange, onRename,
+}: {
+  inputs: FlowInput[];
+  onChange: (next: FlowInput[]) => void;
+  onRename: (index: number, next: string) => void;
+}) {
   const patch = (i: number, p: Partial<FlowInput>) =>
     onChange(inputs.map((it, idx) => (idx === i ? { ...it, ...p } : it)));
+  const nameOk = (v: string) => !v || /^[a-z][a-z0-9_]{0,31}$/.test(v.trim());
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
@@ -459,8 +487,10 @@ function StartInspector({ inputs, onChange }: { inputs: FlowInput[]; onChange: (
       {inputs.map((p, i) => (
         <div key={i} className="space-y-1.5 rounded-lg border border-gray-700 p-2.5">
           <div className="flex items-center gap-2">
-            <input className={`${inputCls} !py-1 w-32 font-mono !text-xs`} value={p.name}
-              onChange={(e) => patch(i, { name: e.target.value })} placeholder="参数名(如 topic)" />
+            <input
+              className={`${inputCls} !py-1 w-32 font-mono !text-xs ${nameOk(p.name) ? "" : "!border-red-500/70"}`}
+              value={p.name} onChange={(e) => onRename(i, e.target.value)}
+              placeholder="参数名(如 topic)" title="小写字母开头,字母/数字/下划线,≤32" />
             <label className="flex cursor-pointer items-center gap-1 text-[11px] text-gray-400">
               <input type="checkbox" checked={!!p.required}
                 onChange={(e) => patch(i, { required: e.target.checked || undefined })} /> 必填
