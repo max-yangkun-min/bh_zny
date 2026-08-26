@@ -39,7 +39,7 @@ from .limits import LIMITS
 FLOW_VERSION = 1
 REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
 _ANY_REF_RE = re.compile(r"\{\{([^{}]*)\}\}")
-STEP_TYPES = ("agent", "command", "parallel", "choice")
+STEP_TYPES = ("agent", "command", "parallel", "choice", "end")
 
 
 class FlowError(ValueError):
@@ -90,7 +90,7 @@ def _text(step: dict, key: str, sid: str, *, required: bool) -> str | None:
     return value
 
 
-def _validate_steps(steps: list, seen: set[str], *, nested: bool) -> int:
+def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: bool = False) -> int:
     total = 0
     for step in steps:
         if not isinstance(step, dict):
@@ -120,9 +120,17 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool) -> int:
                 for branch in branches:
                     if not (isinstance(branch, list) and branch):
                         raise FlowError(f"parallel 步骤 {sid} 的分支必须是非空步骤数组")
-                    total += _validate_steps(branch, seen, nested=True)
+                    total += _validate_steps(branch, seen, nested=True, in_parallel=True)
             else:
                 total += _validate_choice(step, sid, seen)
+        elif stype == "end":
+            # 结束节点:到此终止整个工作流(编译成 return)。并行分支里的 return 只能
+            # 退出该分支函数、无法终止全流程,语义骗人,禁掉;后续步骤永不可达,也禁。
+            _text(step, "output", sid, required=False)
+            if in_parallel:
+                raise FlowError(f"步骤 {sid}: 结束节点不能放在并行分支里")
+            if step is not steps[-1]:
+                raise FlowError(f"步骤 {sid}: 结束节点后面不能再有步骤")
         else:
             raise FlowError(f"步骤 {sid} 的 type 未知: {stype!r}")
     return total
@@ -171,6 +179,9 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "command":
             _check_template(step["command"], current, f"步骤 {sid} 的 command")
             shell_command(step["command"])
+        elif stype == "end":
+            if (step.get("output") or "").strip():
+                _check_template(step["output"], current, f"步骤 {sid} 的 output")
         elif stype == "parallel":
             produced: set[str] = set()
             for branch in step["branches"]:
@@ -391,5 +402,15 @@ def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
                 lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{else_last}", "")')
             else:
                 lines.append(f'{indent}    ctx["{sid}"] = ""')
+        elif stype == "end":
+            # 不带「步骤 <id>:」前缀,同 else_stop——那会被解析成幻影步骤
+            lines.append(f"{indent}wf.log('结束流程')")
+            output = step.get("output") or ""
+            if output.strip():
+                lines.append(f"{indent}return _fmt({output!r}, ctx)")
+            elif last_id is not None:
+                lines.append(f'{indent}return str(ctx.get("{last_id}", ""))')
+            else:
+                lines.append(f'{indent}return ""')
         last_id = sid
     return last_id

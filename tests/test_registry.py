@@ -119,6 +119,10 @@ def test_workflow_derives_main_py_for_dsl_only():
         (_flow([{"id": "c", "type": "choice", "command": "x", "then": [{"id": "t", "type": "agent", "prompt": "x"}]},
                 {"id": "z", "type": "agent", "prompt": "{{t}}"}]), "尚不可用"),
         (_flow([{"id": "a", "type": "agent", "prompt": "x"}], result="{{nope}}"), "尚不可用"),
+        # end 节点:并行分支里 return 退不出全流程,禁;end 之后的步骤永不可达,禁
+        (_flow([{"id": "p", "type": "parallel", "branches": [
+            [{"id": "x", "type": "end"}], [{"id": "y", "type": "agent", "prompt": "x"}]]}]), "并行分支"),
+        (_flow([{"id": "e", "type": "end"}, {"id": "a", "type": "agent", "prompt": "x"}]), "后面不能再有步骤"),
     ],
 )
 def test_flow_rejects(bad, msg):
@@ -145,6 +149,29 @@ def test_flow_reference_reachability():
     assert "asyncio.gather(_branch_p_0(), _branch_p_1())" in src
     assert "return _fmt('停:{{z}}', ctx)" in src
     assert "只回答 yes 或 no" in src
+
+
+def test_flow_end_step_compiles_to_return():
+    # 条件否分支「跑完步骤再结束」:else=[介绍作者, end]——end 之前 DSL 表达不了
+    flow = parse_flow(_j(_flow([
+        {"id": "s1", "type": "agent", "prompt": "出一句名言"},
+        {"id": "c", "type": "choice", "command": "test $(printf '%s' \"{{s1}}\" | wc -m) -gt 15",
+         "then": [{"id": "t", "type": "command", "command": "true"}],
+         "else": [{"id": "who", "type": "agent", "prompt": "{{s1}} 是谁说的?"},
+                  {"id": "e", "type": "end", "output": "作者:{{who}}"}]},
+        {"id": "s6", "type": "agent", "prompt": "根据{{s1}}写诗"},
+    ])))
+    src = compile_flow(flow)
+    compile(src, "main.py", "exec")
+    assert "wf.log('结束流程')" in src
+    assert "return _fmt('作者:{{who}}', ctx)" in src
+    # 无 output 的 end:回落到上一步结果;顶层末尾 end 也合法
+    src2 = compile_flow(parse_flow(_j(_flow([
+        {"id": "a", "type": "agent", "prompt": "x"},
+        {"id": "e", "type": "end"},
+    ]))))
+    compile(src2, "main.py", "exec")
+    assert 'return str(ctx.get("a", ""))' in src2
 
 
 def test_shell_command_env_substitution():

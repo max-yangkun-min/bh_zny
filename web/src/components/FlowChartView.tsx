@@ -8,7 +8,7 @@ import { stepLabels, tokenPreview } from "./flowPreview";
 
 export interface FlowStep {
   id: string;
-  type: "agent" | "command" | "parallel" | "choice";
+  type: "agent" | "command" | "parallel" | "choice" | "end";
   description?: string;
   prompt?: string;
   skill?: string;
@@ -18,6 +18,7 @@ export interface FlowStep {
   else?: FlowStep[];
   else_stop?: boolean;
   else_output?: string;
+  output?: string;
 }
 
 export default function FlowChartView({ api, name }: { api: RegistryClient; name: string }) {
@@ -133,6 +134,14 @@ function ChoiceBranch({ label, steps, labels }: { label: string; steps: FlowStep
 }
 
 function StepCard({ step, labels }: { step: FlowStep; labels: Record<string, string> }) {
+  if (step.type === "end") {
+    return (
+      <div className="w-full max-w-xl rounded-lg border border-red-500/40 bg-red-500/[0.04] px-4 py-2 text-center text-xs text-red-400/90">
+        ⏹ {step.description || "结束流程"}
+        {step.output ? ` · 输出:${tokenPreview(step.output, labels)}` : ""}
+      </div>
+    );
+  }
   const isCmd = step.type === "command";
   const Icon = isCmd ? Terminal : Bot;
   const preview = isCmd ? step.command : step.prompt;

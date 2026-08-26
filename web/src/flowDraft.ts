@@ -30,6 +30,8 @@ export function newStep(type: FlowStep["type"], id: string): FlowStep {
       return { id, type, description: "条件", command: "", then: [], else: [] };
     case "command":
       return { id, type, description: "命令", command: "" };
+    case "end":
+      return { id, type, description: "结束" };
     default:
       return { id, type, description: "", prompt: "" };
   }
@@ -91,8 +93,9 @@ export function insertAt(steps: FlowStep[], parentId: string | null, key: Branch
 export function moveTo(steps: FlowStep[], id: string, parentId: string | null, key: BranchKey, index: number): FlowStep[] {
   const step = findById(steps, id);
   if (!step) return steps;
-  // 只有 agent/command 能进分支;parallel/choice 只能在顶层
+  // parallel/choice 只能在顶层;end 不能进并行分支(分支函数里 return 退不出全流程)
   if (parentId !== null && (step.type === "parallel" || step.type === "choice")) return steps;
+  if (step.type === "end" && typeof key === "number") return steps;
   const sourceList = parentId === null ? steps : branchList(findById(steps, parentId)!, key);
   const sourceIdx = sourceList.findIndex((s) => s.id === id);
   const target = sourceIdx !== -1 && sourceIdx < index ? index - 1 : index;

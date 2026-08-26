@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowDown, ArrowLeft, Bot, GitFork, GripVertical, Split, Terminal, Trash2, Workflow } from "lucide-react";
+import { ArrowDown, ArrowLeft, Bot, GitFork, GripVertical, Split, Square, Terminal, Trash2, Workflow } from "lucide-react";
 import type { FlowStep } from "../components/FlowChartView";
 import { stepLabels, tokenPreview } from "../components/flowPreview";
 import RefEditor from "../components/RefEditor";
@@ -21,6 +21,7 @@ const PALETTE: { type: FlowStep["type"]; label: string; icon: typeof Bot; hint: 
   { type: "command", label: "命令", icon: Terminal, hint: "确定性 shell,不耗 AI" },
   { type: "parallel", label: "并行组", icon: GitFork, hint: "分支同时跑" },
   { type: "choice", label: "条件", icon: Split, hint: "是/否走不同分支" },
+  { type: "end", label: "结束", icon: Square, hint: "流程到此结束(可放条件分支里)" },
 ];
 
 const CMD_EXAMPLES: CommandExample[] = [
@@ -102,6 +103,10 @@ export default function WorkflowBuilderPage() {
   function addNew(type: FlowStep["type"], target: DropTarget) {
     if (target.parentId !== null && (type === "parallel" || type === "choice")) {
       setMsg("并行组/条件只能放在顶层");
+      return;
+    }
+    if (type === "end" && typeof target.key === "number") {
+      setMsg("结束节点不能放进并行分支");
       return;
     }
     const step = newStep(type, nextId(steps));
@@ -273,6 +278,7 @@ const TYPE_META = {
   command: { icon: Terminal, cls: "text-amber-400", tag: "命令", tagCls: "bg-amber-500/10 text-amber-400" },
   parallel: { icon: GitFork, cls: "text-violet-400", tag: "并行", tagCls: "bg-violet-500/10 text-violet-400" },
   choice: { icon: Split, cls: "text-emerald-400", tag: "条件", tagCls: "bg-emerald-500/10 text-emerald-400" },
+  end: { icon: Square, cls: "text-red-400", tag: "结束", tagCls: "bg-red-500/10 text-red-400" },
 } as const;
 
 function dragHandlers(id: string, onDragState: (on: boolean) => void) {
@@ -505,6 +511,17 @@ function Inspector({
             </div>
           )}
         </>
+      )}
+
+      {step.type === "end" && (
+        <div>
+          <p className="mb-1.5 text-[11px] text-gray-500">结束时的输出(可选;默认取上一步结果)</p>
+          <RefEditor value={step.output ?? ""} onChange={(v) => onPatch({ output: v || undefined })}
+            refs={refs} placeholder="如:任务提前结束" minHeightCls="min-h-[44px]" />
+          <p className="mt-1 text-[10px] leading-relaxed text-gray-600">
+            流程执行到这里立即结束;放在条件分支里即「该分支跑完就停」。不能放进并行分支,且必须是所在列的最后一步。
+          </p>
+        </div>
       )}
 
       <p className="border-t border-gray-700 pt-2 font-mono text-[10px] text-gray-600">id: {step.id}</p>
