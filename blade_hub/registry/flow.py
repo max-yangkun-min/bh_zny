@@ -355,7 +355,9 @@ def _emit(lines: list[str], steps: list, *, indent: str, last_id: str | None = N
         sid, stype = step["id"], step["type"]
         desc = step.get("description") or _default_desc(step) or sid
         if stype == "agent":
-            lines.append(f"{indent}wf.log({f'步骤 {sid}:{desc}'!r})")
+            # (子智能体) 后缀与 choice/(条件判断)、parallel/(并行 N 分支) 同款词表:
+            # 前端靠它把步骤行认成 agent 类,刷新后(fork 描述不落史)仍能按序配回子智能体卡
+            lines.append(f"{indent}wf.log({f'步骤 {sid}:{desc}(子智能体)'!r})")
             kwargs = f", description={desc!r}"
             if step.get("skill"):
                 kwargs += f", skill={step['skill']!r}"
