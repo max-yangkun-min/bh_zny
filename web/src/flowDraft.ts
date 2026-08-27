@@ -105,7 +105,8 @@ export function moveTo(steps: FlowStep[], id: string, parentId: string | null, k
   if (!step) return steps;
   // parallel/choice 只能在顶层;end 不能进并行分支(分支函数里 return 退不出全流程)
   if (parentId !== null && (step.type === "parallel" || step.type === "choice")) return steps;
-  if (step.type === "end" && typeof key === "number") return steps;
+  // 数字 key 只有配上非 null parent 才是并行分支:顶层移动也传 key=0
+  if (step.type === "end" && parentId !== null && typeof key === "number") return steps;
   const sourceList = parentId === null ? steps : branchList(findById(steps, parentId)!, key);
   const sourceIdx = sourceList.findIndex((s) => s.id === id);
   const target = sourceIdx !== -1 && sourceIdx < index ? index - 1 : index;

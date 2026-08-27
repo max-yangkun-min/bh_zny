@@ -108,7 +108,8 @@ export default function WorkflowBuilderPage() {
       setMsg("并行组/条件只能放在顶层");
       return;
     }
-    if (type === "end" && typeof target.key === "number") {
+    // 数字 key 只有配上非 null parent 才是并行分支:顶层 DropGap 也传 key=0
+    if (type === "end" && target.parentId !== null && typeof target.key === "number") {
       setMsg("结束节点不能放进并行分支");
       return;
     }
