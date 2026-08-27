@@ -9,7 +9,7 @@ import SkillPicker from "../components/SkillPicker";
 import { workflowsApi } from "../api/registryClient";
 import { allRefs, refsBefore } from "../flowRefs";
 import { useAuth } from "../AuthContext";
-import { endPlacementError, findById, insertAt, mapById, moveTo, newStep, nextId, type BranchKey } from "../flowDraft";
+import { endPlacementError, findById, insertAt, mapById, moveTo, newStep, nextId, walk, type BranchKey } from "../flowDraft";
 
 // 工作流可视化 builder(画布中心式,design/resource-builders.pen):
 // 左=节点库(拖入画布或分支列) 中=流程画布(节点即卡片,拖拽排序,点选) 右=属性检查器。
@@ -123,7 +123,7 @@ export default function WorkflowBuilderPage() {
         return;
       }
     }
-    const step = newStep(type, nextId(steps));
+    const step = newStep(type, nextId(steps, inputs.map((p) => p.name.trim()).filter(Boolean)));
     setSteps((ss) => insertAt(ss, target.parentId, target.key, target.index, step));
     setSelectedId(step.id);
   }
@@ -136,14 +136,24 @@ export default function WorkflowBuilderPage() {
     if (newType) addNew(newType, target);
     else if (moveId) setSteps((ss) => moveTo(ss, moveId, target.parentId, target.key, target.index));
   }
-  /** 改参数名时同步重写所有引用 {{old}}→{{new}},否则各步骤里留下孤儿胶囊。 */
+  // 参数名与步骤 id 共享命名空间:重复名在检查器里标红,分配新步骤 id 时也要避开
+  const stepIds = useMemo(() => {
+    const ids = new Set<string>();
+    walk(steps, (s) => ids.add(s.id));
+    return ids;
+  }, [steps]);
+  /** 输入过程中只更新名字本身。 */
   function renameInput(index: number, next: string) {
-    const oldName = (inputs[index]?.name ?? "").trim();
     setInputs((cur) => cur.map((it, i) => (i === index ? { ...it, name: next } : it)));
+  }
+  /** 失焦时才把 {{old}}→{{new}} 重写引用:逐键重写会在「清空再输入」的中间
+   * 非法态丢掉旧名,新名落定后引用还挂在 {{old}} 上变孤儿。 */
+  function commitRename(oldName: string, next: string) {
+    const from = oldName.trim();
     const newName = next.trim();
     const legal = /^[a-z][a-z0-9_]{0,31}$/;
-    if (!oldName || oldName === newName || !legal.test(oldName) || !legal.test(newName)) return;
-    const rewrite = (s: string | undefined) => s?.split(`{{${oldName}}}`).join(`{{${newName}}}`);
+    if (!from || from === newName || !legal.test(from) || !legal.test(newName)) return;
+    const rewrite = (s: string | undefined) => s?.split(`{{${from}}}`).join(`{{${newName}}}`);
     const mapStep = (s: FlowStep): FlowStep => ({
       ...s,
       prompt: rewrite(s.prompt),
@@ -290,7 +300,7 @@ export default function WorkflowBuilderPage() {
 
         <aside className="h-fit rounded-xl border border-gray-700 bg-gray-800 p-4 lg:sticky lg:top-4">
           {selectedId === "__start__" ? (
-            <StartInspector inputs={inputs} onChange={setInputs} onRename={renameInput} />
+            <StartInspector inputs={inputs} onChange={setInputs} onRename={renameInput} onCommitRename={commitRename} stepIds={stepIds} />
           ) : !selected ? (
             <p className="py-8 text-center text-xs leading-relaxed text-gray-600">点选画布中的节点,在这里编辑<br />提示词 · 绑定技能 · 条件</p>
           ) : (
@@ -466,15 +476,26 @@ function BranchCol({
 }
 
 function StartInspector({
-  inputs, onChange, onRename,
+  inputs, onChange, onRename, onCommitRename, stepIds,
 }: {
   inputs: FlowInput[];
   onChange: (next: FlowInput[]) => void;
   onRename: (index: number, next: string) => void;
+  onCommitRename: (oldName: string, next: string) => void;
+  stepIds: Set<string>;
 }) {
   const patch = (i: number, p: Partial<FlowInput>) =>
     onChange(inputs.map((it, idx) => (idx === i ? { ...it, ...p } : it)));
-  const nameOk = (v: string) => !v || /^[a-z][a-z0-9_]{0,31}$/.test(v.trim());
+  // 同时只会有一个名字输入框在编辑:失焦重写引用时要用它获得焦点时的名字
+  const focusName = useRef("");
+  // 合法性之外还查撞名:与步骤 id、与其他参数重名都会被后端拒,前端先标红
+  const nameOk = (v: string, index: number) => {
+    const t = v.trim();
+    if (!t) return true;
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(t)) return false;
+    if (stepIds.has(t)) return false;
+    return !inputs.some((other, j) => j !== index && other.name.trim() === t);
+  };
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
@@ -488,9 +509,11 @@ function StartInspector({
         <div key={i} className="space-y-1.5 rounded-lg border border-gray-700 p-2.5">
           <div className="flex items-center gap-2">
             <input
-              className={`${inputCls} !py-1 w-32 font-mono !text-xs ${nameOk(p.name) ? "" : "!border-red-500/70"}`}
+              className={`${inputCls} !py-1 w-32 font-mono !text-xs ${nameOk(p.name, i) ? "" : "!border-red-500/70"}`}
               value={p.name} onChange={(e) => onRename(i, e.target.value)}
-              placeholder="参数名(如 topic)" title="小写字母开头,字母/数字/下划线,≤32" />
+              onFocus={() => { focusName.current = p.name; }}
+              onBlur={() => onCommitRename(focusName.current, p.name)}
+              placeholder="参数名(如 topic)" title="小写字母开头,字母/数字/下划线,≤32;不能与步骤或其他参数重名" />
             <label className="flex cursor-pointer items-center gap-1 text-[11px] text-gray-400">
               <input type="checkbox" checked={!!p.required}
                 onChange={(e) => patch(i, { required: e.target.checked || undefined })} /> 必填

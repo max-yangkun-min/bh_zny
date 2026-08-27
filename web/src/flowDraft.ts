@@ -5,7 +5,7 @@ import type { FlowStep } from "./components/FlowChartView";
 
 export type BranchKey = "then" | "else" | number;
 
-function walk(steps: FlowStep[], fn: (s: FlowStep) => void) {
+export function walk(steps: FlowStep[], fn: (s: FlowStep) => void) {
   for (const s of steps) {
     fn(s);
     s.branches?.forEach((b) => walk(b, fn));
@@ -14,8 +14,10 @@ function walk(steps: FlowStep[], fn: (s: FlowStep) => void) {
   }
 }
 
-export function nextId(steps: FlowStep[]): string {
-  const used = new Set<string>();
+export function nextId(steps: FlowStep[], taken?: Iterable<string>): string {
+  // 步骤 id 与输入参数名共享命名空间(后端 _validate_inputs 拒绝重名):
+  // 分配新 id 时必须把参数名也算进占用,否则输入叫 s1 时新步骤照样拿到 s1,保存必败
+  const used = new Set<string>(taken ?? []);
   walk(steps, (s) => used.add(s.id));
   for (let i = 1; ; i++) {
     if (!used.has(`s${i}`)) return `s${i}`;
