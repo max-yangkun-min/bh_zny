@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from .kinds import STEP_ID_RE
 from .limits import LIMITS
@@ -39,7 +40,7 @@ from .limits import LIMITS
 FLOW_VERSION = 1
 REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
 _ANY_REF_RE = re.compile(r"\{\{([^{}]*)\}\}")
-STEP_TYPES = ("agent", "command", "parallel", "choice")
+STEP_TYPES = ("agent", "command", "parallel", "choice", "end")
 
 
 class FlowError(ValueError):
@@ -66,13 +67,45 @@ def parse_flow(raw: bytes | str) -> dict:
     total = _validate_steps(steps, seen, nested=False)
     if total > LIMITS.flow_steps:
         raise FlowError(f"步骤总数超过上限 {LIMITS.flow_steps}")
+    input_names = _validate_inputs(data.get("inputs"), seen)
     result = data.get("result")
     if result is not None and not isinstance(result, str):
         raise FlowError("result 必须是字符串")
-    available = _check_references(steps, set())
+    available = _check_references(steps, set(input_names))
     if isinstance(result, str):
         _check_template(result, available, "result")
     return data
+
+
+def _validate_inputs(inputs: Any, step_ids: set[str]) -> list[str]:
+    """顶层 inputs 声明(「开始」节点的参数):与步骤 id 同命名空间,同规则同上限。"""
+    if inputs is None:
+        return []
+    if not isinstance(inputs, list) or len(inputs) > 16:
+        raise FlowError("inputs 必须是数组(最多 16 个参数)")
+    names: list[str] = []
+    for item in inputs:
+        if not isinstance(item, dict):
+            raise FlowError("inputs 每项必须是对象")
+        name = item.get("name")
+        if not (isinstance(name, str) and STEP_ID_RE.fullmatch(name)):
+            raise FlowError(f"输入参数名非法: {name!r}(小写字母开头,字母/数字/下划线,≤32)")
+        if name in names:
+            raise FlowError(f"输入参数名重复: {name}")
+        if name in step_ids:
+            raise FlowError(f"输入参数 {name} 与步骤 id 重名")
+        for key in ("description", "default"):
+            value = item.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise FlowError(f"输入参数 {name} 的 {key} 必须是字符串")
+            if len(value) > LIMITS.flow_text:
+                raise FlowError(f"输入参数 {name} 的 {key} 过长")
+        if item.get("required") is not None and not isinstance(item["required"], bool):
+            raise FlowError(f"输入参数 {name} 的 required 必须是布尔")
+        names.append(name)
+    return names
 
 
 def _text(step: dict, key: str, sid: str, *, required: bool) -> str | None:
@@ -90,7 +123,7 @@ def _text(step: dict, key: str, sid: str, *, required: bool) -> str | None:
     return value
 
 
-def _validate_steps(steps: list, seen: set[str], *, nested: bool) -> int:
+def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: bool = False) -> int:
     total = 0
     for step in steps:
         if not isinstance(step, dict):
@@ -120,9 +153,17 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool) -> int:
                 for branch in branches:
                     if not (isinstance(branch, list) and branch):
                         raise FlowError(f"parallel 步骤 {sid} 的分支必须是非空步骤数组")
-                    total += _validate_steps(branch, seen, nested=True)
+                    total += _validate_steps(branch, seen, nested=True, in_parallel=True)
             else:
                 total += _validate_choice(step, sid, seen)
+        elif stype == "end":
+            # 结束节点:到此终止整个工作流(编译成 return)。并行分支里的 return 只能
+            # 退出该分支函数、无法终止全流程,语义骗人,禁掉;后续步骤永不可达,也禁。
+            _text(step, "output", sid, required=False)
+            if in_parallel:
+                raise FlowError(f"步骤 {sid}: 结束节点不能放在并行分支里")
+            if step is not steps[-1]:
+                raise FlowError(f"步骤 {sid}: 结束节点后面不能再有步骤")
         else:
             raise FlowError(f"步骤 {sid} 的 type 未知: {stype!r}")
     return total
@@ -171,6 +212,10 @@ def _check_references(steps: list, available: set[str]) -> set[str]:
         elif stype == "command":
             _check_template(step["command"], current, f"步骤 {sid} 的 command")
             shell_command(step["command"])
+        elif stype == "end":
+            if (step.get("output") or "").strip():
+                _check_template(step["output"], current, f"步骤 {sid} 的 output")
+            continue  # end 不产出值,sid 不进可引用集(否则 result 能引到一个永不存在的键)
         elif stype == "parallel":
             produced: set[str] = set()
             for branch in step["branches"]:
@@ -201,10 +246,15 @@ _HEADER = '''\
 """由 flow.json 编译生成——请勿手改;修改请编辑 flow.json(结构化工作流是源头)。"""
 
 import asyncio
+import json
+import os
 import re
 import sys
 
-sys.path.insert(0, "/usr/local/lib/blade")
+# harness 随每次运行由 ba 写进快照(main.py 同目录),脚本目录天然最优先;
+# /usr/local/lib/blade 是沙盒镜像里烙的旧版 harness,只能垫底兜路径缺失,
+# 绝不能 insert(0)——那会让旧版(无 env 参数的 sh)永远压过快照里的新版。
+sys.path.append("/usr/local/lib/blade")
 import blade_workflow as wf  # noqa: E402
 
 
@@ -221,6 +271,7 @@ def _env(ctx, ids):
 
 
 async def main() -> str:
+    _inputs = json.loads(os.environ.get("BLADE_WORKFLOW_INPUTS") or "{}")
     ctx = {}
 '''
 
@@ -234,6 +285,15 @@ if __name__ == "__main__":
 def compile_flow(flow: dict) -> str:
     """校验过的 flow dict → main.py 源码。"""
     lines: list[str] = []
+    # 「开始」节点声明的输入:host 已在起跑前拦必填缺失,这里双保险 + 灌默认值进 ctx
+    for item in flow.get("inputs") or []:
+        name = item["name"]
+        default = str(item.get("default") or "")
+        if item.get("required") and not default:
+            lines.append(f'    if "{name}" not in _inputs:')
+            lines.append(f'        print("[workflow] 失败: 缺少必填输入 {name}", file=sys.stderr)')
+            lines.append("        sys.exit(1)")
+        lines.append(f'    ctx["{name}"] = str(_inputs.get("{name}", {default!r}))')
     last_id = _emit(lines, flow["steps"], indent="    ")
     result = flow.get("result")
     if isinstance(result, str) and result.strip():
@@ -313,13 +373,36 @@ def _sh_call(command: str) -> str:
     return f"await wf.sh({text!r}, env=_env(ctx, {ids!r}))"
 
 
-def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
-    last_id: str | None = None
+def _snippet(text: str, limit: int = 24) -> str:
+    """压成单行短摘要,超长截断加省略号。"""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _default_desc(step: dict) -> str:
+    """步骤没写 description 时的兜底:取提示词/命令摘要,别让前端顶着裸 id
+    (步骤卡标题、时间线徽标、wf.log 全用这个 desc,裸 s1/s2 没有信息量)。"""
+    stype = step.get("type")
+    if stype == "agent":
+        return _snippet(step.get("prompt") or "")
+    if stype in ("command", "choice"):
+        # 与 _emit/_validate_choice 同款按 strip 选条件源:空白 command 的 choice
+        # 实际走 prompt,desc 也得跟着走 prompt 而不是退回裸 id
+        command = str(step.get("command") or "")
+        return _snippet(command if command.strip() else step.get("prompt") or "")
+    return ""
+
+
+def _emit(lines: list[str], steps: list, *, indent: str, last_id: str | None = None) -> str | None:
+    # last_id 由 choice 分支继承外层前序步骤:分支首步是无 output 的 end 时,
+    # 「默认取上一步结果」才指向条件前那一步,而不是空串
     for step in steps:
         sid, stype = step["id"], step["type"]
-        desc = step.get("description") or sid
+        desc = step.get("description") or _default_desc(step) or sid
         if stype == "agent":
-            lines.append(f"{indent}wf.log({f'步骤 {sid}:{desc}'!r})")
+            # (子智能体) 后缀与 choice/(条件判断)、parallel/(并行 N 分支) 同款词表:
+            # 前端靠它把步骤行认成 agent 类,刷新后(fork 描述不落史)仍能按序配回子智能体卡
+            lines.append(f"{indent}wf.log({f'步骤 {sid}:{desc}(子智能体)'!r})")
             kwargs = f", description={desc!r}"
             if step.get("skill"):
                 kwargs += f", skill={step['skill']!r}"
@@ -355,16 +438,28 @@ def _emit(lines: list[str], steps: list, *, indent: str) -> str | None:
                 )
                 lines.append(f'{indent}_c_{sid} = _a_{sid}.startswith("yes") or _a_{sid}.startswith("是")')
             lines.append(f"{indent}if _c_{sid}:")
-            then_last = _emit(lines, step["then"], indent=indent + "    ")
+            then_last = _emit(lines, step["then"], indent=indent + "    ", last_id=last_id)
             lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{then_last}", "")')
             lines.append(f"{indent}else:")
             if step.get("else_stop"):
-                lines.append(f"{indent}    wf.log({f'步骤 {sid}:条件不满足,结束流程'!r})")
+                # 不带「步骤 <id>:」前缀:三端解析器(ba/前端)会把该前缀认成一个新步骤,
+                # else_stop 的提示行变成幻影步骤卡还参与卡片配对
+                lines.append(f"{indent}    wf.log({f'条件不满足,结束流程({sid})'!r})")
                 lines.append(f"{indent}    return _fmt({step.get('else_output') or ''!r}, ctx)")
             elif step.get("else"):
-                else_last = _emit(lines, step["else"], indent=indent + "    ")
+                else_last = _emit(lines, step["else"], indent=indent + "    ", last_id=last_id)
                 lines.append(f'{indent}    ctx["{sid}"] = ctx.get("{else_last}", "")')
             else:
                 lines.append(f'{indent}    ctx["{sid}"] = ""')
+        elif stype == "end":
+            # 不带「步骤 <id>:」前缀,同 else_stop——那会被解析成幻影步骤
+            lines.append(f"{indent}wf.log('结束流程')")
+            output = step.get("output") or ""
+            if output.strip():
+                lines.append(f"{indent}return _fmt({output!r}, ctx)")
+            elif last_id is not None:
+                lines.append(f'{indent}return str(ctx.get("{last_id}", ""))')
+            else:
+                lines.append(f'{indent}return ""')
         last_id = sid
     return last_id

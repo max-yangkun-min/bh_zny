@@ -8,7 +8,7 @@ import { stepLabels, tokenPreview } from "./flowPreview";
 
 export interface FlowStep {
   id: string;
-  type: "agent" | "command" | "parallel" | "choice";
+  type: "agent" | "command" | "parallel" | "choice" | "end";
   description?: string;
   prompt?: string;
   skill?: string;
@@ -18,10 +18,20 @@ export interface FlowStep {
   else?: FlowStep[];
   else_stop?: boolean;
   else_output?: string;
+  output?: string;
+}
+
+/** 「开始」节点声明的输入参数(flow.json 顶层 inputs)。 */
+export interface FlowInput {
+  name: string;
+  description?: string;
+  required?: boolean;
+  default?: string;
 }
 
 export default function FlowChartView({ api, name }: { api: RegistryClient; name: string }) {
   const [steps, setSteps] = useState<FlowStep[] | null>(null);
+  const [inputs, setInputs] = useState<FlowInput[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,6 +43,7 @@ export default function FlowChartView({ api, name }: { api: RegistryClient; name
         const data = JSON.parse(f.content);
         if (Array.isArray(data?.steps)) setSteps(data.steps as FlowStep[]);
         else setError("flow.json 缺少 steps");
+        setInputs(Array.isArray(data?.inputs) ? (data.inputs as FlowInput[]) : []);
       })
       .catch((err) => alive && setError(err instanceof Error ? err.message : String(err)));
     return () => {
@@ -42,15 +53,23 @@ export default function FlowChartView({ api, name }: { api: RegistryClient; name
 
   if (error) return <p className="text-sm text-gray-500">流程图不可用:{error}</p>;
   if (!steps) return <p className="text-sm text-gray-500">加载流程图…</p>;
-  return <FlowChartSteps steps={steps} />;
+  return <FlowChartSteps steps={steps} inputs={inputs} />;
 }
 
 /** 纯渲染版:builder 实时预览等场景直接喂 steps。 */
-export function FlowChartSteps({ steps }: { steps: FlowStep[] }) {
+export function FlowChartSteps({ steps, inputs }: { steps: FlowStep[]; inputs?: FlowInput[] }) {
   if (steps.length === 0) return <p className="text-sm text-gray-500">(还没有步骤)</p>;
   const labels = stepLabels(steps);
   return (
     <div className="flex flex-col items-center gap-1">
+      {inputs && inputs.length > 0 && (
+        <>
+          <div className="w-full max-w-xl rounded-lg border border-emerald-500/40 bg-emerald-500/[0.04] px-4 py-2 text-center text-xs text-emerald-400/90">
+            ▶ 开始 · 输入: {inputs.map((p) => p.name + (p.required ? "*" : "")).join("、")}
+          </div>
+          <ArrowDown className="h-4 w-4 text-gray-600" />
+        </>
+      )}
       {steps.map((step, i) => (
         <div key={step.id || i} className="flex w-full flex-col items-center gap-1">
           {i > 0 && <ArrowDown className="h-4 w-4 text-gray-600" />}
@@ -133,6 +152,14 @@ function ChoiceBranch({ label, steps, labels }: { label: string; steps: FlowStep
 }
 
 function StepCard({ step, labels }: { step: FlowStep; labels: Record<string, string> }) {
+  if (step.type === "end") {
+    return (
+      <div className="w-full max-w-xl rounded-lg border border-red-500/40 bg-red-500/[0.04] px-4 py-2 text-center text-xs text-red-400/90">
+        ⏹ {step.description || "结束流程"}
+        {step.output ? ` · 输出:${tokenPreview(step.output, labels)}` : ""}
+      </div>
+    );
+  }
   const isCmd = step.type === "command";
   const Icon = isCmd ? Terminal : Bot;
   const preview = isCmd ? step.command : step.prompt;
