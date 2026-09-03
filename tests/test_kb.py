@@ -231,6 +231,11 @@ def test_office_xml_node_budget(tmp_path, monkeypatch):
     data = _office_zip(tmp_path, "nodes.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
     with pytest.raises(UnsupportedFile):
         parse_bytes("nodes.xlsx", data)
+    # 只有 1 个目标元素（一行）、里面塞了几百个单元格：按全部元素计数照样拦住
+    cells = "".join(f'<c r="A1"><v>{i}</v></c>' for i in range(500))
+    data = _office_zip(tmp_path, "onerow.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("onerow.xlsx", data)
 
 
 def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):

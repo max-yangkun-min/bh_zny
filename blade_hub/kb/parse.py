@@ -116,8 +116,9 @@ def _open_office_zip(data: bytes) -> zipfile.ZipFile:
     return z
 
 
-# 一个 xml part 里目标元素（段落 / 行 / 幻灯片段落…）的上限：字节预算管不住"几百万个极小元素"
-# 这种高压缩结构，流式解析后每个元素虽然清空了，空壳还挂在树上，数量得有个顶。
+# 一个 xml part 里**全部**元素的上限：字节预算管不住"几百万个极小元素"这种高压缩结构。
+# 按所有元素计数而不是只数目标元素——一行 <row> 里塞几百万个 <c> 的话，目标元素才 1 个，
+# 但整棵子树在它 end 之前就已经建出来了。
 _MAX_XML_NODES = 2_000_000
 
 
@@ -133,11 +134,11 @@ def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
     seen = 0
     try:
         for _event, elem in ET.iterparse(io.BytesIO(data), events=("end",)):
-            if elem.tag != tag:
-                continue
             seen += 1
             if seen > _MAX_XML_NODES:
                 raise UnsupportedFile(f"{name} 元素过多")
+            if elem.tag != tag:
+                continue
             yield elem
             elem.clear()
     except ET.ParseError as exc:

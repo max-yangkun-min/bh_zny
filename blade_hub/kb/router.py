@@ -237,9 +237,13 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
     subs = await asyncio.to_thread(get_store().delete_collection, kb_id)
     await notify_bos_unsubscribe(subs)
     # 文件已随文档行删掉（indexing 态的由 worker 收尾），目录空了就收掉；没空（worker 还没跑到）就留着，无害
+    # 尽力而为：并发的上传可能正往里写、目录可能已经没了，都不该让已经提交的删库变成 500
     kb_dir = Path(settings.kb_files_dir) / str(kb_id)
-    if kb_dir.is_dir() and not any(kb_dir.iterdir()):
-        kb_dir.rmdir()
+    try:
+        if kb_dir.is_dir() and not any(kb_dir.iterdir()):
+            kb_dir.rmdir()
+    except OSError:
+        pass
     return None
 
 
