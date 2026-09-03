@@ -139,15 +139,34 @@ def _docx_to_text(data: bytes) -> str:
 
 # ---------------------------------------------------------------- pptx
 _SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+_NS_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_NS_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _pptx_slide_order(z: zipfile.ZipFile) -> list[tuple[int, str]]:
+    """按 presentation.xml 里 sldIdLst 声明的顺序（= 用户看到的页码）；被重排过的 deck，
+    slideN.xml 的编号是创建顺序而不是展示顺序。没有清单就退回按文件编号排。"""
+    names = set(z.namelist())
+    if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
+        rels = {
+            r.get("Id"): "ppt/" + (r.get("Target") or "").lstrip("/").removeprefix("ppt/")
+            for r in _xml(z, "ppt/_rels/presentation.xml.rels").iter(f"{_NS_REL}Relationship")
+        }
+        ordered = [
+            rels.get(sld.get(f"{_NS_R}id") or "", "")
+            for sld in _xml(z, "ppt/presentation.xml").iter(f"{_NS_P}sldId")
+        ]
+        ordered = [n for n in ordered if n in names]
+        if ordered:
+            return list(enumerate(ordered, start=1))
+    by_file = sorted((int(m.group(1)), n) for n in names if (m := _SLIDE_RE.match(n)))
+    return [(i, n) for i, (_, n) in enumerate(by_file, start=1)]
 
 
 def _pptx_to_pages(data: bytes) -> list[Page]:
     pages: list[Page] = []
     with _open_office_zip(data) as z:
-        slides = sorted(
-            ((int(m.group(1)), n) for n in z.namelist() if (m := _SLIDE_RE.match(n))),
-        )
-        for no, name in slides:
+        for no, name in _pptx_slide_order(z):
             root = _xml(z, name)
             paras: list[str] = []
             for p in root.iter(f"{_NS_A}p"):
@@ -161,6 +180,17 @@ def _pptx_to_pages(data: bytes) -> list[Page]:
 
 
 # ---------------------------------------------------------------- xlsx
+def _col_index(ref: str) -> int | None:
+    """"C2" → 2（0 基列号）；没有字母部分返回 None。"""
+    letters = ref.rstrip("0123456789").upper()
+    if not letters or not letters.isalpha():
+        return None
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch) - ord("A") + 1)
+    return n - 1
+
+
 def _xlsx_to_pages(data: bytes) -> list[Page]:
     pages: list[Page] = []
     with _open_office_zip(data) as z:
@@ -192,21 +222,30 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
                 continue
             rows: list[str] = []
             for row in _xml(z, path).iter(f"{_NS_S}row"):
-                cells: list[str] = []
+                # 按单元格坐标（r="C2" → 第 3 列）落位，空列留占位，值才不会挤到前面的列、
+                # 跟表头错位。没有 r 属性的按出现顺序接在后面。
+                cells: dict[int, str] = {}
                 for c in row.iter(f"{_NS_S}c"):
                     v = c.find(f"{_NS_S}v")
+                    val = ""
                     if c.get("t") == "s" and v is not None and v.text is not None:
                         try:
-                            cells.append(shared[int(v.text)])
+                            val = shared[int(v.text)]
                         except (ValueError, IndexError):
-                            pass
+                            val = ""
                     elif c.get("t") == "inlineStr":
-                        cells.append("".join(t.text or "" for t in c.iter(f"{_NS_S}t")))
+                        val = "".join(t.text or "" for t in c.iter(f"{_NS_S}t"))
                     elif v is not None and v.text:
-                        cells.append(v.text)
-                line = " | ".join(x.strip() for x in cells if x and x.strip())
-                if line:
-                    rows.append(line)
+                        val = v.text
+                    col = _col_index(c.get("r") or "")
+                    if col is None:
+                        col = (max(cells) + 1) if cells else 0
+                    cells[col] = val.strip()
+                if not cells or not any(cells.values()):
+                    continue
+                width = max(k for k, v in cells.items() if v) + 1
+                line = " | ".join(cells.get(i, "") for i in range(width))
+                rows.append(line)
             if not rows:
                 continue
             head = f"# {sheet_name}\n\n" if sheet_name else ""

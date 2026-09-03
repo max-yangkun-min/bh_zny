@@ -122,7 +122,31 @@ def test_parse_pptx_one_slide_per_page(tmp_path):
     data = _office_zip(
         tmp_path, "s.pptx", {"ppt/slides/slide10.xml": slide("第十页"), "ppt/slides/slide2.xml": slide("第二页")}
     )
-    assert parse_bytes("s.pptx", data) == [(2, "第二页"), (10, "第十页")]
+    assert parse_bytes("s.pptx", data) == [(1, "第二页"), (2, "第十页")]  # 没有清单：按文件编号，页码是位置
+
+
+def test_parse_pptx_follows_presentation_slide_order(tmp_path):
+    """被重排过的 deck：slideN.xml 的编号是创建顺序，页码要按 presentation.xml 的 sldIdLst。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def slide(t: str) -> str:
+        return f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a}"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>'
+
+    data = _office_zip(
+        tmp_path,
+        "r.pptx",
+        {
+            "ppt/presentation.xml": f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{r_ns}"><p:sldIdLst>'
+            '<p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>',
+            "ppt/slides/slide1.xml": slide("创建在前，现在是第二页"),
+            "ppt/slides/slide2.xml": slide("创建在后，现在是第一页"),
+        },
+    )
+    assert parse_bytes("r.pptx", data) == [(1, "创建在后，现在是第一页"), (2, "创建在前，现在是第二页")]
 
 
 def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
@@ -137,12 +161,14 @@ def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
             "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
-            '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>'
-            '<row><c t="inlineStr"><is><t>华东</t></is></c><c><v>0.23</v></c></row>'
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>备注</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>华东</t></is></c><c r="B2"><v>0.23</v></c></row>'
+            '<row r="3"><c r="C3" t="inlineStr"><is><t>只有备注</t></is></c></row>'
             "</sheetData></worksheet>",
         },
     )
-    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率\n华东 | 0.23")]
+    # 空列保留占位，C3 的值不会挤到第一列去对上「名称」
+    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\n| | 只有备注")]
 
 
 def test_parse_html_headings_become_markdown():
