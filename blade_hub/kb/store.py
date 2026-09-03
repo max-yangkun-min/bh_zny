@@ -142,9 +142,9 @@ END;
 """
 
 
-SCHEMA_VERSION = 3
-# v1 → v3：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、FTS 加标题/小标题列。
-# 不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
+SCHEMA_VERSION = 4
+# v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段。
+# 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
 _ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
