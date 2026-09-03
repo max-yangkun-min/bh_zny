@@ -68,6 +68,9 @@ def _html_to_text(raw: str) -> str:
 
 # 单个 xml 条目解压上限：office 文档正文 xml 超过这个数已经不是「文档」而是攻击。
 _MAX_XML_BYTES = 50 * 1024 * 1024
+# 整个压缩包累计解压上限：pptx 几百张幻灯片 / xlsx 几十个 sheet 每个都不超单条上限，加起来
+# 照样能把进程撑爆，所以再按包记一笔总账（挂在 ZipFile 实例上，随包销毁）。
+_MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 _ZIP_READ_CHUNK = 1024 * 1024
 
 
@@ -76,6 +79,9 @@ def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
     就直接 z.read() 整个 entry：这个字段是压缩包自己声明的，可以撒谎；体积很小但解压
     后巨大的 zip bomb 或损坏文档都能靠一次性 read() 把进程内存撑爆。"""
     info = z.getinfo(name)
+    budget = getattr(z, "_kb_budget", None)
+    if budget is not None:
+        limit = min(limit, budget)
     if info.file_size > limit:
         raise UnsupportedFile(f"{name} 解压后过大")
     buf = bytearray()
@@ -87,14 +93,18 @@ def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
             buf.extend(chunk)
             if len(buf) > limit:
                 raise UnsupportedFile(f"{name} 解压后超过上限")
+    if budget is not None:
+        z._kb_budget = budget - len(buf)  # type: ignore[attr-defined]
     return bytes(buf)
 
 
 def _open_office_zip(data: bytes) -> zipfile.ZipFile:
     try:
-        return zipfile.ZipFile(io.BytesIO(data))
+        z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise UnsupportedFile("不是有效的 Office 文档") from exc
+    z._kb_budget = _MAX_ARCHIVE_BYTES  # type: ignore[attr-defined]
+    return z
 
 
 def _xml(z: zipfile.ZipFile, name: str) -> ET.Element:
@@ -180,15 +190,19 @@ def _pptx_to_pages(data: bytes) -> list[Page]:
 
 
 # ---------------------------------------------------------------- xlsx
+_XLSX_MAX_COLS = 16384  # XFD，Excel 的列上限
+
+
 def _col_index(ref: str) -> int | None:
-    """"C2" → 2（0 基列号）；没有字母部分返回 None。"""
+    """"C2" → 2（0 基列号）；没有字母部分、或超出 Excel 列上限（畸形/恶意引用）返回 None，
+    调用方按出现顺序接在后面，不会为一个 "ZZZZZZZ1" 去铺几十亿个占位。"""
     letters = ref.rstrip("0123456789").upper()
-    if not letters or not letters.isalpha():
+    if not letters or not letters.isalpha() or len(letters) > 3:
         return None
     n = 0
     for ch in letters:
         n = n * 26 + (ord(ch) - ord("A") + 1)
-    return n - 1
+    return n - 1 if n <= _XLSX_MAX_COLS else None
 
 
 def _xlsx_to_pages(data: bytes) -> list[Page]:

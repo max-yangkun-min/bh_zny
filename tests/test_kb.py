@@ -171,6 +171,36 @@ def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
     assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\n| | 只有备注")]
 
 
+def test_office_archive_total_decompression_capped(tmp_path, monkeypatch):
+    """每个条目都不超单条上限、但加起来能撑爆内存的 pptx（很多张高压缩幻灯片）要被整包上限拦住。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    monkeypatch.setattr(parse_mod, "_MAX_ARCHIVE_BYTES", 30_000)
+    big = f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>{"毛" * 5000}</a:t></a:r></a:p></p:sld>'
+    data = _office_zip(tmp_path, "many.pptx", {f"ppt/slides/slide{i}.xml": big for i in range(1, 6)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.pptx", data)
+    # xlsx 也一样：sheet 数多到累计超限
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheet = f'<worksheet xmlns="{s}"><sheetData><row><c t="inlineStr"><is><t>{"x" * 5000}</t></is></c></row></sheetData></worksheet>'
+    data = _office_zip(tmp_path, "many.xlsx", {f"xl/worksheets/sheet{i}.xml": sheet for i in range(1, 10)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.xlsx", data)
+
+
+def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    data = _office_zip(
+        tmp_path,
+        "bad.xlsx",
+        {
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
+            '<row><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="ZZZZZZZ1" t="inlineStr"><is><t>b</t></is></c></row>'
+            "</sheetData></worksheet>",
+        },
+    )
+    assert parse_bytes("bad.xlsx", data) == [(1, "a | b")]  # 畸形引用按出现顺序接在后面，不铺占位
+
+
 def test_parse_html_headings_become_markdown():
     pages = parse_bytes("a.html", b"<h1>Title</h1><p>body</p><h2>Sub</h2><p>more</p>")
     assert pages == [(None, "# Title\n\nbody\n## Sub\n\nmore")]
