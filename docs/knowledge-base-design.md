@@ -37,14 +37,14 @@ kb_documents     id, kb_id, source_id, path(库内展示路径), title, local_pa
                  status ENUM(pending, indexing, ready, failed, source_missing), error, chunk_count, updated_at
 kb_installs      kb_id, user_id, created_at          -- 市场「安装」
 kb_chunks        id, kb_id, doc_id, ord, text, tokens, title_tokens, heading_tokens, meta_json
-schema_version   4；启动时版本不等直接 drop 重建（v1 只有 alpha 数据）
+schema_version   4；启动时只对 v1–v3（从未发布、只在 226/54 跑过 alpha 数据的版本）做破坏性重建；比当前更高的版本（回滚场景）拒绝启动而不是 drop，将来的升级走迁移
 ```
 
-`kb_chunks` 一行 = 一页或一节，`kb_chunks_fts`（FTS5，content 表外置）列 `title, heading, text`，写入前 jieba `lcut_for_search` 预分词；`bm25(fts, 3.0, 2.0, 1.0)` 给标题、小标题加权。
+`kb_chunks` 一行 = 一页或一节，`kb_chunks_fts`（FTS5，content 表外置）列名必须与 content 表一致：`title_tokens, heading_tokens, tokens`，写入前 jieba `lcut_for_search` 预分词；`bm25(fts, 3.0, 2.0, 1.0)` 给标题、小标题加权。
 
 ## 3. 接口契约（`/api/kb`）
 
-鉴权：全部用户 Bearer/session；管理员接口套 `require_admin`。**不再有服务票入口**（`/events`、`/sources/by-subscription/*`、`require_service`、`content_url` 全删）。
+鉴权：全部用户 Bearer/session；管理员接口套 `require_admin`。**所有写路由（改库、删库、上传、from-bos、refresh、reindex、删文档、publish/unpublish）一律只允许主人**（`_require_edit`：owner 或无主库；auth 关时放行），public 只意味着别人能读、能搜、能安装，改不了。`install` 是对自己的安装记录操作，不需要主人。**不再有服务票入口**（`/events`、`/sources/by-subscription/*`、`require_service`、`content_url` 全删）。
 
 可见 = 自己的 ∪ public ∪（admin：全部）。**默认检索范围 = 自己的 ∪ 已安装的**。
 
@@ -66,7 +66,7 @@ GET    /api/kb/{id}/documents/{doc_id}              单文档
 GET    /api/kb/{id}/documents/{doc_id}/file         源文件字节（pdf inline，其余 attachment），鉴权=可见
 GET    /api/kb/{id}/documents/{doc_id}/chunks?page= 切片文本（非 pdf 的预览展示 + 高亮用）
 
-POST   /api/kb/search                       {q, top_k=8, kb_ids?[]}  见 3.1
+POST   /api/kb/search                       {q, top_k=8, kb_ids?[], filters?: {doc_ids?[], path_prefix?}}  见 3.1；filters 在候选 LIMIT 之前下推，与 v1 相同
 POST   /api/kb/{id}/search
 
 POST   /api/kb/{id}/publish                 主人申请公开 → pending
@@ -84,20 +84,20 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 ```
 { "took_ms": 42,
-  "hits": [ { "chunk_id": "77-12", "kb_id": 3, "kb_name": "季度报告库",
+  "hits": [ { "chunk_id": 9182, "kb_id": 3, "kb_name": "季度报告库",
               "doc_id": 77, "title": "Q2 经营分析.pdf", "path": "报告/Q2 经营分析.pdf",
               "score": 0.83, "text": "……",
               "meta": {"page": 12, "heading": "3.2 成本结构"},
               "preview_url": "<bh>/kb/3/docs/77/preview?page=12" } ] }
 ```
 
-`score` 是 FTS5 bm25() 取负后归一。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 永远有，指 bh 预览页。
+`chunk_id` 仍是整数（`kb_chunks.id`），ba 侧契约不变。`score` 是 FTS5 bm25() 取负。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 配了 bh 公开地址就有，指 bh 预览页。
 
 ## 4. 索引流水线
 
-`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<doc_id>.<ext>`，`kb_documents(status=pending)` → 单 worker 队列：解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → `content_hash` 未变则跳过 → 事务内替换该 doc 的 chunks + fts 行 → `ready`。失败写 `error`，`failed`。
+`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<uuid>_<name>`，`kb_documents(status=pending)` → 单 worker 队列：`claim`（pending→indexing，拿快照）→ 解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → 事务内 CAS 替换该 doc 的 chunks + fts 行（快照的 mtime/size/status 与当前行不一致，说明索引期间被 refresh/重传改回 pending，本次结果放弃，等下一轮拿新内容重做）→ `ready`。失败写 `error`，`failed`。`content_hash` 只记录不做跳过：`reindex` / `reindex-all` 本来就是源文件没变也要重建（换分词、换切片规则），跳过就等于没做；上传件的去重靠 mtime+size（`upsert_document`）。
 
-超长一节按 1500 字硬切（ba 给模型看的单条上限是 1200 字，再长也没增益）。
+超长一节按 1200 字硬切、带 60 字 overlap，与 ba 给模型看的单条上限（`_HIT_TEXT_LIMIT=1200`）对齐——切得比它长，命中落在被截掉的尾巴上时模型看不到命中的那段。
 
 ## 5. 界面（bh web）
 
@@ -115,7 +115,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 ## 7. 部署
 
-- 不加任何新容器。bh 新配置：`KB_FILES_DIR`（源文件目录，落 bh 数据卷）。删：`EMBEDDING_*`、`RERANK_*`、`KB_UPLOAD_DIR`、`KB_TRUSTED_SERVICE_CLIENTS`。`KB_DB_PATH` 保留。
+- 不加任何新容器。bh 新配置：`BLADE_HUB_KB_FILES_DIR`（源文件目录，落 bh 数据卷；bh 的 Settings 统一 `BLADE_HUB_` 前缀）。删：`BLADE_HUB_EMBEDDING_*`、`BLADE_HUB_RERANK_*`、`BLADE_HUB_KB_UPLOAD_DIR`、`BLADE_HUB_KB_TRUSTED_SERVICE_CLIENTS`。`BLADE_HUB_KB_DB_PATH` 保留。
 - bos 删：`KB_HUB_URL`、`KB_PUSH_*`、`KB_RECONCILE_*`；box-stack 里 bos 的 `KB_HUB_URL` 和知识库桌面图标一起删。
 - 现有 226 / 54 的库数据直接丢，不迁移。54 不管；226 上开发，全部完成后整体上 220 带域名测。
 - 版本全走 bh main，tag `v2610.0.0-beta.N`，release/2608 不碰。
