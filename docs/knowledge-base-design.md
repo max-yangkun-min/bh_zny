@@ -18,7 +18,7 @@
 
 | 角色 | 负责 | 不负责 |
 |------|------|--------|
-| bh | 库/文档/安装/审核的元数据、源文件存储、解析切片、Meili 读写、检索 API、全部界面、代理 bos 文件接口 | 跑 LLM、流式答案 |
+| bh | 库/文档/安装/审核的元数据、源文件存储、解析切片、FTS5 索引读写、检索 API、全部界面、代理 bos 文件接口 | 跑 LLM、流式答案 |
 | bos | 提供已有的 `/api/v1/files/list|download`（认 bo Bearer，已验证） | 任何知识库逻辑 |
 | ba | `kb_search` 工具 + @ 预检索 + 证据卡片；`blade kb` CLI + `/api/sessions/{id}/hub/kb:*` 代理 | 存任何知识库数据 |
 | bo | 零改动 | |
@@ -71,7 +71,7 @@ POST   /api/kb/{id}/install  /  DELETE /api/kb/{id}/install
 
 GET    /api/kb/admin/pending                管理员待审
 POST   /api/kb/admin/{id}/approve  /  /reject {reason}  /  /takedown
-POST   /api/kb/admin/reindex-all            换分词/升 Meili 后全量重建
+POST   /api/kb/admin/reindex-all            换分词或切片规则后全量重建
 
 GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择」用，前端不跨域直连 bos）
 ```
@@ -134,7 +134,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 ## 9. 已知天花板（ponytail）
 
-- 单 worker 串行索引：够用到千级文档；慢了再拆多 worker，Meili 侧本来就并发安全。
+- 单 worker 串行索引：够用到千级文档；慢了再拆多 worker（SQLite 单 writer，worker 只并行解析、串行写）。
 - 无 OCR：扫描件索引为空，文档状态照样 ready，界面提示「无可检索文本」。
 - 网盘同步只在用户在场：源文件删了要等下次刷新才标 `source_missing`。
 - 单进程写、索引在 bh 数据卷里：bh 拆多实例时索引不共享，到时换 Manticore，只动 store.py。
