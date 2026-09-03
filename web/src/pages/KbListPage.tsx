@@ -32,14 +32,18 @@ export default function KbListPage() {
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
   // 切 tab 时上一个 tab 的请求可能还在飞，慢的那个回来会把当前 tab 的列表盖掉
-  // （市场的卡片被渲染成待审的审核按钮）。每次 load 领一个序号，只有最新的那次才写状态。
+  // （市场的卡片被渲染成待审的审核按钮）。每次 load 领一个序号，只有最新的那次才写状态；
+  // tab 从 ref 读而不是闭包——安装/审核完成后触发的 load 来自旧渲染，闭包里的 tab 是旧的。
   const loadSeqRef = useRef(0);
+  const tabRef = useRef<Tab>(tab);
+  tabRef.current = tab;
   const load = async () => {
     const seq = ++loadSeqRef.current;
+    const t = tabRef.current;
     setLoading(true);
     setError(null);
     try {
-      const rows = tab === "pending" ? await adminListPendingKbs() : await listKbs(tab === "mine" ? "mine" : "market");
+      const rows = t === "pending" ? await adminListPendingKbs() : await listKbs(t === "mine" ? "mine" : "market");
       if (seq !== loadSeqRef.current) return;
       setItems(rows);
     } catch (e) {
@@ -51,7 +55,6 @@ export default function KbListPage() {
   };
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
   const act = async (id: number, fn: () => Promise<void>) => {
