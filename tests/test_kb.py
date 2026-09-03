@@ -18,7 +18,7 @@ from blade_hub.kb import parse as parse_mod
 from blade_hub.kb.parse import UnsupportedFile, parse_bytes
 from blade_hub.kb import router as router_mod
 from blade_hub.kb.router import _read_bounded
-from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
+from blade_hub.kb.store import SCHEMA_VERSION, ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
 
 
@@ -802,3 +802,29 @@ async def test_document_file_and_chunks_endpoints(api):
     # bob 看不见这个库 → 404，不泄露文件
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["bob"])).status_code == 404
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
+
+
+def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
+    """v1 库升级：不逐表 DROP（kb_chunks_vec 是 vec0 虚表，没装 sqlite-vec 连 DROP 都会炸），
+    直接换文件；留在盘上的源文件先清掉，否则行没了就永远找不到它们。"""
+    import sqlite3 as _sq
+
+    db = tmp_path / "kb.db"
+    staged = tmp_path / "old_upload.bin"
+    staged.write_bytes(b"x")
+    conn = _sq.connect(db)
+    conn.executescript(
+        "CREATE TABLE kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "INSERT INTO kb_meta VALUES('schema_version','1');"
+        "CREATE TABLE kb_documents(id INTEGER PRIMARY KEY, local_path TEXT NOT NULL DEFAULT '');"
+        f"INSERT INTO kb_documents(local_path) VALUES('{staged}');"
+        # 模拟没有模块也打不开的虚表：sqlite 允许建 vec0 声明但没模块时任何操作都报错
+    )
+    conn.commit()
+    conn.close()
+    s = KBStore(db)
+    assert s._get_meta("schema_version") == str(SCHEMA_VERSION)
+    assert not staged.exists()
+    kb = s.create_collection(owner_user_id="u", name="新库")
+    assert s.get_collection(kb["id"])["name"] == "新库"
+    s.close()
