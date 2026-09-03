@@ -166,7 +166,13 @@ class KBStore:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
 
     def _reset_if_old_schema(self) -> None:
-        """schema_version 对不上就整库重建（数据丢弃）。只认 kb_meta 存在且版本不等的情况。"""
+        """schema_version 对不上就整库重建（数据丢弃）。只认 kb_meta 存在且版本不等的情况。
+
+        重建靠**换掉数据库文件**，不逐表 DROP：v1 库里的 ``kb_chunks_vec`` 是 vec0 虚表，
+        本版本已不再装 sqlite-vec，没有模块时连 DROP TABLE 都会报 ``no such module: vec0``，
+        逐表删会在删了一半的地方炸掉、留下半残的库。删文件之前先把 ``local_path`` 指着的
+        源文件清掉——行没了就再没人能找到这些文件（每份最多 50MB）。
+        """
         has_meta = self._w.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_meta'"
         ).fetchone()
@@ -176,19 +182,24 @@ class KBStore:
         if ver == str(SCHEMA_VERSION):
             return
         logger.warning("kb: kb.db schema v%s → v%d，重建（旧数据丢弃）", ver, SCHEMA_VERSION)
-        # 行没了就再也找不到源文件，先把它们删掉，不然永久占盘
-        has_docs = self._w.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_documents'"
-        ).fetchone()
-        if has_docs:
+        try:
+            rows = self._w.execute("SELECT local_path FROM kb_documents WHERE local_path != ''").fetchall()
+        except sqlite3.Error:  # 老到连 kb_documents 都没有：没有文件可清
+            rows = []
+        for r in rows:
             try:
-                rows = self._w.execute("SELECT local_path, status FROM kb_documents WHERE local_path != ''").fetchall()
-                self._cleanup_local_paths(rows, force=True)
-            except sqlite3.OperationalError:  # 更老的表结构没有这些列：没有源文件可清
+                Path(r["local_path"]).unlink(missing_ok=True)
+            except OSError:
                 pass
-        for t in _ALL_TABLES + ("kb_chunks_vec",):
-            self._w.execute(f"DROP TABLE IF EXISTS {t}")
-        self._w.commit()
+        if self.path == ":memory:":
+            for t in _ALL_TABLES:
+                self._w.execute(f"DROP TABLE IF EXISTS {t}")
+            self._w.commit()
+            return
+        self._w.close()
+        for suffix in ("", "-wal", "-shm"):
+            Path(self.path + suffix).unlink(missing_ok=True)
+        self._w = self._connect()
 
     # ------------------------------------------------------------------ conn
     def _connect(self) -> sqlite3.Connection:
