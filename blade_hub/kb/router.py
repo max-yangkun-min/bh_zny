@@ -414,7 +414,7 @@ async def upload_files(
         for name, local, size in staged:
             # shield：取消时线程里的写入照样跑完，这份文件按"可能已落库"处理、不清理
             # （否则 indexer 会拿到一条指向不存在文件的 pending 行）。
-            upsert = asyncio.shield(asyncio.to_thread(
+            upsert = asyncio.ensure_future(asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id,
                 source_id=src["id"],
@@ -426,9 +426,13 @@ async def upload_files(
                 force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
             ))
             try:
-                doc_id, _ = await upsert
+                doc_id, _ = await asyncio.shield(upsert)
             except asyncio.CancelledError:
+                # 这份不进下面的清理列表；写库真失败（库被删、磁盘满）再由完成回调删文件
                 committed += 1
+                upsert.add_done_callback(
+                    lambda t, p=local: p.unlink(missing_ok=True) if (t.cancelled() or t.exception()) else None
+                )
                 raise
             committed += 1  # 行已落库并引用 local，从这一刻起这份文件归 indexer 管
             out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
@@ -612,8 +616,8 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
         st = await bos.stat(client, doc["source_path"])
     except BosSourceError as exc:
         if exc.status_code == 404:
-            await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
-            return "source_missing", 0
+            ok = await asyncio.to_thread(store.mark_source_missing, int(doc["id"]), expect=doc)
+            return ("source_missing" if ok else "skipped"), 0
         raise
     if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
         return "unchanged", 0
@@ -621,8 +625,8 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
         row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget, doc=doc)
     except BosSourceError as exc:
         if exc.status_code == 404:  # stat 之后、download 之前被删了：和 stat 404 一样处理
-            await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
-            return "source_missing", 0
+            ok = await asyncio.to_thread(store.mark_source_missing, int(doc["id"]), expect=doc)
+            return ("source_missing" if ok else "skipped"), 0
         if exc.status_code == 410:  # 文档本身在刷新期间被用户删了：没什么可做的
             return "skipped", 0
         raise

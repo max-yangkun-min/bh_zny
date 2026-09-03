@@ -532,6 +532,17 @@ class KBStore:
                     pass
             return True
 
+    def mark_source_missing(self, doc_id: int, *, expect: dict) -> bool:
+        """网盘里没了 → source_missing，同样带刷新开始时的版本条件：一次重叠的旧刷新看到的 404
+        不能把更新的刷新刚写进去的 pending 行打成 source_missing。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='source_missing', error='网盘里已不存在', updated_at=?"
+                " WHERE id=? AND source_type='bos' AND source_path=? AND mtime=? AND size=? AND status != 'indexing'",
+                (_now(), doc_id, expect["source_path"], expect["mtime"], expect["size"]),
+            )
+            return cur.rowcount > 0
+
     def delete_document(self, doc_id: int) -> bool:
         with self._lock:
             row = self._w.execute(

@@ -1132,3 +1132,7 @@ async def test_overlapping_refresh_does_not_overwrite_newer_copy(api, bos, monke
     assert r["skipped"] == 1 and r["queued"] == 0
     d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
     assert d["mtime"] == 3 and d["size"] == 9  # 新的没被旧字节盖掉
+    # 旧刷新看到的 404 也不能把新写进去的行打成 source_missing
+    stale = {"source_path": "a.md", "mtime": 1, "size": 2}
+    assert api["store"].mark_source_missing(doc["id"], expect=stale) is False
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "pending"
