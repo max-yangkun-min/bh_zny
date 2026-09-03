@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS kb_installs(
   PRIMARY KEY(kb_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_kb_installs_user ON kb_installs(user_id);
--- ponytail: 每个库只有一条 type='upload' 的 source 行，不对外暴露。留着是因为 kb_documents
--- 的唯一键和一堆 store 方法都挂在 source_id 上，v2 只有上传一种来源，拆掉表收益为零。
+-- ponytail: 每个库最多两条内部 source 行（type='upload' / 'bos'），不对外暴露。留着是因为 kb_documents
+-- 的唯一键 (source_id, path) 挂在它上——上传件的文件名和网盘路径分属两个 source，同名不互相覆盖。
 CREATE TABLE IF NOT EXISTS kb_sources(
   id INTEGER PRIMARY KEY,
   kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
@@ -147,7 +147,7 @@ END;
 
 
 SCHEMA_VERSION = 4
-# v1 → v3：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、FTS 加标题/小标题列。
+# v1 → v4：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、网盘来源字段、FTS 加标题/小标题列。
 # 不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
 _ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
@@ -405,18 +405,17 @@ class KBStore:
             )
         return self.get_source(int(cur.lastrowid))  # type: ignore[arg-type]
 
-    def get_or_create_upload_source(self, kb_id: int) -> dict:
-        """取该库的 upload source，没有就建——靠唯一约束 + ON CONFLICT 裁决并发。
+    def get_or_create_source(self, kb_id: int, type: str = "upload") -> dict:
+        """取该库某类型的 source 行，没有就建——靠唯一约束 + ON CONFLICT 裁决并发。
 
         不能"先 list 再 add"：两个并发上传请求会双双查到"没有"然后各插一条。
         """
         with self._lock:
             self._w.execute(
-                "INSERT INTO kb_sources(kb_id,type,created_at) VALUES(?,'upload',?)"
-                " ON CONFLICT(kb_id, type) DO NOTHING",
-                (kb_id, _now()),
+                "INSERT INTO kb_sources(kb_id,type,created_at) VALUES(?,?,?) ON CONFLICT(kb_id, type) DO NOTHING",
+                (kb_id, type, _now()),
             )
-            row = self._w.execute("SELECT * FROM kb_sources WHERE kb_id=? AND type='upload'", (kb_id,)).fetchone()
+            row = self._w.execute("SELECT * FROM kb_sources WHERE kb_id=? AND type=?", (kb_id, type)).fetchone()
         return dict(row)
 
     def get_source(self, source_id: int) -> dict | None:

@@ -914,3 +914,33 @@ async def test_bos_source_unavailable_when_os_not_configured(api, monkeypatch):
     kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
     assert (await c.get("/api/kb/bos/files", headers=api["alice"])).status_code == 503
     assert (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).status_code == 503
+
+
+async def test_bos_source_does_not_collide_with_uploads(api, bos):
+    """根目录的网盘文件和同名手动上传件是两份文档：网盘来源单独一个 source 行。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    up = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"upload", "text/markdown"))], headers=api["alice"])).json()[0]
+    bos["files"]["a.md"] = (b"bos", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])
+    assert r.status_code == 202 and not r.json()["errors"]
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert {(d["source_type"], d["path"]) for d in docs} == {("upload", "a.md"), ("bos", "a.md")}
+    # 再上传同名，只覆盖上传件，网盘关联还在
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"upload2", "text/markdown"))], headers=api["alice"])
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert len(docs) == 2 and any(d["source_type"] == "bos" for d in docs)
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{up['id']}", headers=api["alice"])).json()["size"] == 7
+
+
+async def test_bos_import_batch_size_cap(api, bos, monkeypatch):
+    """一次 from-bos 的整批字节上限和 multipart 上传一致，超出的路径按错误列出，不再下载。"""
+    c = api["c"]
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"123456", 1)
+    bos["files"]["b.md"] = (b"123456", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md", "b.md"]}, headers=api["alice"])
+    assert r.status_code == 202
+    assert [d["path"] for d in r.json()["documents"]] == ["a.md"]
+    assert r.json()["errors"][0]["path"] == "b.md" and "上限" in r.json()["errors"][0]["error"]

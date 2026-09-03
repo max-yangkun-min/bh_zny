@@ -339,11 +339,11 @@ async def _read_bounded(f: UploadFile, limit: int, name: str) -> bytes:
     return bytes(buf)
 
 
-async def _upload_source(kb_id: int) -> dict:
+async def _source(kb_id: int, type: str = "upload") -> dict:
     # 幂等交给库里的唯一索引 + ON CONFLICT：原来的"先 list 再 add"在两个上传请求并发
     # 打到同一个还没有 upload source 的库时，会双双查到"没有"然后各建一条，之后同名文件
     # 并发上传就落成两份内容冲突的文档，而不是覆盖语义。
-    return await asyncio.to_thread(get_store().get_or_create_upload_source, kb_id)
+    return await asyncio.to_thread(get_store().get_or_create_source, kb_id, type)
 
 
 @router.post("/{kb_id}/upload", response_model=list[DocumentOut], status_code=202)
@@ -355,7 +355,7 @@ async def upload_files(
     """上传文件进库：落到 KB_FILES_DIR/<kb_id>/ 永久保留，再排队索引。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    src = await _upload_source(kb_id)
+    src = await _source(kb_id)
     store = get_store()
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
@@ -489,7 +489,9 @@ async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: Bo
     local = updir / f"{uuid.uuid4().hex}_{st.name}"
     await asyncio.to_thread(local.write_bytes, data)
     try:
-        src = await _upload_source(kb_id)
+        # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
+        # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
+        src = await _source(kb_id, "bos")
         doc_id, _ = await asyncio.to_thread(
             store.upsert_document,
             kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
@@ -510,10 +512,18 @@ async def add_documents_from_bos(
     _require_edit(kb, user_id)
     bos = BosFiles.from_request(request)
     out = FromBosOut()
+    total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
     async with bos.client() as client:
         for p in dict.fromkeys(x.strip().strip("/") for x in body.paths if x.strip()):
             try:
-                out.documents.append(_doc_out(await _pull_from_bos(bos, client, kb_id, p)))
+                st = await bos.stat(client, p)
+                if total + st.size > _MAX_UPLOAD_BATCH_BYTES:
+                    raise BosSourceError(
+                        f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，请分批加入", status_code=413
+                    )
+                doc = await _pull_from_bos(bos, client, kb_id, p, st=st)
+                total += int(doc["size"])
+                out.documents.append(_doc_out(doc))
             except BosSourceError as exc:
                 out.errors.append(FromBosError(path=p, error=str(exc)))
     if out.documents:
