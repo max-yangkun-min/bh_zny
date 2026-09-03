@@ -327,7 +327,7 @@ async def list_documents(
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
     if response is not None:
         response.headers["X-Total-Count"] = str(total)
-    return [DocumentOut(**r, reindexable=bool(r["local_path"])) for r in rows]
+    return [DocumentOut(**r, reindexable=_reindexable(r)) for r in rows]
 
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
@@ -456,7 +456,7 @@ async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
 async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
     doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
-    return DocumentOut(**doc, reindexable=bool(doc["local_path"]))
+    return DocumentOut(**doc, reindexable=_reindexable(doc))
 
 
 _INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html", ".md": "text/markdown"}
@@ -494,8 +494,14 @@ async def list_document_chunks(
     return [ChunkOut(**r) for r in rows]
 
 
+def _reindexable(d: dict) -> bool:
+    # 网盘里已不存在的文档保留 local_path 只是为了能预览/让用户决定删不删；本地重建会让
+    # 已删内容重新可搜，所以不算可重建——要么从网盘刷新（源回来了），要么删。
+    return bool(d["local_path"]) and d["status"] != "source_missing"
+
+
 def _doc_out(d: dict) -> DocumentOut:
-    return DocumentOut(**d, reindexable=bool(d["local_path"]))
+    return DocumentOut(**d, reindexable=_reindexable(d))
 
 
 async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None) -> dict:
@@ -646,6 +652,8 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
     if not doc["local_path"]:
         raise HTTPException(status.HTTP_409_CONFLICT, "文档没有源文件，无法重新索引；请重新上传")
+    if doc["status"] == "source_missing":
+        raise HTTPException(status.HTTP_409_CONFLICT, "网盘里已不存在这份文件，不能重建索引；请从网盘刷新或删除该文档")
     if doc["status"] == "indexing":
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
         # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。

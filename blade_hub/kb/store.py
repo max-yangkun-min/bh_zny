@@ -411,10 +411,12 @@ class KBStore:
             self._w.execute("DELETE FROM kb_installs WHERE kb_id=? AND user_id=?", (kb_id, user_id))
 
     def reindex_all(self) -> int:
-        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending。"""
+        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending（网盘里已不存在的除外，
+        重建会让已删内容重新可搜）。"""
         with self._lock:
             cur = self._w.execute(
-                "UPDATE kb_documents SET status='pending', error='', updated_at=? WHERE local_path != '' AND status != 'indexing'",
+                "UPDATE kb_documents SET status='pending', error='', updated_at=?"
+                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')",
                 (_now(),),
             )
             return cur.rowcount

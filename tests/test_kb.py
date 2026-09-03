@@ -909,6 +909,10 @@ async def test_bos_source_pull_refresh_and_missing(api, bos):
     st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]
     assert st["source_missing"] == 1
     assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "原材料"}, headers=api["alice"])).json()["hits"] == []
+    # 网盘里没了的不能本地重建（否则已删内容又能搜到）：单篇 409、全量重建跳过、UI 不给按钮
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/reindex", headers=api["alice"])).status_code == 409
+    assert (await c.post("/api/kb/admin/reindex-all", headers=api["admin"])).json()["queued"] == 0
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()["reindexable"] is False
     # 手动上传的文档没有网盘来源
     up = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"x", "text/markdown"))], headers=api["alice"])).json()[0]
     assert (await c.post(f"/api/kb/{kb_id}/documents/{up['id']}/refresh", headers=api["alice"])).status_code == 409
