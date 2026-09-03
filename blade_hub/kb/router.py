@@ -485,12 +485,26 @@ async def list_document_chunks(
     kb_id: int,
     doc_id: int,
     page: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
     admin: bool = Depends(kb_admin),
 ):
-    """转换后的文本，按切片给（预览页对非 pdf 文档展示 + 高亮用）。"""
-    await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
-    rows = await asyncio.to_thread(get_store().list_chunks, doc_id, page=page)
+    """转换后的文本，按切片分页给（预览页对非 pdf 文档展示 + 高亮用）；总数在 ``X-Total-Count``。
+
+    只有 ``ready`` 的文档才给切片：同名重传后行回到 pending、旧切片要等替换成功才删，这时
+    /file 已经是新字节、切片却还是旧版本，两边对不上；解析失败的话这个错位会一直留着。
+    非 ready 一律给空列表，调用方看文档 status 决定提示什么。
+    """
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
+    if doc["status"] != "ready":
+        if response is not None:
+            response.headers["X-Total-Count"] = "0"
+        return []
+    rows, total = await asyncio.to_thread(get_store().list_chunks, doc_id, page=page, limit=limit, offset=offset)
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [ChunkOut(**r) for r in rows]
 
 
@@ -679,8 +693,10 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
 
 # ---------------------------------------------------------------- search
 @router.post("/{kb_id}/search", response_model=SearchOut)
-async def search_one(kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def search_one(
+    kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)  # 管理员审核时要能在待审库里试搜
     return await _search(body, user_id, kb_id=kb_id)
 
 

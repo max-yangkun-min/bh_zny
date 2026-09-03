@@ -179,7 +179,8 @@ export default function KbDetailPage() {
     navigate("/kb");
   };
 
-  const isAdmin = !!user?.is_admin;
+  // 本地模式（auth 关）后端的 require_admin 直接放行，前端也得把唯一的用户当管理员，不然待审的库没人能审
+  const isAdmin = !authEnabled || !!user?.is_admin;
   const visAct = async (fn: () => Promise<void>) => {
     setVisBusy(true);
     try {

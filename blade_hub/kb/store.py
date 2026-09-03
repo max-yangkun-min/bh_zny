@@ -765,20 +765,31 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def list_chunks(self, doc_id: int, *, page: int | None = None) -> list[dict]:
-        """一份文档的切片（预览页按页展示、高亮用）。"""
+    def list_chunks(
+        self, doc_id: int, *, page: int | None = None, limit: int = 200, offset: int = 0
+    ) -> tuple[list[dict], int]:
+        """一份文档的切片（预览页按页展示、高亮用），分页；返回 (rows, total)。
+
+        50MB 的文本文件能切出几万块，一次全给会把 API 进程和浏览器一起拖死，所以强制分页；
+        page 过滤下推到 SQL（json_extract），不在 Python 里逐条筛。
+        """
         conn = self._read()
         try:
+            where = "doc_id=?"
+            params: list[Any] = [doc_id]
+            if page is not None:
+                where += " AND json_extract(meta_json, '$.page') = ?"
+                params.append(page)
+            total = int(conn.execute(f"SELECT COUNT(*) AS n FROM kb_chunks WHERE {where}", params).fetchone()["n"])
             rows = conn.execute(
-                "SELECT id, ord, text, meta_json FROM kb_chunks WHERE doc_id=? ORDER BY ord", (doc_id,)
+                f"SELECT id, ord, text, meta_json FROM kb_chunks WHERE {where} ORDER BY ord LIMIT ? OFFSET ?",
+                (*params, limit, offset),
             ).fetchall()
-            out = []
-            for r in rows:
-                meta = json.loads(r["meta_json"] or "{}")
-                if page is not None and meta.get("page") != page:
-                    continue
-                out.append({"id": int(r["id"]), "ord": int(r["ord"]), "text": r["text"], "meta": meta})
-            return out
+            out = [
+                {"id": int(r["id"]), "ord": int(r["ord"]), "text": r["text"], "meta": json.loads(r["meta_json"] or "{}")}
+                for r in rows
+            ]
+            return out, total
         finally:
             self._close_read(conn)
 
