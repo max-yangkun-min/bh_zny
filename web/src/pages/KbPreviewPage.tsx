@@ -33,6 +33,9 @@ export default function KbPreviewPage() {
   const [chunks, setChunks] = useState<KbChunk[]>([]);
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 带 ?page= 进来（证据卡片的角标）时只拉那一页的切片：整篇按 200 块分页，目标页可能不在
+  // 第一批里，点开却停在开头。想看全文再切回整篇。
+  const [onlyPage, setOnlyPage] = useState<number | undefined>(page);
   const [error, setError] = useState<string | null>(null);
 
   const isPdf = useMemo(() => !!doc && doc.path.toLowerCase().endsWith(".pdf"), [doc]);
@@ -44,6 +47,8 @@ export default function KbPreviewPage() {
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
+    setChunks([]);
+    setTotal(0);
     const tick = async () => {
       try {
         const d = await getKbDocument(kbId, dId);
@@ -54,7 +59,7 @@ export default function KbPreviewPage() {
           return;
         }
         if (d.status === "ready" && !d.path.toLowerCase().endsWith(".pdf")) {
-          const r = await listKbDocumentChunks(kbId, dId, { offset: 0 });
+          const r = await listKbDocumentChunks(kbId, dId, { page: onlyPage, offset: 0 });
           if (!alive) return;
           setChunks(r.items);
           setTotal(r.total);
@@ -68,12 +73,12 @@ export default function KbPreviewPage() {
       alive = false;
       if (timer) window.clearTimeout(timer);
     };
-  }, [kbId, dId]);
+  }, [kbId, dId, onlyPage]);
 
   const loadMore = async () => {
     setLoadingMore(true);
     try {
-      const r = await listKbDocumentChunks(kbId, dId, { offset: chunks.length });
+      const r = await listKbDocumentChunks(kbId, dId, { page: onlyPage, offset: chunks.length });
       setChunks((c) => [...c, ...r.items]);
       setTotal(r.total);
     } catch (e) {
@@ -115,9 +120,17 @@ export default function KbPreviewPage() {
         />
       ) : (
         <div className="space-y-3">
+          {onlyPage && !indexing && (
+            <p className="flex items-center gap-2 text-xs text-gray-500">
+              仅显示第 {onlyPage} 页
+              <button type="button" onClick={() => setOnlyPage(undefined)} className="text-sky-400 hover:underline">查看整篇</button>
+            </p>
+          )}
           {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
           {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
-          {!indexing && doc.status === "ready" && chunks.length === 0 && <p className="text-sm text-gray-500">这份文档没有可提取的文字。</p>}
+          {!indexing && doc.status === "ready" && chunks.length === 0 && (
+            <p className="text-sm text-gray-500">{onlyPage ? `第 ${onlyPage} 页没有可提取的文字。` : "这份文档没有可提取的文字。"}</p>
+          )}
           {chunks.map((c, i) => {
             const firstOfPage = c.meta.page && (i === 0 || chunks[i - 1].meta.page !== c.meta.page);
             return (

@@ -57,6 +57,20 @@ def test_chunk_year_line_is_not_heading():
     assert "page" not in chunks[0].meta
 
 
+def test_chunk_table_rows_with_numeric_ids_are_not_headings():
+    """xlsx 渲染出来的 "12 | Alice" 不能当编号标题，否则每行都成一节。"""
+    text = "# 名单\n\n" + "\n".join(f"{i} | 用户{i} | 部门" for i in range(1, 40))
+    chunks = chunk_pages([(1, text)])
+    assert [c.meta["heading"] for c in chunks] == ["名单"]
+
+
+def test_chunk_indented_heading_like_lines_are_not_headings():
+    code = "# 说明\n\ndef f():\n    # prepare data\n    x = 1\n    return x\n" + "\n".join(f"    y{i} = {i}" for i in range(60))
+    chunks = chunk_pages([(None, code)])
+    assert [c.meta.get("heading") for c in chunks] == ["说明"]
+    assert "    # prepare data" in chunks[0].text  # 缩进原样保留
+
+
 def test_chunk_page_without_headings_is_one_chunk():
     chunks = chunk_pages([(1, "整页没有标题。" * 50), (2, "第二页。" * 10)])
     assert [(c.meta["page"], c.meta.get("heading")) for c in chunks] == [(1, None), (2, None)]
@@ -92,6 +106,15 @@ def test_parse_docx_headings_from_styles(tmp_path):
     assert parse_bytes("h.docx", data) == [(None, "# 总则\n\n正文一\n\n## 范围\n\n正文二")]
 
 
+def test_parse_docx_breaks_between_runs(tmp_path):
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.docx",
+        {"word/document.xml": f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>Revenue</w:t><w:br/><w:t>Costs</w:t><w:tab/><w:t>2024</w:t></w:r></w:p></w:body></w:document>'},
+    )
+    assert parse_bytes("br.docx", data) == [(None, "Revenue\nCosts\t2024")]
+
+
 def test_parse_pptx_one_slide_per_page(tmp_path):
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
@@ -101,7 +124,65 @@ def test_parse_pptx_one_slide_per_page(tmp_path):
     data = _office_zip(
         tmp_path, "s.pptx", {"ppt/slides/slide10.xml": slide("第十页"), "ppt/slides/slide2.xml": slide("第二页")}
     )
-    assert parse_bytes("s.pptx", data) == [(2, "第二页"), (10, "第十页")]
+    assert parse_bytes("s.pptx", data) == [(1, "第二页"), (2, "第十页")]  # 没有清单：按文件编号，页码是位置
+
+
+def test_office_relationship_targets_normalized():
+    assert parse_mod._resolve_part("ppt", "./slides/slide2.xml") == "ppt/slides/slide2.xml"
+    assert parse_mod._resolve_part("ppt", "slides/../slides/slide1.xml") == "ppt/slides/slide1.xml"
+    assert parse_mod._resolve_part("xl", "/xl/worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+    assert parse_mod._resolve_part("xl", "worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+
+
+def test_parse_pptx_soft_line_break(tmp_path):
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.pptx",
+        {"ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>Revenue</a:t></a:r><a:br/><a:r><a:t>Costs</a:t></a:r></a:p></p:sld>'},
+    )
+    assert parse_bytes("br.pptx", data) == [(1, "Revenue\nCosts")]
+
+
+def test_office_zip_central_directory_capped(tmp_path, monkeypatch):
+    """几十万条中央目录记录在 ZipFile() 构造时就会把内存吃光，得在构造前按 EOCD 的中央目录
+    大小拦——条目计数字段可以造假（改成 1 也拦得住），字节数是 ZipFile 真正读取的量。"""
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 1000)
+    data = _office_zip(tmp_path, "many.docx", {f"junk/{i}": "" for i in range(100)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", data)
+    # 把 EOCD 里的两个条目计数都改成 1：仍然按目录字节数拦住
+    pos = data.rfind(b"PK\x05\x06")
+    faked = data[: pos + 8] + (1).to_bytes(2, "little") * 2 + data[pos + 12 :]
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", faked)
+    assert parse_mod._zip_central_dir_size(b"not a zip at all") > parse_mod._MAX_ZIP_CD_BYTES
+    # 正常小文档不受影响
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 2 * 1024 * 1024)
+    assert parse_bytes("x.docx", _office_zip(tmp_path, "ok.docx", {"word/document.xml": "<a/>"})) == [(None, "")]
+
+
+def test_parse_pptx_follows_presentation_slide_order(tmp_path):
+    """被重排过的 deck：slideN.xml 的编号是创建顺序，页码要按 presentation.xml 的 sldIdLst。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def slide(t: str) -> str:
+        return f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a}"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>'
+
+    data = _office_zip(
+        tmp_path,
+        "r.pptx",
+        {
+            "ppt/presentation.xml": f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{r_ns}"><p:sldIdLst>'
+            '<p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="./slides/slide2.xml"/></Relationships>',
+            "ppt/slides/slide1.xml": slide("创建在前，现在是第二页"),
+            "ppt/slides/slide2.xml": slide("创建在后，现在是第一页"),
+        },
+    )
+    assert parse_bytes("r.pptx", data) == [(1, "创建在后，现在是第一页"), (2, "创建在前，现在是第二页")]
 
 
 def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
@@ -116,12 +197,127 @@ def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
             "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
-            '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>'
-            '<row><c t="inlineStr"><is><t>华东</t></is></c><c><v>0.23</v></c></row>'
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>备注</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>华东</t></is></c><c r="B2"><v>0.23</v></c></row>'
+            '<row r="3"><c r="C3" t="inlineStr"><is><t>只有备注</t></is></c></row>'
             "</sheetData></worksheet>",
         },
     )
-    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率\n华东 | 0.23")]
+    # 稀疏编码：隔着空列的单元格带列名，C3 的值不会挤到第一列去对上「名称」，也不逐列铺占位
+    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\nC=只有备注")]
+
+
+def test_office_archive_total_decompression_capped(tmp_path, monkeypatch):
+    """每个条目都不超单条上限、但加起来能撑爆内存的 pptx（很多张高压缩幻灯片）要被整包上限拦住。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    monkeypatch.setattr(parse_mod, "_MAX_ARCHIVE_BYTES", 30_000)
+    big = f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>{"毛" * 5000}</a:t></a:r></a:p></p:sld>'
+    data = _office_zip(tmp_path, "many.pptx", {f"ppt/slides/slide{i}.xml": big for i in range(1, 6)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.pptx", data)
+    # xlsx 也一样：sheet 数多到累计超限
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheet = f'<worksheet xmlns="{s}"><sheetData><row><c t="inlineStr"><is><t>{"x" * 5000}</t></is></c></row></sheetData></worksheet>'
+    data = _office_zip(tmp_path, "many.xlsx", {f"xl/worksheets/sheet{i}.xml": sheet for i in range(1, 10)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.xlsx", data)
+
+
+def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    data = _office_zip(
+        tmp_path,
+        "bad.xlsx",
+        {
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
+            '<row><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="ZZZZZZZ1" t="inlineStr"><is><t>b</t></is></c></row>'
+            "</sheetData></worksheet>",
+        },
+    )
+    assert parse_bytes("bad.xlsx", data) == [(1, "a | b")]  # 畸形引用按出现顺序接在后面，不铺占位
+
+
+def test_clean_keeps_indentation():
+    assert parse_mod._clean("def f():\n    return 1   \n\n\n\n- a\n  - b\r\n") == "def f():\n    return 1\n\n- a\n  - b"
+    assert parse_mod._clean("a   b\t\tc") == "a b\tc"  # 制表符保留（tsv 列分隔），只压成一个
+
+
+def test_chunk_tsv_numeric_rows_are_not_headings():
+    pages = parse_bytes("u.tsv", ("id\tname\n" + "\n".join(f"{i}\t用户{i}" for i in range(1, 40))).encode())
+    chunks = chunk_pages(pages)
+    assert len(chunks) == 1 and "heading" not in chunks[0].meta
+
+
+def test_parse_xlsx_shared_string_amplification_capped(tmp_path, monkeypatch):
+    """几十万个小单元格引用同一条大共享字符串：xml 和解压预算都不超，渲染出来却是几十 GB。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XLSX_TEXT_CHARS", 50_000)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    cells = "".join(f'<row r="{i}"><c r="A{i}" t="s"><v>0</v></c></row>' for i in range(1, 200))
+    data = _office_zip(
+        tmp_path,
+        "amp.xlsx",
+        {
+            "xl/sharedStrings.xml": f'<sst xmlns="{s}"><si><t>{"毛" * 1000}</t></si></sst>',
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{cells}</sheetData></worksheet>',
+        },
+    )
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("amp.xlsx", data)
+
+
+def test_office_xml_node_budget(tmp_path, monkeypatch):
+    """xml 字节数不大、元素数极多的 part（高压缩的几百万个小元素）要被元素上限拦住，而不是先建整棵树。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XML_NODES", 100)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 500))
+    data = _office_zip(tmp_path, "nodes.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("nodes.xlsx", data)
+    # 只有 1 个目标元素（一行）、里面塞了几百个单元格：按全部元素计数照样拦住
+    cells = "".join(f'<c r="A1"><v>{i}</v></c>' for i in range(500))
+    data = _office_zip(tmp_path, "onerow.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("onerow.xlsx", data)
+
+
+def test_iter_xml_detaches_processed_elements(tmp_path):
+    """处理完的元素要从父元素上摘掉，不能只 clear()：否则几十万个空壳仍挂在树上。"""
+    import zipfile as _zf
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"/>' for i in range(1, 30001))
+    data = _office_zip(tmp_path, "shells.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with _zf.ZipFile(__import__("io").BytesIO(data)) as z:
+        z._kb_budget = parse_mod._MAX_ARCHIVE_BYTES
+        gen = parse_mod._iter_xml(z, "xl/worksheets/sheet1.xml", f"{{{s}}}row")
+        first = next(gen)
+
+        def attached() -> int:  # 生成器内部栈顶就是 sheetData，看它现在挂着几个子元素
+            return len(list(gen.gi_frame.f_locals["stack"][-1]))
+
+        for _ in range(5000):
+            next(gen)
+        at_5k = attached()
+        for _ in range(20000):
+            next(gen)
+        at_25k = attached()
+        # iterparse 会预读一段（十几 KB，一千多个空 row），挂着的数量是这个读缓冲的量级，
+        # 但**不随已处理的行数增长**；不摘的话这里会是 25000+
+        assert at_25k <= at_5k + 50 and at_25k < 5000
+        assert first.tag.endswith("row") and len(first) == 0
+
+
+def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
+    """1000 行、每行只在合法的最后一列 XFD 有值：不能每行铺 16384 个字段。"""
+    import time
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="XFD{i}" t="inlineStr"><is><t>v{i}</t></is></c></row>' for i in range(1, 1001))
+    data = _office_zip(tmp_path, "sparse.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    t0 = time.perf_counter()
+    pages = parse_bytes("sparse.xlsx", data)
+    assert time.perf_counter() - t0 < 2
+    assert len(pages[0][1]) < 20_000 and pages[0][1].splitlines()[0] == "XFD=v1"
 
 
 def test_parse_html_headings_become_markdown():
