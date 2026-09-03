@@ -7,7 +7,7 @@
 
 - **后端和界面全在 bh。** bos 不再有任何知识库代码：图标、文件管理器「加入知识库」、订阅表、推送 worker、hub client、服务票全删。
 - **引擎留 SQLite FTS5 + jieba 搜索模式分词，内嵌在 bh 进程里。** 砍掉 sqlite-vec、fastembed、reranker，纯 BM25，标题/小标题列加权。引擎藏在 `store.py` 后面，将来要独立服务只换这一个文件。
-- **解析 markitdown，切片按页/标题。** 不做 OCR。
+- **解析全走标准库（pdf 用 pypdf），切片按页/标题。** docx/pptx/xlsx 都是 zip+xml，标题层级保留；不上 markitdown（拖 36 个包）；不做 OCR。
 - **bh 持有源文件。** 上传即归库所有，索引完不删。预览是 bh 自己的文件接口 + 预览页（pdf 跳页、文本高亮）。主流 KB（Dify / RAGFlow / NotebookLM）都是这个模式。
 - **网盘弱同步：bh 拉 bos。** 文档带来源（手动上传 / bos 网盘路径）。「从网盘选择」「从网盘刷新」都用用户自己的 bo 令牌调 bos 文件接口，只在用户在场时发生。
 - **ba 侧：`kb_search` 工具保留**（证据卡片、[n] 角标、@ 预检索都靠它）；新增 `blade kb` 命令组管增删改查，走 ba server 代理到 bh。
