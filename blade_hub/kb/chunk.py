@@ -14,8 +14,12 @@ import re
 from .parse import Page
 from .store import ChunkIn
 
-# 数字编号标题限 1-2 位、最多四级（"3.2.1 成本"），否则「2024 年营收」这种以年份开头的正文行也会被当标题
-_HEADING_RE = re.compile(r"^(#{1,6}\s+.+|第[一二三四五六七八九十百\d]+[章节条]\s*.*|\d{1,2}(\.\d{1,2}){0,3}\s+\S.*)$")
+# 数字编号标题限 1-2 位、最多四级（"3.2.1 成本"），否则「2024 年营收」这种以年份开头的正文行也会被当标题；
+# 编号后面不能紧跟数字或 "|"、整行不能含 "|" 或制表符——xlsx 渲染出来的 "12 | Alice"、tsv 的
+# "12\tAlice" 都是数据行，不是标题。
+_HEADING_RE = re.compile(
+    r"^(#{1,6}\s+.+|第[一二三四五六七八九十百\d]+[章节条]\s*.*|\d{1,2}(\.\d{1,2}){0,3} +(?![\d|\t])[^|\t]+)$"
+)
 # 比这短的节单独成块没意义（往往是只有标题的分隔页），并进下一节
 _MIN_SECTION = 120
 
@@ -45,7 +49,8 @@ def _sections(text: str) -> list[tuple[str, str]]:
     buf: list[str] = []
     for line in text.split("\n"):
         stripped = line.strip()
-        if stripped and len(stripped) < 80 and _HEADING_RE.match(stripped):
+        # 只认顶格的标题：代码里缩进的 `    # prepare data`、缩进的 Markdown 列表项都不是
+        if stripped and line == line.lstrip() and len(stripped) < 80 and _HEADING_RE.match(stripped):
             if buf and any(ln.strip() for ln in buf):
                 out.append((heading, buf))
             heading = stripped.lstrip("#").strip()

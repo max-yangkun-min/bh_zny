@@ -474,20 +474,21 @@ class KBStore:
             ):
                 return int(row["id"]), False
             if row:
-                # 覆盖一份还没被 indexer 认领（非 indexing）的旧 local_path：indexing 态由
-                # worker 用自己 claim() 时拿到的快照兜底删除，这里不重复删；pending/failed
-                # 态没人再引用旧文件，这里不删就永久泄漏磁盘（重复同名上传最多可攒 50MB/次）。
+                self._w.execute(
+                    "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash=?,"
+                    " status='pending', error='', updated_at=? WHERE id=?",
+                    (title, mtime, size, local_path, content_hash, now, row["id"]),
+                )
+                # 旧源文件在**行更新成功之后**才删：反过来的话 UPDATE 失败（库满 / 进程退出）
+                # 会留下一行指着已删文件的记录，唯一的重建来源就没了。indexing 态由 worker
+                # 用自己 claim() 时拿到的快照兜底删除，这里不重复删；其余状态没人再引用旧文件，
+                # 不删就永久泄漏磁盘。
                 old_local = row["local_path"]
                 if old_local and old_local != local_path and row["status"] != "indexing":
                     try:
                         Path(old_local).unlink(missing_ok=True)
                     except OSError:
                         pass
-                self._w.execute(
-                    "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash=?,"
-                    " status='pending', error='', updated_at=? WHERE id=?",
-                    (title, mtime, size, local_path, content_hash, now, row["id"]),
-                )
                 return int(row["id"]), True
             cur = self._w.execute(
                 "INSERT INTO kb_documents(kb_id,source_id,path,title,mtime,size,local_path,content_hash,"
