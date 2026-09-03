@@ -1136,3 +1136,10 @@ async def test_overlapping_refresh_does_not_overwrite_newer_copy(api, bos, monke
     stale = {"source_path": "a.md", "mtime": 1, "size": 2}
     assert api["store"].mark_source_missing(doc["id"], expect=stale) is False
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "pending"
+    # 反过来：这次拉到的是更新的 v4，下载期间一次更旧的提交（v3 已在库里）——更新的仍然能写进去
+    bos["files"]["a.md"] = (b"v4-newest!", 4)
+    monkeypatch.setattr(bs_mod.BosFiles, "download", orig_download)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["queued"] == 1
+    d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["mtime"] == 4 and d["size"] == 10

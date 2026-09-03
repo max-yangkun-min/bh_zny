@@ -509,13 +509,15 @@ class KBStore:
     ) -> bool:
         """网盘刷新：按 id + 刷新开始时看到的 (source_path, mtime, size) 条件更新，不是按 path upsert。
 
-        返回 False 的三种情况调用方都要丢弃下载：文档在下载期间被删（不能以新行复活）；
-        两次刷新重叠、更新的那次已经写过（旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档。"""
+        条件：行还是刷新开始时那份 (source_path, mtime, size)，**或者**行上现在的 mtime 比这次拉到的
+        更旧——两次刷新重叠时不管谁先提交，最终留下的是网盘上更新的那个版本。
+        返回 False 调用方都要丢弃下载：文档在下载期间被删（不能以新行复活）；更新的版本已经写过
+        （旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档（source_path 对不上）。"""
         with self._lock:
             row = self._w.execute(
                 "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'"
-                " AND source_path=? AND mtime=? AND size=?",
-                (doc_id, expect["source_path"], expect["mtime"], expect["size"]),
+                " AND source_path=? AND ((mtime=? AND size=?) OR mtime < ?)",
+                (doc_id, expect["source_path"], expect["mtime"], expect["size"], mtime),
             ).fetchone()
             if not row:
                 return False
