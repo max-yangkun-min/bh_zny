@@ -167,8 +167,8 @@ def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
             "</sheetData></worksheet>",
         },
     )
-    # 空列保留占位，C3 的值不会挤到第一列去对上「名称」
-    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\n| | 只有备注")]
+    # 空列留一个占位（稀疏编码，不逐列铺开），C3 的值不会挤到第一列去对上「名称」
+    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\n| 只有备注")]
 
 
 def test_office_archive_total_decompression_capped(tmp_path, monkeypatch):
@@ -199,6 +199,19 @@ def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
         },
     )
     assert parse_bytes("bad.xlsx", data) == [(1, "a | b")]  # 畸形引用按出现顺序接在后面，不铺占位
+
+
+def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
+    """1000 行、每行只在合法的最后一列 XFD 有值：不能每行铺 16384 个字段。"""
+    import time
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="XFD{i}" t="inlineStr"><is><t>v{i}</t></is></c></row>' for i in range(1, 1001))
+    data = _office_zip(tmp_path, "sparse.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    t0 = time.perf_counter()
+    pages = parse_bytes("sparse.xlsx", data)
+    assert time.perf_counter() - t0 < 2
+    assert len(pages[0][1]) < 20_000 and pages[0][1].splitlines()[0] == "| v1"
 
 
 def test_parse_html_headings_become_markdown():

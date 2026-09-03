@@ -255,11 +255,19 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
                     if col is None:
                         col = (max(cells) + 1) if cells else 0
                     cells[col] = val.strip()
-                if not cells or not any(cells.values()):
+                present = sorted(k for k, v in cells.items() if v)
+                if not present:
                     continue
-                width = max(k for k, v in cells.items() if v) + 1
-                line = " | ".join(cells.get(i, "") for i in range(width))
-                rows.append(line)
+                # 稀疏编码：连续的空列只留一个空占位，不把缺的列一个个铺出来——一行 XFD1 合法
+                # 引用铺满是 16384 个字段，千行就是几十 MB；检索只要知道"中间有空"就够了。
+                parts: list[str] = []
+                prev = -1
+                for k in present:
+                    if k - prev > 1:
+                        parts.append("")
+                    parts.append(cells[k])
+                    prev = k
+                rows.append(" | ".join(parts))
             if not rows:
                 continue
             head = f"# {sheet_name}\n\n" if sheet_name else ""
