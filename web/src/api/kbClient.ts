@@ -23,11 +23,13 @@ export interface KbDocument {
   id: number;
   kb_id: number;
   reindexable: boolean;
+  source_type: "upload" | "bos";
+  source_path: string;
   path: string;
   title: string;
   mtime: number;
   size: number;
-  status: "pending" | "indexing" | "ready" | "failed";
+  status: "pending" | "indexing" | "ready" | "failed" | "source_missing";
   error: string;
   chunk_count: number;
   updated_at: string;
@@ -152,3 +154,20 @@ export const listKbDocumentChunks = (id: number, docId: number, page?: number) =
   fetchJSON<KbChunk[]>(`${BASE}/${id}/documents/${docId}/chunks${page ? `?page=${page}` : ""}`);
 /** 源文件地址（pdf 内联给 iframe / 其他类型下载）。同源带 cookie，不用签名。 */
 export const kbDocumentFileUrl = (id: number, docId: number) => buildApiUrl(`${BASE}/${id}/documents/${docId}/file`);
+
+// 网盘弱同步：bh 用用户自己的令牌拉 Blade OS 网盘，只在用户点的时候发生
+export interface BosFileItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number | null;
+  modified: number;
+}
+export const listBosFiles = (path: string) =>
+  fetchJSON<{ path: string; items: BosFileItem[] }>(`${BASE}/bos/files?path=${encodeURIComponent(path)}`);
+export const addKbDocumentsFromBos = (id: number, paths: string[]) =>
+  fetchJSON<{ documents: KbDocument[]; errors: { path: string; error: string }[] }>(`${BASE}/${id}/documents/from-bos`, json({ paths }));
+export const refreshKbDocument = (id: number, docId: number) =>
+  fetchJSON<{ status: "queued" | "unchanged" | "source_missing" }>(`${BASE}/${id}/documents/${docId}/refresh`, { method: "POST" });
+export const refreshKb = (id: number) =>
+  fetchJSON<{ queued: number; unchanged: number; source_missing: number; errors: { path: string; error: string }[] }>(`${BASE}/${id}/refresh`, { method: "POST" });

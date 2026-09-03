@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS kb_documents(
   error TEXT NOT NULL DEFAULT '',
   chunk_count INTEGER NOT NULL DEFAULT 0,
   local_path TEXT NOT NULL DEFAULT '',
+  -- 来源：upload=手动上传；bos=从 Blade OS 网盘拉的，source_path 是网盘路径，mtime/size 是拉取时网盘上的值
+  -- （刷新时按 mtime+size 判断有没有变）。status 多一个 source_missing：刷新时网盘里已不存在。
+  source_type TEXT NOT NULL DEFAULT 'upload',
+  source_path TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, path)
 );
@@ -142,7 +146,7 @@ END;
 """
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # v1 → v3：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、FTS 加标题/小标题列。
 # 不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
 _ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
@@ -436,6 +440,8 @@ class KBStore:
         local_path: str = "",
         content_hash: str = "",
         force: bool = False,
+        source_type: str = "upload",
+        source_path: str = "",
     ) -> tuple[int, bool]:
         """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
@@ -464,14 +470,14 @@ class KBStore:
                         pass
                 self._w.execute(
                     "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash=?,"
-                    " status='pending', error='', updated_at=? WHERE id=?",
-                    (title, mtime, size, local_path, content_hash, now, row["id"]),
+                    " source_type=?, source_path=?, status='pending', error='', updated_at=? WHERE id=?",
+                    (title, mtime, size, local_path, content_hash, source_type, source_path, now, row["id"]),
                 )
                 return int(row["id"]), True
             cur = self._w.execute(
                 "INSERT INTO kb_documents(kb_id,source_id,path,title,mtime,size,local_path,content_hash,"
-                "status,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
-                (kb_id, source_id, path, title, mtime, size, local_path, content_hash, now),
+                "source_type,source_path,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                (kb_id, source_id, path, title, mtime, size, local_path, content_hash, source_type, source_path, now),
             )
             return int(cur.lastrowid), True  # type: ignore[arg-type]
 
@@ -556,10 +562,19 @@ class KBStore:
         finally:
             self._close_read(conn)
 
+    def list_bos_documents(self, kb_id: int) -> list[dict]:
+        conn = self._read()
+        try:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM kb_documents WHERE kb_id=? AND source_type='bos' ORDER BY id", (kb_id,)
+            )]
+        finally:
+            self._close_read(conn)
+
     def status_counts(self, kb_id: int) -> dict[str, int]:
         conn = self._read()
         try:
-            out = {"pending": 0, "indexing": 0, "ready": 0, "failed": 0}
+            out = {"pending": 0, "indexing": 0, "ready": 0, "failed": 0, "source_missing": 0}
             for r in conn.execute("SELECT status, COUNT(*) AS n FROM kb_documents WHERE kb_id=? GROUP BY status", (kb_id,)):
                 out[r["status"]] = int(r["n"])
             return out

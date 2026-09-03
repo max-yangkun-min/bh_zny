@@ -16,6 +16,7 @@ from ..auth.deps import optional_user_id_strict_token, require_admin, require_wr
 from ..config import settings
 from ..endpoints import public_service_url
 
+from .bos_source import BosFiles, BosSourceError, BosStat
 from .parse import SUPPORTED_EXT
 from .pipeline import get_indexer, get_store
 from .schemas import (
@@ -25,7 +26,12 @@ from .schemas import (
     CollectionOut,
     CollectionUpdate,
     DocumentOut,
+    FromBosError,
+    FromBosIn,
+    FromBosOut,
     HitOut,
+    RefreshAllOut,
+    RefreshOut,
     RejectIn,
     SearchIn,
     SearchOut,
@@ -232,6 +238,15 @@ async def admin_reindex_all():
     if n:
         get_indexer().kick()
     return {"queued": n}
+
+
+@router.get("/bos/files")
+async def bos_list_files(request: Request, path: str = Query(default=""), user_id: str | None = Depends(kb_reader)):
+    """代理 Blade OS 网盘目录列表（「从网盘选择」用），带用户自己的令牌，不让前端跨域直连。"""
+    try:
+        return await BosFiles.from_request(request).list_dir(path)
+    except BosSourceError as exc:
+        raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
 
 @router.post("/search", response_model=SearchOut)
@@ -456,6 +471,113 @@ async def list_document_chunks(
     await _get_doc_or_404(kb_id, doc_id, user_id)
     rows = await asyncio.to_thread(get_store().list_chunks, doc_id, page=page)
     return [ChunkOut(**r) for r in rows]
+
+
+def _doc_out(d: dict) -> DocumentOut:
+    return DocumentOut(**d, reindexable=bool(d["local_path"]))
+
+
+async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None) -> dict:
+    """网盘文件 → 落到 kb_files_dir → upsert（force）。返回文档行。"""
+    store = get_store()
+    st = st or await bos.stat(client, path)
+    if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
+        raise BosSourceError(f"不支持的文件类型: {st.name}", status_code=415)
+    data = await bos.download(client, path)
+    updir = Path(settings.kb_files_dir) / str(kb_id)
+    updir.mkdir(parents=True, exist_ok=True)
+    local = updir / f"{uuid.uuid4().hex}_{st.name}"
+    await asyncio.to_thread(local.write_bytes, data)
+    try:
+        src = await _upload_source(kb_id)
+        doc_id, _ = await asyncio.to_thread(
+            store.upsert_document,
+            kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
+            local_path=str(local), force=True, source_type="bos", source_path=path,
+        )
+    except BaseException:
+        local.unlink(missing_ok=True)
+        raise
+    return await asyncio.to_thread(store.get_document, doc_id)  # type: ignore[return-value]
+
+
+@router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)
+async def add_documents_from_bos(
+    kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access)
+):
+    """从 Blade OS 网盘选文件复制进库（一次性复制，之后靠「刷新」跟进）。逐个尽力而为，失败的单独列出来。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    bos = BosFiles.from_request(request)
+    out = FromBosOut()
+    async with bos.client() as client:
+        for p in dict.fromkeys(x.strip().strip("/") for x in body.paths if x.strip()):
+            try:
+                out.documents.append(_doc_out(await _pull_from_bos(bos, client, kb_id, p)))
+            except BosSourceError as exc:
+                out.errors.append(FromBosError(path=p, error=str(exc)))
+    if out.documents:
+        get_indexer().kick()
+    return out
+
+
+async def _refresh_one(bos: BosFiles, client, doc: dict) -> str:
+    store = get_store()
+    try:
+        st = await bos.stat(client, doc["source_path"])
+    except BosSourceError as exc:
+        if exc.status_code == 404:
+            await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
+            return "source_missing"
+        raise
+    if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
+        return "unchanged"
+    await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st)
+    return "queued"
+
+
+@router.post("/{kb_id}/documents/{doc_id}/refresh", response_model=RefreshOut)
+async def refresh_document(kb_id: int, doc_id: int, request: Request, user_id: str | None = Depends(require_write_access)):
+    """从网盘重新拉一次：mtime+size 没变就跳过；网盘里没了标 source_missing，让用户决定删不删。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    if doc["source_type"] != "bos":
+        raise HTTPException(status.HTTP_409_CONFLICT, "手动上传的文档没有网盘来源，请重新上传")
+    if doc["status"] == "indexing":
+        raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
+    bos = BosFiles.from_request(request)
+    try:
+        async with bos.client() as client:
+            result = await _refresh_one(bos, client, doc)
+    except BosSourceError as exc:
+        raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    if result == "queued":
+        get_indexer().kick()
+    return RefreshOut(status=result)  # type: ignore[arg-type]
+
+
+@router.post("/{kb_id}/refresh", response_model=RefreshAllOut)
+async def refresh_all(kb_id: int, request: Request, user_id: str | None = Depends(require_write_access)):
+    """全部网盘来源刷新一遍。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    bos = BosFiles.from_request(request)
+    out = RefreshAllOut()
+    docs = await asyncio.to_thread(get_store().list_bos_documents, kb_id)
+    async with bos.client() as client:
+        for doc in docs:
+            if doc["status"] == "indexing":
+                out.unchanged += 1
+                continue
+            try:
+                r = await _refresh_one(bos, client, doc)
+                setattr(out, r, getattr(out, r) + 1)
+            except BosSourceError as exc:
+                out.errors.append(FromBosError(path=doc["source_path"], error=str(exc)))
+    if out.queued:
+        get_indexer().kick()
+    return out
 
 
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=204)

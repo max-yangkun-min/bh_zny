@@ -502,7 +502,8 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path / "up"))
-    # preview_url 用 bh 自己的公开地址（公开投影走 endpoints.json）
+    # 内部投影里的 bos 地址：网盘弱同步用（respx 在用例里 mock）。公开投影走 endpoints.json（preview_url）。
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos.internal")
     endpoints_file = tmp_path / "endpoints.json"
     endpoints_file.write_text(json.dumps({"services": {"hub": "http://hub.test"}}), encoding="utf-8")
     monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(endpoints_file))
@@ -822,3 +823,94 @@ async def test_document_file_and_chunks_endpoints(api):
     # bob 看不见这个库 → 404，不泄露文件
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["bob"])).status_code == 404
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
+
+
+@pytest.fixture
+def bos(api):
+    """mock Blade OS 网盘：一个可变的 {path: (bytes, mtime)} 字典。stat/download/list 都从它出。"""
+    import respx
+
+    files: dict[str, tuple[bytes, int]] = {}
+    seen_auth: list[str] = []
+
+    def _stat(request):
+        seen_auth.append(request.headers.get("authorization", ""))
+        p = request.url.params.get("path", "")
+        if p not in files:
+            return httpx.Response(404, json={"detail": "not found"})
+        data, mtime = files[p]
+        return httpx.Response(200, json={"name": p.rsplit("/", 1)[-1], "path": p, "is_dir": False, "size": len(data), "modified": mtime, "created": mtime})
+
+    def _download(request):
+        p = request.url.params.get("path", "")
+        if p not in files:
+            return httpx.Response(404)
+        return httpx.Response(200, content=files[p][0])
+
+    def _list(request):
+        p = request.url.params.get("path", "").strip("/")
+        items = [
+            {"name": k.rsplit("/", 1)[-1], "path": k, "is_dir": False, "size": len(v[0]), "modified": v[1]}
+            for k, v in files.items() if k.rsplit("/", 1)[0] == p or (p == "" and "/" not in k)
+        ]
+        return httpx.Response(200, json={"path": p, "items": items})
+
+    with respx.mock(assert_all_called=False) as m:
+        m.get("http://bos.internal/api/v1/files/stat").mock(side_effect=_stat)
+        m.get("http://bos.internal/api/v1/files/download").mock(side_effect=_download)
+        m.get("http://bos.internal/api/v1/files/list").mock(side_effect=_list)
+        yield {"files": files, "auth": seen_auth}
+
+
+async def test_bos_source_pull_refresh_and_missing(api, bos):
+    """网盘弱同步：从网盘选择 → 复制进库并索引；刷新按 mtime+size 判变化；网盘删了标 source_missing。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["docs/q2.md"] = ("# Q2\n\n毛利率下降".encode(), 100)
+    bos["files"]["docs/pic.png"] = (b"\x89PNG", 100)
+    # 目录列表代理：带的是用户自己的令牌
+    r = await c.get("/api/kb/bos/files?path=docs", headers=api["alice"])
+    assert r.status_code == 200 and {i["name"] for i in r.json()["items"]} == {"q2.md", "pic.png"}
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["docs/q2.md", "docs/pic.png", "docs/nope.md"]}, headers=api["alice"])
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert [d["source_path"] for d in body["documents"]] == ["docs/q2.md"]
+    assert {e["path"]: e["error"] for e in body["errors"]}.keys() == {"docs/pic.png", "docs/nope.md"}
+    assert all(a.startswith("Bearer ") for a in bos["auth"])
+    doc = body["documents"][0]
+    assert doc["source_type"] == "bos" and doc["reindexable"] is True
+    await api["drain"]()
+    hits = (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["alice"])).json()["hits"]
+    assert hits and hits[0]["title"] == "q2.md"
+    # 没变 → unchanged
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "unchanged"
+    # 网盘上改了 → queued，重新索引后搜到新内容
+    bos["files"]["docs/q2.md"] = ("# Q2\n\n原材料成本上升".encode(), 200)
+    r = await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["queued"] == 1
+    await api["drain"]()
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["alice"])).json()["hits"] == []
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "原材料"}, headers=api["alice"])).json()["hits"]
+    files = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    assert len(files) == 1  # 旧副本被替换，不攒文件
+    # 网盘里删了 → source_missing，文档还在、不再进检索
+    del bos["files"]["docs/q2.md"]
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.json()["status"] == "source_missing"
+    st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]
+    assert st["source_missing"] == 1
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "原材料"}, headers=api["alice"])).json()["hits"] == []
+    # 手动上传的文档没有网盘来源
+    up = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"x", "text/markdown"))], headers=api["alice"])).json()[0]
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{up['id']}/refresh", headers=api["alice"])).status_code == 409
+    # bob 不是主人：403
+    assert (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["bob"])).status_code == 404
+
+
+async def test_bos_source_unavailable_when_os_not_configured(api, monkeypatch):
+    c = api["c"]
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL")
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    assert (await c.get("/api/kb/bos/files", headers=api["alice"])).status_code == 503
+    assert (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).status_code == 503
