@@ -1,11 +1,12 @@
-# Blade 知识库 v2 设计（bh 一家收口 · Meilisearch · blade kb CLI · 市场）
+# Blade 知识库 v2 设计（bh 一家收口 · 内嵌 FTS5 · blade kb CLI · 市场）
 
-> 2026-09-03 定稿，替代 v1（FTS5+sqlite-vec+bge、bos 订阅推送、跳 bos 预览）。v1 的 git 历史见本文件上一版。
+> 2026-09-03 定稿，替代 v1（sqlite-vec+bge 向量、bos 订阅推送、跳 bos 预览）。v1 的 git 历史见本文件上一版。
+> 引擎调研结论：Meilisearch 中文分词（jieba 普通 cut、拼音归一化同音误命中）弱于现有 jieba 搜索模式 + FTS5，Manticore/Infinity 分别是「要独立服务」「要 RAG 全家桶」时的备选；现阶段单消费者、千级文档，不上独立服务。
 
 ## 0. 一页纸
 
 - **后端和界面全在 bh。** bos 不再有任何知识库代码：图标、文件管理器「加入知识库」、订阅表、推送 worker、hub client、服务票全删。
-- **引擎 Meilisearch。** 一个 index 装所有库，`kb_id` 做 filter。纯文本检索，向量是 Meili 的 embedder 配置项，v1 不开。
+- **引擎留 SQLite FTS5 + jieba 搜索模式分词，内嵌在 bh 进程里。** 砍掉 sqlite-vec、fastembed、reranker，纯 BM25，标题/小标题列加权。引擎藏在 `store.py` 后面，将来要独立服务只换这一个文件。
 - **解析 markitdown，切片按页/标题。** 不做 OCR。
 - **bh 持有源文件。** 上传即归库所有，索引完不删。预览是 bh 自己的文件接口 + 预览页（pdf 跳页、文本高亮）。主流 KB（Dify / RAGFlow / NotebookLM）都是这个模式。
 - **网盘弱同步：bh 拉 bos。** 文档带来源（手动上传 / bos 网盘路径）。「从网盘选择」「从网盘刷新」都用用户自己的 bo 令牌调 bos 文件接口，只在用户在场时发生。
@@ -18,14 +19,13 @@
 | 角色 | 负责 | 不负责 |
 |------|------|--------|
 | bh | 库/文档/安装/审核的元数据、源文件存储、解析切片、Meili 读写、检索 API、全部界面、代理 bos 文件接口 | 跑 LLM、流式答案 |
-| Meilisearch | 索引与检索 | 权限、归属、文件 |
 | bos | 提供已有的 `/api/v1/files/list|download`（认 bo Bearer，已验证） | 任何知识库逻辑 |
 | ba | `kb_search` 工具 + @ 预检索 + 证据卡片；`blade kb` CLI + `/api/sessions/{id}/hub/kb:*` 代理 | 存任何知识库数据 |
 | bo | 零改动 | |
 
 ## 2. 数据模型
 
-元数据进 bh 主库（SQLModel，跟 resources 同一 engine，PG/SQLite 都行）；`kb.db` 和 `kb_chunks` 表随 v1 一起删。
+元数据和 FTS5 索引留在 `kb.db`（单文件、WAL、单 writer，跟 v1 一样）；不迁主库——FTS5 只能在 SQLite 里，元数据跟索引同库同事务最省事。删 `kb_chunks_vec`、`kb_shares`、`kb_sources`、`kb_meta` 的 embedding 记录。
 
 ```
 kb_collections   id, owner_user_id, name, description,
@@ -37,12 +37,7 @@ kb_documents     id, kb_id, title, path(库内展示路径), file_path(bh 本地
 kb_installs      kb_id, user_id, created_at          -- 市场「安装」
 ```
 
-Meili 单 index `kb_chunks`，文档 = 一页或一节：
-
-```
-{ id: "<doc_id>-<seq>", kb_id, doc_id, title, path, page, heading, text }
-filterableAttributes: [kb_id, doc_id]   searchableAttributes: [title, heading, text]
-```
+`kb_chunks` 一行 = 一页或一节，`kb_chunks_fts`（FTS5，content 表外置）列 `title, heading, text`，写入前 jieba `lcut_for_search` 预分词；`bm25(fts, 3.0, 2.0, 1.0)` 给标题、小标题加权。
 
 ## 3. 接口契约（`/api/kb`）
 
@@ -92,13 +87,13 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
               "preview_url": "<bh>/kb/3/docs/77/preview?page=12" } ] }
 ```
 
-`score` 用 Meili `showRankingScore`。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 永远有，指 bh 预览页。
+`score` 是 FTS5 bm25() 取负后归一。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 永远有，指 bh 预览页。
 
 ## 4. 索引流水线
 
-`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<doc_id>.<ext>`，`kb_documents(status=pending)` → 单 worker 队列：markitdown 转 markdown → 按页（pdf）/ 按标题（其他）切 → `content_hash` 未变则跳过 → Meili `addDocuments`（先按 doc_id 删旧）→ `ready`。失败写 `error`，`failed`。
+`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<doc_id>.<ext>`，`kb_documents(status=pending)` → 单 worker 队列：解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → `content_hash` 未变则跳过 → 事务内替换该 doc 的 chunks + fts 行 → `ready`。失败写 `error`，`failed`。
 
-Meili 单字段约 65535 词以上不参与 proximity，超长一节再按 2000 字硬切一次。
+超长一节按 1500 字硬切（ba 给模型看的单条上限是 1200 字，再长也没增益）。
 
 ## 5. 界面（bh web）
 
@@ -116,9 +111,8 @@ Meili 单字段约 65535 词以上不参与 proximity，超长一节再按 2000 
 
 ## 7. 部署
 
-- blade-stack（226）/ box-stack：加 `meilisearch` 服务，钉版本，`MEILI_MASTER_KEY` 走现有密钥下发，数据卷 `meili_data`，镜像进 nexus。
-- bh 新配置：`MEILI_URL`、`MEILI_MASTER_KEY`、`KB_FILES_DIR`。删：`KB_DB_PATH`、`EMBEDDING_*`、`KB_UPLOAD_DIR`。
-- bos 删：`KB_HUB_URL`、`KB_PUSH_*`、`KB_RECONCILE_*`。
+- 不加任何新容器。bh 新配置：`KB_FILES_DIR`（源文件目录，落 bh 数据卷）。删：`EMBEDDING_*`、`RERANK_*`、`KB_UPLOAD_DIR`、`KB_TRUSTED_SERVICE_CLIENTS`。`KB_DB_PATH` 保留。
+- bos 删：`KB_HUB_URL`、`KB_PUSH_*`、`KB_RECONCILE_*`；box-stack 里 bos 的 `KB_HUB_URL` 和知识库桌面图标一起删。
 - 现有 226 / 54 的库数据直接丢，不迁移。54 不管；226 上开发，全部完成后整体上 220 带域名测。
 - 版本全走 bh main，tag `v2610.0.0-beta.N`，release/2608 不碰。
 
@@ -128,9 +122,9 @@ Meili 单字段约 65535 词以上不参与 proximity，超长一节再按 2000 
 |---|------|------|------|
 | 0 | bh | 本文档 | |
 | 1 | bos | 删知识库耦合 + alembic drop | |
-| 2 | bs / blade-stack | Meili 进 compose | |
+| 2 | bs | 删 bos 的 `KB_HUB_URL` 与知识库桌面图标 | 1 |
 | 3 | bh | markitdown + 按页/标题切片 + 保留源文件 | 0 |
-| 4 | bh | store 重写：元数据 SQLModel 进主库，chunks 进 Meili；删 FTS5/sqlite-vec/fastembed | 2, 3 |
+| 4 | bh | 删向量：去 sqlite-vec/fastembed/rerank，纯 BM25 + 标题加权；清 kb 包越界 import | 3 |
 | 5 | bh | 删服务票/events/sources/content_url；文件接口 + 预览页 | 3 |
 | 6 | bh | visibility 三态 + installs + 审核接口 + 市场/待审页 | 5 |
 | 7 | bh | bos 来源：代理 list、from-bos、refresh | 5 |
@@ -143,5 +137,5 @@ Meili 单字段约 65535 词以上不参与 proximity，超长一节再按 2000 
 - 单 worker 串行索引：够用到千级文档；慢了再拆多 worker，Meili 侧本来就并发安全。
 - 无 OCR：扫描件索引为空，文档状态照样 ready，界面提示「无可检索文本」。
 - 网盘同步只在用户在场：源文件删了要等下次刷新才标 `source_missing`。
-- Meili 排序是规则链不是 BM25：命中够用，不追求可调分。
+- 单进程写、索引在 bh 数据卷里：bh 拆多实例时索引不共享，到时换 Manticore，只动 store.py。
 - 上架后主人改内容不重审：管理员随时可下架。
