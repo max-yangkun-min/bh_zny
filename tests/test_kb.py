@@ -1067,3 +1067,41 @@ async def test_bos_pull_edge_cases(api, bos, monkeypatch):
     r = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["c.md"]}, headers=api["alice"])).json()
     assert r["documents"] == [] and "上限" in r["errors"][0]["error"]
     assert {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()} == files_before
+
+
+async def test_refresh_does_not_resurrect_deleted_document(api, bos, monkeypatch):
+    """刷新下载期间用户把文档删了：下载丢弃、不按 path 新建一行让它复活；单篇 404、全量算 skipped。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["a.md"] = (b"v2-longer", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def delete_then_download(self, client, path, **kw):
+        api["store"].delete_document(doc["id"])
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", delete_then_download)
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 404
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+    await asyncio.sleep(0.05)
+    assert not [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    # 全量刷新走同一条路
+    bos["files"]["b.md"] = (b"b1", 1)
+    doc_b = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["b.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["b.md"] = (b"b2-longer", 2)
+
+    async def delete_b_then_download(self, client, path, **kw):
+        api["store"].delete_document(doc_b["id"])
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", delete_b_then_download)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["skipped"] == 1 and r["queued"] == 0
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []

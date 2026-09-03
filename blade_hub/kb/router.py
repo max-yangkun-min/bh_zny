@@ -519,11 +519,13 @@ def _doc_out(d: dict) -> DocumentOut:
 
 
 async def _pull_from_bos(
-    bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None
+    bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None,
+    doc_id: int | None = None,
 ) -> dict:
-    """网盘文件 → 落到 kb_files_dir → upsert（force）。返回文档行。
+    """网盘文件 → 落到 kb_files_dir → 写文档行。返回文档行。
 
-    budget 是这一批剩余的字节预算：按**实际下载到的字节**封顶（stat 到 download 之间文件可能变大）。"""
+    budget 是这一批剩余的字节预算：按**实际下载到的字节**封顶（stat 到 download 之间文件可能变大）。
+    doc_id 给了就是刷新：按 id 条件更新，文档在下载期间被删则丢弃下载并抛 410，不按 path 复活它。"""
     store = get_store()
     st = st or await bos.stat(client, path)
     if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
@@ -545,14 +547,24 @@ async def _pull_from_bos(
         await asyncio.shield(write)
         # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
         # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
-        src = await _source(kb_id, "bos")
-        upsert = asyncio.shield(asyncio.to_thread(
-            store.upsert_document,
-            kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
-            local_path=str(local), force=True, source_type="bos", source_path=path,
-        ))
-        owned = True
-        doc_id, _ = await upsert
+        if doc_id is None:
+            src = await _source(kb_id, "bos")
+            upsert = asyncio.shield(asyncio.to_thread(
+                store.upsert_document,
+                kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
+                local_path=str(local), force=True, source_type="bos", source_path=path,
+            ))
+            owned = True
+            doc_id, _ = await upsert
+        else:
+            replace = asyncio.shield(asyncio.to_thread(
+                store.replace_document_source,
+                doc_id, title=st.name, mtime=st.mtime, size=len(data), local_path=str(local),
+            ))
+            owned = True
+            if not await replace:
+                owned = False  # 行已经没了，没人引用这份文件
+                raise BosSourceError("文档已被删除", status_code=410)
     except asyncio.CancelledError:
         # 取消：upsert 已启动就不知道提交没有，文件留着；还没启动才清理
         if not owned:
@@ -601,11 +613,15 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
     if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
         return "unchanged", 0
     try:
-        row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget)
+        row = await _pull_from_bos(
+            bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget, doc_id=int(doc["id"])
+        )
     except BosSourceError as exc:
         if exc.status_code == 404:  # stat 之后、download 之前被删了：和 stat 404 一样处理
             await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
             return "source_missing", 0
+        if exc.status_code == 410:  # 文档本身在刷新期间被用户删了：没什么可做的
+            return "skipped", 0
         raise
     return "queued", int(row["size"])
 
@@ -626,6 +642,8 @@ async def refresh_document(kb_id: int, doc_id: int, request: Request, user_id: s
             result, _ = await _refresh_one(bos, client, doc)
     except BosSourceError as exc:
         raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    if result == "skipped":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "文档已被删除")
     if result == "queued":
         get_indexer().kick()
     return RefreshOut(status=result)  # type: ignore[arg-type]

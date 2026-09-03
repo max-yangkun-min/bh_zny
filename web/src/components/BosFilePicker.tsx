@@ -18,6 +18,7 @@ export default function BosFilePicker({
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
+  const MAX_PICK = 50; // 后端 FromBosIn.paths 的上限
 
   useEffect(() => {
     let alive = true;
@@ -38,9 +39,10 @@ export default function BosFilePicker({
     setPicked((s) => {
       const n = new Set(s);
       if (n.has(p)) n.delete(p);
-      else n.add(p);
+      else if (n.size < MAX_PICK) n.add(p);
       return n;
     });
+  const full = picked.size >= MAX_PICK;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
@@ -69,7 +71,7 @@ export default function BosFilePicker({
                 </button>
               ) : (
                 <>
-                  <input type="checkbox" checked={picked.has(f.path)} onChange={() => toggle(f.path)} />
+                  <input type="checkbox" checked={picked.has(f.path)} disabled={full && !picked.has(f.path)} onChange={() => toggle(f.path)} />
                   <File className="h-4 w-4 text-gray-400" />
                   <span className="flex-1 truncate">{f.name}</span>
                 </>
@@ -78,7 +80,9 @@ export default function BosFilePicker({
           ))}
         </div>
         <div className="flex items-center justify-between border-t border-gray-800 px-4 py-3">
-          <span className="text-xs text-gray-500">已选 {picked.size} 个文件；加入后是一份副本，网盘里改了要点「刷新」</span>
+          <span className={`text-xs ${full ? "text-amber-300" : "text-gray-500"}`}>
+            已选 {picked.size}/{MAX_PICK} 个文件{full ? "，一次最多 50 个，请分批加入" : "；加入后是一份副本，网盘里改了要点「刷新」"}
+          </span>
           <button
             type="button"
             disabled={picked.size === 0 || submitting}

@@ -504,6 +504,30 @@ class KBStore:
             )
             return int(cur.lastrowid), True  # type: ignore[arg-type]
 
+    def replace_document_source(
+        self, doc_id: int, *, title: str, mtime: int, size: int, local_path: str
+    ) -> bool:
+        """网盘刷新：按 id 条件更新（不是按 path upsert）——文档在下载期间被删的话返回 False，
+        调用方丢弃下载，不能让删掉的文档以新行的身份复活。"""
+        with self._lock:
+            row = self._w.execute(
+                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'", (doc_id,)
+            ).fetchone()
+            if not row:
+                return False
+            old_local = row["local_path"]
+            self._w.execute(
+                "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash='',"
+                " status='pending', error='', updated_at=? WHERE id=?",
+                (title, mtime, size, local_path, _now(), doc_id),
+            )
+            if old_local and old_local != local_path and row["status"] != "indexing":
+                try:
+                    Path(old_local).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return True
+
     def delete_document(self, doc_id: int) -> bool:
         with self._lock:
             row = self._w.execute(
