@@ -127,6 +127,15 @@ def test_parse_docx_headings_from_styles(tmp_path):
     assert parse_bytes("h.docx", data) == [(None, "# 总则\n\n正文一\n\n## 范围\n\n正文二")]
 
 
+def test_parse_docx_breaks_between_runs(tmp_path):
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.docx",
+        {"word/document.xml": f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>Revenue</w:t><w:br/><w:t>Costs</w:t><w:tab/><w:t>2024</w:t></w:r></w:p></w:body></w:document>'},
+    )
+    assert parse_bytes("br.docx", data) == [(None, "Revenue\nCosts 2024")]
+
+
 def test_parse_pptx_one_slide_per_page(tmp_path):
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
 

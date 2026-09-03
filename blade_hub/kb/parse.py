@@ -216,7 +216,17 @@ def _docx_to_text(data: bytes) -> str:
     with _open_office_zip(data) as z:
         levels = _docx_heading_styles(z)
         for p in _iter_xml(z, "word/document.xml", f"{_NS_W}p"):
-            txt = "".join(t.text or "" for t in p.iter(f"{_NS_W}t")).strip()
+            # 按文档顺序走：<w:t> 取文本，<w:br/> / <w:cr/> 是换行、<w:tab/> 是制表符，
+            # 不加分隔会把 "Revenue<w:br/>Costs" 粘成一个词
+            pieces: list[str] = []
+            for node in p.iter():
+                if node.tag == f"{_NS_W}t":
+                    pieces.append(node.text or "")
+                elif node.tag in (f"{_NS_W}br", f"{_NS_W}cr"):
+                    pieces.append("\n")
+                elif node.tag == f"{_NS_W}tab":
+                    pieces.append("\t")
+            txt = "".join(pieces).strip()
             if not txt:
                 continue
             style = p.find(f"{_NS_W}pPr/{_NS_W}pStyle")
