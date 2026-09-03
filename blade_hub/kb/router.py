@@ -619,8 +619,9 @@ async def _pull_from_bos(
         write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
         raise
     row = await asyncio.to_thread(store.get_document, doc_id)
-    if row is None:
-        # 落库成功后、回读之前被用户删了：文件已随行一起清掉，按「文档已删除」处理（refresh 计为 skipped）
+    # 落库成功后、回读之前被用户删了：文件已随行一起清掉，按「文档已删除」处理（refresh 计为 skipped）。
+    # SQLite 的 INTEGER PRIMARY KEY 会复用刚删掉的最大 id，所以 None 之外还要核身份：同库、同网盘路径。
+    if row is None or row["kb_id"] != kb_id or row["source_type"] != "bos" or row["source_path"] != path:
         raise BosSourceError("文档已被删除", status_code=410)
     return row
 
