@@ -633,9 +633,14 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
     """返回 (状态, 本次下载的字节数)。budget 给了就是这一批剩余的字节预算，不够不拉。"""
     doc_id = int(doc["id"])
     async with _refresh_lock(doc_id):
-        # 拿到锁之后重读一次：前一个重叠的刷新可能已经把行更新了
-        doc = await asyncio.to_thread(get_store().get_document, doc_id) or doc
-        return await _refresh_one_locked(bos, client, doc, budget=budget)
+        # 拿到锁之后重读一次：前一个重叠的刷新可能已经把行更新了。重读到的必须还是同一份
+        # 文档（同库、同网盘路径、同来源）——等锁期间被删又被 SQLite 复用了 id 的话就是别的文档，跳过。
+        fresh = await asyncio.to_thread(get_store().get_document, doc_id)
+        if not fresh or (fresh["kb_id"], fresh["source_type"], fresh["source_path"]) != (
+            doc["kb_id"], doc["source_type"], doc["source_path"]
+        ):
+            return "skipped", 0
+        return await _refresh_one_locked(bos, client, fresh, budget=budget)
 
 
 async def _refresh_one_locked(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
