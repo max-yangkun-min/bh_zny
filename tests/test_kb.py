@@ -1441,3 +1441,14 @@ async def test_quota_replacement_counts_only_delta(api, monkeypatch):
     assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("b.txt", b"y", "text/plain"))], headers=api["alice"])).status_code == 413
     assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", big[:-10], "text/plain"))], headers=api["alice"])).status_code == 202
     assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", big + b"z", "text/plain"))], headers=api["alice"])).status_code == 413
+
+
+async def test_quota_duplicate_names_in_batch_count_once(api, monkeypatch):
+    """批内重名只留最后一份：50 个同名小文件加一个大的，不能靠重复加回旧大小绕过配额。"""
+    c = api["c"]
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 1)
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", b"x" * (900 * 1024), "text/plain"))], headers=api["alice"])).status_code == 202
+    files = [("files", ("a.txt", b"s", "text/plain"))] * 5 + [("files", ("a.txt", b"y" * (1024 * 1024 + 1), "text/plain"))]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
+    assert r.status_code == 413 and "已用 1 MB" in r.json()["detail"]  # 报的是未调整的用量
