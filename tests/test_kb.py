@@ -68,13 +68,14 @@ def test_chunk_one_section_per_chunk_and_tiny_sections_merge():
     # 「目录」只有标题、并进「一」（标题取「一」）；「附」太短、并进「二」
     assert [c.meta["heading"] for c in chunks] == ["一", "二"]
     assert chunks[0].text.startswith("# 目录")
+    assert all(c.meta["page"] == 3 for c in chunks)
+    assert "尾注" in chunks[-1].text
 
 
 def test_chunk_year_line_is_not_heading():
     chunks = chunk_pages([(None, "## 营收\n\n" + "2024 年营收增长。" * 20 + "\n\n3.2 成本\n\n" + "成本上升。" * 30)])
     assert [c.meta["heading"] for c in chunks] == ["营收", "3.2 成本"]  # 2024 不算标题，3.2 算
-    assert all(c.meta["page"] == 3 for c in chunks)
-    assert "尾注" in chunks[-1].text
+    assert "page" not in chunks[0].meta
 
 
 def test_chunk_page_without_headings_is_one_chunk():
