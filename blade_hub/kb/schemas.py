@@ -51,23 +51,10 @@ class CollectionOut(BaseModel):
     updated_at: str
 
 
-class SourceOut(BaseModel):
-    id: int
-    kb_id: int
-    type: str
-    root_path: str
-    bos_subscription_id: str
-    status: str
-    doc_count: int = 0
-    last_event_at: str | None = None
-    created_at: str
-
-
 class DocumentOut(BaseModel):
     id: int
     kb_id: int
-    source_id: int
-    reindexable: bool = False  # 有 content_url 或本地源文件（上传件索引后保留）才能重建
+    reindexable: bool = False  # 有本地源文件才能重建（上传件索引后保留，正常都有）
     path: str
     title: str
     mtime: int
@@ -79,36 +66,13 @@ class DocumentOut(BaseModel):
 
 
 class CollectionDetail(CollectionOut):
-    sources: list[SourceOut] = []
     status: dict[str, int] = {}
     shares: list[str] = []
-
-
-class SourceCreateBosFile(BaseModel):
-    type: Literal["bos_file"]
-    root_path: str = Field(min_length=1)
-    subscription_id: str = Field(min_length=1)
-    # 服务票（bos）调用时必填：代表哪个用户（bo 的 sub，与 bh 用户 id 同源）；用户票调用时忽略。
-    owner_user_id: str | None = None
 
 
 class SharesIn(BaseModel):
     # bh 用户名或用户 id 都行：先按用户名查，查不到当 id。
     recipients: list[str] = Field(min_length=1)
-
-
-class KBEvent(BaseModel):
-    op: Literal["upsert", "delete", "rename"]
-    path: str = Field(min_length=1)
-    old_path: str | None = None
-    mtime: int = 0
-    size: int = 0
-    content_url: str = ""
-
-
-class KBEventsIn(BaseModel):
-    subscription_id: str = Field(min_length=1)
-    events: list[KBEvent] = Field(min_length=1, max_length=1000)
 
 
 class SearchFilters(BaseModel):
@@ -143,3 +107,10 @@ class HitOut(BaseModel):
 class SearchOut(BaseModel):
     took_ms: int
     hits: list[HitOut]
+
+
+class ChunkOut(BaseModel):
+    id: int
+    ord: int
+    text: str
+    meta: dict[str, Any] = {}

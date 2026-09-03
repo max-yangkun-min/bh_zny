@@ -123,10 +123,6 @@ class Settings(BaseSettings):
     kb_db_path: str = "./data/kb.db"
     # 源文件目录：上传件索引完**保留**（预览、重建索引、从源刷新都靠它），按 <kb_id>/ 分目录。
     kb_files_dir: str = "./data/kb_files"
-    # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
-    # client_id，token 里 sub=client:<id>）。逗号分隔。
-    kb_trusted_service_clients: str = "blade-os"
-
     # ---- 本地模式 ----
     # gitea 内部地址未配时 fallback 到本地文件夹后端——一个 root 下挂
     # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、

@@ -7,30 +7,27 @@ import logging
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
 
 from ..auth.deps import optional_user_id_strict_token, require_write_access
 from ..config import settings
 from ..endpoints import public_service_url
 
-from .deps import Caller, require_service, user_or_service
 from .parse import SUPPORTED_EXT
-from .pipeline import content_url_allowed, get_indexer, get_store, notify_bos_unsubscribe
+from .pipeline import get_indexer, get_store
 from .schemas import (
+    ChunkOut,
     CollectionCreate,
     CollectionDetail,
     CollectionOut,
     CollectionUpdate,
     DocumentOut,
     HitOut,
-    KBEventsIn,
     SearchIn,
     SearchOut,
     SharesIn,
-    SourceCreateBosFile,
-    SourceOut,
 )
 from .store import Hit
 
@@ -69,20 +66,6 @@ def _require_edit(kb: dict, user_id: str | None) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
 
 
-def _map_external_subject(subject: str) -> str | None:
-    """外部 casdoor sub → bh 内部 user_id（服务票入口用）。auth 关着时原样返回。"""
-    if not settings.auth_enabled():
-        return subject
-    from ..auth.db import get_user_db
-
-    udb = get_user_db()
-    uid = udb.find_user_id_by_provider_user_id(subject)
-    if uid:
-        return uid
-    # 兜底：有的部署 bh 内部 id 直接等于 sub（如测试 mock 或未走 bo 委托），按内部 id 认。
-    return subject if udb.get_by_id(subject) else None
-
-
 def _resolve_user_id(name_or_id: str) -> str | None:
     """bh 用户名 → id；不是用户名就当 id（须存在）。auth 关着时原样接受。"""
     if not settings.auth_enabled():
@@ -109,24 +92,23 @@ def _display_names(user_ids: list[str]) -> list[str]:
     return out
 
 
-def _bos_public_base() -> str:
-    """浏览器可达的 bos 地址：走公开投影 public_service_url("os")。没配就是没配——
-    不拿内部投影顶、不按请求 host 推导端口（线上部署方案 RFC v2.1：两个投影独立，
-    互不回退/推导；预览链接是给浏览器点的用户可见地址，必须走公开投影）。"""
-    return (public_service_url("os") or "").rstrip("/")
+def _hub_public_base() -> str:
+    """浏览器可达的 bh 自己的地址：走公开投影 public_service_url("hub")。预览链接是给 ba
+    前端在新标签页打开的，必须是绝对地址；没配就不给 preview_url。"""
+    return (public_service_url("hub") or "").rstrip("/")
 
 
-def _preview_url(hit: Hit, bos_base: str) -> str | None:
-    if hit.source_type != "bos_file" or not bos_base:
+def _preview_url(hit: Hit, hub_base: str) -> str | None:
+    if not hub_base:
         return None
-    url = f"{bos_base}/#open-app?id=file-preview&path={quote(hit.path, safe='')}"
+    url = f"{hub_base}/kb/{hit.kb_id}/docs/{hit.doc_id}/preview"
     page = hit.meta.get("page")
     if page:
-        url += f"&page={page}"
+        url += f"?page={page}"
     return url
 
 
-def _hit_out(h: Hit, bos_base: str) -> HitOut:
+def _hit_out(h: Hit, hub_base: str) -> HitOut:
     return HitOut(
         chunk_id=h.chunk_id,
         kb_id=h.kb_id,
@@ -138,7 +120,7 @@ def _hit_out(h: Hit, bos_base: str) -> HitOut:
         bm25=h.bm25,
         text=h.text,
         meta=h.meta,
-        preview_url=_preview_url(h, bos_base),
+        preview_url=_preview_url(h, hub_base),
     )
 
 
@@ -167,22 +149,6 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
     return CollectionOut(**row)
 
 
-@router.get("/sources/lookup")
-async def lookup_sources(
-    paths: list[str] = Query(..., description="重复传参：?paths=a&paths=b"),
-    user_id: str | None = Depends(kb_reader),
-):
-    """哪些路径已经在（调用方可见的）知识库里——bos 文件管理器画「已入库」角标用。
-
-    用重复的 ``paths`` 参数而不是逗号分隔：文件名和目录名里合法地可以带逗号
-    （``docs/Q1,Q2/report.pdf``），而 FastAPI 在我们拿到值之前就已经把查询串解码了，
-    所以调用方就算把逗号百分号编码也救不回来——照样会被切成两个不相干的路径，真实文件
-    反而标不出已入库。分隔符方案在这里没有可用的转义，所以直接换成结构化的重复传参。
-    """
-    items = [p for p in paths if p]
-    return await asyncio.to_thread(get_store().lookup_paths, user_id, items)
-
-
 @router.post("/search", response_model=SearchOut)
 async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
     return await _search(body, user_id, kb_id=None)
@@ -192,7 +158,6 @@ async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
 async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
     kb = await _get_kb_or_404(kb_id, user_id)
     store = get_store()
-    sources = await asyncio.to_thread(store.list_sources, kb_id)
     counts = await asyncio.to_thread(store.status_counts, kb_id)
     listing = await asyncio.to_thread(store.list_collections, user_id)
     me = next((r for r in listing if r["id"] == kb_id), kb)
@@ -204,7 +169,6 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
         shares = _display_names([r["recipient_user_id"] for r in rows])
     return CollectionDetail(
         **{**kb, "doc_count": me.get("doc_count", 0), "ready_count": me.get("ready_count", 0)},
-        sources=[SourceOut(**s) for s in sources],
         status=counts,
         shares=shares,
     )
@@ -231,8 +195,7 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
     """级联删文档、切片、源文件；源文件目录一并清掉。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    subs = await asyncio.to_thread(get_store().delete_collection, kb_id)
-    await notify_bos_unsubscribe(subs)
+    await asyncio.to_thread(get_store().delete_collection, kb_id)
     # 文件已随文档行删掉（indexing 态的由 worker 收尾），目录空了就收掉；没空（worker 还没跑到）就留着，无害
     kb_dir = Path(settings.kb_files_dir) / str(kb_id)
     if kb_dir.is_dir() and not any(kb_dir.iterdir()):
@@ -267,7 +230,7 @@ async def list_documents(
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
     if response is not None:
         response.headers["X-Total-Count"] = str(total)
-    return [DocumentOut(**r, reindexable=bool(r["content_url"] or r["local_path"])) for r in rows]
+    return [DocumentOut(**r, reindexable=bool(r["local_path"])) for r in rows]
 
 
 # ---------------------------------------------------------------- shares
@@ -297,39 +260,6 @@ async def remove_share(kb_id: int, recipient: str, user_id: str | None = Depends
     uid = _resolve_user_id(recipient) or recipient
     await asyncio.to_thread(get_store().remove_share, kb_id, uid)
     return None
-
-
-# ---------------------------------------------------------------- sources
-@router.post("/{kb_id}/sources", response_model=SourceOut, status_code=201)
-async def add_bos_source(kb_id: int, body: SourceCreateBosFile, caller: Caller = Depends(user_or_service)):
-    """bos_file 来源：bos 建完订阅后调（服务票 + owner_user_id），或用户票直接调。
-
-    服务票带的 owner_user_id 是**外部 casdoor sub**（bos 手里只有它）；bh 内部用自己
-    生成的短 user_id，须先经 oauth 映射翻译，否则可见性判定必然 404（库 owner 存的是内部 id）。"""
-    if caller.is_service:
-        if not body.owner_user_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "服务票调用需带 owner_user_id")
-        user_id = _map_external_subject(body.owner_user_id)
-        if user_id is None:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                f"未知用户身份（该 sub 尚未在本系统登录过）: {body.owner_user_id}",
-            )
-    else:
-        user_id = caller.user_id
-    kb = await _get_kb_or_404(kb_id, user_id)
-    _require_edit(kb, user_id)
-    store = get_store()
-    # 幂等靠库里的唯一约束 + ON CONFLICT，不做"先查后插"——bos 并发重试时两个请求会
-    # 双双查到"不存在"然后各插一条，产生重复的活跃 source（之后按 subscription 删只
-    # 删得掉一条，另一条继续收事件）。
-    row = await asyncio.to_thread(
-        store.add_bos_source_idempotent,
-        kb_id,
-        root_path=body.root_path,
-        subscription_id=body.subscription_id,
-    )
-    return SourceOut(**{**row, "doc_count": 0})
 
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
@@ -362,7 +292,7 @@ async def upload_files(
     files: list[UploadFile] = File(...),
     user_id: str | None = Depends(require_write_access),
 ):
-    """无 bos 时的兜底：直接传文件进库。"""
+    """上传文件进库：落到 KB_FILES_DIR/<kb_id>/ 永久保留，再排队索引。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     src = await _upload_source(kb_id)
@@ -440,31 +370,47 @@ async def upload_files(
     return [DocumentOut(**d, reindexable=True) for d in out]
 
 
-@router.delete("/{kb_id}/sources/{source_id}", status_code=204)
-async def delete_source(kb_id: int, source_id: int, user_id: str | None = Depends(require_write_access)):
-    """用户解绑来源。服务侧（bos）请走 by-subscription 端点，只能动自己订阅对应的来源。"""
-    kb = await _get_kb_or_404(kb_id, user_id)
-    _require_edit(kb, user_id)
-    store = get_store()
-    src = await asyncio.to_thread(store.get_source, source_id)
-    if not src or src["kb_id"] != kb_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "来源不存在")
-    await asyncio.to_thread(store.delete_source, source_id)
-    if src["type"] == "bos_file" and src["bos_subscription_id"]:
-        await notify_bos_unsubscribe([src["bos_subscription_id"]])
-    return None
+async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
+    await _get_kb_or_404(kb_id, user_id)
+    doc = await asyncio.to_thread(get_store().get_document, doc_id)
+    if not doc or doc["kb_id"] != kb_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
+    return doc
 
 
-@router.delete("/{kb_id}/sources/by-subscription/{subscription_id}", status_code=204)
-async def delete_source_by_subscription(
-    kb_id: int, subscription_id: str, caller: Caller = Depends(require_service)
+@router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
+async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    return DocumentOut(**doc, reindexable=bool(doc["local_path"]))
+
+
+_INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html", ".md": "text/markdown"}
+
+
+@router.get("/{kb_id}/documents/{doc_id}/file")
+async def get_document_file(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
+    """源文件字节（预览页用）。鉴权 = 库可见；能搜到就能点开。"""
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    local = Path(doc["local_path"]) if doc["local_path"] else None
+    if local is None or not local.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "源文件不存在")
+    ext = PurePosixPath(doc["path"]).suffix.lower()
+    # 只有浏览器能安全内联渲染的几种给 inline；其余 attachment，避免把 html 之外的东西当页面执行
+    media = _INLINE_MIME.get(ext, "application/octet-stream")
+    disposition = "inline" if ext == ".pdf" else "attachment"
+    return FileResponse(
+        local, media_type=media, filename=PurePosixPath(doc["path"]).name, content_disposition_type=disposition
+    )
+
+
+@router.get("/{kb_id}/documents/{doc_id}/chunks", response_model=list[ChunkOut])
+async def list_document_chunks(
+    kb_id: int, doc_id: int, page: int | None = Query(default=None, ge=1), user_id: str | None = Depends(kb_reader)
 ):
-    """bos 侧用户撤订阅 → 通知 bh 解绑该来源（服务票）。找不到也 204（幂等）。"""
-    store = get_store()
-    src = await asyncio.to_thread(store.find_source_by_subscription, kb_id, subscription_id)
-    if src is not None:
-        await asyncio.to_thread(store.delete_source, src["id"])
-    return None
+    """转换后的文本，按切片给（预览页对非 pdf 文档展示 + 高亮用）。"""
+    await _get_doc_or_404(kb_id, doc_id, user_id)
+    rows = await asyncio.to_thread(get_store().list_chunks, doc_id, page=page)
+    return [ChunkOut(**r) for r in rows]
 
 
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=204)
@@ -475,7 +421,7 @@ async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends
     doc = await asyncio.to_thread(store.get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
-    await asyncio.to_thread(store.delete_document_by_path, doc["source_id"], doc["path"])
+    await asyncio.to_thread(store.delete_document, doc_id)
     return None
 
 
@@ -487,8 +433,8 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
     doc = await asyncio.to_thread(store.get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
-    if not doc["content_url"] and not doc["local_path"]:
-        raise HTTPException(status.HTTP_409_CONFLICT, "文档没有可用的内容来源，无法重新索引；请重新上传")
+    if not doc["local_path"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "文档没有源文件，无法重新索引；请重新上传")
     if doc["status"] == "indexing":
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
         # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。
@@ -496,69 +442,6 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
     await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()
     return {"ok": True}
-
-
-# ---------------------------------------------------------------- events (bos → bh)
-@router.post("/{kb_id}/events", status_code=202)
-async def ingest_events(kb_id: int, body: KBEventsIn, caller: Caller = Depends(require_service)):
-    store = get_store()
-    kb = await asyncio.to_thread(store.get_collection, kb_id)
-    if kb is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
-    src = await asyncio.to_thread(store.find_source_by_subscription, kb_id, body.subscription_id)
-    if src is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "订阅不存在或已撤销")
-    # 先整批校验、再整批应用：混着做的话「第 3 条 content_url 非法」会变成前两条已经
-    # 提交生效、后面的合法事件全被跳过、响应里还没有 accepted 计数——发送方若把校验
-    # 失败当作不可重试就会丢掉后半段，并且看到一个没有文档说明的部分生效状态。
-    # content_url 的 origin 必须是配置的 bos。真正的安全硬门在 pipeline._fetch 里，
-    # 这里是让误配/攻击在入队前就对调用方可见。
-    for ev in body.events:
-        if ev.op != "upsert":
-            continue
-        if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
-            continue  # 和下面的应用循环一致：这类事件本来就会被跳过，不该在这里判错
-        if not ev.content_url:
-            # 空 content_url 以前直接放行：事件被算作已接受、返回 202 并入队，然后
-            # _fetch() 必然因为"没有可拉取的内容来源"把文档标成 failed。等于畸形批次
-            # 拿到成功响应，却在库里留下一堆注定失败的文档。这里当场拒掉。
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"upsert 事件缺少 content_url: {ev.path[:80]}",
-            )
-        if not content_url_allowed(ev.content_url):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"content_url 不在允许的 bos origin 内: {ev.content_url[:80]}",
-            )
-    accepted = 0
-    queued = 0
-    for ev in body.events:
-        if ev.op == "upsert":
-            if PurePosixPath(ev.path).suffix.lower() not in SUPPORTED_EXT:
-                continue  # 图片/压缩包等直接跳过，不算错
-            _, changed = await asyncio.to_thread(
-                store.upsert_document,
-                kb_id=kb_id,
-                source_id=src["id"],
-                path=ev.path,
-                title=PurePosixPath(ev.path).name,
-                mtime=ev.mtime,
-                size=ev.size,
-                content_url=ev.content_url,
-            )
-            accepted += 1
-            queued += int(changed)
-        elif ev.op == "delete":
-            if await asyncio.to_thread(store.delete_document_by_path, src["id"], ev.path):
-                accepted += 1
-        elif ev.op == "rename":
-            if ev.old_path and await asyncio.to_thread(store.rename_document, src["id"], ev.old_path, ev.path):
-                accepted += 1
-    await asyncio.to_thread(store.touch_source, src["id"])
-    if queued:
-        get_indexer().kick()
-    return {"accepted": accepted, "queued": queued}
 
 
 # ---------------------------------------------------------------- search
@@ -589,8 +472,8 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
         doc_ids=body.filters.doc_ids or None,
         path_prefix=body.filters.path_prefix,
     )
-    bos_base = _bos_public_base()
+    hub_base = _hub_public_base()
     return SearchOut(
         took_ms=int((time.perf_counter() - t0) * 1000),
-        hits=[_hit_out(h, bos_base) for h in hits],
+        hits=[_hit_out(h, hub_base) for h in hits],
     )

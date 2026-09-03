@@ -15,22 +15,9 @@ export interface KbCollection {
   updated_at: string;
 }
 
-export interface KbSource {
-  id: number;
-  kb_id: number;
-  type: "bos_file" | "upload";
-  root_path: string;
-  bos_subscription_id: string;
-  status: string;
-  doc_count: number;
-  last_event_at: string | null;
-  created_at: string;
-}
-
 export interface KbDocument {
   id: number;
   kb_id: number;
-  source_id: number;
   reindexable: boolean;
   path: string;
   title: string;
@@ -43,7 +30,6 @@ export interface KbDocument {
 }
 
 export interface KbDetail extends KbCollection {
-  sources: KbSource[];
   status: Record<string, number>;
   shares: string[];
 }
@@ -120,8 +106,6 @@ export const deleteKbDocument = (id: number, docId: number) =>
   fetchJSON<void>(`${BASE}/${id}/documents/${docId}`, { method: "DELETE" });
 export const reindexKbDocument = (id: number, docId: number) =>
   fetchJSON<{ ok: boolean }>(`${BASE}/${id}/documents/${docId}/reindex`, { method: "POST" });
-export const deleteKbSource = (id: number, sourceId: number) =>
-  fetchJSON<void>(`${BASE}/${id}/sources/${sourceId}`, { method: "DELETE" });
 export const addKbShares = (id: number, recipients: string[]) =>
   fetchJSON<void>(`${BASE}/${id}/shares`, json({ recipients }));
 export const removeKbShare = (id: number, uid: string) =>
@@ -144,3 +128,17 @@ export async function uploadKbFiles(id: number, files: File[]): Promise<KbDocume
   }
   return res.json();
 }
+
+export interface KbChunk {
+  id: number;
+  ord: number;
+  text: string;
+  meta: { page?: number; heading?: string };
+}
+
+export const getKbDocument = (id: number, docId: number) =>
+  fetchJSON<KbDocument>(`${BASE}/${id}/documents/${docId}`);
+export const listKbDocumentChunks = (id: number, docId: number, page?: number) =>
+  fetchJSON<KbChunk[]>(`${BASE}/${id}/documents/${docId}/chunks${page ? `?page=${page}` : ""}`);
+/** 源文件地址（pdf 内联给 iframe / 其他类型下载）。同源带 cookie，不用签名。 */
+export const kbDocumentFileUrl = (id: number, docId: number) => buildApiUrl(`${BASE}/${id}/documents/${docId}/file`);
