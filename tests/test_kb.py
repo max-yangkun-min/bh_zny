@@ -583,6 +583,14 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
     assert (await c.get("/api/kb/admin/pending", headers=api["bob"])).status_code == 403
     assert [k["id"] for k in (await c.get("/api/kb/admin/pending", headers=api["admin"])).json()] == [kb_id]
+    # 管理员审核前能点开待审库看文档（bob 不行）
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["admin"])).json()["visibility"] == "pending"
+    adocs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).json()
+    assert len(adocs) == 2
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{adocs[0]['id']}/chunks", headers=api["admin"])).status_code == 200
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["bob"])).status_code == 404
+    # 但管理员不是主人：写路径没放宽，和普通人一样 404
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["admin"])).status_code == 404
     assert (await c.post(f"/api/kb/admin/{kb_id}/approve", headers=api["admin"])).status_code == 204
     detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
     assert detail["visibility"] == "public" and detail["installed"] is False and detail["owner_name"] == "alice"
@@ -822,3 +830,22 @@ async def test_document_file_and_chunks_endpoints(api):
     # bob 看不见这个库 → 404，不泄露文件
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["bob"])).status_code == 404
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
+
+
+def test_schema_reset_removes_retained_source_files(tmp_path):
+    """schema 版本不等整库重建时，文档行连同它们指向的源文件一起清掉，不然永远没人能找到这些文件。"""
+    from blade_hub.kb import store as store_mod
+
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    kb = s.create_collection(owner_user_id="u1", name="库")
+    src = s.add_source(kb["id"])
+    f = tmp_path / "kept.bin"
+    f.write_bytes(b"x")
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1, local_path=str(f))
+    s._set_meta("schema_version", "1")  # 假装是旧库
+    s.close()
+    s2 = KBStore(db)
+    assert s2._get_meta("schema_version") == str(store_mod.SCHEMA_VERSION)
+    assert s2.get_collection(kb["id"]) is None and not f.exists()
+    s2.close()

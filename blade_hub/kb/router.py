@@ -49,14 +49,21 @@ async def kb_reader(request: Request) -> str | None:
     return uid
 
 
+async def kb_admin(request: Request, _uid: str | None = Depends(kb_reader)) -> bool:
+    """当前请求是否平台管理员（bo 的 is_admin 声明；kb_reader 跑完 claims 已在 request.state 上）。
+    只用来放宽**读**：管理员审核前得能点开待审库看文档。写路径仍按主人判。"""
+    claims = getattr(request.state, "blade_auth_claims", None)
+    return bool(getattr(claims, "is_admin", False))
+
+
 
 # ---------------------------------------------------------------- helpers
-async def _get_kb_or_404(kb_id: int, user_id: str | None, *, anonymous_ok: bool = True) -> dict:
+async def _get_kb_or_404(kb_id: int, user_id: str | None, *, admin: bool = False) -> dict:
     store = get_store()
     kb = await asyncio.to_thread(store.get_collection, kb_id)
     if kb is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
-    visible = await asyncio.to_thread(store.visible_kb_ids, user_id)
+    visible = await asyncio.to_thread(store.visible_kb_ids, user_id, admin=admin)
     if kb_id not in visible:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
     return kb
@@ -240,8 +247,8 @@ async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
 
 
 @router.get("/{kb_id}", response_model=CollectionDetail)
-async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     store = get_store()
     counts = await asyncio.to_thread(store.status_counts, kb_id)
     view = await asyncio.to_thread(store.collection_view, kb_id, user_id)
@@ -278,8 +285,8 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
 
 
 @router.get("/{kb_id}/status")
-async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     counts = await asyncio.to_thread(get_store().status_counts, kb_id)
     return {"documents": counts}
 
@@ -292,13 +299,14 @@ async def list_documents(
     offset: int = Query(default=0, ge=0),
     response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
+    admin: bool = Depends(kb_admin),
 ):
     """分页返回；总数放在 ``X-Total-Count`` 响应头里（响应体保持数组，前端不用改结构）。
 
     没有分页参数时超出 200 份的文档在 UI 和 API 上都枚举不到——它们的失败状态、重建
     索引、删除入口全都够不着，前端轮询也会因为看不到仍在 pending 的旧文档而提前停。
     """
-    await _get_kb_or_404(kb_id, user_id)
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     store = get_store()
     rows = await asyncio.to_thread(store.list_documents, kb_id, status=status_, limit=limit, offset=offset)
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
@@ -415,8 +423,8 @@ async def upload_files(
     return [DocumentOut(**d, reindexable=True) for d in out]
 
 
-async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
-    await _get_kb_or_404(kb_id, user_id)
+async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin: bool = False) -> dict:
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     doc = await asyncio.to_thread(get_store().get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
@@ -424,8 +432,8 @@ async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
 
 
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
-async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     return DocumentOut(**doc, reindexable=bool(doc["local_path"]))
 
 
@@ -433,9 +441,11 @@ _INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/h
 
 
 @router.get("/{kb_id}/documents/{doc_id}/file")
-async def get_document_file(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
+async def get_document_file(
+    kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+):
     """源文件字节（预览页用）。鉴权 = 库可见；能搜到就能点开。"""
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     local = Path(doc["local_path"]) if doc["local_path"] else None
     if local is None or not local.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "源文件不存在")
@@ -450,10 +460,14 @@ async def get_document_file(kb_id: int, doc_id: int, user_id: str | None = Depen
 
 @router.get("/{kb_id}/documents/{doc_id}/chunks", response_model=list[ChunkOut])
 async def list_document_chunks(
-    kb_id: int, doc_id: int, page: int | None = Query(default=None, ge=1), user_id: str | None = Depends(kb_reader)
+    kb_id: int,
+    doc_id: int,
+    page: int | None = Query(default=None, ge=1),
+    user_id: str | None = Depends(kb_reader),
+    admin: bool = Depends(kb_admin),
 ):
     """转换后的文本，按切片给（预览页对非 pdf 文档展示 + 高亮用）。"""
-    await _get_doc_or_404(kb_id, doc_id, user_id)
+    await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     rows = await asyncio.to_thread(get_store().list_chunks, doc_id, page=page)
     return [ChunkOut(**r) for r in rows]
 

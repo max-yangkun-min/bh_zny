@@ -176,6 +176,16 @@ class KBStore:
         if ver == str(SCHEMA_VERSION):
             return
         logger.warning("kb: kb.db schema v%s → v%d，重建（旧数据丢弃）", ver, SCHEMA_VERSION)
+        # 行没了就再也找不到源文件，先把它们删掉，不然永久占盘
+        has_docs = self._w.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_documents'"
+        ).fetchone()
+        if has_docs:
+            try:
+                rows = self._w.execute("SELECT local_path, status FROM kb_documents WHERE local_path != ''").fetchall()
+                self._cleanup_local_paths(rows, force=True)
+            except sqlite3.OperationalError:  # 更老的表结构没有这些列：没有源文件可清
+                pass
         for t in _ALL_TABLES + ("kb_chunks_vec",):
             self._w.execute(f"DROP TABLE IF EXISTS {t}")
         self._w.commit()
@@ -266,12 +276,12 @@ class KBStore:
                 raise
             self._cleanup_local_paths(pending_uploads)
 
-    def visible_kb_ids(self, user_id: str | None) -> list[int]:
+    def visible_kb_ids(self, user_id: str | None, *, admin: bool = False) -> list[int]:
         """可见（能读、能搜、能点开原文）= 自己的 + 无主的 + 已上架(public)。匿名（auth 关）：全部。
-        pending 只有主人可见；管理员审核走 list_pending，不经这里。"""
+        pending 只有主人可见；管理员（admin=True）全部可见——审核前得能点开看文档。"""
         conn = self._read()
         try:
-            if user_id is None:
+            if user_id is None or admin:
                 rows = conn.execute("SELECT id FROM kb_collections").fetchall()
             else:
                 rows = conn.execute(
