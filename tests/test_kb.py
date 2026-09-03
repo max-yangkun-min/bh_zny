@@ -18,7 +18,7 @@ from blade_hub.kb import parse as parse_mod
 from blade_hub.kb.parse import UnsupportedFile, parse_bytes
 from blade_hub.kb import router as router_mod
 from blade_hub.kb.router import _read_bounded
-from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
+from blade_hub.kb.store import SCHEMA_VERSION, ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
 
 
@@ -584,6 +584,14 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
     assert (await c.get("/api/kb/admin/pending", headers=api["bob"])).status_code == 403
     assert [k["id"] for k in (await c.get("/api/kb/admin/pending", headers=api["admin"])).json()] == [kb_id]
+    # 管理员审核前能点开待审库看文档（bob 不行）
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["admin"])).json()["visibility"] == "pending"
+    adocs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).json()
+    assert len(adocs) == 2
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{adocs[0]['id']}/chunks", headers=api["admin"])).status_code == 200
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["bob"])).status_code == 404
+    # 但管理员不是主人：写路径没放宽，和普通人一样 404
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["admin"])).status_code == 404
     assert (await c.post(f"/api/kb/admin/{kb_id}/approve", headers=api["admin"])).status_code == 204
     detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
     assert detail["visibility"] == "public" and detail["installed"] is False and detail["owner_name"] == "alice"
@@ -944,3 +952,29 @@ async def test_bos_import_batch_size_cap(api, bos, monkeypatch):
     assert r.status_code == 202
     assert [d["path"] for d in r.json()["documents"]] == ["a.md"]
     assert r.json()["errors"][0]["path"] == "b.md" and "上限" in r.json()["errors"][0]["error"]
+
+
+def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
+    """v1 库升级：不逐表 DROP（kb_chunks_vec 是 vec0 虚表，没装 sqlite-vec 连 DROP 都会炸），
+    直接换文件；留在盘上的源文件先清掉，否则行没了就永远找不到它们。"""
+    import sqlite3 as _sq
+
+    db = tmp_path / "kb.db"
+    staged = tmp_path / "old_upload.bin"
+    staged.write_bytes(b"x")
+    conn = _sq.connect(db)
+    conn.executescript(
+        "CREATE TABLE kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "INSERT INTO kb_meta VALUES('schema_version','1');"
+        "CREATE TABLE kb_documents(id INTEGER PRIMARY KEY, local_path TEXT NOT NULL DEFAULT '');"
+        f"INSERT INTO kb_documents(local_path) VALUES('{staged}');"
+        # 模拟没有模块也打不开的虚表：sqlite 允许建 vec0 声明但没模块时任何操作都报错
+    )
+    conn.commit()
+    conn.close()
+    s = KBStore(db)
+    assert s._get_meta("schema_version") == str(SCHEMA_VERSION)
+    assert not staged.exists()
+    kb = s.create_collection(owner_user_id="u", name="新库")
+    assert s.get_collection(kb["id"])["name"] == "新库"
+    s.close()

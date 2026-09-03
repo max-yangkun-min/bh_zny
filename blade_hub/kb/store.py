@@ -146,9 +146,10 @@ END;
 """
 
 
-SCHEMA_VERSION = 4
-# v1 → v4：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、网盘来源字段、FTS 加标题/小标题列。
-# 不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
+SCHEMA_VERSION = 5
+# v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
+# v4 → v5：文档加网盘来源字段（source_type / source_path）。
+# 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
 _ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
@@ -170,7 +171,13 @@ class KBStore:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
 
     def _reset_if_old_schema(self) -> None:
-        """schema_version 对不上就整库重建（数据丢弃）。只认 kb_meta 存在且版本不等的情况。"""
+        """schema_version 对不上就整库重建（数据丢弃）。只认 kb_meta 存在且版本不等的情况。
+
+        重建靠**换掉数据库文件**，不逐表 DROP：v1 库里的 ``kb_chunks_vec`` 是 vec0 虚表，
+        本版本已不再装 sqlite-vec，没有模块时连 DROP TABLE 都会报 ``no such module: vec0``，
+        逐表删会在删了一半的地方炸掉、留下半残的库。删文件之前先把 ``local_path`` 指着的
+        源文件清掉——行没了就再没人能找到这些文件（每份最多 50MB）。
+        """
         has_meta = self._w.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_meta'"
         ).fetchone()
@@ -180,9 +187,24 @@ class KBStore:
         if ver == str(SCHEMA_VERSION):
             return
         logger.warning("kb: kb.db schema v%s → v%d，重建（旧数据丢弃）", ver, SCHEMA_VERSION)
-        for t in _ALL_TABLES + ("kb_chunks_vec",):
-            self._w.execute(f"DROP TABLE IF EXISTS {t}")
-        self._w.commit()
+        try:
+            rows = self._w.execute("SELECT local_path FROM kb_documents WHERE local_path != ''").fetchall()
+        except sqlite3.Error:  # 老到连 kb_documents 都没有：没有文件可清
+            rows = []
+        for r in rows:
+            try:
+                Path(r["local_path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+        if self.path == ":memory:":
+            for t in _ALL_TABLES:
+                self._w.execute(f"DROP TABLE IF EXISTS {t}")
+            self._w.commit()
+            return
+        self._w.close()
+        for suffix in ("", "-wal", "-shm"):
+            Path(self.path + suffix).unlink(missing_ok=True)
+        self._w = self._connect()
 
     # ------------------------------------------------------------------ conn
     def _connect(self) -> sqlite3.Connection:
@@ -270,12 +292,12 @@ class KBStore:
                 raise
             self._cleanup_local_paths(pending_uploads)
 
-    def visible_kb_ids(self, user_id: str | None) -> list[int]:
+    def visible_kb_ids(self, user_id: str | None, *, admin: bool = False) -> list[int]:
         """可见（能读、能搜、能点开原文）= 自己的 + 无主的 + 已上架(public)。匿名（auth 关）：全部。
-        pending 只有主人可见；管理员审核走 list_pending，不经这里。"""
+        pending 只有主人可见；管理员（admin=True）全部可见——审核前得能点开看文档。"""
         conn = self._read()
         try:
-            if user_id is None:
+            if user_id is None or admin:
                 rows = conn.execute("SELECT id FROM kb_collections").fetchall()
             else:
                 rows = conn.execute(

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { BookOpen, CirclePlus, FileText, X } from "lucide-react";
 import PageHeader, { headerActionClass } from "../components/PageHeader";
@@ -31,15 +31,22 @@ export default function KbListPage() {
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
+  // 切 tab 时上一个 tab 的请求可能还在飞，慢的那个回来会把当前 tab 的列表盖掉
+  // （市场的卡片被渲染成待审的审核按钮）。每次 load 领一个序号，只有最新的那次才写状态。
+  const loadSeqRef = useRef(0);
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      setItems(tab === "pending" ? await adminListPendingKbs() : await listKbs(tab === "mine" ? "mine" : "market"));
+      const rows = tab === "pending" ? await adminListPendingKbs() : await listKbs(tab === "mine" ? "mine" : "market");
+      if (seq !== loadSeqRef.current) return;
+      setItems(rows);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : "加载知识库失败");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
   useEffect(() => {
