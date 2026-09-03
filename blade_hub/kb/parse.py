@@ -16,6 +16,7 @@ import json
 import re
 import zipfile
 from pathlib import PurePosixPath
+from typing import Iterator
 from xml.etree import ElementTree as ET
 
 Page = tuple[int | None, str]
@@ -115,11 +116,30 @@ def _open_office_zip(data: bytes) -> zipfile.ZipFile:
     return z
 
 
-def _xml(z: zipfile.ZipFile, name: str) -> ET.Element:
+# 一个 xml part 里目标元素（段落 / 行 / 幻灯片段落…）的上限：字节预算管不住"几百万个极小元素"
+# 这种高压缩结构，流式解析后每个元素虽然清空了，空壳还挂在树上，数量得有个顶。
+_MAX_XML_NODES = 2_000_000
+
+
+def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
+    """流式迭代 part 里所有 `tag` 元素：不把整棵树建在内存里，每个元素用完就清空。
+
+    子树在 yield 时是完整的（"end" 事件），调用方可以在它上面继续 `.iter()`。
+    """
     try:
-        return ET.fromstring(_read_zip_entry_bounded(z, name, _MAX_XML_BYTES))
+        data = _read_zip_entry_bounded(z, name, _MAX_XML_BYTES)
     except KeyError as exc:
         raise UnsupportedFile(f"文档缺少 {name}") from exc
+    seen = 0
+    try:
+        for _event, elem in ET.iterparse(io.BytesIO(data), events=("end",)):
+            if elem.tag != tag:
+                continue
+            seen += 1
+            if seen > _MAX_XML_NODES:
+                raise UnsupportedFile(f"{name} 元素过多")
+            yield elem
+            elem.clear()
     except ET.ParseError as exc:
         raise UnsupportedFile(f"{name} 不是有效的 xml") from exc
 
@@ -130,7 +150,7 @@ def _docx_heading_styles(z: zipfile.ZipFile) -> dict[str, int]:
     if "word/styles.xml" not in z.namelist():
         return {}
     levels: dict[str, int] = {}
-    for st in _xml(z, "word/styles.xml").iter(f"{_NS_W}style"):
+    for st in _iter_xml(z, "word/styles.xml", f"{_NS_W}style"):
         sid = st.get(f"{_NS_W}styleId") or ""
         name_el = st.find(f"{_NS_W}name")
         name = (name_el.get(f"{_NS_W}val") if name_el is not None else "") or ""
@@ -141,17 +161,16 @@ def _docx_heading_styles(z: zipfile.ZipFile) -> dict[str, int]:
 
 
 def _docx_to_text(data: bytes) -> str:
+    lines: list[str] = []
     with _open_office_zip(data) as z:
         levels = _docx_heading_styles(z)
-        root = _xml(z, "word/document.xml")
-    lines: list[str] = []
-    for p in root.iter(f"{_NS_W}p"):
-        txt = "".join(t.text or "" for t in p.iter(f"{_NS_W}t")).strip()
-        if not txt:
-            continue
-        style = p.find(f"{_NS_W}pPr/{_NS_W}pStyle")
-        level = levels.get(style.get(f"{_NS_W}val") or "", 0) if style is not None else 0
-        lines.append(("#" * level + " " + txt) if level else txt)
+        for p in _iter_xml(z, "word/document.xml", f"{_NS_W}p"):
+            txt = "".join(t.text or "" for t in p.iter(f"{_NS_W}t")).strip()
+            if not txt:
+                continue
+            style = p.find(f"{_NS_W}pPr/{_NS_W}pStyle")
+            level = levels.get(style.get(f"{_NS_W}val") or "", 0) if style is not None else 0
+            lines.append(("#" * level + " " + txt) if level else txt)
     return "\n\n".join(lines)
 
 
@@ -168,11 +187,11 @@ def _pptx_slide_order(z: zipfile.ZipFile) -> list[tuple[int, str]]:
     if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
         rels = {
             r.get("Id"): "ppt/" + (r.get("Target") or "").lstrip("/").removeprefix("ppt/")
-            for r in _xml(z, "ppt/_rels/presentation.xml.rels").iter(f"{_NS_REL}Relationship")
+            for r in _iter_xml(z, "ppt/_rels/presentation.xml.rels", f"{_NS_REL}Relationship")
         }
         ordered = [
             rels.get(sld.get(f"{_NS_R}id") or "", "")
-            for sld in _xml(z, "ppt/presentation.xml").iter(f"{_NS_P}sldId")
+            for sld in _iter_xml(z, "ppt/presentation.xml", f"{_NS_P}sldId")
         ]
         ordered = [n for n in ordered if n in names]
         if ordered:
@@ -185,9 +204,8 @@ def _pptx_to_pages(data: bytes) -> list[Page]:
     pages: list[Page] = []
     with _open_office_zip(data) as z:
         for no, name in _pptx_slide_order(z):
-            root = _xml(z, name)
             paras: list[str] = []
-            for p in root.iter(f"{_NS_A}p"):
+            for p in _iter_xml(z, name, f"{_NS_A}p"):
                 txt = "".join(t.text or "" for t in p.iter(f"{_NS_A}t")).strip()
                 if txt:
                     paras.append(txt)
@@ -228,16 +246,16 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
     with _open_office_zip(data) as z:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in z.namelist():
-            for si in _xml(z, "xl/sharedStrings.xml").iter(f"{_NS_S}si"):
+            for si in _iter_xml(z, "xl/sharedStrings.xml", f"{_NS_S}si"):
                 shared.append("".join(t.text or "" for t in si.iter(f"{_NS_S}t")))
         # sheet 名在 workbook.xml，文件路径要经 rels 映射；两者都缺就按 sheetN 顺序兜底
         names: list[tuple[str, str]] = []  # (sheet name, part path)
         if "xl/workbook.xml" in z.namelist() and "xl/_rels/workbook.xml.rels" in z.namelist():
             rels = {
                 r.get("Id"): r.get("Target") or ""
-                for r in _xml(z, "xl/_rels/workbook.xml.rels").iter("{http://schemas.openxmlformats.org/package/2006/relationships}Relationship")
+                for r in _iter_xml(z, "xl/_rels/workbook.xml.rels", "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship")
             }
-            for sh in _xml(z, "xl/workbook.xml").iter(f"{_NS_S}sheet"):
+            for sh in _iter_xml(z, "xl/workbook.xml", f"{_NS_S}sheet"):
                 target = rels.get(sh.get(f"{_NS_R}id") or "", "")
                 if target:
                     target = target.lstrip("/")
@@ -254,7 +272,7 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
             if path not in z.namelist():
                 continue
             rows: list[str] = []
-            for row in _xml(z, path).iter(f"{_NS_S}row"):
+            for row in _iter_xml(z, path, f"{_NS_S}row"):
                 # 按单元格坐标（r="C2" → 第 3 列）落位，空列留占位，值才不会挤到前面的列、
                 # 跟表头错位。没有 r 属性的按出现顺序接在后面。
                 cells: dict[int, str] = {}

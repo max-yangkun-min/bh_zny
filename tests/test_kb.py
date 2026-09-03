@@ -223,6 +223,16 @@ def test_parse_xlsx_shared_string_amplification_capped(tmp_path, monkeypatch):
         parse_bytes("amp.xlsx", data)
 
 
+def test_office_xml_node_budget(tmp_path, monkeypatch):
+    """xml 字节数不大、元素数极多的 part（高压缩的几百万个小元素）要被元素上限拦住，而不是先建整棵树。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XML_NODES", 100)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 500))
+    data = _office_zip(tmp_path, "nodes.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("nodes.xlsx", data)
+
+
 def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
     """1000 行、每行只在合法的最后一列 XFD 有值：不能每行铺 16384 个字段。"""
     import time
