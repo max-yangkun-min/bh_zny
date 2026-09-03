@@ -47,6 +47,26 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # 所以再加一层整批的件数 + 总字节上限。
 _MAX_UPLOAD_FILES = 50
 _MAX_UPLOAD_BATCH_BYTES = 200 * 1024 * 1024
+
+
+def _local_name(name: str) -> str:
+    """源文件在 kb_files_dir 里的落盘名：不透明 uuid + 有界后缀。原文件名只进数据库的 title/path，
+    不拼进路径——接近 255 字节的合法文件名加上 uuid 前缀会 ENAMETOOLONG。"""
+    suffix = PurePosixPath(name).suffix.lower()[:16]
+    return f"{uuid.uuid4().hex}{suffix}"
+
+
+# 同一文档的刷新在进程内串行：两次重叠刷新不管谁先提交，后一次都会重新 stat 看最新状态，
+# 不会出现「同秒不同大小」这类版本条件分不出先后的情况。
+# ponytail: 进程内锁，按 doc_id 常驻不清理（每个只是一个 Lock 对象）；bh 拆多实例时要换成库级锁。
+_refresh_locks: dict[int, asyncio.Lock] = {}
+
+
+def _refresh_lock(doc_id: int) -> asyncio.Lock:
+    lock = _refresh_locks.get(doc_id)
+    if lock is None:
+        lock = _refresh_locks[doc_id] = asyncio.Lock()
+    return lock
 async def kb_reader(request: Request) -> str | None:
     """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
     uid = await optional_user_id_strict_token(request)
@@ -391,7 +411,7 @@ async def upload_files(
                     status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                     f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限",
                 )
-            local = updir / f"{uuid.uuid4().hex}_{name}"
+            local = updir / _local_name(name)
             await asyncio.to_thread(local.write_bytes, data)
             staged.append((name, local, len(data)))
     except BaseException:
@@ -542,7 +562,7 @@ async def _pull_from_bos(
     data = await bos.download(client, path, limit=budget if budget is not None else _MAX_UPLOAD_BYTES)
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
-    local = updir / f"{uuid.uuid4().hex}_{st.name}"
+    local = updir / _local_name(st.name)
     # 文件归属：upsert（shield 过的）一旦启动，行就可能落库指向这份文件，之后不能再删；
     # 在那之前（写盘、取 source 行）任何失败或取消都要把文件清掉。写盘线程被取消时可能
     # 还没跑完，所以清理挂在写盘任务的完成回调上，而不是立刻 unlink。
@@ -611,7 +631,17 @@ async def add_documents_from_bos(
 
 async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
     """返回 (状态, 本次下载的字节数)。budget 给了就是这一批剩余的字节预算，不够不拉。"""
+    doc_id = int(doc["id"])
+    async with _refresh_lock(doc_id):
+        # 拿到锁之后重读一次：前一个重叠的刷新可能已经把行更新了
+        doc = await asyncio.to_thread(get_store().get_document, doc_id) or doc
+        return await _refresh_one_locked(bos, client, doc, budget=budget)
+
+
+async def _refresh_one_locked(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
     store = get_store()
+    if doc["source_type"] != "bos":
+        return "skipped", 0
     try:
         st = await bos.stat(client, doc["source_path"])
     except BosSourceError as exc:

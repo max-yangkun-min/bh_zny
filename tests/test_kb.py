@@ -1143,3 +1143,16 @@ async def test_overlapping_refresh_does_not_overwrite_newer_copy(api, bos, monke
     assert r["queued"] == 1
     d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
     assert d["mtime"] == 4 and d["size"] == 10
+
+
+async def test_bos_import_long_basename(api, bos):
+    """接近 255 字节的合法文件名也能落盘：本地名是 uuid + 后缀，原名只进 title/path。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    name = "长" * 80 + ".md"  # 80×3 字节 + 3 = 243 字节，加 uuid 前缀就超 255
+    bos["files"][name] = (b"x", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": [name]}, headers=api["alice"])
+    assert r.status_code == 202 and not r.json()["errors"], r.text
+    assert r.json()["documents"][0]["title"] == name
+    up = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", (name, b"y", "text/markdown"))], headers=api["alice"])
+    assert up.status_code == 202
