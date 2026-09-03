@@ -28,7 +28,6 @@ _TAG_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.S | re.I)
 _H_OPEN_RE = re.compile(r"<h([1-6])[^>]*>", re.I)
 _H_CLOSE_RE = re.compile(r"</h[1-6]\s*>", re.I)
 _HTML_RE = re.compile(r"<[^>]+>")
-_WS_RE = re.compile(r"[ \t\r\f\v]+")
 _HEADING_STYLE_RE = re.compile(r"heading\s*([1-6])|^标题\s*([1-6])$", re.I)
 
 _NS_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -50,10 +49,16 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+_TRAIL_WS_RE = re.compile(r"[ \t\r\f\v]+$", re.M)
+_INNER_WS_RE = re.compile(r"(?<=\S)[ \t\r\f\v]+")
+
+
 def _clean(text: str) -> str:
+    """去 NUL、行尾空白，行内连续空白压成一个；**行首缩进保留**——代码、YAML、Markdown 列表
+    的层级全靠它，压掉就变成 `def f():\nreturn 1`。"""
     text = text.replace("\x00", "")
-    text = _WS_RE.sub(" ", text)
-    text = re.sub(r" ?\n ?", "\n", text)
+    text = _TRAIL_WS_RE.sub("", text)
+    text = _INNER_WS_RE.sub(" ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
@@ -71,6 +76,9 @@ _MAX_XML_BYTES = 50 * 1024 * 1024
 # 整个压缩包累计解压上限：pptx 几百张幻灯片 / xlsx 几十个 sheet 每个都不超单条上限，加起来
 # 照样能把进程撑爆，所以再按包记一笔总账（挂在 ZipFile 实例上，随包销毁）。
 _MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
+# xlsx 渲染文本总量上限：几十万个小单元格引用同一条 100KB 的共享字符串，xml 和解压预算都不超，
+# 拼出来的文本却能到几十 GB。解压预算管不住这种放大，按渲染出来的字符数另记一笔。
+_MAX_XLSX_TEXT_CHARS = 20_000_000
 _ZIP_READ_CHUNK = 1024 * 1024
 
 
@@ -241,6 +249,7 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
                 for n in sorted(z.namelist())
                 if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)
             ]
+        rendered = 0
         for idx, (sheet_name, path) in enumerate(names, start=1):
             if path not in z.namelist():
                 continue
@@ -265,6 +274,9 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
                     if col is None:
                         col = (max(cells) + 1) if cells else 0
                     cells[col] = val.strip()
+                    rendered += len(val)
+                    if rendered > _MAX_XLSX_TEXT_CHARS:
+                        raise UnsupportedFile("表格内容过大（超过渲染文本上限）")
                 present = sorted(k for k, v in cells.items() if v)
                 if not present:
                     continue

@@ -201,6 +201,28 @@ def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
     assert parse_bytes("bad.xlsx", data) == [(1, "a | b")]  # 畸形引用按出现顺序接在后面，不铺占位
 
 
+def test_clean_keeps_indentation():
+    assert parse_mod._clean("def f():\n    return 1   \n\n\n\n- a\n  - b\r\n") == "def f():\n    return 1\n\n- a\n  - b"
+    assert parse_mod._clean("a   b\t\tc") == "a b c"
+
+
+def test_parse_xlsx_shared_string_amplification_capped(tmp_path, monkeypatch):
+    """几十万个小单元格引用同一条大共享字符串：xml 和解压预算都不超，渲染出来却是几十 GB。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XLSX_TEXT_CHARS", 50_000)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    cells = "".join(f'<row r="{i}"><c r="A{i}" t="s"><v>0</v></c></row>' for i in range(1, 200))
+    data = _office_zip(
+        tmp_path,
+        "amp.xlsx",
+        {
+            "xl/sharedStrings.xml": f'<sst xmlns="{s}"><si><t>{"毛" * 1000}</t></si></sst>',
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{cells}</sheetData></worksheet>',
+        },
+    )
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("amp.xlsx", data)
+
+
 def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
     """1000 行、每行只在合法的最后一列 XFD 有值：不能每行铺 16384 个字段。"""
     import time
