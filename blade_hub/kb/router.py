@@ -412,7 +412,9 @@ async def upload_files(
     committed = 0
     try:
         for name, local, size in staged:
-            doc_id, _ = await asyncio.to_thread(
+            # shield：取消时线程里的写入照样跑完，这份文件按"可能已落库"处理、不清理
+            # （否则 indexer 会拿到一条指向不存在文件的 pending 行）。
+            upsert = asyncio.shield(asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id,
                 source_id=src["id"],
@@ -422,7 +424,12 @@ async def upload_files(
                 size=size,
                 local_path=str(local),
                 force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
-            )
+            ))
+            try:
+                doc_id, _ = await upsert
+            except asyncio.CancelledError:
+                committed += 1
+                raise
             committed += 1  # 行已落库并引用 local，从这一刻起这份文件归 indexer 管
             out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
     except BaseException:
@@ -506,11 +513,15 @@ async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: Bo
         # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
         # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
         src = await _source(kb_id, "bos")
-        doc_id, _ = await asyncio.to_thread(
+        # shield：请求被取消时线程里的写入照样跑完；行一旦落库就指向这份文件，不能在
+        # CancelledError 里把它删了（否则 indexer 拿到一条指向不存在文件的 pending 行）。
+        doc_id, _ = await asyncio.shield(asyncio.to_thread(
             store.upsert_document,
             kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
             local_path=str(local), force=True, source_type="bos", source_path=path,
-        )
+        ))
+    except asyncio.CancelledError:
+        raise
     except BaseException:
         local.unlink(missing_ok=True)
         raise
@@ -545,19 +556,24 @@ async def add_documents_from_bos(
     return out
 
 
-async def _refresh_one(bos: BosFiles, client, doc: dict) -> str:
+async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
+    """返回 (状态, 本次下载的字节数)。budget 给了就是这一批剩余的字节预算，不够不拉。"""
     store = get_store()
     try:
         st = await bos.stat(client, doc["source_path"])
     except BosSourceError as exc:
         if exc.status_code == 404:
             await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
-            return "source_missing"
+            return "source_missing", 0
         raise
     if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
-        return "unchanged"
-    await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st)
-    return "queued"
+        return "unchanged", 0
+    if budget is not None and st.size > budget:
+        raise BosSourceError(
+            f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，剩余文档请再刷新一次", status_code=413
+        )
+    row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st)
+    return "queued", int(row["size"])
 
 
 @router.post("/{kb_id}/documents/{doc_id}/refresh", response_model=RefreshOut)
@@ -573,7 +589,7 @@ async def refresh_document(kb_id: int, doc_id: int, request: Request, user_id: s
     bos = BosFiles.from_request(request)
     try:
         async with bos.client() as client:
-            result = await _refresh_one(bos, client, doc)
+            result, _ = await _refresh_one(bos, client, doc)
     except BosSourceError as exc:
         raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     if result == "queued":
@@ -589,13 +605,17 @@ async def refresh_all(kb_id: int, request: Request, user_id: str | None = Depend
     bos = BosFiles.from_request(request)
     out = RefreshAllOut()
     docs = await asyncio.to_thread(get_store().list_bos_documents, kb_id)
+    total = 0  # 整批字节上限同 from-bos：很多小文件同时变大不能一次拉几十 GB
     async with bos.client() as client:
         for doc in docs:
             if doc["status"] == "indexing":
-                out.unchanged += 1
+                # 正在索引的这份不动（换文件会让 worker 的 CAS 白跑）；如实报 skipped，
+                # 让用户知道要再刷一次，而不是谎称 unchanged。
+                out.skipped += 1
                 continue
             try:
-                r = await _refresh_one(bos, client, doc)
+                r, n = await _refresh_one(bos, client, doc, budget=_MAX_UPLOAD_BATCH_BYTES - total)
+                total += n
                 setattr(out, r, getattr(out, r) + 1)
             except BosSourceError as exc:
                 out.errors.append(FromBosError(path=doc["source_path"], error=str(exc)))

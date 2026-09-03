@@ -978,3 +978,24 @@ def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
     kb = s.create_collection(owner_user_id="u", name="新库")
     assert s.get_collection(kb["id"])["name"] == "新库"
     s.close()
+
+
+async def test_refresh_all_batch_cap_and_indexing_skipped(api, bos, monkeypatch):
+    """全部刷新：整批字节上限同 from-bos；正在索引的文档如实报 skipped 而不是 unchanged。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"1", 1)
+    bos["files"]["b.md"] = (b"1", 1)
+    bos["files"]["c.md"] = (b"1", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md", "b.md", "c.md"]}, headers=api["alice"])
+    docs = {d["path"]: d for d in r.json()["documents"]}
+    await api["drain"]()
+    # 三个都在网盘上变大；预算只够拉一个
+    for p in ("a.md", "b.md", "c.md"):
+        bos["files"][p] = (b"123456", 2)
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
+    # c 正在索引（先打回 pending 再 claim）
+    api["store"].set_document_status(docs["c.md"]["id"], "pending")
+    assert api["store"].claim(docs["c.md"]["id"]) is not None
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["queued"] == 1 and r["skipped"] == 1 and len(r["errors"]) == 1 and "上限" in r["errors"][0]["error"]

@@ -100,6 +100,7 @@ class RefreshAllOut(BaseModel):
     queued: int = 0
     unchanged: int = 0
     source_missing: int = 0
+    skipped: int = 0  # 正在索引中、这轮没碰的（网盘上可能已变，需要再刷一次）
     errors: list[FromBosError] = []
 
 

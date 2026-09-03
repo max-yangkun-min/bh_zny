@@ -170,4 +170,4 @@ export const addKbDocumentsFromBos = (id: number, paths: string[]) =>
 export const refreshKbDocument = (id: number, docId: number) =>
   fetchJSON<{ status: "queued" | "unchanged" | "source_missing" }>(`${BASE}/${id}/documents/${docId}/refresh`, { method: "POST" });
 export const refreshKb = (id: number) =>
-  fetchJSON<{ queued: number; unchanged: number; source_missing: number; errors: { path: string; error: string }[] }>(`${BASE}/${id}/refresh`, { method: "POST" });
+  fetchJSON<{ queued: number; unchanged: number; source_missing: number; skipped: number; errors: { path: string; error: string }[] }>(`${BASE}/${id}/refresh`, { method: "POST" });
