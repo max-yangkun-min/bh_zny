@@ -31,10 +31,13 @@
 kb_collections   id, owner_user_id, name, description,
                  visibility ENUM(private, pending, public), reviewed_by, reviewed_at, reject_reason,
                  created_at, updated_at
-kb_documents     id, kb_id, title, path(库内展示路径), file_path(bh 本地存储相对路径), mime, size, content_hash,
-                 source_type ENUM(upload, bos), source_path(bos 网盘路径，source=bos 时), source_mtime, source_size,
-                 status ENUM(pending, indexing, ready, failed, source_missing), error, page_count, created_at, updated_at
+kb_sources       每库一条内部 type='upload' 行，不对外暴露（kb_documents 的唯一键挂在它上，拆掉收益为零）
+kb_documents     id, kb_id, source_id, path(库内展示路径), title, local_path(bh 本地源文件), mtime, size, content_hash,
+                 source_type ENUM(upload, bos), source_path(bos 网盘路径)，mtime/size 对 bos 来源就是拉取时网盘上的值（刷新判变化用）,
+                 status ENUM(pending, indexing, ready, failed, source_missing), error, chunk_count, updated_at
 kb_installs      kb_id, user_id, created_at          -- 市场「安装」
+kb_chunks        id, kb_id, doc_id, ord, text, tokens, title_tokens, heading_tokens, meta_json
+schema_version   4；启动时版本不等直接 drop 重建（v1 只有 alpha 数据）
 ```
 
 `kb_chunks` 一行 = 一页或一节，`kb_chunks_fts`（FTS5，content 表外置）列 `title, heading, text`，写入前 jieba `lcut_for_search` 预分词；`bm25(fts, 3.0, 2.0, 1.0)` 给标题、小标题加权。
@@ -46,7 +49,7 @@ kb_installs      kb_id, user_id, created_at          -- 市场「安装」
 可见 = 自己的 ∪ public ∪（admin：全部）。**默认检索范围 = 自己的 ∪ 已安装的**。
 
 ```
-GET    /api/kb                              ?scope=mine|installed|market   默认 mine+installed（ba @ 联想用这个）
+GET    /api/kb                              ?scope=default|mine|installed|market|all   default = mine+installed（ba @ 联想用这个）
 POST   /api/kb                              {name, description?}
 GET    /api/kb/{id}                         详情 + 文档统计 + 索引状态
 PATCH  /api/kb/{id}                         {name?, description?}
@@ -57,10 +60,11 @@ POST   /api/kb/{id}/documents/from-bos      {paths[]}  bh 用请求里的用户�
 GET    /api/kb/{id}/documents
 DELETE /api/kb/{id}/documents/{doc_id}
 POST   /api/kb/{id}/documents/{doc_id}/reindex
-POST   /api/kb/{id}/documents/{doc_id}/refresh      source=bos 才有；重新 download，mtime+size 未变则跳过；404 → source_missing
-POST   /api/kb/{id}/refresh                         全部 bos 来源刷新
-GET    /api/kb/{id}/documents/{doc_id}/file         源文件字节（预览页用），鉴权=可见
-GET    /api/kb/{id}/documents/{doc_id}/text?page=   转换后的文本（非 pdf 的预览高亮用）
+POST   /api/kb/{id}/documents/{doc_id}/refresh      source=bos 才有 → {status: queued|unchanged|source_missing}
+POST   /api/kb/{id}/refresh                         全部 bos 来源刷新 → {queued, unchanged, source_missing, errors[]}
+GET    /api/kb/{id}/documents/{doc_id}              单文档
+GET    /api/kb/{id}/documents/{doc_id}/file         源文件字节（pdf inline，其余 attachment），鉴权=可见
+GET    /api/kb/{id}/documents/{doc_id}/chunks?page= 切片文本（非 pdf 的预览展示 + 高亮用）
 
 POST   /api/kb/search                       {q, top_k=8, kb_ids?[]}  见 3.1
 POST   /api/kb/{id}/search
@@ -70,10 +74,10 @@ POST   /api/kb/{id}/unpublish               主人撤回 → private（已安装
 POST   /api/kb/{id}/install  /  DELETE /api/kb/{id}/install
 
 GET    /api/kb/admin/pending                管理员待审
-POST   /api/kb/admin/{id}/approve  /  /reject {reason}  /  /takedown
+POST   /api/kb/admin/{id}/approve  /  /reject {reason}  /  /takedown {reason}   （/admin/* 必须声明在 /{kb_id} 之前）
 POST   /api/kb/admin/reindex-all            换分词或切片规则后全量重建
 
-GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择」用，前端不跨域直连 bos）
+GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择」用，前端不跨域直连 bos）；未接入 bos 的环境 503
 ```
 
 ### 3.1 检索响应（ba 依赖，形状不变）
@@ -100,7 +104,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 - **我的库**：列表 / 详情（文档表：状态、来源、刷新/重建/删除；上传；从网盘选择；申请公开）。
 - **市场**：public 库，安装/卸载。套 `RegistryMarketListPage` 的布局。
 - **待审**（is_admin 才显示）：通过 / 驳回 / 下架。
-- **预览页** `/kb/{id}/docs/{doc_id}/preview?page=`：pdf 用 pdf.js 跳页；其他类型展示转换文本，按 `?q=` 高亮。
+- **预览页** `/kb/{id}/docs/{doc_id}/preview?page=&q=`：pdf 用浏览器自带阅读器（iframe + `#page=N`，零依赖）；其他类型按切片展示，`?page=` 定位、`?q=` 高亮。
 - 删：分享名单编辑、bos 相关一切。
 
 ## 6. ba 侧
@@ -120,17 +124,17 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 | # | 仓库 | 内容 | 依赖 |
 |---|------|------|------|
-| 0 | bh | 本文档 | |
-| 1 | bos | 删知识库耦合 + alembic drop | |
-| 2 | bs | 删 bos 的 `KB_HUB_URL` 与知识库桌面图标 | 1 |
-| 3 | bh | markitdown + 按页/标题切片 + 保留源文件 | 0 |
-| 4 | bh | 删向量：去 sqlite-vec/fastembed/rerank，纯 BM25 + 标题加权；清 kb 包越界 import | 3 |
-| 5 | bh | 删服务票/events/sources/content_url；文件接口 + 预览页 | 3 |
-| 6 | bh | visibility 三态 + installs + 审核接口 + 市场/待审页 | 5 |
-| 7 | bh | bos 来源：代理 list、from-bos、refresh | 5 |
-| 8 | ba | `blade kb` 命令组 + 代理路由；下掉 resource knowledgebase | 6, 7 |
+| 0 | bh | 本文档 | #245 |
+| 1 | bos | 删知识库耦合 + alembic drop | blade-os#200 |
+| 2 | bs | 删 bos 的 `KB_HUB_URL` 与知识库桌面图标 | box-stack#17 |
+| 3 | bh | stdlib 解析 + 按页/标题切片 + 保留源文件 | #246 |
+| 4 | bh | 删向量：去 sqlite-vec/fastembed/rerank，纯 BM25 + 标题加权 | #247（叠 #246） |
+| 5 | bh | 删服务票/events/sources/content_url；文件/切片接口 + 预览页 | #248（叠 #247） |
+| 6 | bh | visibility 三态 + installs + 审核接口 + 市场/待审页 | #249（叠 #248） |
+| 7 | bh | bos 来源：代理 list、from-bos、refresh | #250（叠 #249） |
+| 8 | ba | `blade kb` 命令组 + 代理路由；下掉 resource knowledgebase | blade-agent（进行中） |
 
-3 / 4 / 5 之间：4 和 5 并行。
+bh 的 #246 → #250 是一条链，按顺序合。
 
 ## 9. 已知天花板（ponytail）
 
