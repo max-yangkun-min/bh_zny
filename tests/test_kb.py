@@ -184,10 +184,14 @@ def test_store_replace_search_delete(tmp_path):
     assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)[1] is False
     # 覆盖：mtime 变 → pending
     assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=2, size=1)[1] is True
-    # 可见性
+    # 可见性：私有 → 审核中别人看不见 → 上架后可见；安装后才进默认检索范围
     assert s.visible_kb_ids("u2") == []
-    s.add_shares(kb["id"], ["u2"], "u1")
+    assert s.set_visibility(kb["id"], "pending", only_from=("private",))
+    assert s.visible_kb_ids("u2") == []
+    assert s.set_visibility(kb["id"], "public", only_from=("pending",), reviewed_by="admin")
     assert s.visible_kb_ids("u2") == [kb["id"]]
+    assert s.default_scope_kb_ids("u2") == []
+    assert s.install(kb["id"], "u2") and s.default_scope_kb_ids("u2") == [kb["id"]]
     assert s.delete_document(doc_id) is True
     assert s.search(kb_ids=[kb["id"]], query="毛利率") == []
     s.delete_collection(kb["id"])
@@ -214,10 +218,8 @@ def test_store_like_escape_and_cas(tmp_path):
     assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "新内容")], snapshot=snap) is True
     s.mark_ready(b, "h")
     assert s.get_document(b)["status"] == "ready"
-    # 分享全撤 → shared 回 private
-    s.update_collection(kb["id"], visibility="shared")
-    s.add_shares(kb["id"], ["v"], "u")
-    s.remove_share(kb["id"], "v")
+    # 状态机前置条件：私有库不能直接下架/通过
+    assert s.set_visibility(kb["id"], "public", only_from=("pending",)) is False
     assert s.get_collection(kb["id"])["visibility"] == "private"
     s.close()
 
@@ -415,20 +417,17 @@ async def test_indexer_kick_during_empty_query_not_lost(tmp_path):
     s.close()
 
 
-def test_private_visibility_revokes_share_access(tmp_path):
-    """把已分享的库改回 private 后，历史被分享者必须立刻看不见——share 行还留着
-    （改回 shared 名单还在，可逆），但 visible_kb_ids 只在 shared 时认它们
-    （codex 六轮 review：P1 权限失效）。"""
+def test_takedown_revokes_installed_access(tmp_path):
+    """下架 / 撤回 → 安装记录清空，已安装者立刻不在默认范围里也看不见。私有库不能安装。"""
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u1", name="库")
-    s.add_shares(kb["id"], ["u2"], "u1")
-    assert s.get_collection(kb["id"])["visibility"] == "shared"  # add_shares 自己翻的
-    assert s.visible_kb_ids("u2") == [kb["id"]]
-    s.update_collection(kb["id"], visibility="private")
-    assert s.visible_kb_ids("u2") == []
-    # 可逆：改回 shared，名单还在，访问恢复
-    s.update_collection(kb["id"], visibility="shared")
-    assert s.visible_kb_ids("u2") == [kb["id"]]
+    assert s.install(kb["id"], "u2") is False
+    assert s.set_visibility(kb["id"], "public")
+    assert s.install(kb["id"], "u2") and s.default_scope_kb_ids("u2") == [kb["id"]]
+    assert s.set_visibility(kb["id"], "private", only_from=("public",), reject_reason="不合规")
+    assert s.visible_kb_ids("u2") == [] and s.default_scope_kb_ids("u2") == []
+    assert s.get_collection(kb["id"])["reject_reason"] == "不合规"
+    assert s.list_collections("u2", scope="installed") == []
     s.close()
 
 
@@ -510,10 +509,12 @@ def api(tmp_path, monkeypatch):
     configure_user_db(tmp_path / "auth.db")
     store = pipeline.configure_store(str(tmp_path / "kb.db"))
     pipeline.reset_indexer()
-    _, header_for = install_mock_auth(monkeypatch)
+    auth, header_for = install_mock_auth(monkeypatch)
     udb = get_user_db()
     alice = udb.ensure_local_user_from_claims("alice-sub", "alice", None)
     bob = udb.ensure_local_user_from_claims("bob-sub", "bob", None)
+    admin = udb.ensure_local_user_from_claims("admin-sub", "admin", None)
+    auth._verifier.register("admin-token", {"sub": admin.id, "preferred_username": "admin", "is_admin": True})
 
     async def drain():
         idx = pipeline.Indexer(store)
@@ -525,6 +526,7 @@ def api(tmp_path, monkeypatch):
         "c": client,
         "alice": header_for(alice),
         "bob": header_for(bob),
+        "admin": {"Authorization": "Bearer admin-token"},
         "store": store,
         "drain": drain,
         "alice_id": alice.id,
@@ -576,18 +578,36 @@ async def test_upload_index_search_and_permissions(api):
     assert r.json()["hits"][0]["title"] == "skill.txt"
     # bob 无权搜到
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []
-    # 分享给 bob 后可见可搜、不可改
-    r = await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["bob"]}, headers=api["alice"])
-    assert r.status_code == 204
+    # 申请上架 → 审核中 bob 仍看不见；非管理员进不了待审；管理员通过 → 市场可见可搜
+    assert (await c.post(f"/api/kb/{kb_id}/publish", headers=api["alice"])).status_code == 204
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
+    assert (await c.get("/api/kb/admin/pending", headers=api["bob"])).status_code == 403
+    assert [k["id"] for k in (await c.get("/api/kb/admin/pending", headers=api["admin"])).json()] == [kb_id]
+    assert (await c.post(f"/api/kb/admin/{kb_id}/approve", headers=api["admin"])).status_code == 204
     detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
-    # 被分享者能看到库、但看不到分享名单（否则被分享者之间可互相枚举）；owner 才看得到
-    assert detail["visibility"] == "shared" and detail["shares"] == []
-    owner_detail = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()
-    assert owner_detail["shares"] == ["bob"]
-    assert (await c.post(f"/api/kb/{kb_id}/shares", json={"recipients": ["nobody"]}, headers=api["alice"])).status_code == 404
+    assert detail["visibility"] == "public" and detail["installed"] is False and detail["owner_name"] == "alice"
+    # 显式 kb_ids 能搜；不指定时没安装就不在默认范围
+    assert (await c.post("/api/kb/search", json={"q": "毛利率", "kb_ids": [kb_id]}, headers=api["bob"])).json()["hits"]
+    assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []
+    assert (await c.post(f"/api/kb/{kb_id}/install", headers=api["bob"])).status_code == 204
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"]
-    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 403
-    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 403
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 403  # 可见但非主人
+    assert [k["id"] for k in (await c.get("/api/kb", headers=api["bob"])).json()] == [kb_id]  # default = 自己的 + 已安装
+    assert (await c.get("/api/kb?scope=market", headers=api["bob"])).json()[0]["installed"] is True
+    assert (await c.get("/api/kb?scope=mine", headers=api["bob"])).json() == []
+    # 管理员下架 → bob 立刻失权，主人看到原因
+    assert (await c.post(f"/api/kb/admin/{kb_id}/takedown", json={"reason": "不合规"}, headers=api["admin"])).status_code == 204
+    assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["reject_reason"] == "不合规"
+    # 再申请 → 驳回 → 仍私有
+    assert (await c.post(f"/api/kb/{kb_id}/publish", headers=api["alice"])).status_code == 204
+    assert (await c.post(f"/api/kb/admin/{kb_id}/reject", json={"reason": "先补描述"}, headers=api["admin"])).status_code == 204
+    assert (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["visibility"] == "private"
+    assert (await c.post(f"/api/kb/{kb_id}/publish", headers=api["bob"])).status_code == 404  # 不可见更不可申请
+    # 已回到私有：bob 连看都看不见 → 404（可见但非主人才是 403，见上面 install 之后的分支）
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["bob"])).status_code == 404
+    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
     # 删库
     assert (await c.delete(f"/api/kb/{kb_id}", headers=api["alice"])).status_code == 204
     assert (await c.get("/api/kb", headers=api["alice"])).json() == []

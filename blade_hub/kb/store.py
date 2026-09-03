@@ -71,20 +71,24 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   owner_user_id TEXT,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  -- private：只有主人；pending：主人申请公开、等管理员审；public：已上架，所有人可见可安装
   visibility TEXT NOT NULL DEFAULT 'private',
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  reviewed_at TEXT,
+  reject_reason TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_kb_collections_owner_name
   ON kb_collections(COALESCE(owner_user_id, ''), name);
-CREATE TABLE IF NOT EXISTS kb_shares(
+-- 市场「安装」：装了的库进对话默认检索范围
+CREATE TABLE IF NOT EXISTS kb_installs(
   kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
-  recipient_user_id TEXT NOT NULL,
-  sharer_user_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  PRIMARY KEY(kb_id, recipient_user_id)
+  PRIMARY KEY(kb_id, user_id)
 );
-CREATE INDEX IF NOT EXISTS idx_kb_shares_recipient ON kb_shares(recipient_user_id);
+CREATE INDEX IF NOT EXISTS idx_kb_installs_user ON kb_installs(user_id);
 -- ponytail: 每个库只有一条 type='upload' 的 source 行，不对外暴露。留着是因为 kb_documents
 -- 的唯一键和一堆 store 方法都挂在 source_id 上，v2 只有上传一种来源，拆掉表收益为零。
 CREATE TABLE IF NOT EXISTS kb_sources(
@@ -138,9 +142,10 @@ END;
 """
 
 
-SCHEMA_VERSION = 2
-# v1 → v2：去向量、去 bos 来源、FTS 加标题/小标题列。不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
-_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_shares", "kb_collections", "kb_meta")
+SCHEMA_VERSION = 3
+# v1 → v3：去向量、去 bos 来源、去按人分享、加市场安装/审核字段、FTS 加标题/小标题列。
+# 不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
+_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
 
@@ -210,15 +215,13 @@ class KBStore:
         )
 
     # ------------------------------------------------------------ collections
-    def create_collection(
-        self, *, owner_user_id: str | None, name: str, description: str = "", visibility: str = "private"
-    ) -> dict:
+    def create_collection(self, *, owner_user_id: str | None, name: str, description: str = "") -> dict:
         now = _now()
         with self._lock:
             cur = self._w.execute(
-                "INSERT INTO kb_collections(owner_user_id,name,description,visibility,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?)",
-                (owner_user_id, name.strip(), description, visibility, now, now),
+                "INSERT INTO kb_collections(owner_user_id,name,description,created_at,updated_at)"
+                " VALUES(?,?,?,?,?)",
+                (owner_user_id, name.strip(), description, now, now),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
 
@@ -231,7 +234,7 @@ class KBStore:
             self._close_read(conn)
 
     def update_collection(self, kb_id: int, **fields: Any) -> dict | None:
-        allowed = {k: v for k, v in fields.items() if k in {"name", "description", "visibility"} and v is not None}
+        allowed = {k: v for k, v in fields.items() if k in {"name", "description"} and v is not None}
         if "name" in allowed:
             # 和 create_collection 的 name.strip() 对齐：两边不一致的话 " foo " 能绕过
             # (owner, name) 唯一索引，落出肉眼重复的名字。schema 层已经归一化过，这里
@@ -264,13 +267,23 @@ class KBStore:
             self._cleanup_local_paths(pending_uploads)
 
     def visible_kb_ids(self, user_id: str | None) -> list[int]:
-        """可见 = 自己的 + 公共 + （visibility='shared' 前提下）分享给我的。匿名（auth 关）：全部。
+        """可见（能读、能搜、能点开原文）= 自己的 + 无主的 + 已上架(public)。匿名（auth 关）：全部。
+        pending 只有主人可见；管理员审核走 list_pending，不经这里。"""
+        conn = self._read()
+        try:
+            if user_id is None:
+                rows = conn.execute("SELECT id FROM kb_collections").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM kb_collections WHERE owner_user_id=? OR owner_user_id IS NULL OR visibility='public'",
+                    (user_id,),
+                ).fetchall()
+            return [int(r["id"]) for r in rows]
+        finally:
+            self._close_read(conn)
 
-        share 行只在 ``visibility='shared'`` 时才算数：库被 PATCH 回 private 后，
-        历史 share 行还留着，如果这里只看 kb_shares 就会出现"显示为私有、但所有历史
-        被分享者仍能读能搜"的权限失效。改 visibility 是可逆操作（改回 shared 名单还在），
-        所以选择在这里加条件、而不是在转私有时把名单删掉。
-        """
+    def default_scope_kb_ids(self, user_id: str | None) -> list[int]:
+        """对话里没 @ 时的默认检索范围 = 自己的 + 无主的 + 已安装且仍上架的。匿名：全部。"""
         conn = self._read()
         try:
             if user_id is None:
@@ -278,73 +291,107 @@ class KBStore:
             else:
                 rows = conn.execute(
                     "SELECT id FROM kb_collections WHERE owner_user_id=? OR owner_user_id IS NULL"
-                    " OR visibility='public'"
-                    " OR (visibility='shared'"
-                    "     AND id IN (SELECT kb_id FROM kb_shares WHERE recipient_user_id=?))",
+                    " OR (visibility='public' AND id IN (SELECT kb_id FROM kb_installs WHERE user_id=?))",
                     (user_id, user_id),
                 ).fetchall()
             return [int(r["id"]) for r in rows]
         finally:
             self._close_read(conn)
 
-    def list_collections(self, user_id: str | None) -> list[dict]:
-        ids = self.visible_kb_ids(user_id)
-        if not ids:
-            return []
+    _LIST_SELECT = (
+        "SELECT c.*, "
+        "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id) AS doc_count, "
+        "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id AND d.status='ready') AS ready_count, "
+        "EXISTS(SELECT 1 FROM kb_installs i WHERE i.kb_id=c.id AND i.user_id=?) AS installed "
+        "FROM kb_collections c"
+    )
+
+    def list_collections(self, user_id: str | None, *, scope: str = "default") -> list[dict]:
+        """scope：default=自己的+已安装（ba @ 联想用）；mine=自己的；installed；market=已上架；
+        pending=待审（管理员）；all=可见的全部。"""
         conn = self._read()
         try:
-            q = ",".join("?" * len(ids))
-            rows = conn.execute(
-                f"SELECT c.*, "
-                f"(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id) AS doc_count, "
-                f"(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id AND d.status='ready') AS ready_count "
-                f"FROM kb_collections c WHERE c.id IN ({q}) ORDER BY c.updated_at DESC",
-                ids,
-            ).fetchall()
-            return [dict(r) for r in rows]
+            uid = user_id or ""
+            if user_id is None:  # auth 关：没有"我"的概念，market/pending 照常按状态筛，其余全给
+                where = {"market": "c.visibility='public'", "pending": "c.visibility='pending'"}.get(scope, "1=1")
+                params: tuple = (uid,)
+            else:
+                where, params = {
+                    "mine": ("(c.owner_user_id=? OR c.owner_user_id IS NULL)", (uid, uid)),
+                    "installed": ("c.id IN (SELECT kb_id FROM kb_installs WHERE user_id=?) AND c.visibility='public'", (uid, uid)),
+                    "market": ("c.visibility='public'", (uid,)),
+                    "pending": ("c.visibility='pending'", (uid,)),
+                    "all": ("(c.owner_user_id=? OR c.owner_user_id IS NULL OR c.visibility='public')", (uid, uid)),
+                }.get(scope, (
+                    "(c.owner_user_id=? OR c.owner_user_id IS NULL"
+                    " OR (c.visibility='public' AND c.id IN (SELECT kb_id FROM kb_installs WHERE user_id=?)))",
+                    (uid, uid, uid),
+                ))
+            rows = conn.execute(f"{self._LIST_SELECT} WHERE {where} ORDER BY c.updated_at DESC", params).fetchall()
+            return [{**dict(r), "installed": bool(r["installed"])} for r in rows]
+        finally:
+            self._close_read(conn)
+
+    def collection_view(self, kb_id: int, user_id: str | None) -> dict | None:
+        """单库 + doc_count / ready_count / installed（详情页用）。"""
+        conn = self._read()
+        try:
+            row = conn.execute(f"{self._LIST_SELECT} WHERE c.id=?", (user_id or "", kb_id)).fetchone()
+            return {**dict(row), "installed": bool(row["installed"])} if row else None
         finally:
             self._close_read(conn)
 
     def can_edit(self, kb: dict, user_id: str | None) -> bool:
         return user_id is None or kb["owner_user_id"] is None or kb["owner_user_id"] == user_id
 
-    # ----------------------------------------------------------------- shares
-    def add_shares(self, kb_id: int, recipient_ids: Iterable[str], sharer_id: str) -> None:
-        """加分享名单；库还是 private 的话顺带翻成 shared。
-
-        翻转必须和写 share 行在一起：``visible_kb_ids()`` 只在 ``visibility='shared'``
-        时才认 share 行，把翻转留给调用方（早先只有路由层做）就会出现"名单写进去了、
-        被分享者却看不见"的静默失效。
-        """
-        rows = [(kb_id, r, sharer_id, _now()) for r in recipient_ids]
-        if not rows:
-            return
+    # ------------------------------------------------------- market / review
+    def set_visibility(
+        self, kb_id: int, visibility: str, *, only_from: Sequence[str] = (), reviewed_by: str | None = None,
+        reject_reason: str | None = None,
+    ) -> bool:
+        """状态机的唯一写入口。only_from 限制前置状态（不满足返回 False）；下架/撤回时清安装记录。"""
         with self._lock:
-            self._w.executemany(
-                "INSERT OR IGNORE INTO kb_shares(kb_id,recipient_user_id,sharer_user_id,created_at) VALUES(?,?,?,?)",
-                rows,
-            )
-            self._w.execute(
-                "UPDATE kb_collections SET visibility='shared', updated_at=?"
-                " WHERE id=? AND visibility='private'",
-                (_now(), kb_id),
-            )
+            sets = ["visibility=?", "updated_at=?"]
+            params: list[Any] = [visibility, _now()]
+            if reviewed_by is not None:
+                sets += ["reviewed_by=?", "reviewed_at=?"]
+                params += [reviewed_by, _now()]
+            if reject_reason is not None:
+                sets.append("reject_reason=?")
+                params.append(reject_reason[:1000])
+            sql = f"UPDATE kb_collections SET {', '.join(sets)} WHERE id=?"
+            params.append(kb_id)
+            if only_from:
+                sql += f" AND visibility IN ({','.join('?' * len(only_from))})"
+                params.extend(only_from)
+            cur = self._w.execute(sql, params)
+            if cur.rowcount and visibility != "public":
+                self._w.execute("DELETE FROM kb_installs WHERE kb_id=?", (kb_id,))
+            return cur.rowcount > 0
 
-    def remove_share(self, kb_id: int, recipient_id: str) -> None:
+    def install(self, kb_id: int, user_id: str) -> bool:
+        """只能装已上架的库；重复装幂等。"""
         with self._lock:
-            self._w.execute("DELETE FROM kb_shares WHERE kb_id=? AND recipient_user_id=?", (kb_id, recipient_id))
+            row = self._w.execute("SELECT visibility FROM kb_collections WHERE id=?", (kb_id,)).fetchone()
+            if not row or row["visibility"] != "public":
+                return False
             self._w.execute(
-                "UPDATE kb_collections SET visibility='private' WHERE id=? AND visibility='shared'"
-                " AND NOT EXISTS (SELECT 1 FROM kb_shares WHERE kb_id=?)",
-                (kb_id, kb_id),
+                "INSERT OR IGNORE INTO kb_installs(kb_id,user_id,created_at) VALUES(?,?,?)", (kb_id, user_id, _now())
             )
+            return True
 
-    def list_shares(self, kb_id: int) -> list[dict]:
-        conn = self._read()
-        try:
-            return [dict(r) for r in conn.execute("SELECT * FROM kb_shares WHERE kb_id=?", (kb_id,))]
-        finally:
-            self._close_read(conn)
+    def uninstall(self, kb_id: int, user_id: str) -> None:
+        with self._lock:
+            self._w.execute("DELETE FROM kb_installs WHERE kb_id=? AND user_id=?", (kb_id, user_id))
+
+    def reindex_all(self) -> int:
+        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='pending', error='', updated_at=? WHERE local_path != '' AND status != 'indexing'",
+                (_now(),),
+            )
+            return cur.rowcount
 
     # ---------------------------------------------------------------- sources
     def add_source(self, kb_id: int, *, type: str = "upload") -> dict:

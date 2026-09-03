@@ -1,19 +1,28 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, CirclePlus, FileText, Globe, Lock, Users, X } from "lucide-react";
+import { BookOpen, CirclePlus, FileText, X } from "lucide-react";
 import PageHeader, { headerActionClass } from "../components/PageHeader";
-import { createKb, listKbs, type KbCollection } from "../api/kbClient";
+import {
+  adminApproveKb,
+  adminListPendingKbs,
+  adminRejectKb,
+  createKb,
+  installKb,
+  listKbs,
+  uninstallKb,
+  type KbCollection,
+} from "../api/kbClient";
 import { useAuth } from "../AuthContext";
+import { VIS } from "./kbVisibility";
 
-const VIS: Record<string, { label: string; icon: typeof Lock; cls: string }> = {
-  private: { label: "私有", icon: Lock, cls: "bg-gray-500/15 text-gray-300 border-gray-500/30" },
-  shared: { label: "已分享", icon: Users, cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" },
-  public: { label: "公共", icon: Globe, cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
-};
+type Tab = "mine" | "market" | "pending";
 
 export default function KbListPage() {
   const { authEnabled, user } = useAuth();
+  const isAdmin = !!user?.is_admin;
+  const [tab, setTab] = useState<Tab>("mine");
   const [items, setItems] = useState<KbCollection[]>([]);
+  const [busyId, setBusyId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -26,7 +35,7 @@ export default function KbListPage() {
     setLoading(true);
     setError(null);
     try {
-      setItems(await listKbs());
+      setItems(tab === "pending" ? await adminListPendingKbs() : await listKbs(tab === "mine" ? "mine" : "market"));
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载知识库失败");
     } finally {
@@ -35,7 +44,20 @@ export default function KbListPage() {
   };
   useEffect(() => {
     void load();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const act = async (id: number, fn: () => Promise<void>) => {
+    setBusyId(id);
+    try {
+      await fn();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -61,9 +83,9 @@ export default function KbListPage() {
     <div className="space-y-8">
       <PageHeader
         title="知识库"
-        subtitle="把文件夹变成可检索的知识库；在智能助手里 @知识库 直接提问。"
+        subtitle="上传文档建成可检索的知识库；市场里安装别人上架的库，在智能助手里 @知识库 直接提问。"
         action={
-          canCreate ? (
+          canCreate && tab === "mine" ? (
             <button type="button" className={headerActionClass} onClick={() => setCreating(true)}>
               <CirclePlus className="h-4 w-4" />
               <span>新建知识库</span>
@@ -72,7 +94,20 @@ export default function KbListPage() {
         }
       />
 
-      {creating && (
+      <div className="flex gap-1 border-b border-gray-800">
+        {([["mine", "我的库"], ["market", "市场"], ...(isAdmin ? [["pending", "待审"]] : [])] as [Tab, string][]).map(([t, label]) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm ${tab === t ? "border-sky-500 text-gray-100" : "border-transparent text-gray-500 hover:text-gray-300"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {creating && tab === "mine" && (
         <form onSubmit={submit} className="rounded-2xl border border-gray-800 bg-gray-900 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold text-gray-100">新建知识库</h2>
@@ -122,8 +157,8 @@ export default function KbListPage() {
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gray-800">
             <BookOpen className="h-8 w-8 text-gray-500" />
           </div>
-          <p className="mt-5 text-lg text-gray-300">还没有知识库</p>
-          <p className="mt-2 text-sm text-gray-500">新建一个，然后上传文件，或在 Blade OS 文件管理器里右键「加入知识库」</p>
+          <p className="mt-5 text-lg text-gray-300">{tab === "mine" ? "还没有知识库" : tab === "market" ? "市场里还没有上架的知识库" : "没有待审的知识库"}</p>
+          {tab === "mine" && <p className="mt-2 text-sm text-gray-500">新建一个，然后上传文件</p>}
         </div>
       )}
 
@@ -132,8 +167,11 @@ export default function KbListPage() {
           {items.map((kb) => {
             const v = VIS[kb.visibility] ?? VIS.private;
             const VIcon = v.icon;
+            const mine = !authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id;
+            const busy = busyId === kb.id;
             return (
-              <Link key={kb.id} to={`/kb/${kb.id}`} className="card-gradient-border block p-5 transition-transform duration-200 hover:scale-[1.01]">
+              <div key={kb.id} className="card-gradient-border relative block p-5 transition-transform duration-200 hover:scale-[1.01]">
+              <Link to={`/kb/${kb.id}`} className="block">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-200">
@@ -152,8 +190,38 @@ export default function KbListPage() {
                   <span>
                     {kb.ready_count}/{kb.doc_count} 份文档已索引
                   </span>
+                  {tab !== "mine" && kb.owner_name && <span className="ml-auto truncate">by {kb.owner_name}</span>}
                 </div>
               </Link>
+              {tab === "market" && !mine && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(kb.id, () => (kb.installed ? uninstallKb(kb.id) : installKb(kb.id)))}
+                  className={`mt-3 w-full rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${kb.installed ? "border border-gray-600 text-gray-300 hover:border-red-500 hover:text-red-400" : "bg-sky-600 text-white hover:bg-sky-500"}`}
+                >
+                  {busy ? "…" : kb.installed ? "已安装 · 卸载" : "安装"}
+                </button>
+              )}
+              {tab === "pending" && (
+                <div className="mt-3 flex gap-2">
+                  <button type="button" disabled={busy} onClick={() => void act(kb.id, () => adminApproveKb(kb.id))} className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50">
+                    通过上架
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const reason = window.prompt("驳回原因（可空）") ?? null;
+                      if (reason !== null) void act(kb.id, () => adminRejectKb(kb.id, reason));
+                    }}
+                    className="flex-1 rounded-lg border border-gray-600 px-3 py-1.5 text-xs text-gray-300 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
+                  >
+                    驳回
+                  </button>
+                </div>
+              )}
+              </div>
             );
           })}
         </div>

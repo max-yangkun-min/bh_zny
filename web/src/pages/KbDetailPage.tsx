@@ -10,19 +10,20 @@ import {
   Search,
   Trash2,
   Upload,
-  Users,
 } from "lucide-react";
 import {
-  addKbShares,
+  adminTakedownKb,
   deleteKb,
   deleteKbDocument,
   getKb,
   listAllKbDocuments,
   DOC_LIST_CAP,
+  installKb,
+  publishKb,
   reindexKbDocument,
-  removeKbShare,
   searchKb,
-  updateKb,
+  uninstallKb,
+  unpublishKb,
   uploadKbFiles,
   type KbDetail,
   type KbDocument,
@@ -33,6 +34,7 @@ import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
 import { headerActionClass } from "../components/PageHeader";
+import { VIS } from "./kbVisibility";
 
 const STATUS: Record<KbDocument["status"], { label: string; cls: string }> = {
   pending: { label: "排队中", cls: "text-amber-300 bg-amber-500/10 border-amber-500/30" },
@@ -66,8 +68,7 @@ export default function KbDetailPage() {
   const [took, setTook] = useState(0);
   const [searching, setSearching] = useState(false);
 
-  const [shareName, setShareName] = useState("");
-  const [shareErr, setShareErr] = useState<string | null>(null);
+  const [visBusy, setVisBusy] = useState(false);
 
   // 上一轮轮询的状态计数签名 + 是否还在飞行中（见下面轮询 effect 的说明）
   const statusSigRef = useRef("");
@@ -168,16 +169,16 @@ export default function KbDetailPage() {
     navigate("/kb");
   };
 
-  const onShare = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!shareName.trim()) return;
-    setShareErr(null);
+  const isAdmin = !!user?.is_admin;
+  const visAct = async (fn: () => Promise<void>) => {
+    setVisBusy(true);
     try {
-      await addKbShares(kbId, [shareName.trim()]);
-      setShareName("");
+      await fn();
       await load();
     } catch (err) {
-      setShareErr(err instanceof Error ? err.message : "分享失败");
+      setError(err instanceof Error ? err.message : "操作失败");
+    } finally {
+      setVisBusy(false);
     }
   };
 
@@ -249,51 +250,51 @@ export default function KbDetailPage() {
           </div>
         </div>
         <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-          <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-gray-500">
-            <Users className="h-3.5 w-3.5" /> 分享
-          </p>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {kb.visibility === "public" && <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-300">公共</span>}
-            {/* 分享名单只有 owner 拿得到（后端对非 owner 返回空列表，避免被分享者互相枚举），
-                所以「仅自己可见」这种基于名单为空的判断只能给 owner 看；非 owner 看到的
-                shared 库一律是「别人分享给我的」。 */}
-            {canEdit && kb.shares.length === 0 && kb.visibility !== "public" && (
-              <span className="text-sm text-gray-500">仅自己可见</span>
-            )}
-            {!canEdit && kb.visibility === "shared" && (
-              <span className="text-sm text-gray-500">他人分享给我</span>
-            )}
-            {kb.shares.map((u) => (
-              <span key={u} className="inline-flex items-center gap-1 rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs text-gray-300">
-                {u}
-                {canEdit && (
-                  <button type="button" onClick={async () => { await removeKbShare(kbId, u); await load(); }} className="text-gray-500 hover:text-red-300">
-                    ×
+          <p className="text-xs uppercase tracking-wide text-gray-500">可见性</p>
+          {(() => {
+            const v = VIS[kb.visibility] ?? VIS.private;
+            const VIcon = v.icon;
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ${v.cls}`}>
+                  <VIcon className="h-3 w-3" /> {v.label}
+                </span>
+                {!canEdit && kb.owner_name && <span className="text-xs text-gray-500">by {kb.owner_name}</span>}
+                {canEdit && kb.visibility === "private" && (
+                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => publishKb(kbId))} className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50">
+                    申请上架到市场
                   </button>
                 )}
-              </span>
-            ))}
-          </div>
-          {canEdit && authEnabled && (
-            <form onSubmit={onShare} className="mt-2 flex gap-2">
-              <input value={shareName} onChange={(e) => setShareName(e.target.value)} placeholder="输入用户名分享" className="min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-gray-100 outline-none focus:border-sky-500" />
-              <button type="submit" className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-200 hover:bg-gray-800">添加</button>
-            </form>
+                {canEdit && kb.visibility !== "private" && (
+                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => unpublishKb(kbId))} className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:border-red-500 hover:text-red-300 disabled:opacity-50">
+                    {kb.visibility === "pending" ? "撤回申请" : "下架"}
+                  </button>
+                )}
+                {!canEdit && kb.visibility === "public" && authEnabled && (
+                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} className={`rounded-lg px-2 py-1 text-xs disabled:opacity-50 ${kb.installed ? "border border-gray-600 text-gray-300 hover:border-red-500 hover:text-red-300" : "bg-sky-600 text-white hover:bg-sky-500"}`}>
+                    {kb.installed ? "已安装 · 卸载" : "安装到我的对话"}
+                  </button>
+                )}
+                {isAdmin && !canEdit && kb.visibility === "public" && (
+                  <button
+                    type="button"
+                    disabled={visBusy}
+                    onClick={() => {
+                      const reason = window.prompt("下架原因（可空）") ?? null;
+                      if (reason !== null) void visAct(() => adminTakedownKb(kbId, reason));
+                    }}
+                    className="rounded-lg border border-red-800/60 px-2 py-1 text-xs text-red-300 hover:bg-red-950/40 disabled:opacity-50"
+                  >
+                    管理员下架
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+          {canEdit && kb.visibility === "private" && kb.reject_reason && (
+            <p className="mt-2 text-xs text-red-300/80">上次审核未通过：{kb.reject_reason}</p>
           )}
-          {canEdit && (
-            <label className="mt-2 flex items-center gap-2 text-xs text-gray-400">
-              <input
-                type="checkbox"
-                checked={kb.visibility === "public"}
-                onChange={async (e) => {
-                  await updateKb(kbId, { visibility: e.target.checked ? "public" : kb.shares.length ? "shared" : "private" });
-                  await load();
-                }}
-              />
-              对所有人公开
-            </label>
-          )}
-          {shareErr && <p className="mt-1 text-xs text-red-300">{shareErr}</p>}
+          {canEdit && kb.visibility === "pending" && <p className="mt-2 text-xs text-gray-500">等待管理员审核；通过后所有人可在市场看到并安装。</p>}
         </div>
       </div>
 
