@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Download } from "lucide-react";
-import { getKbDocument, kbDocumentFileUrl, listKbDocumentChunks, type KbChunk, type KbDocument } from "../api/kbClient";
+import { CHUNK_PAGE, getKbDocument, kbDocumentFileUrl, listKbDocumentChunks, type KbChunk, type KbDocument } from "../api/kbClient";
 
 /** 把 q 里的词（空格分隔）在文本里高亮。只做子串匹配，够用；分词级高亮要后端配合。 */
 function highlight(text: string, q: string) {
@@ -31,29 +31,57 @@ export default function KbPreviewPage() {
 
   const [doc, setDoc] = useState<KbDocument | null>(null);
   const [chunks, setChunks] = useState<KbChunk[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isPdf = useMemo(() => !!doc && doc.path.toLowerCase().endsWith(".pdf"), [doc]);
   const fileUrl = kbDocumentFileUrl(kbId, dId);
+  const indexing = !!doc && (doc.status === "pending" || doc.status === "indexing");
 
+  // 文档还在排队/索引中时每 2 秒看一次状态，转 ready 后再拉切片（刚上传就点进来的场景）。
+  // 切片强制分页：先拉第一页，剩下的「加载更多」。
   useEffect(() => {
     let alive = true;
-    (async () => {
+    let timer: number | undefined;
+    const tick = async () => {
       try {
         const d = await getKbDocument(kbId, dId);
         if (!alive) return;
         setDoc(d);
-        if (!d.path.toLowerCase().endsWith(".pdf")) {
-          setChunks(await listKbDocumentChunks(kbId, dId));
+        if (d.status === "pending" || d.status === "indexing") {
+          timer = window.setTimeout(() => void tick(), 2000);
+          return;
+        }
+        if (d.status === "ready" && !d.path.toLowerCase().endsWith(".pdf")) {
+          const r = await listKbDocumentChunks(kbId, dId, { offset: 0 });
+          if (!alive) return;
+          setChunks(r.items);
+          setTotal(r.total);
         }
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : "加载失败");
       }
-    })();
+    };
+    void tick();
     return () => {
       alive = false;
+      if (timer) window.clearTimeout(timer);
     };
   }, [kbId, dId]);
+
+  const loadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const r = await listKbDocumentChunks(kbId, dId, { offset: chunks.length });
+      setChunks((c) => [...c, ...r.items]);
+      setTotal(r.total);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (!page || isPdf || chunks.length === 0) return;
@@ -87,7 +115,9 @@ export default function KbPreviewPage() {
         />
       ) : (
         <div className="space-y-3">
-          {chunks.length === 0 && <p className="text-sm text-gray-500">这份文档没有可展示的文本（可能还在索引中，或没有可提取的文字）。</p>}
+          {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
+          {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
+          {!indexing && doc.status === "ready" && chunks.length === 0 && <p className="text-sm text-gray-500">这份文档没有可提取的文字。</p>}
           {chunks.map((c, i) => {
             const firstOfPage = c.meta.page && (i === 0 || chunks[i - 1].meta.page !== c.meta.page);
             return (
@@ -103,6 +133,11 @@ export default function KbPreviewPage() {
               </div>
             );
           })}
+          {chunks.length < total && (
+            <button type="button" onClick={() => void loadMore()} disabled={loadingMore} className="w-full rounded-xl border border-gray-800 bg-gray-900 py-2 text-sm text-gray-300 hover:bg-gray-800 disabled:opacity-50">
+              {loadingMore ? "加载中…" : `加载更多（已显示 ${chunks.length} / ${total}，每次 ${CHUNK_PAGE} 块）`}
+            </button>
+          )}
         </div>
       )}
     </div>

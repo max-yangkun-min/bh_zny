@@ -827,6 +827,17 @@ async def test_document_file_and_chunks_endpoints(api):
     assert r.headers["content-disposition"].startswith("attachment")  # 只有 pdf 才 inline
     r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])
     assert r.status_code == 200 and r.json()[0]["meta"]["heading"] == "总则" and "毛利率" in r.json()[0]["text"]
+    assert r.headers["x-total-count"] == "1"
+    # 分页：limit/offset + 总数；page 过滤在 SQL 里
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks?limit=1&offset=1", headers=api["alice"])
+    assert r.status_code == 200 and r.json() == [] and r.headers["x-total-count"] == "1"
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks?page=2", headers=api["alice"])).json() == []
+    # 同名重传 → 行回 pending：旧切片不再对外给（/file 已是新字节，切片却是旧版本）
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"# v2", "text/markdown"))], headers=api["alice"])
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])
+    assert r.status_code == 200 and r.json() == [] and r.headers["x-total-count"] == "0"
+    await api["drain"]()
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])).json()[0]["text"] == "# v2"
     # bob 看不见这个库 → 404，不泄露文件
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["bob"])).status_code == 404
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
