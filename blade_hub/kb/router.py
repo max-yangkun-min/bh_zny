@@ -519,8 +519,10 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
 
 # ---------------------------------------------------------------- search
 @router.post("/{kb_id}/search", response_model=SearchOut)
-async def search_one(kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def search_one(
+    kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)  # 管理员审核时要能在待审库里试搜
     return await _search(body, user_id, kb_id=kb_id)
 
 

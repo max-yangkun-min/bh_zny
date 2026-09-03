@@ -588,6 +588,7 @@ async def test_upload_index_search_and_permissions(api):
     adocs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).json()
     assert len(adocs) == 2
     assert (await c.get(f"/api/kb/{kb_id}/documents/{adocs[0]['id']}/chunks", headers=api["admin"])).status_code == 200
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["admin"])).json()["hits"]
     assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["bob"])).status_code == 404
     # 但管理员不是主人：写路径没放宽，和普通人一样 404
     assert (await c.patch(f"/api/kb/{kb_id}", json={"name": "x"}, headers=api["admin"])).status_code == 404
