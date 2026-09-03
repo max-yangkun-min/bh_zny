@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 import time
 import uuid
@@ -58,16 +59,25 @@ def _local_name(name: str) -> str:
 
 # 同一 (kb, 网盘路径) 的导入和刷新在进程内串行：两次重叠的写不管谁先到，后一次都会重新 stat /
 # 重读行看最新状态，不会出现旧字节盖新的、或「同秒不同大小」这类版本条件分不出先后的情况。
-# ponytail: 进程内锁，按 key 常驻不清理（每个只是一个 Lock 对象）；bh 拆多实例时要换成库级锁。
-_bos_locks: dict[tuple[int, str], asyncio.Lock] = {}
+# ponytail: 进程内锁；bh 拆多实例时要换成库级锁。
+_bos_locks: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}  # key → (lock, 持有+等待人数)
 
 
-def _bos_lock(kb_id: int, path: str) -> asyncio.Lock:
+@asynccontextmanager
+async def _bos_lock(kb_id: int, path: str):
+    """按 (kb_id, path) 串行；最后一个用完就把条目删掉——key 里有用户给的路径，不能常驻积累。"""
     key = (kb_id, path)
-    lock = _bos_locks.get(key)
-    if lock is None:
-        lock = _bos_locks[key] = asyncio.Lock()
-    return lock
+    lock, n = _bos_locks.get(key) or (asyncio.Lock(), 0)
+    _bos_locks[key] = (lock, n + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        lock, n = _bos_locks[key]
+        if n <= 1:
+            del _bos_locks[key]
+        else:
+            _bos_locks[key] = (lock, n - 1)
 async def kb_reader(request: Request) -> str | None:
     """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
     uid = await optional_user_id_strict_token(request)

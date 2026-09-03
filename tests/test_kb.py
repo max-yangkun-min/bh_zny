@@ -1180,3 +1180,11 @@ def test_source_missing_beats_indexing_claim(tmp_path):
     s.mark_ready(doc_id, "h")  # 只对 indexing 生效
     assert s.get_document(doc_id)["status"] == "source_missing"
     s.close()
+
+
+async def test_bos_lock_entries_are_evicted(api, bos):
+    """失败的导入不能把用户给的路径永久留在锁表里。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["nope-1.md", "nope-2.md"]}, headers=api["alice"])
+    assert router_mod._bos_locks == {}
