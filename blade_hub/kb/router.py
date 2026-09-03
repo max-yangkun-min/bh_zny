@@ -504,13 +504,21 @@ def _doc_out(d: dict) -> DocumentOut:
     return DocumentOut(**d, reindexable=_reindexable(d))
 
 
-async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None) -> dict:
-    """网盘文件 → 落到 kb_files_dir → upsert（force）。返回文档行。"""
+async def _pull_from_bos(
+    bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None
+) -> dict:
+    """网盘文件 → 落到 kb_files_dir → upsert（force）。返回文档行。
+
+    budget 是这一批剩余的字节预算：按**实际下载到的字节**封顶（stat 到 download 之间文件可能变大）。"""
     store = get_store()
     st = st or await bos.stat(client, path)
     if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
         raise BosSourceError(f"不支持的文件类型: {st.name}", status_code=415)
-    data = await bos.download(client, path)
+    if budget is not None and st.size > budget:
+        raise BosSourceError(
+            f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，剩余文件请分批加入", status_code=413
+        )
+    data = await bos.download(client, path, limit=budget if budget is not None else _MAX_UPLOAD_BYTES)
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
     local = updir / f"{uuid.uuid4().hex}_{st.name}"
@@ -531,9 +539,14 @@ async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: Bo
         ))
         owned = True
         doc_id, _ = await upsert
-    except BaseException:
+    except asyncio.CancelledError:
+        # 取消：upsert 已启动就不知道提交没有，文件留着；还没启动才清理
         if not owned:
             write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
+        raise
+    except BaseException:
+        # 真正的异常（upsert 自己失败、库被删、磁盘满…）：没有任何行指向这份文件，删
+        write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
         raise
     return await asyncio.to_thread(store.get_document, doc_id)  # type: ignore[return-value]
 
@@ -551,12 +564,7 @@ async def add_documents_from_bos(
     async with bos.client() as client:
         for p in dict.fromkeys(x.strip().strip("/") for x in body.paths if x.strip()):
             try:
-                st = await bos.stat(client, p)
-                if total + st.size > _MAX_UPLOAD_BATCH_BYTES:
-                    raise BosSourceError(
-                        f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，请分批加入", status_code=413
-                    )
-                doc = await _pull_from_bos(bos, client, kb_id, p, st=st)
+                doc = await _pull_from_bos(bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total)
                 total += int(doc["size"])
                 out.documents.append(_doc_out(doc))
             except BosSourceError as exc:
@@ -578,11 +586,13 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
         raise
     if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
         return "unchanged", 0
-    if budget is not None and st.size > budget:
-        raise BosSourceError(
-            f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，剩余文档请再刷新一次", status_code=413
-        )
-    row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st)
+    try:
+        row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget)
+    except BosSourceError as exc:
+        if exc.status_code == 404:  # stat 之后、download 之前被删了：和 stat 404 一样处理
+            await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")
+            return "source_missing", 0
+        raise
     return "queued", int(row["size"])
 
 

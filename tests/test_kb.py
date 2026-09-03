@@ -1003,3 +1003,55 @@ async def test_refresh_all_batch_cap_and_indexing_skipped(api, bos, monkeypatch)
     assert api["store"].claim(docs["c.md"]["id"]) is not None
     r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
     assert r["queued"] == 1 and r["skipped"] == 1 and len(r["errors"]) == 1 and "上限" in r["errors"][0]["error"]
+
+
+async def test_bos_pull_edge_cases(api, bos, monkeypatch):
+    """三个竞态：stat 后被删 → source_missing；upsert 真失败 → 文件清掉；stat 报的大小比实际小 → 按实际字节封顶。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+
+    # 1) 网盘上变了，但 download 时已经被删
+    bos["files"]["a.md"] = (b"v2-longer", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def gone(self, client, path, **kw):
+        raise bs_mod.BosSourceError("网盘里已不存在", status_code=404)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", gone)
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "source_missing"
+    monkeypatch.setattr(bs_mod.BosFiles, "download", orig_download)
+    files_before = {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()}
+
+    # 2) upsert 抛真异常：文件不能留
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    orig_upsert = api["store"].upsert_document
+    monkeypatch.setattr(api["store"], "upsert_document", boom)
+    bos["files"]["b.md"] = (b"bbb", 1)
+    with pytest.raises(RuntimeError):
+        await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["b.md"]}, headers=api["alice"])
+    await asyncio.sleep(0.05)  # 清理挂在写盘任务的回调上
+    assert {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()} == files_before
+    monkeypatch.setattr(api["store"], "upsert_document", orig_upsert)
+
+    # 3) stat 说 1 字节、实际 6 字节，预算 5：按实际字节拒，且不落盘
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 5)
+    orig_stat = bs_mod.BosFiles.stat
+
+    async def small_stat(self, client, path):
+        st = await orig_stat(self, client, path)
+        st.size = 1
+        return st
+
+    monkeypatch.setattr(bs_mod.BosFiles, "stat", small_stat)
+    bos["files"]["c.md"] = (b"123456", 1)
+    r = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["c.md"]}, headers=api["alice"])).json()
+    assert r["documents"] == [] and "上限" in r["errors"][0]["error"]
+    assert {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()} == files_before

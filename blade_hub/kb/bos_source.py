@@ -75,7 +75,9 @@ class BosFiles:
             raise BosSourceError("是目录，不是文件", status_code=400)
         return BosStat(path=path, name=str(d.get("name") or path.rsplit("/", 1)[-1]), size=int(d.get("size") or 0), mtime=int(d.get("modified") or 0))
 
-    async def download(self, client: httpx.AsyncClient, path: str) -> bytes:
+    async def download(self, client: httpx.AsyncClient, path: str, *, limit: int = _MAX_BYTES) -> bytes:
+        """流式下载并封顶：limit 是调用方这一批剩余的预算（不超过单文件 50MB），按实际收到的字节数判。"""
+        limit = min(limit, _MAX_BYTES)
         try:
             async with client.stream("GET", f"{self.base}/api/v1/files/download", params={"path": path}, headers=self._headers()) as resp:
                 if resp.status_code == 404:
@@ -85,7 +87,9 @@ class BosFiles:
                 buf = bytearray()
                 async for part in resp.aiter_bytes():
                     buf.extend(part)
-                    if len(buf) > _MAX_BYTES:
+                    if len(buf) > limit:
+                        if limit < _MAX_BYTES:
+                            raise BosSourceError("整批超过 200MB 上限，剩余文件请分批加入", status_code=413)
                         raise BosSourceError("文件超过 50MB 上限", status_code=413)
                 return bytes(buf)
         except httpx.HTTPError as exc:
