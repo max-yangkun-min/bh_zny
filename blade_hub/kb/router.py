@@ -16,7 +16,6 @@ from ..config import settings
 from ..endpoints import public_service_url
 
 from .deps import Caller, require_service, user_or_service
-from .embedding import get_embedder, get_reranker, NoneEmbedder
 from .parse import SUPPORTED_EXT
 from .pipeline import content_url_allowed, get_indexer, get_store, notify_bos_unsubscribe
 from .schemas import (
@@ -127,7 +126,7 @@ def _preview_url(hit: Hit, bos_base: str) -> str | None:
     return url
 
 
-def _hit_out(h: Hit, bos_base: str, rerank: float | None = None) -> HitOut:
+def _hit_out(h: Hit, bos_base: str) -> HitOut:
     return HitOut(
         chunk_id=h.chunk_id,
         kb_id=h.kb_id,
@@ -137,8 +136,6 @@ def _hit_out(h: Hit, bos_base: str, rerank: float | None = None) -> HitOut:
         path=h.path,
         score=h.score,
         bm25=h.bm25,
-        vector=h.vector,
-        rerank=rerank,
         text=h.text,
         meta=h.meta,
         preview_url=_preview_url(h, bos_base),
@@ -247,7 +244,7 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
 async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader)):
     await _get_kb_or_404(kb_id, user_id)
     counts = await asyncio.to_thread(get_store().status_counts, kb_id)
-    return {"documents": counts, "vector_enabled": get_store().vector_enabled}
+    return {"documents": counts}
 
 
 @router.get("/{kb_id}/documents", response_model=list[DocumentOut])
@@ -584,46 +581,16 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
     if not ids:
         return SearchOut(took_ms=0, hits=[])
 
-    qvec = None
-    if body.mode != "bm25" and store.vector_enabled:
-        emb = get_embedder()
-        if not isinstance(emb, NoneEmbedder):
-            try:
-                vecs = await emb.embed([body.q])
-                qvec = vecs[0] if vecs else None
-            except Exception as exc:
-                logger.warning("kb: 查询 embedding 失败，退化 BM25: %s", exc)
-    mode = body.mode
-    if mode == "vector" and qvec is None:
-        mode = "bm25"
-
-    do_rerank = body.rerank and get_reranker() is not None
-    want = max(body.top_k * 2, 10) if do_rerank else body.top_k
     hits = await asyncio.to_thread(
         store.search,
         kb_ids=ids,
         query=body.q,
-        query_vec=qvec,
-        top_k=want,
-        mode=mode,
+        top_k=body.top_k,
         doc_ids=body.filters.doc_ids or None,
         path_prefix=body.filters.path_prefix,
     )
-    scores: list[float | None] = [None] * len(hits)
-    if do_rerank and hits:
-        rr = get_reranker()
-        if rr is not None:
-            try:
-                s = await rr.rerank(body.q, [h.text for h in hits])
-                order = sorted(range(len(hits)), key=lambda i: s[i], reverse=True)
-                hits = [hits[i] for i in order]
-                scores = [s[i] for i in order]
-            except Exception as exc:
-                logger.warning("kb: rerank 失败，按融合分返回: %s", exc)
-    hits = hits[: body.top_k]
-    scores = scores[: body.top_k]
     bos_base = _bos_public_base()
     return SearchOut(
         took_ms=int((time.perf_counter() - t0) * 1000),
-        hits=[_hit_out(h, bos_base, scores[i]) for i, h in enumerate(hits)],
+        hits=[_hit_out(h, bos_base) for h in hits],
     )

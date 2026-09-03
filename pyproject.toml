@@ -39,14 +39,9 @@ dependencies = [
     # 镜像用 pip install -e . 构建、不读 uv.lock，所以只能靠这里的上界挡住。
     "mcp>=1.28.0,<2",
     "jinja2>=3.1.6",
-    # 知识库：sqlite-vec 向量、pypdf 解析 pdf；embedding/rerank 的 fastembed 见 optional kb-local
-    "sqlite-vec>=0.1.6",
+    # 知识库：pypdf 解析 pdf（docx/pptx/xlsx 走 stdlib zip+xml）
     "pypdf>=4.0",
 ]
-
-[project.optional-dependencies]
-# 进程内本地 embedding/rerank（bge，ONNX CPU）。镜像默认装；不装则知识库只有 BM25。
-kb-local = ["fastembed>=0.4"]
 
 [dependency-groups]
 dev = [

@@ -1,10 +1,9 @@
-"""kb.db：元数据 + FTS5 + sqlite-vec，同库同事务。
+"""kb.db：元数据 + FTS5，同库同事务。
 
-裸 ``sqlite3``（不走 SQLModel/Alembic）：需要 ``load_extension`` 装 sqlite-vec、FTS5
-虚表和触发器，ORM 只会碍事。所有方法是同步的，router/pipeline 用 ``asyncio.to_thread``
+裸 ``sqlite3``（不走 SQLModel/Alembic）：FTS5 虚表和触发器 ORM 只会碍事。所有方法是同步的，router/pipeline 用 ``asyncio.to_thread``
 调；写走一把进程锁 + 一条常驻连接（SQLite 本来就单写者），读每次开新连接（WAL 不阻塞）。
 
-# ponytail: 单文件单 writer；写吞吐真成瓶颈时换 PG(tsvector+pgvector) 实现，不拆文件。
+# ponytail: 单文件单 writer、纯 BM25；bh 拆多实例或要向量时换 Manticore/Infinity，只动本文件。
 """
 
 from __future__ import annotations
@@ -23,12 +22,6 @@ import jieba
 
 logger = logging.getLogger(__name__)
 
-try:  # 没装 sqlite-vec 也能跑：只用 BM25。
-    import sqlite_vec  # type: ignore
-except Exception:  # pragma: no cover - 环境相关
-    sqlite_vec = None
-
-_RRF_K = 60
 _TOKEN_RE = re.compile(r"[\w一-鿿]+")
 
 
@@ -62,7 +55,6 @@ class Hit:
     meta: dict[str, Any]
     score: float
     bm25: float | None = None
-    vector: float | None = None
     source_type: str = ""
 
 
@@ -81,8 +73,6 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   visibility TEXT NOT NULL DEFAULT 'private',
-  embedding_model TEXT NOT NULL DEFAULT '',
-  embedding_dim INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -133,23 +123,31 @@ CREATE TABLE IF NOT EXISTS kb_chunks(
   ord INTEGER NOT NULL,
   text TEXT NOT NULL,
   tokens TEXT NOT NULL,
+  title_tokens TEXT NOT NULL DEFAULT '',
+  heading_tokens TEXT NOT NULL DEFAULT '',
   meta_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id);
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb ON kb_chunks(kb_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
-  tokens, content='kb_chunks', content_rowid='id', tokenize='unicode61'
+  title_tokens, heading_tokens, tokens, content='kb_chunks', content_rowid='id', tokenize='unicode61'
 );
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
-  INSERT INTO kb_chunks_fts(rowid, tokens) VALUES (new.id, new.tokens);
+  INSERT INTO kb_chunks_fts(rowid, title_tokens, heading_tokens, tokens)
+    VALUES (new.id, new.title_tokens, new.heading_tokens, new.tokens);
 END;
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ad AFTER DELETE ON kb_chunks BEGIN
-  INSERT INTO kb_chunks_fts(kb_chunks_fts, rowid, tokens) VALUES ('delete', old.id, old.tokens);
+  INSERT INTO kb_chunks_fts(kb_chunks_fts, rowid, title_tokens, heading_tokens, tokens)
+    VALUES ('delete', old.id, old.title_tokens, old.heading_tokens, old.tokens);
 END;
 """
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# v1 → v2：去向量、FTS 加标题/小标题列。不做原地迁移——v1 只在 226/54 跑过 alpha 数据，直接重建。
+_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_shares", "kb_collections", "kb_meta")
+# FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
+_BM25_WEIGHTS = "3.0, 2.0, 1.0"
 
 
 class KBStore:
@@ -160,21 +158,28 @@ class KBStore:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._w = self._connect()
-        self._vec_ok = self._load_vec(self._w)
         with self._lock:
+            self._reset_if_old_schema()
             self._w.executescript(_SCHEMA)
             self._w.commit()
-        with self._lock:
             if self._get_meta("schema_version") is None:
                 self._set_meta("schema_version", str(SCHEMA_VERSION))
-        # 向量元数据必须在重复清理**之前**准备好：清理会走 _delete_doc_index()，那里要读
-        # vector_enabled → self._vec_dim。放在后面的话，"装了 sqlite-vec + 库里真的有重复
-        # source"这个组合（正是这段迁移要修的状态）会在启动时抛 AttributeError，服务起不来。
-        self._vec_dim = int(self._get_meta("vec_dim") or 0)
-        if self._vec_ok and self._vec_dim:
-            self._ensure_vec_table(self._vec_dim)
-        with self._lock:
             self._ensure_bos_subscription_unique()
+
+    def _reset_if_old_schema(self) -> None:
+        """schema_version 对不上就整库重建（数据丢弃）。只认 kb_meta 存在且版本不等的情况。"""
+        has_meta = self._w.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_meta'"
+        ).fetchone()
+        if not has_meta:
+            return
+        ver = self._get_meta("schema_version")
+        if ver == str(SCHEMA_VERSION):
+            return
+        logger.warning("kb: kb.db schema v%s → v%d，重建（旧数据丢弃）", ver, SCHEMA_VERSION)
+        for t in _ALL_TABLES + ("kb_chunks_vec",):
+            self._w.execute(f"DROP TABLE IF EXISTS {t}")
+        self._w.commit()
 
     # ------------------------------------------------------------------ conn
     def _connect(self) -> sqlite3.Connection:
@@ -186,20 +191,6 @@ class KBStore:
             conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
-    @staticmethod
-    def _load_vec(conn: sqlite3.Connection) -> bool:
-        if sqlite_vec is None:
-            logger.warning("sqlite-vec 未安装：知识库只有 BM25 检索")
-            return False
-        try:
-            conn.enable_load_extension(True)
-            sqlite_vec.load(conn)
-            conn.enable_load_extension(False)
-            return True
-        except Exception as exc:  # pragma: no cover
-            logger.warning("sqlite-vec 加载失败(%s)：知识库只有 BM25 检索", exc)
-            return False
-
     def _read(self) -> sqlite3.Connection:
         # :memory: 只有一个连接能看到数据（仅测试/单线程用）；文件库每线程复用一条读连接。
         if self.path == ":memory:":
@@ -207,18 +198,12 @@ class KBStore:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = self._connect()
-            if self._vec_ok:
-                self._load_vec(conn)
             self._local.conn = conn
         return conn
 
     def _close_read(self, conn: sqlite3.Connection) -> None:
         # 线程级复用，不关；close() 时统一处理不了别的线程的连接——进程退出回收即可。
         return None
-
-    @property
-    def vector_enabled(self) -> bool:
-        return self._vec_ok and self._vec_dim > 0
 
     def _get_meta(self, key: str) -> str | None:
         row = self._w.execute("SELECT value FROM kb_meta WHERE key=?", (key,)).fetchone()
@@ -229,29 +214,6 @@ class KBStore:
             "INSERT INTO kb_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (key, value),
         )
-
-    def _ensure_vec_table(self, dim: int) -> None:
-        self._w.execute(
-            f"CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_vec USING vec0("
-            f"kb_id integer partition key, embedding float[{dim}])"
-        )
-
-    def ensure_vec_dim(self, dim: int) -> bool:
-        """首次拿到 embedding 维度时建 vec 表。维度与已建表不符 → False（向量禁用，只 BM25）。
-
-        # ponytail: 全库一个维度；换模型=删 kb.db 重建或等 PG 版。"""
-        if not self._vec_ok or dim <= 0:
-            return False
-        with self._lock:
-            if self._vec_dim == 0:
-                self._ensure_vec_table(dim)
-                self._set_meta("vec_dim", str(dim))
-                self._vec_dim = dim
-                return True
-            if self._vec_dim != dim:
-                logger.error("embedding 维度 %d 与 kb.db 已有 %d 不符：向量检索禁用", dim, self._vec_dim)
-                return False
-            return True
 
     # ------------------------------------------------------------ collections
     def create_collection(
@@ -308,8 +270,6 @@ class KBStore:
             ).fetchall()
             self._w.execute("BEGIN")
             try:
-                if self.vector_enabled:
-                    self._w.execute("DELETE FROM kb_chunks_vec WHERE kb_id=?", (kb_id,))
                 self._w.execute("DELETE FROM kb_chunks WHERE kb_id=?", (kb_id,))
                 self._w.execute("DELETE FROM kb_collections WHERE id=?", (kb_id,))
                 self._w.execute("COMMIT")
@@ -421,10 +381,7 @@ class KBStore:
                 "kb: 清理重复 source（kb_id=%s subscription=%s 共 %s 条，保留 id=%s）",
                 d["kb_id"], d["bos_subscription_id"], d["n"], d["keep_id"],
             )
-            # kb_chunks_vec 是 vec0 虚表：没有外键、也没有删除触发器，**不受级联保护**。
-            # 只删 source 的话 kb_documents/kb_chunks 会被级联带走，embedding 却永久留下，
-            # 之后每次 KNN 都要扫这些永远匹配不到文档的死行。所以先逐个文档清索引，
-            # 再删 source（同理见 delete_source / delete_collection）。
+            # 先逐个文档清索引再删 source（源文件要跟着删，级联管不到文件）。
             doomed = self._w.execute(
                 "SELECT d.id AS id, d.local_path AS local_path, d.status AS status FROM kb_sources s"
                 " JOIN kb_documents d ON d.source_id = s.id"
@@ -909,10 +866,6 @@ class KBStore:
 
     # ----------------------------------------------------------------- chunks
     def _delete_doc_index(self, doc_id: int) -> None:
-        if self.vector_enabled:
-            self._w.execute(
-                "DELETE FROM kb_chunks_vec WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id=?)", (doc_id,)
-            )
         self._w.execute("DELETE FROM kb_chunks WHERE doc_id=?", (doc_id,))
 
     def replace_chunks(
@@ -920,42 +873,34 @@ class KBStore:
         doc_id: int,
         kb_id: int,
         chunks: Sequence[ChunkIn],
-        embeddings: Sequence[Sequence[float]] | None,
         *,
         snapshot: dict | None = None,
-        embedding_model: str = "",
     ) -> bool:
         """一份文档的切片整体替换：删旧 + 插新在**一个事务**里（读者要么看到旧的、要么看到新的）。
 
         snapshot 给了就做 CAS：文档在索引期间又被新事件改回 pending / 换了 mtime → 放弃写入返回 False，
         让下一轮拿新内容重做（避免旧内容覆盖新内容）。"""
-        if embeddings is not None and len(embeddings) != len(chunks):
-            raise ValueError("embeddings/chunks 数量不一致")
         with self._lock:
             self._w.execute("BEGIN IMMEDIATE")
             try:
                 if snapshot is not None and not self._still_claimed(snapshot):
                     self._w.execute("ROLLBACK")
                     return False
+                row = self._w.execute("SELECT title FROM kb_documents WHERE id=?", (doc_id,)).fetchone()
+                title_tokens = tokenize(row["title"] if row else "")
                 self._delete_doc_index(doc_id)
-                for i, ch in enumerate(chunks):
-                    cur = self._w.execute(
-                        "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,meta_json) VALUES(?,?,?,?,?,?)",
-                        (kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), json.dumps(ch.meta, ensure_ascii=False)),
+                for ch in chunks:
+                    self._w.execute(
+                        "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,title_tokens,heading_tokens,meta_json)"
+                        " VALUES(?,?,?,?,?,?,?,?)",
+                        (
+                            kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), title_tokens,
+                            tokenize(str(ch.meta.get("heading") or "")), json.dumps(ch.meta, ensure_ascii=False),
+                        ),
                     )
-                    if embeddings is not None and self.vector_enabled:
-                        self._w.execute(
-                            "INSERT INTO kb_chunks_vec(rowid,kb_id,embedding) VALUES(?,?,?)",
-                            (cur.lastrowid, kb_id, sqlite_vec.serialize_float32(list(embeddings[i]))),
-                        )
                 self._w.execute(
                     "UPDATE kb_documents SET chunk_count=?, updated_at=? WHERE id=?", (len(chunks), _now(), doc_id)
                 )
-                if embeddings is not None and embedding_model:
-                    self._w.execute(
-                        "UPDATE kb_collections SET embedding_model=?, embedding_dim=? WHERE id=? AND embedding_model=''",
-                        (embedding_model, len(embeddings[0]) if embeddings else 0, kb_id),
-                    )
                 self._w.execute("COMMIT")
             except Exception:
                 self._w.execute("ROLLBACK")
@@ -968,30 +913,24 @@ class KBStore:
         *,
         kb_ids: Sequence[int],
         query: str,
-        query_vec: Sequence[float] | None,
         top_k: int = 8,
-        mode: str = "hybrid",
         candidates: int = 0,
         doc_ids: Sequence[int] | None = None,
         path_prefix: str = "",
     ) -> list[Hit]:
-        """BM25 ∪ 向量 → RRF。返回按融合分降序的 top_k（rerank 在上层做，所以这里可多给）。"""
+        """FTS5 BM25（标题 3 / 小标题 2 / 正文 1 加权），按分降序返回 top_k。"""
         if not kb_ids:
             return []
-        if query_vec is not None and len(query_vec) != self._vec_dim:
-            query_vec = None  # 换了 embedding 模型/维度：不查向量，只 BM25（不炸）
         if candidates <= 0:
-            # 候选池要跟着 top_k 走：固定常量会让 BM25-only 永远出不了超过这个常量的结果，
-            # hybrid 去重后也一样卡死，跟调用方要多少条（含 rerank 上层放大过的 top_k）无关。
             candidates = max(30, top_k)
+        fq = fts_query(query)
+        if not fq:
+            return []
         conn = self._read()
         try:
             q = ",".join("?" * len(kb_ids))
-            bm25: dict[int, float] = {}
-            vec: dict[int, float] = {}
-            # doc_ids/path_prefix 和 ready 过滤一样下推到候选 LIMIT/k **之前**：排名更靠
-            # 前但不在过滤范围内的候选如果先占满候选池，真正匹配的 chunk 会在后面 Python
-            # 层过滤时被整体挤掉——不能靠临时扩大 candidates 兜底（挡不住极端排名分布）。
+            # doc_ids/path_prefix 和 ready 过滤下推到 LIMIT 之前：排名靠前但不在范围内的候选
+            # 先占满候选池的话，真正匹配的 chunk 会在 Python 层被整体挤掉。
             extra_where: list[str] = []
             extra_params: list[Any] = []
             if doc_ids:
@@ -1001,70 +940,32 @@ class KBStore:
                 extra_where.append("substr(d.path, 1, ?) = ?")
                 extra_params.extend((len(path_prefix), path_prefix))
             extra_sql = (" AND " + " AND ".join(extra_where)) if extra_where else ""
-            if mode in ("hybrid", "bm25"):
-                fq = fts_query(query)
-                if fq:
-                    rows = conn.execute(
-                        f"SELECT c.id AS id, bm25(kb_chunks_fts) AS s FROM kb_chunks_fts"
-                        f" JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid"
-                        f" JOIN kb_documents d ON d.id = c.doc_id"
-                        f" WHERE kb_chunks_fts MATCH ? AND c.kb_id IN ({q}) AND d.status='ready'{extra_sql}"
-                        f" ORDER BY s LIMIT ?",
-                        (fq, *kb_ids, *extra_params, candidates),
-                    ).fetchall()
-                    bm25 = {int(r["id"]): float(r["s"]) for r in rows}
-            if mode in ("hybrid", "vector") and query_vec is not None and self.vector_enabled:
-                # sqlite-vec 的 KNN 只认识字面量/子查询 IN 列表做候选前置过滤（NOT IN、单个
-                # `=` 都不会被下推，实测直接吞成空结果），子查询 IN 没有这个问题。
-                rows = conn.execute(
-                    f"SELECT rowid, distance FROM kb_chunks_vec WHERE embedding MATCH ? AND k=? AND kb_id IN ({q})"
-                    f" AND rowid IN (SELECT ch.id FROM kb_chunks ch JOIN kb_documents d ON d.id=ch.doc_id"
-                    f" WHERE d.status='ready'{extra_sql})",
-                    (sqlite_vec.serialize_float32(list(query_vec)), candidates, *kb_ids, *extra_params),
-                ).fetchall()
-                vec = {int(r["rowid"]): float(r["distance"]) for r in rows}
-            fused: dict[int, float] = {}
-            for rank, cid in enumerate(sorted(bm25, key=bm25.get)):  # bm25 越小越好（负数）
-                fused[cid] = fused.get(cid, 0.0) + 1.0 / (_RRF_K + rank + 1)
-            for rank, cid in enumerate(sorted(vec, key=vec.get)):  # 距离越小越好
-                fused[cid] = fused.get(cid, 0.0) + 1.0 / (_RRF_K + rank + 1)
-            if not fused:
-                return []
-            ids = list(fused)
-            qq = ",".join("?" * len(ids))
             rows = conn.execute(
                 f"SELECT ch.id, ch.kb_id, ch.doc_id, ch.text, ch.meta_json, d.title, d.path, c.name AS kb_name,"
-                f" s.type AS source_type FROM kb_chunks ch"
-                f" JOIN kb_documents d ON d.id=ch.doc_id JOIN kb_collections c ON c.id=ch.kb_id"
-                f" JOIN kb_sources s ON s.id=d.source_id WHERE ch.id IN ({qq}) AND d.status='ready'",
-                ids,
+                f" s.type AS source_type, bm25(kb_chunks_fts, {_BM25_WEIGHTS}) AS s"
+                f" FROM kb_chunks_fts JOIN kb_chunks ch ON ch.id = kb_chunks_fts.rowid"
+                f" JOIN kb_documents d ON d.id = ch.doc_id JOIN kb_collections c ON c.id = ch.kb_id"
+                f" JOIN kb_sources s ON s.id = d.source_id"
+                f" WHERE kb_chunks_fts MATCH ? AND ch.kb_id IN ({q}) AND d.status='ready'{extra_sql}"
+                f" ORDER BY s LIMIT ?",
+                (fq, *kb_ids, *extra_params, min(candidates, top_k)),
             ).fetchall()
-            hits: list[Hit] = []
-            for r in rows:
-                if doc_ids and r["doc_id"] not in doc_ids:
-                    continue
-                if path_prefix and not r["path"].startswith(path_prefix):
-                    continue
-                cid = int(r["id"])
-                hits.append(
-                    Hit(
-                        chunk_id=cid,
-                        kb_id=int(r["kb_id"]),
-                        kb_name=r["kb_name"],
-                        doc_id=int(r["doc_id"]),
-                        title=r["title"],
-                        path=r["path"],
-                        text=r["text"],
-                        meta=json.loads(r["meta_json"] or "{}"),
-                        score=fused[cid],
-                        bm25=bm25.get(cid),
-                        vector=(1.0 - vec[cid] / 2.0) if cid in vec else None,  # 余弦距离→相似度粗略映射
-                        source_type=r["source_type"],
-                    )
+            return [
+                Hit(
+                    chunk_id=int(r["id"]),
+                    kb_id=int(r["kb_id"]),
+                    kb_name=r["kb_name"],
+                    doc_id=int(r["doc_id"]),
+                    title=r["title"],
+                    path=r["path"],
+                    text=r["text"],
+                    meta=json.loads(r["meta_json"] or "{}"),
+                    score=-float(r["s"]),  # FTS5 bm25() 越小越相关（负数），取负成「越大越好」
+                    bm25=float(r["s"]),
+                    source_type=r["source_type"],
                 )
-            # RRF 分粗（大量并列），并列时用向量相似度、再用 bm25 破平
-            hits.sort(key=lambda h: (h.score, h.vector or 0.0, -(h.bm25 or 0.0)), reverse=True)
-            return hits[:top_k]
+                for r in rows
+            ]
         finally:
             self._close_read(conn)
 

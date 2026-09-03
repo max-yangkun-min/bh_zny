@@ -357,7 +357,7 @@ export default function KbDetailPage() {
                     {h.meta.heading ? ` · ${h.meta.heading}` : ""}
                   </span>
                   <span className="shrink-0">
-                    {h.rerank != null ? `rerank ${h.rerank.toFixed(2)}` : `score ${h.score.toFixed(3)}`}
+                    {`score ${h.score.toFixed(3)}`}
                     {h.preview_url && (
                       <a href={h.preview_url} target="_blank" rel="noreferrer" className="ml-2 text-sky-400 hover:underline">
                         预览

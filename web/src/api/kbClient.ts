@@ -11,7 +11,6 @@ export interface KbCollection {
   owner_user_id: string | null;
   doc_count: number;
   ready_count: number;
-  embedding_model: string;
   created_at: string;
   updated_at: string;
 }
@@ -58,8 +57,6 @@ export interface KbHit {
   path: string;
   score: number;
   bm25: number | null;
-  vector: number | null;
-  rerank: number | null;
   text: string;
   meta: { page?: number; heading?: string };
   preview_url: string | null;
