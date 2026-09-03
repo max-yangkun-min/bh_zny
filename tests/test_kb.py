@@ -1156,3 +1156,27 @@ async def test_bos_import_long_basename(api, bos):
     assert r.json()["documents"][0]["title"] == name
     up = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", (name, b"y", "text/markdown"))], headers=api["alice"])
     assert up.status_code == 202
+
+
+async def test_bos_path_whitespace_preserved(api, bos):
+    """网盘里合法的文件名可以带首尾空格，服务端不能 strip 掉。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"][" report.md"] = (b"x", 1)
+    r = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["/ report.md"]}, headers=api["alice"])).json()
+    assert not r["errors"] and r["documents"][0]["source_path"] == " report.md"
+
+
+def test_source_missing_beats_indexing_claim(tmp_path):
+    """文档被 worker 认领后网盘里没了：source_missing 照写，worker 收尾的 CAS 失败、不会标 ready。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u", name="k")
+    src = s.get_or_create_source(kb["id"], "bos")
+    doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=1, size=1,
+                                  source_type="bos", source_path="a.md")
+    snap = s.claim(doc_id)
+    assert s.mark_source_missing(doc_id, expect={"source_path": "a.md", "mtime": 1, "size": 1}) is True
+    assert s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "旧内容")], snapshot=snap) is False
+    s.mark_ready(doc_id, "h")  # 只对 indexing 生效
+    assert s.get_document(doc_id)["status"] == "source_missing"
+    s.close()

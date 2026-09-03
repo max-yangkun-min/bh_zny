@@ -56,16 +56,17 @@ def _local_name(name: str) -> str:
     return f"{uuid.uuid4().hex}{suffix}"
 
 
-# 同一文档的刷新在进程内串行：两次重叠刷新不管谁先提交，后一次都会重新 stat 看最新状态，
-# 不会出现「同秒不同大小」这类版本条件分不出先后的情况。
-# ponytail: 进程内锁，按 doc_id 常驻不清理（每个只是一个 Lock 对象）；bh 拆多实例时要换成库级锁。
-_refresh_locks: dict[int, asyncio.Lock] = {}
+# 同一 (kb, 网盘路径) 的导入和刷新在进程内串行：两次重叠的写不管谁先到，后一次都会重新 stat /
+# 重读行看最新状态，不会出现旧字节盖新的、或「同秒不同大小」这类版本条件分不出先后的情况。
+# ponytail: 进程内锁，按 key 常驻不清理（每个只是一个 Lock 对象）；bh 拆多实例时要换成库级锁。
+_bos_locks: dict[tuple[int, str], asyncio.Lock] = {}
 
 
-def _refresh_lock(doc_id: int) -> asyncio.Lock:
-    lock = _refresh_locks.get(doc_id)
+def _bos_lock(kb_id: int, path: str) -> asyncio.Lock:
+    key = (kb_id, path)
+    lock = _bos_locks.get(key)
     if lock is None:
-        lock = _refresh_locks[doc_id] = asyncio.Lock()
+        lock = _bos_locks[key] = asyncio.Lock()
     return lock
 async def kb_reader(request: Request) -> str | None:
     """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
@@ -617,9 +618,11 @@ async def add_documents_from_bos(
     out = FromBosOut()
     total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
     async with bos.client() as client:
-        for p in dict.fromkeys(x.strip().strip("/") for x in body.paths if x.strip()):
+        # 只去掉开头的 /，不动空白：网盘里合法的文件名可以以空格开头/结尾，改了就指向别的文件
+        for p in dict.fromkeys(x.lstrip("/") for x in body.paths if x.strip()):
             try:
-                doc = await _pull_from_bos(bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total)
+                async with _bos_lock(kb_id, p):
+                    doc = await _pull_from_bos(bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total)
                 total += int(doc["size"])
                 out.documents.append(_doc_out(doc))
             except BosSourceError as exc:
@@ -632,7 +635,7 @@ async def add_documents_from_bos(
 async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
     """返回 (状态, 本次下载的字节数)。budget 给了就是这一批剩余的字节预算，不够不拉。"""
     doc_id = int(doc["id"])
-    async with _refresh_lock(doc_id):
+    async with _bos_lock(int(doc["kb_id"]), doc["source_path"]):
         # 拿到锁之后重读一次：前一个重叠的刷新可能已经把行更新了。重读到的必须还是同一份
         # 文档（同库、同网盘路径、同来源）——等锁期间被删又被 SQLite 复用了 id 的话就是别的文档，跳过。
         fresh = await asyncio.to_thread(get_store().get_document, doc_id)
