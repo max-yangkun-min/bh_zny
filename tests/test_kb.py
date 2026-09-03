@@ -78,6 +78,13 @@ def test_chunk_year_line_is_not_heading():
     assert "page" not in chunks[0].meta
 
 
+def test_chunk_table_rows_with_numeric_ids_are_not_headings():
+    """xlsx 渲染出来的 "12 | Alice" 不能当编号标题，否则每行都成一节。"""
+    text = "# 名单\n\n" + "\n".join(f"{i} | 用户{i} | 部门" for i in range(1, 40))
+    chunks = chunk_pages([(1, text)])
+    assert [c.meta["heading"] for c in chunks] == ["名单"]
+
+
 def test_chunk_page_without_headings_is_one_chunk():
     chunks = chunk_pages([(1, "整页没有标题。" * 50), (2, "第二页。" * 10)])
     assert [(c.meta["page"], c.meta.get("heading")) for c in chunks] == [(1, None), (2, None)]
@@ -134,13 +141,22 @@ def test_parse_pptx_soft_line_break(tmp_path):
     assert parse_bytes("br.pptx", data) == [(1, "Revenue\nCosts")]
 
 
-def test_office_zip_member_count_capped(tmp_path, monkeypatch):
-    """几十万个空条目的 zip 在 ZipFile() 构造时就会把内存吃光，得在构造前按 EOCD 的条目数拦。"""
-    monkeypatch.setattr(parse_mod, "_MAX_ZIP_MEMBERS", 50)
+def test_office_zip_central_directory_capped(tmp_path, monkeypatch):
+    """几十万条中央目录记录在 ZipFile() 构造时就会把内存吃光，得在构造前按 EOCD 的中央目录
+    大小拦——条目计数字段可以造假（改成 1 也拦得住），字节数是 ZipFile 真正读取的量。"""
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 1000)
     data = _office_zip(tmp_path, "many.docx", {f"junk/{i}": "" for i in range(100)})
     with pytest.raises(UnsupportedFile):
         parse_bytes("many.docx", data)
-    assert parse_mod._zip_member_count(b"not a zip at all") > parse_mod._MAX_ZIP_MEMBERS
+    # 把 EOCD 里的两个条目计数都改成 1：仍然按目录字节数拦住
+    pos = data.rfind(b"PK\x05\x06")
+    faked = data[: pos + 8] + (1).to_bytes(2, "little") * 2 + data[pos + 12 :]
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", faked)
+    assert parse_mod._zip_central_dir_size(b"not a zip at all") > parse_mod._MAX_ZIP_CD_BYTES
+    # 正常小文档不受影响
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 2 * 1024 * 1024)
+    assert parse_bytes("x.docx", _office_zip(tmp_path, "ok.docx", {"word/document.xml": "<a/>"})) == [(None, "")]
 
 
 def test_parse_pptx_follows_presentation_slide_order(tmp_path):

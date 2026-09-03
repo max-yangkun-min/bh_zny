@@ -107,24 +107,32 @@ def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return bytes(buf)
 
 
-# 压缩包条目数上限：ZipFile() 构造时会为每个条目建 ZipInfo，几十万个空条目就能把 CPU 和内存
-# 吃光，而且发生在任何字节/节点预算之前。真实 office 文档几十到几百个条目。
+# 压缩包中央目录上限：ZipFile() 构造时会为中央目录里每条记录建一个 ZipInfo，几十万条空记录
+# 就能把 CPU 和内存吃光，而且发生在任何字节/节点预算之前。
+# 判据用 EOCD 里的**中央目录字节数**而不是条目计数：ZipFile 自己就是按这个字节数读取并逐条
+# 解析的（读满就停），所以它能建的 ZipInfo 数 ≤ 字节数 / 46（单条记录最小长度），造假的
+# 计数字段骗不过去。真实 office 文档的中央目录几 KB 到几十 KB。
+_MAX_ZIP_CD_BYTES = 2 * 1024 * 1024
 _MAX_ZIP_MEMBERS = 10_000
 _EOCD_SIG = b"PK\x05\x06"
 
 
-def _zip_member_count(data: bytes) -> int:
-    """不构造 ZipFile，直接从尾部的 End-of-Central-Directory 记录读条目总数。
-    找不到记录、或是 zip64（计数 0xFFFF）的都当作过多。"""
+def _zip_central_dir_size(data: bytes) -> int:
+    """从尾部的 End-of-Central-Directory 记录读中央目录大小。找不到记录、或是 zip64
+    （大小 0xFFFFFFFF / 计数 0xFFFF）的都按超限处理。"""
     tail = data[-(22 + 65535):]
     pos = tail.rfind(_EOCD_SIG)
-    if pos < 0 or pos + 12 > len(tail):
-        return _MAX_ZIP_MEMBERS + 1
-    return int.from_bytes(tail[pos + 10:pos + 12], "little")
+    if pos < 0 or pos + 16 > len(tail):
+        return _MAX_ZIP_CD_BYTES + 1
+    count = int.from_bytes(tail[pos + 10:pos + 12], "little")
+    size = int.from_bytes(tail[pos + 12:pos + 16], "little")
+    if count == 0xFFFF or size == 0xFFFFFFFF or count > _MAX_ZIP_MEMBERS:
+        return _MAX_ZIP_CD_BYTES + 1
+    return size
 
 
 def _open_office_zip(data: bytes) -> zipfile.ZipFile:
-    if _zip_member_count(data) > _MAX_ZIP_MEMBERS:
+    if _zip_central_dir_size(data) > _MAX_ZIP_CD_BYTES:
         raise UnsupportedFile("压缩包条目过多")
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
