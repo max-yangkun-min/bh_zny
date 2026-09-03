@@ -193,6 +193,16 @@ def _pptx_to_pages(data: bytes) -> list[Page]:
 _XLSX_MAX_COLS = 16384  # XFD，Excel 的列上限
 
 
+def _col_letter(idx: int) -> str:
+    """0 → A，26 → AA。"""
+    n = idx + 1
+    out = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = chr(ord("A") + r) + out
+    return out
+
+
 def _col_index(ref: str) -> int | None:
     """"C2" → 2（0 基列号）；没有字母部分、或超出 Excel 列上限（畸形/恶意引用）返回 None，
     调用方按出现顺序接在后面，不会为一个 "ZZZZZZZ1" 去铺几十亿个占位。"""
@@ -258,14 +268,13 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
                 present = sorted(k for k, v in cells.items() if v)
                 if not present:
                     continue
-                # 稀疏编码：连续的空列只留一个空占位，不把缺的列一个个铺出来——一行 XFD1 合法
-                # 引用铺满是 16384 个字段，千行就是几十 MB；检索只要知道"中间有空"就够了。
+                # 稀疏编码：不把缺的列一个个铺出来（一行 XFD1 合法引用铺满是 16384 个字段，
+                # 千行就是几十 MB）。紧挨着的单元格直接排；隔着空列的带上列名 "D=值"，
+                # 列身份不丢、输出只跟单元格数成正比。
                 parts: list[str] = []
                 prev = -1
                 for k in present:
-                    if k - prev > 1:
-                        parts.append("")
-                    parts.append(cells[k])
+                    parts.append(cells[k] if k == prev + 1 else f"{_col_letter(k)}={cells[k]}")
                     prev = k
                 rows.append(" | ".join(parts))
             if not rows:
