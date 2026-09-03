@@ -52,7 +52,9 @@ def _decode(data: bytes) -> str:
 
 
 _TRAIL_WS_RE = re.compile(r"[ \t\r\f\v]+$", re.M)
-_INNER_WS_RE = re.compile(r"(?<=\S)[ \t\r\f\v]+")
+# 行内空白：空格串压成一个空格，制表符串压成一个制表符（tsv 的列分隔要留着，切片靠它认出表格行）
+_INNER_WS_RE = re.compile(r"(?<=\S)[ \r\f\v]+(?!\t)")
+_INNER_TAB_RE = re.compile(r"(?<=\S)[ \t\r\f\v]*\t[ \t\r\f\v]*")
 
 
 def _clean(text: str) -> str:
@@ -60,6 +62,7 @@ def _clean(text: str) -> str:
     的层级全靠它，压掉就变成 `def f():\nreturn 1`。"""
     text = text.replace("\x00", "")
     text = _TRAIL_WS_RE.sub("", text)
+    text = _INNER_TAB_RE.sub("\t", text)
     text = _INNER_WS_RE.sub(" ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()

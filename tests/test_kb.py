@@ -133,7 +133,7 @@ def test_parse_docx_breaks_between_runs(tmp_path):
         tmp_path, "br.docx",
         {"word/document.xml": f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>Revenue</w:t><w:br/><w:t>Costs</w:t><w:tab/><w:t>2024</w:t></w:r></w:p></w:body></w:document>'},
     )
-    assert parse_bytes("br.docx", data) == [(None, "Revenue\nCosts 2024")]
+    assert parse_bytes("br.docx", data) == [(None, "Revenue\nCosts\t2024")]
 
 
 def test_parse_pptx_one_slide_per_page(tmp_path):
@@ -260,7 +260,13 @@ def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
 
 def test_clean_keeps_indentation():
     assert parse_mod._clean("def f():\n    return 1   \n\n\n\n- a\n  - b\r\n") == "def f():\n    return 1\n\n- a\n  - b"
-    assert parse_mod._clean("a   b\t\tc") == "a b c"
+    assert parse_mod._clean("a   b\t\tc") == "a b\tc"  # 制表符保留（tsv 列分隔），只压成一个
+
+
+def test_chunk_tsv_numeric_rows_are_not_headings():
+    pages = parse_bytes("u.tsv", ("id\tname\n" + "\n".join(f"{i}\t用户{i}" for i in range(1, 40))).encode())
+    chunks = chunk_pages(pages)
+    assert len(chunks) == 1 and "heading" not in chunks[0].meta
 
 
 def test_parse_xlsx_shared_string_amplification_capped(tmp_path, monkeypatch):
