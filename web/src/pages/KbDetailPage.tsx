@@ -194,7 +194,6 @@ export default function KbDetailPage() {
   };
 
   const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
-  const hasBosDocs = docs.some((d) => d.source_type === "bos");
 
   const onPickFromBos = async (paths: string[]) => {
     try {
@@ -268,12 +267,11 @@ export default function KbDetailPage() {
                 <FolderOpen className="h-4 w-4" />
                 <span>从网盘选择</span>
               </button>
-              {hasBosDocs && (
-                <button type="button" onClick={() => void onRefreshAll()} disabled={refreshing} className={headerActionClass} title="把网盘来源的文档全部重新拉一遍">
-                  {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSync className="h-4 w-4" />}
-                  <span>从网盘刷新</span>
-                </button>
-              )}
+              {/* 不按已加载的文档列表判断有没有网盘来源：列表有 5000 份的截断上限，全在后面就看不见按钮了。没有网盘文档时点了也只是返回全零。 */}
+              <button type="button" onClick={() => void onRefreshAll()} disabled={refreshing} className={headerActionClass} title="把网盘来源的文档全部重新拉一遍">
+                {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSync className="h-4 w-4" />}
+                <span>从网盘刷新</span>
+              </button>
               <button type="button" onClick={() => void onDelete()} className="inline-flex items-center gap-1.5 rounded-lg border border-red-800/60 px-3 py-2 text-sm text-red-300 hover:bg-red-950/40">
                 <Trash2 className="h-4 w-4" /> 删除
               </button>

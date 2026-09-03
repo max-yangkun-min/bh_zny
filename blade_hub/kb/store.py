@@ -505,13 +505,17 @@ class KBStore:
             return int(cur.lastrowid), True  # type: ignore[arg-type]
 
     def replace_document_source(
-        self, doc_id: int, *, title: str, mtime: int, size: int, local_path: str
+        self, doc_id: int, *, expect: dict, title: str, mtime: int, size: int, local_path: str
     ) -> bool:
-        """网盘刷新：按 id 条件更新（不是按 path upsert）——文档在下载期间被删的话返回 False，
-        调用方丢弃下载，不能让删掉的文档以新行的身份复活。"""
+        """网盘刷新：按 id + 刷新开始时看到的 (source_path, mtime, size) 条件更新，不是按 path upsert。
+
+        返回 False 的三种情况调用方都要丢弃下载：文档在下载期间被删（不能以新行复活）；
+        两次刷新重叠、更新的那次已经写过（旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'", (doc_id,)
+                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'"
+                " AND source_path=? AND mtime=? AND size=?",
+                (doc_id, expect["source_path"], expect["mtime"], expect["size"]),
             ).fetchone()
             if not row:
                 return False

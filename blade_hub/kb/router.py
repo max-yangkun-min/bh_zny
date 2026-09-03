@@ -520,12 +520,13 @@ def _doc_out(d: dict) -> DocumentOut:
 
 async def _pull_from_bos(
     bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None,
-    doc_id: int | None = None,
+    doc: dict | None = None,
 ) -> dict:
     """网盘文件 → 落到 kb_files_dir → 写文档行。返回文档行。
 
     budget 是这一批剩余的字节预算：按**实际下载到的字节**封顶（stat 到 download 之间文件可能变大）。
-    doc_id 给了就是刷新：按 id 条件更新，文档在下载期间被删则丢弃下载并抛 410，不按 path 复活它。"""
+    doc 给了就是刷新：按 id + 刷新开始时的 (source_path, mtime, size) 条件更新；行没了或已被更新的
+    刷新写过则丢弃下载并抛 410，不按 path 复活、不用旧字节盖新的。"""
     store = get_store()
     st = st or await bos.stat(client, path)
     if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
@@ -542,36 +543,40 @@ async def _pull_from_bos(
     # 在那之前（写盘、取 source 行）任何失败或取消都要把文件清掉。写盘线程被取消时可能
     # 还没跑完，所以清理挂在写盘任务的完成回调上，而不是立刻 unlink。
     write = asyncio.ensure_future(asyncio.to_thread(local.write_bytes, data))
-    owned = False
+    commit: asyncio.Future | None = None  # 写库任务；它成功且返回真值时文件才归 indexer 管
     try:
         await asyncio.shield(write)
         # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
         # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
-        if doc_id is None:
+        if doc is None:
             src = await _source(kb_id, "bos")
-            upsert = asyncio.shield(asyncio.to_thread(
+            commit = asyncio.ensure_future(asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
                 local_path=str(local), force=True, source_type="bos", source_path=path,
             ))
-            owned = True
-            doc_id, _ = await upsert
+            doc_id, _ = await asyncio.shield(commit)
         else:
-            replace = asyncio.shield(asyncio.to_thread(
+            doc_id = int(doc["id"])
+            commit = asyncio.ensure_future(asyncio.to_thread(
                 store.replace_document_source,
-                doc_id, title=st.name, mtime=st.mtime, size=len(data), local_path=str(local),
+                doc_id, expect=doc, title=st.name, mtime=st.mtime, size=len(data), local_path=str(local),
             ))
-            owned = True
-            if not await replace:
-                owned = False  # 行已经没了，没人引用这份文件
-                raise BosSourceError("文档已被删除", status_code=410)
+            if not await asyncio.shield(commit):
+                commit = None  # 行没了 / 被更新的刷新抢先了：没人引用这份文件
+                raise BosSourceError("文档已被删除或已被更新的刷新覆盖", status_code=410)
     except asyncio.CancelledError:
-        # 取消：upsert 已启动就不知道提交没有，文件留着；还没启动才清理
-        if not owned:
+        # 取消：写库还没启动就直接清理；启动了的话等它跑完再看——失败或返回 False 也清理，
+        # 只有真正落库（行指向这份文件）才留。
+        if commit is None:
             write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
+        else:
+            commit.add_done_callback(
+                lambda t: local.unlink(missing_ok=True) if (t.cancelled() or t.exception() or not t.result()) else None
+            )
         raise
     except BaseException:
-        # 真正的异常（upsert 自己失败、库被删、磁盘满…）：没有任何行指向这份文件，删
+        # 真正的异常（写库自己失败、库被删、磁盘满…）或 410：没有任何行指向这份文件，删
         write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
         raise
     return await asyncio.to_thread(store.get_document, doc_id)  # type: ignore[return-value]
@@ -613,9 +618,7 @@ async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None =
     if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
         return "unchanged", 0
     try:
-        row = await _pull_from_bos(
-            bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget, doc_id=int(doc["id"])
-        )
+        row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget, doc=doc)
     except BosSourceError as exc:
         if exc.status_code == 404:  # stat 之后、download 之前被删了：和 stat 404 一样处理
             await asyncio.to_thread(store.set_document_status, int(doc["id"]), "source_missing", "网盘里已不存在")

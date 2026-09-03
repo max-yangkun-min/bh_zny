@@ -1105,3 +1105,30 @@ async def test_refresh_does_not_resurrect_deleted_document(api, bos, monkeypatch
     r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
     assert r["skipped"] == 1 and r["queued"] == 0
     assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+
+
+async def test_overlapping_refresh_does_not_overwrite_newer_copy(api, bos, monkeypatch):
+    """两次刷新重叠：先开始、后完成的那次不能用旧字节盖掉新的（按刷新开始时的 mtime/size 条件更新）。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["a.md"] = (b"v2-older", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def newer_refresh_wins(self, client, path, **kw):
+        # 这次（旧）刷新下载期间，另一次更新的刷新已经把 v3 写进去了
+        api["store"].replace_document_source(
+            doc["id"], expect={"source_path": "a.md", "mtime": 1, "size": 2}, title="a.md", mtime=3, size=9,
+            local_path=str(Path(settings.kb_files_dir) / str(kb_id) / "v3_a.md"),
+        )
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", newer_refresh_wins)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["skipped"] == 1 and r["queued"] == 0
+    d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["mtime"] == 3 and d["size"] == 9  # 新的没被旧字节盖掉
