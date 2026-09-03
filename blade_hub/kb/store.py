@@ -471,7 +471,7 @@ class KBStore:
                         "SELECT id FROM kb_documents WHERE source_id=? AND path=?",
                         (d["keep_id"], doc["path"]),
                     ).fetchone()
-                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引与暂存文件）
+                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引与源文件）
                         self._delete_doc_index(int(doc["id"]))
                         self._w.execute("DELETE FROM kb_documents WHERE id=?", (doc["id"],))
                         discarded.append(doc)
@@ -480,7 +480,7 @@ class KBStore:
                             "UPDATE kb_documents SET source_id=? WHERE id=?", (d["keep_id"], doc["id"])
                         )
                 self._w.execute("DELETE FROM kb_sources WHERE id=?", (dup,))
-                # 被丢弃的文档如果还是 pending / 残留的 indexing，local_path 上挂着暂存文件；
+                # 被丢弃的文档如果还是 pending / 残留的 indexing，local_path 上挂着源文件；
                 # 删掉行就抹掉了唯一的引用，而这是**启动阶段**——还没有任何 worker 能来兜底
                 # 清理，不在这里删就永久泄漏（每份最多 50MB）。
                 self._cleanup_local_paths(discarded, force=True)
@@ -778,7 +778,7 @@ class KBStore:
 
     @staticmethod
     def _cleanup_local_paths(rows: Iterable[sqlite3.Row], *, force: bool = False) -> None:
-        """删文档行时顺手删还没被 worker 认领的本地暂存文件（indexing 态留给 worker 自己
+        """删文档行时顺手删还没被 worker 认领的本地源文件（indexing 态留给 worker 自己
         claim() 拿到的快照在 finally 里兜底删，这里删了可能跟它正在读的文件抢跑）。
 
         ``force=True`` 连 indexing 态也删——只给**启动迁移**用：那时进程里还没有任何
@@ -868,7 +868,7 @@ class KBStore:
     def mark_ready(self, doc_id: int, content_hash: str) -> None:
         with self._lock:
             self._w.execute(
-                "UPDATE kb_documents SET content_hash=?, status='ready', error='', local_path='', updated_at=?"
+                "UPDATE kb_documents SET content_hash=?, status='ready', error='', updated_at=?"
                 " WHERE id=? AND status='indexing'",
                 (content_hash, _now(), doc_id),
             )

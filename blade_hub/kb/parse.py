@@ -1,8 +1,11 @@
 """文件字节 → 文本页列表 [(page_no|None, text)]。
 
-尽量 stdlib：txt/md/csv/json/html/docx(zip+xml) 都不用第三方；pdf 用 pypdf。
-其它扩展名当纯文本尝试解码，解不出就报不支持。
-# ponytail: 不上 unstructured/markitdown（几十个依赖）；xlsx/pptx 等要时再单加。
+标题层级统一写成 markdown 的 `#` 行（docx 的 Heading 样式、html 的 h1-h6、xlsx 的 sheet 名），
+切片（chunk.py）按这些行分节。页：pdf 一页、pptx 一张幻灯片、xlsx 一个 sheet。
+
+尽量 stdlib：txt/md/csv/json/html/docx/pptx/xlsx 都不用第三方；pdf 用 pypdf。
+# ponytail: 不上 markitdown（拖 36 个包含 onnxruntime/pandas，离线盒子装不起）；
+# 不做 OCR，扫描件解析结果为空、文档照样 ready。
 """
 
 from __future__ import annotations
@@ -19,11 +22,19 @@ Page = tuple[int | None, str]
 
 TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".yaml", ".yml", ".toml", ".ini", ".rst"}
 CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".sh", ".sql", ".xml"}
-SUPPORTED_EXT = TEXT_EXT | CODE_EXT | {".json", ".html", ".htm", ".docx", ".pdf"}
+SUPPORTED_EXT = TEXT_EXT | CODE_EXT | {".json", ".html", ".htm", ".docx", ".pptx", ".xlsx", ".pdf"}
 
 _TAG_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.S | re.I)
+_H_OPEN_RE = re.compile(r"<h([1-6])[^>]*>", re.I)
+_H_CLOSE_RE = re.compile(r"</h[1-6]\s*>", re.I)
 _HTML_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
+_HEADING_STYLE_RE = re.compile(r"heading\s*([1-6])|^标题\s*([1-6])$", re.I)
+
+_NS_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_NS_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_NS_S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
 class UnsupportedFile(ValueError):
@@ -42,17 +53,21 @@ def _decode(data: bytes) -> str:
 def _clean(text: str) -> str:
     text = text.replace("\x00", "")
     text = _WS_RE.sub(" ", text)
+    text = re.sub(r" ?\n ?", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
 
 def _html_to_text(raw: str) -> str:
     raw = _TAG_RE.sub(" ", raw)
-    raw = re.sub(r"<(br|p|div|li|h[1-6]|tr)[^>]*>", "\n", raw, flags=re.I)
+    raw = _H_OPEN_RE.sub(lambda m: "\n" + "#" * int(m.group(1)) + " ", raw)
+    raw = _H_CLOSE_RE.sub("\n", raw)
+    raw = re.sub(r"<(br|p|div|li|tr)[^>]*>", "\n", raw, flags=re.I)
     return html.unescape(_HTML_RE.sub(" ", raw))
 
 
-_MAX_DOCX_XML_BYTES = 50 * 1024 * 1024
+# 单个 xml 条目解压上限：office 文档正文 xml 超过这个数已经不是「文档」而是攻击。
+_MAX_XML_BYTES = 50 * 1024 * 1024
 _ZIP_READ_CHUNK = 1024 * 1024
 
 
@@ -75,19 +90,131 @@ def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return bytes(buf)
 
 
+def _open_office_zip(data: bytes) -> zipfile.ZipFile:
+    try:
+        return zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise UnsupportedFile("不是有效的 Office 文档") from exc
+
+
+def _xml(z: zipfile.ZipFile, name: str) -> ET.Element:
+    try:
+        return ET.fromstring(_read_zip_entry_bounded(z, name, _MAX_XML_BYTES))
+    except KeyError as exc:
+        raise UnsupportedFile(f"文档缺少 {name}") from exc
+    except ET.ParseError as exc:
+        raise UnsupportedFile(f"{name} 不是有效的 xml") from exc
+
+
+# ---------------------------------------------------------------- docx
+def _docx_heading_styles(z: zipfile.ZipFile) -> dict[str, int]:
+    """styleId → 标题级别。中文 Word 的标题样式 id 常是 "1"/"2"，只能靠 name 判。"""
+    if "word/styles.xml" not in z.namelist():
+        return {}
+    levels: dict[str, int] = {}
+    for st in _xml(z, "word/styles.xml").iter(f"{_NS_W}style"):
+        sid = st.get(f"{_NS_W}styleId") or ""
+        name_el = st.find(f"{_NS_W}name")
+        name = (name_el.get(f"{_NS_W}val") if name_el is not None else "") or ""
+        m = _HEADING_STYLE_RE.search(name) or _HEADING_STYLE_RE.search(sid)
+        if m and sid:
+            levels[sid] = int(m.group(1) or m.group(2))
+    return levels
+
+
 def _docx_to_text(data: bytes) -> str:
-    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        xml_bytes = _read_zip_entry_bounded(z, "word/document.xml", _MAX_DOCX_XML_BYTES)
-        root = ET.fromstring(xml_bytes)
-    paras: list[str] = []
-    for p in root.iter(f"{ns}p"):
-        txt = "".join(t.text or "" for t in p.iter(f"{ns}t"))
-        if txt.strip():
-            paras.append(txt)
-    return "\n".join(paras)
+    with _open_office_zip(data) as z:
+        levels = _docx_heading_styles(z)
+        root = _xml(z, "word/document.xml")
+    lines: list[str] = []
+    for p in root.iter(f"{_NS_W}p"):
+        txt = "".join(t.text or "" for t in p.iter(f"{_NS_W}t")).strip()
+        if not txt:
+            continue
+        style = p.find(f"{_NS_W}pPr/{_NS_W}pStyle")
+        level = levels.get(style.get(f"{_NS_W}val") or "", 0) if style is not None else 0
+        lines.append(("#" * level + " " + txt) if level else txt)
+    return "\n\n".join(lines)
 
 
+# ---------------------------------------------------------------- pptx
+_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+
+
+def _pptx_to_pages(data: bytes) -> list[Page]:
+    pages: list[Page] = []
+    with _open_office_zip(data) as z:
+        slides = sorted(
+            ((int(m.group(1)), n) for n in z.namelist() if (m := _SLIDE_RE.match(n))),
+        )
+        for no, name in slides:
+            root = _xml(z, name)
+            paras: list[str] = []
+            for p in root.iter(f"{_NS_A}p"):
+                txt = "".join(t.text or "" for t in p.iter(f"{_NS_A}t")).strip()
+                if txt:
+                    paras.append(txt)
+            text = _clean("\n".join(paras))
+            if text:
+                pages.append((no, text))
+    return pages
+
+
+# ---------------------------------------------------------------- xlsx
+def _xlsx_to_pages(data: bytes) -> list[Page]:
+    pages: list[Page] = []
+    with _open_office_zip(data) as z:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            for si in _xml(z, "xl/sharedStrings.xml").iter(f"{_NS_S}si"):
+                shared.append("".join(t.text or "" for t in si.iter(f"{_NS_S}t")))
+        # sheet 名在 workbook.xml，文件路径要经 rels 映射；两者都缺就按 sheetN 顺序兜底
+        names: list[tuple[str, str]] = []  # (sheet name, part path)
+        if "xl/workbook.xml" in z.namelist() and "xl/_rels/workbook.xml.rels" in z.namelist():
+            rels = {
+                r.get("Id"): r.get("Target") or ""
+                for r in _xml(z, "xl/_rels/workbook.xml.rels").iter("{http://schemas.openxmlformats.org/package/2006/relationships}Relationship")
+            }
+            for sh in _xml(z, "xl/workbook.xml").iter(f"{_NS_S}sheet"):
+                target = rels.get(sh.get(f"{_NS_R}id") or "", "")
+                if target:
+                    target = target.lstrip("/")
+                    path = target if target.startswith("xl/") else "xl/" + target
+                    names.append((sh.get("name") or "", path))
+        if not names:
+            names = [
+                ("", n)
+                for n in sorted(z.namelist())
+                if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)
+            ]
+        for idx, (sheet_name, path) in enumerate(names, start=1):
+            if path not in z.namelist():
+                continue
+            rows: list[str] = []
+            for row in _xml(z, path).iter(f"{_NS_S}row"):
+                cells: list[str] = []
+                for c in row.iter(f"{_NS_S}c"):
+                    v = c.find(f"{_NS_S}v")
+                    if c.get("t") == "s" and v is not None and v.text is not None:
+                        try:
+                            cells.append(shared[int(v.text)])
+                        except (ValueError, IndexError):
+                            pass
+                    elif c.get("t") == "inlineStr":
+                        cells.append("".join(t.text or "" for t in c.iter(f"{_NS_S}t")))
+                    elif v is not None and v.text:
+                        cells.append(v.text)
+                line = " | ".join(x.strip() for x in cells if x and x.strip())
+                if line:
+                    rows.append(line)
+            if not rows:
+                continue
+            head = f"# {sheet_name}\n\n" if sheet_name else ""
+            pages.append((idx, _clean(head + "\n".join(rows))))
+    return pages
+
+
+# ---------------------------------------------------------------- pdf
 def _pdf_to_pages(data: bytes) -> list[Page]:
     try:
         from pypdf import PdfReader  # type: ignore
@@ -112,6 +239,10 @@ def parse_bytes(filename: str, data: bytes) -> list[Page]:
         return _pdf_to_pages(data)
     if ext == ".docx":
         return [(None, _clean(_docx_to_text(data)))]
+    if ext == ".pptx":
+        return _pptx_to_pages(data)
+    if ext == ".xlsx":
+        return _xlsx_to_pages(data)
     if ext in (".html", ".htm"):
         return [(None, _clean(_html_to_text(_decode(data))))]
     if ext == ".json":
