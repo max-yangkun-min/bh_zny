@@ -1429,3 +1429,15 @@ def test_newer_schema_refuses_to_start(tmp_path):
     with pytest.raises(RuntimeError, match="比本版本"):
         KBStore(db)
     assert db.exists()  # 没被删
+
+
+async def test_quota_replacement_counts_only_delta(api, monkeypatch):
+    """满配额时同名重传等大或更小的版本要能过：旧文件会被替换，只算差额。"""
+    c = api["c"]
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 1)
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    big = b"x" * (1024 * 1024)
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", big, "text/plain"))], headers=api["alice"])).status_code == 202
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("b.txt", b"y", "text/plain"))], headers=api["alice"])).status_code == 413
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", big[:-10], "text/plain"))], headers=api["alice"])).status_code == 202
+    assert (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.txt", big + b"z", "text/plain"))], headers=api["alice"])).status_code == 413

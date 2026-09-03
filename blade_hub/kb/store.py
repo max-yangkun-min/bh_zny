@@ -645,6 +645,17 @@ class KBStore:
         finally:
             self._close_read(conn)
 
+    def document_size_by_path(self, source_id: int, path: str) -> int:
+        """同 (source, path) 已有文档的字节数（配额：替换只算差额）；没有就是 0。"""
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT size FROM kb_documents WHERE source_id=? AND path=? AND local_path != ''", (source_id, path)
+            ).fetchone()
+            return int(row["size"]) if row else 0
+        finally:
+            self._close_read(conn)
+
     def list_bos_documents(self, kb_id: int) -> list[dict]:
         conn = self._read()
         try:
