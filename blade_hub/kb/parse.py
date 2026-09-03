@@ -167,15 +167,30 @@ def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
     except KeyError as exc:
         raise UnsupportedFile(f"文档缺少 {name}") from exc
     seen = 0
+    # 打开元素栈：end 时栈顶是自己、下一个是父元素。用完的元素要从父元素上**摘掉**——只
+    # clear() 的话空壳还挂在树上，190 万个空 <row> 也是上百 MB。目标元素的子树在它结束前
+    # 必须完整，所以只摘"不在任何目标元素里面"的元素。
+    stack: list[ET.Element] = []
+    inside_target = 0
     try:
-        for _event, elem in ET.iterparse(io.BytesIO(data), events=("end",)):
+        for event, elem in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+            if event == "start":
+                stack.append(elem)
+                if elem.tag == tag:
+                    inside_target += 1
+                continue
+            stack.pop()
             seen += 1
             if seen > _MAX_XML_NODES:
                 raise UnsupportedFile(f"{name} 元素过多")
-            if elem.tag != tag:
-                continue
-            yield elem
+            if elem.tag == tag:
+                inside_target -= 1
+                yield elem
+            elif inside_target:
+                continue  # 目标元素的子孙，随目标一起清
             elem.clear()
+            if stack:
+                stack[-1].remove(elem)
     except ET.ParseError as exc:
         raise UnsupportedFile(f"{name} 不是有效的 xml") from exc
 

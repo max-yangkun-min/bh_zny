@@ -48,7 +48,8 @@ def _sections(text: str) -> list[tuple[str, str]]:
     buf: list[str] = []
     for line in text.split("\n"):
         stripped = line.strip()
-        if stripped and len(stripped) < 80 and _HEADING_RE.match(stripped):
+        # 只认顶格的标题：代码里缩进的 `    # prepare data`、缩进的 Markdown 列表项都不是
+        if stripped and line == line.lstrip() and len(stripped) < 80 and _HEADING_RE.match(stripped):
             if buf and any(ln.strip() for ln in buf):
                 out.append((heading, buf))
             heading = stripped.lstrip("#").strip()

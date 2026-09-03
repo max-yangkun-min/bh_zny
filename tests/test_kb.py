@@ -85,6 +85,13 @@ def test_chunk_table_rows_with_numeric_ids_are_not_headings():
     assert [c.meta["heading"] for c in chunks] == ["名单"]
 
 
+def test_chunk_indented_heading_like_lines_are_not_headings():
+    code = "# 说明\n\ndef f():\n    # prepare data\n    x = 1\n    return x\n" + "\n".join(f"    y{i} = {i}" for i in range(60))
+    chunks = chunk_pages([(None, code)])
+    assert [c.meta.get("heading") for c in chunks] == ["说明"]
+    assert "    # prepare data" in chunks[0].text  # 缩进原样保留
+
+
 def test_chunk_page_without_headings_is_one_chunk():
     chunks = chunk_pages([(1, "整页没有标题。" * 50), (2, "第二页。" * 10)])
     assert [(c.meta["page"], c.meta.get("heading")) for c in chunks] == [(1, None), (2, None)]
@@ -277,6 +284,33 @@ def test_office_xml_node_budget(tmp_path, monkeypatch):
     data = _office_zip(tmp_path, "onerow.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>'})
     with pytest.raises(UnsupportedFile):
         parse_bytes("onerow.xlsx", data)
+
+
+def test_iter_xml_detaches_processed_elements(tmp_path):
+    """处理完的元素要从父元素上摘掉，不能只 clear()：否则几十万个空壳仍挂在树上。"""
+    import zipfile as _zf
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"/>' for i in range(1, 30001))
+    data = _office_zip(tmp_path, "shells.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with _zf.ZipFile(__import__("io").BytesIO(data)) as z:
+        z._kb_budget = parse_mod._MAX_ARCHIVE_BYTES
+        gen = parse_mod._iter_xml(z, "xl/worksheets/sheet1.xml", f"{{{s}}}row")
+        first = next(gen)
+
+        def attached() -> int:  # 生成器内部栈顶就是 sheetData，看它现在挂着几个子元素
+            return len(list(gen.gi_frame.f_locals["stack"][-1]))
+
+        for _ in range(5000):
+            next(gen)
+        at_5k = attached()
+        for _ in range(20000):
+            next(gen)
+        at_25k = attached()
+        # iterparse 会预读一段（十几 KB，一千多个空 row），挂着的数量是这个读缓冲的量级，
+        # 但**不随已处理的行数增长**；不摘的话这里会是 25000+
+        assert at_25k <= at_5k + 50 and at_25k < 5000
+        assert first.tag.endswith("row") and len(first) == 0
 
 
 def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
