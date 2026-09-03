@@ -614,7 +614,11 @@ async def _pull_from_bos(
         # 真正的异常（写库自己失败、库被删、磁盘满…）或 410：没有任何行指向这份文件，删
         write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
         raise
-    return await asyncio.to_thread(store.get_document, doc_id)  # type: ignore[return-value]
+    row = await asyncio.to_thread(store.get_document, doc_id)
+    if row is None:
+        # 落库成功后、回读之前被用户删了：文件已随行一起清掉，按「文档已删除」处理（refresh 计为 skipped）
+        raise BosSourceError("文档已被删除", status_code=410)
+    return row
 
 
 @router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)

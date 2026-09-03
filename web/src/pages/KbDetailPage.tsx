@@ -210,7 +210,7 @@ export default function KbDetailPage() {
     setRefreshing(true);
     try {
       const r = await refreshKb(kbId);
-      setNotice(`已刷新：${r.queued} 个有更新，${r.unchanged} 个没变${r.source_missing ? `，${r.source_missing} 个网盘里已删除` : ""}${r.skipped ? `，${r.skipped} 个正在索引这轮没碰、稍后再刷` : ""}${r.errors.length ? `；失败 ${r.errors.length} 个` : ""}`);
+      setNotice(`已刷新：${r.queued} 个有更新，${r.unchanged} 个没变${r.source_missing ? `，${r.source_missing} 个网盘里已删除` : ""}${r.skipped ? `，${r.skipped} 个正在索引这轮没碰、稍后再刷` : ""}${r.errors.length ? `；失败 ${r.errors.length} 个：${r.errors.slice(0, 3).map((e) => `${e.path}（${e.error}）`).join("，")}${r.errors.length > 3 ? " …" : ""}` : ""}`);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "刷新失败");
