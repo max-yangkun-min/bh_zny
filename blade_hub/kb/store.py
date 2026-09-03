@@ -186,6 +186,9 @@ class KBStore:
         ver = self._get_meta("schema_version")
         if ver == str(SCHEMA_VERSION):
             return
+        if ver is not None and ver.isdigit() and int(ver) > SCHEMA_VERSION:
+            # 比本版本还新：多半是回滚了 bh 镜像。删库重建会把新版本的数据全丢，拒绝启动让人来处理。
+            raise RuntimeError(f"kb.db schema v{ver} 比本版本支持的 v{SCHEMA_VERSION} 新，拒绝启动（请升级 bh 或备份后删除 kb.db）")
         logger.warning("kb: kb.db schema v%s → v%d，重建（旧数据丢弃）", ver, SCHEMA_VERSION)
         try:
             rows = self._w.execute("SELECT local_path FROM kb_documents WHERE local_path != ''").fetchall()
@@ -626,6 +629,19 @@ class KBStore:
                     (kb_id, limit, offset),
                 )
             return [dict(r) for r in rows]
+        finally:
+            self._close_read(conn)
+
+    def owner_total_bytes(self, user_id: str) -> int:
+        """该用户名下所有库的源文件字节总和（配额用）。"""
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(d.size), 0) AS n FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id"
+                " WHERE c.owner_user_id=? AND d.local_path != ''",
+                (user_id,),
+            ).fetchone()
+            return int(row["n"])
         finally:
             self._close_read(conn)
 

@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     kb_db_path: str = "./data/kb.db"
     # 源文件目录：上传件索引完**保留**（预览、重建索引、从源刷新都靠它），按 <kb_id>/ 分目录。
     kb_files_dir: str = "./data/kb_files"
+    # 源文件配额（按上传者名下所有库累计，MB；0 = 不限）。管理员按 bo 的 is_admin 声明用另一档。
+    kb_user_quota_mb: int = 1024
+    kb_admin_quota_mb: int = 5120
     # ---- 本地模式 ----
     # gitea 内部地址未配时 fallback 到本地文件夹后端——一个 root 下挂
     # `skills/<id>/SKILL.md` 与 `solutions/<id>/solution.yaml`。无鉴权、无版本、

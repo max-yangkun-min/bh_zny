@@ -1384,3 +1384,48 @@ async def test_bos_lock_entries_are_evicted(api, bos):
     kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
     await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["nope-1.md", "nope-2.md"]}, headers=api["alice"])
     assert router_mod._bos_locks == {}
+
+
+async def test_storage_quota_per_owner(api, monkeypatch):
+    """配额按上传者名下所有库累计：普通用户 KB_USER_QUOTA_MB，管理员 KB_ADMIN_QUOTA_MB；0 不限。"""
+    c = api["c"]
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 1)
+    monkeypatch.setattr(settings, "kb_admin_quota_mb", 3)
+    kb_a = (await c.post("/api/kb", json={"name": "a"}, headers=api["alice"])).json()["id"]
+    kb_b = (await c.post("/api/kb", json={"name": "b"}, headers=api["alice"])).json()["id"]
+    half = b"x" * (600 * 1024)
+    assert (await c.post(f"/api/kb/{kb_a}/upload", files=[("files", ("1.txt", half, "text/plain"))], headers=api["alice"])).status_code == 202
+    # 跨库累计：第二个库再传 600KB 就超 1MB
+    r = await c.post(f"/api/kb/{kb_b}/upload", files=[("files", ("2.txt", half, "text/plain"))], headers=api["alice"])
+    assert r.status_code == 413 and "配额" in r.json()["detail"] and "上限 1 MB" in r.json()["detail"]
+    assert (await c.get(f"/api/kb/{kb_b}/documents", headers=api["alice"])).json() == []  # 没落任何一行
+    # 管理员另一档：2MB 一次放行
+    kb_adm = (await c.post("/api/kb", json={"name": "adm"}, headers=api["admin"])).json()["id"]
+    r = await c.post(f"/api/kb/{kb_adm}/upload", files=[("files", ("big.txt", b"y" * (2 * 1024 * 1024), "text/plain"))], headers=api["admin"])
+    assert r.status_code == 202, r.text
+    # 0 = 不限
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 0)
+    assert (await c.post(f"/api/kb/{kb_b}/upload", files=[("files", ("2.txt", half, "text/plain"))], headers=api["alice"])).status_code == 202
+
+
+async def test_storage_quota_applies_to_bos_import(api, bos, monkeypatch):
+    c = api["c"]
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 1)
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["small.md"] = (b"a" * 100, 1)
+    bos["files"]["big.md"] = (b"b" * (1024 * 1024 + 1), 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["big.md", "small.md"]}, headers=api["alice"])
+    body = r.json()
+    assert [d["path"] for d in body["documents"]] == ["small.md"]
+    assert body["errors"][0]["path"] == "big.md" and "配额" in body["errors"][0]["error"]
+
+
+def test_newer_schema_refuses_to_start(tmp_path):
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    s._set_meta("schema_version", "999")
+    s._w.commit()
+    s.close()
+    with pytest.raises(RuntimeError, match="比本版本"):
+        KBStore(db)
+    assert db.exists()  # 没被删
