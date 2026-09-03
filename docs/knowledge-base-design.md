@@ -25,7 +25,7 @@
 
 ## 2. 数据模型
 
-元数据和 FTS5 索引留在 `kb.db`（单文件、WAL、单 writer，跟 v1 一样）；不迁主库——FTS5 只能在 SQLite 里，元数据跟索引同库同事务最省事。删 `kb_chunks_vec`、`kb_shares`、`kb_sources`、`kb_meta` 的 embedding 记录。
+元数据和 FTS5 索引留在 `kb.db`（单文件、WAL、单 writer，跟 v1 一样）；不迁主库——FTS5 只能在 SQLite 里，元数据跟索引同库同事务最省事。删 `kb_chunks_vec`、`kb_shares`，以及 `kb_sources` 的 bos 字段（root_path / bos_subscription_id / status / last_event_at）和 `kb_meta` 的 embedding 记录；`kb_sources` 表本身保留（见下）。
 
 ```
 kb_collections   id, owner_user_id, name, description,
@@ -95,7 +95,9 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 ## 4. 索引流水线
 
-`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<uuid>_<name>`，`kb_documents(status=pending)` → 单 worker 队列：`claim`（pending→indexing，拿快照）→ 解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → 事务内 CAS 替换该 doc 的 chunks + fts 行（快照的 mtime/size/status 与当前行不一致，说明索引期间被 refresh/重传改回 pending，本次结果放弃，等下一轮拿新内容重做）→ `ready`。失败写 `error`，`failed`。`content_hash` 只记录不做跳过：`reindex` / `reindex-all` 本来就是源文件没变也要重建（换分词、换切片规则），跳过就等于没做；上传件的去重靠 mtime+size（`upsert_document`）。
+`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<uuid>_<name>`，`kb_documents(status=pending)` → 单 worker 队列：`claim`（pending→indexing，拿快照）→ 解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → 事务内 CAS 替换该 doc 的 chunks + fts 行（快照的 mtime/size/status 与当前行不一致，说明索引期间被 refresh/重传改回 pending，本次结果放弃，等下一轮拿新内容重做）→ `ready`。失败写 `error`，`failed`。`content_hash` 只记录不做跳过：`reindex` / `reindex-all` 本来就是源文件没变也要重建（换分词、换切片规则），跳过就等于没做。**手动上传同名文件永远覆盖**（`upsert_document(force=True)`，multipart 没有可信的 mtime）；mtime+size 去重只用于 bos 刷新，那两个值来自网盘的 stat。
+
+**源文件生命周期**：文件只在文档行不再指向它时删——同名重传 / refresh 换了新文件时 `upsert_document` 删旧的（indexing 态的旧文件留给正在跑的 worker 收尾，它在 finally 里按「行是否还指向我」判断）；`DELETE` 文档和删库走 `_cleanup_local_paths`；删库后 `kb_files_dir/<kb_id>/` 空了就收掉目录。索引成功、失败都不删（失败的修好解析器可直接 reindex）。
 
 超长一节按 1200 字硬切、带 60 字 overlap，与 ba 给模型看的单条上限（`_HIT_TEXT_LIMIT=1200`）对齐——切得比它长，命中落在被截掉的尾巴上时模型看不到命中的那段。
 
