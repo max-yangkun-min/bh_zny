@@ -125,6 +125,24 @@ def test_parse_pptx_one_slide_per_page(tmp_path):
     assert parse_bytes("s.pptx", data) == [(1, "第二页"), (2, "第十页")]  # 没有清单：按文件编号，页码是位置
 
 
+def test_parse_pptx_soft_line_break(tmp_path):
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.pptx",
+        {"ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>Revenue</a:t></a:r><a:br/><a:r><a:t>Costs</a:t></a:r></a:p></p:sld>'},
+    )
+    assert parse_bytes("br.pptx", data) == [(1, "Revenue\nCosts")]
+
+
+def test_office_zip_member_count_capped(tmp_path, monkeypatch):
+    """几十万个空条目的 zip 在 ZipFile() 构造时就会把内存吃光，得在构造前按 EOCD 的条目数拦。"""
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_MEMBERS", 50)
+    data = _office_zip(tmp_path, "many.docx", {f"junk/{i}": "" for i in range(100)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", data)
+    assert parse_mod._zip_member_count(b"not a zip at all") > parse_mod._MAX_ZIP_MEMBERS
+
+
 def test_parse_pptx_follows_presentation_slide_order(tmp_path):
     """被重排过的 deck：slideN.xml 的编号是创建顺序，页码要按 presentation.xml 的 sldIdLst。"""
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"

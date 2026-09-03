@@ -107,7 +107,25 @@ def _read_zip_entry_bounded(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
     return bytes(buf)
 
 
+# 压缩包条目数上限：ZipFile() 构造时会为每个条目建 ZipInfo，几十万个空条目就能把 CPU 和内存
+# 吃光，而且发生在任何字节/节点预算之前。真实 office 文档几十到几百个条目。
+_MAX_ZIP_MEMBERS = 10_000
+_EOCD_SIG = b"PK\x05\x06"
+
+
+def _zip_member_count(data: bytes) -> int:
+    """不构造 ZipFile，直接从尾部的 End-of-Central-Directory 记录读条目总数。
+    找不到记录、或是 zip64（计数 0xFFFF）的都当作过多。"""
+    tail = data[-(22 + 65535):]
+    pos = tail.rfind(_EOCD_SIG)
+    if pos < 0 or pos + 12 > len(tail):
+        return _MAX_ZIP_MEMBERS + 1
+    return int.from_bytes(tail[pos + 10:pos + 12], "little")
+
+
 def _open_office_zip(data: bytes) -> zipfile.ZipFile:
+    if _zip_member_count(data) > _MAX_ZIP_MEMBERS:
+        raise UnsupportedFile("压缩包条目过多")
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -207,7 +225,15 @@ def _pptx_to_pages(data: bytes) -> list[Page]:
         for no, name in _pptx_slide_order(z):
             paras: list[str] = []
             for p in _iter_xml(z, name, f"{_NS_A}p"):
-                txt = "".join(t.text or "" for t in p.iter(f"{_NS_A}t")).strip()
+                # 按文档顺序走：<a:t> 取文本，<a:br/> 是软换行，不加分隔会把 "Revenue<a:br/>Costs"
+                # 粘成一个词
+                pieces: list[str] = []
+                for node in p.iter():
+                    if node.tag == f"{_NS_A}t":
+                        pieces.append(node.text or "")
+                    elif node.tag == f"{_NS_A}br":
+                        pieces.append("\n")
+                txt = "".join(pieces).strip()
                 if txt:
                     paras.append(txt)
             text = _clean("\n".join(paras))
