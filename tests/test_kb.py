@@ -132,6 +132,13 @@ def test_parse_pptx_one_slide_per_page(tmp_path):
     assert parse_bytes("s.pptx", data) == [(1, "第二页"), (2, "第十页")]  # 没有清单：按文件编号，页码是位置
 
 
+def test_office_relationship_targets_normalized():
+    assert parse_mod._resolve_part("ppt", "./slides/slide2.xml") == "ppt/slides/slide2.xml"
+    assert parse_mod._resolve_part("ppt", "slides/../slides/slide1.xml") == "ppt/slides/slide1.xml"
+    assert parse_mod._resolve_part("xl", "/xl/worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+    assert parse_mod._resolve_part("xl", "worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+
+
 def test_parse_pptx_soft_line_break(tmp_path):
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     data = _office_zip(
@@ -175,7 +182,7 @@ def test_parse_pptx_follows_presentation_slide_order(tmp_path):
             "ppt/presentation.xml": f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{r_ns}"><p:sldIdLst>'
             '<p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
             "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="slides/slide2.xml"/></Relationships>',
+            '<Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="./slides/slide2.xml"/></Relationships>',
             "ppt/slides/slide1.xml": slide("创建在前，现在是第二页"),
             "ppt/slides/slide2.xml": slide("创建在后，现在是第一页"),
         },

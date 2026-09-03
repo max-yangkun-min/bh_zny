@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import posixpath
 import re
 import zipfile
 from pathlib import PurePosixPath
@@ -131,6 +132,14 @@ def _zip_central_dir_size(data: bytes) -> int:
     return size
 
 
+def _resolve_part(base_dir: str, target: str) -> str:
+    """OOXML 关系里的 Target → 包内路径：绝对的（"/xl/…"）去掉开头斜杠，相对的（"./slides/…"、
+    "../x"）相对于所属 part 的目录解析，再 normpath 掉 "." / ".."，否则和 zip 条目名对不上。"""
+    t = target.strip()
+    path = t.lstrip("/") if t.startswith("/") else f"{base_dir}/{t}"
+    return posixpath.normpath(path)
+
+
 def _open_office_zip(data: bytes) -> zipfile.ZipFile:
     if _zip_central_dir_size(data) > _MAX_ZIP_CD_BYTES:
         raise UnsupportedFile("压缩包条目过多")
@@ -213,7 +222,7 @@ def _pptx_slide_order(z: zipfile.ZipFile) -> list[tuple[int, str]]:
     names = set(z.namelist())
     if "ppt/presentation.xml" in names and "ppt/_rels/presentation.xml.rels" in names:
         rels = {
-            r.get("Id"): "ppt/" + (r.get("Target") or "").lstrip("/").removeprefix("ppt/")
+            r.get("Id"): _resolve_part("ppt", r.get("Target") or "")
             for r in _iter_xml(z, "ppt/_rels/presentation.xml.rels", f"{_NS_REL}Relationship")
         }
         ordered = [
@@ -293,9 +302,7 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
             for sh in _iter_xml(z, "xl/workbook.xml", f"{_NS_S}sheet"):
                 target = rels.get(sh.get(f"{_NS_R}id") or "", "")
                 if target:
-                    target = target.lstrip("/")
-                    path = target if target.startswith("xl/") else "xl/" + target
-                    names.append((sh.get("name") or "", path))
+                    names.append((sh.get("name") or "", _resolve_part("xl", target)))
         if not names:
             names = [
                 ("", n)
