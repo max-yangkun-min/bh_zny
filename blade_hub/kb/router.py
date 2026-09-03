@@ -514,22 +514,26 @@ async def _pull_from_bos(bos: BosFiles, client, kb_id: int, path: str, *, st: Bo
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
     local = updir / f"{uuid.uuid4().hex}_{st.name}"
-    await asyncio.to_thread(local.write_bytes, data)
+    # 文件归属：upsert（shield 过的）一旦启动，行就可能落库指向这份文件，之后不能再删；
+    # 在那之前（写盘、取 source 行）任何失败或取消都要把文件清掉。写盘线程被取消时可能
+    # 还没跑完，所以清理挂在写盘任务的完成回调上，而不是立刻 unlink。
+    write = asyncio.ensure_future(asyncio.to_thread(local.write_bytes, data))
+    owned = False
     try:
+        await asyncio.shield(write)
         # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
         # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
         src = await _source(kb_id, "bos")
-        # shield：请求被取消时线程里的写入照样跑完；行一旦落库就指向这份文件，不能在
-        # CancelledError 里把它删了（否则 indexer 拿到一条指向不存在文件的 pending 行）。
-        doc_id, _ = await asyncio.shield(asyncio.to_thread(
+        upsert = asyncio.shield(asyncio.to_thread(
             store.upsert_document,
             kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
             local_path=str(local), force=True, source_type="bos", source_path=path,
         ))
-    except asyncio.CancelledError:
-        raise
+        owned = True
+        doc_id, _ = await upsert
     except BaseException:
-        local.unlink(missing_ok=True)
+        if not owned:
+            write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
         raise
     return await asyncio.to_thread(store.get_document, doc_id)  # type: ignore[return-value]
 

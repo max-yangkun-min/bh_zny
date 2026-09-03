@@ -66,7 +66,7 @@ class BosFiles:
         return r
 
     async def list_dir(self, path: str) -> dict:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as c:
+        async with self.client() as c:
             return (await self._get(c, "list", path=path)).json()
 
     async def stat(self, client: httpx.AsyncClient, path: str) -> BosStat:
@@ -92,4 +92,6 @@ class BosFiles:
             raise BosSourceError(f"连接 Blade OS 失败：{exc}") from exc
 
     def client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=_TIMEOUT)
+        # trust_env=False：内网调用带着用户令牌，不能因为环境里有 HTTP(S)_PROXY 就绕道代理
+        # （同 solutions/blade_os.py 的做法）。
+        return httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False)
