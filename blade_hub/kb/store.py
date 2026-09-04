@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS kb_installs(
   PRIMARY KEY(kb_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_kb_installs_user ON kb_installs(user_id);
--- ponytail: 每个库只有一条 type='upload' 的 source 行，不对外暴露。留着是因为 kb_documents
--- 的唯一键和一堆 store 方法都挂在 source_id 上，v2 只有上传一种来源，拆掉表收益为零。
+-- ponytail: 每个库最多两条内部 source 行（type='upload' / 'bos'），不对外暴露。留着是因为 kb_documents
+-- 的唯一键 (source_id, path) 挂在它上——上传件的文件名和网盘路径分属两个 source，同名不互相覆盖。
 CREATE TABLE IF NOT EXISTS kb_sources(
   id INTEGER PRIMARY KEY,
   kb_id INTEGER NOT NULL REFERENCES kb_collections(id) ON DELETE CASCADE,
@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS kb_documents(
   error TEXT NOT NULL DEFAULT '',
   chunk_count INTEGER NOT NULL DEFAULT 0,
   local_path TEXT NOT NULL DEFAULT '',
+  -- 来源：upload=手动上传；bos=从 Blade OS 网盘拉的，source_path 是网盘路径，mtime/size 是拉取时网盘上的值
+  -- （刷新时按 mtime+size 判断有没有变）。status 多一个 source_missing：刷新时网盘里已不存在。
+  source_type TEXT NOT NULL DEFAULT 'upload',
+  source_path TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, path)
 );
@@ -142,8 +146,9 @@ END;
 """
 
 
-SCHEMA_VERSION = 4
-# v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段。
+SCHEMA_VERSION = 5
+# v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
+# v4 → v5：文档加网盘来源字段（source_type / source_path）。
 # 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
 _ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
@@ -406,10 +411,12 @@ class KBStore:
             self._w.execute("DELETE FROM kb_installs WHERE kb_id=? AND user_id=?", (kb_id, user_id))
 
     def reindex_all(self) -> int:
-        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending。"""
+        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending（网盘里已不存在的除外，
+        重建会让已删内容重新可搜）。"""
         with self._lock:
             cur = self._w.execute(
-                "UPDATE kb_documents SET status='pending', error='', updated_at=? WHERE local_path != '' AND status != 'indexing'",
+                "UPDATE kb_documents SET status='pending', error='', updated_at=?"
+                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')",
                 (_now(),),
             )
             return cur.rowcount
@@ -422,18 +429,17 @@ class KBStore:
             )
         return self.get_source(int(cur.lastrowid))  # type: ignore[arg-type]
 
-    def get_or_create_upload_source(self, kb_id: int) -> dict:
-        """取该库的 upload source，没有就建——靠唯一约束 + ON CONFLICT 裁决并发。
+    def get_or_create_source(self, kb_id: int, type: str = "upload") -> dict:
+        """取该库某类型的 source 行，没有就建——靠唯一约束 + ON CONFLICT 裁决并发。
 
         不能"先 list 再 add"：两个并发上传请求会双双查到"没有"然后各插一条。
         """
         with self._lock:
             self._w.execute(
-                "INSERT INTO kb_sources(kb_id,type,created_at) VALUES(?,'upload',?)"
-                " ON CONFLICT(kb_id, type) DO NOTHING",
-                (kb_id, _now()),
+                "INSERT INTO kb_sources(kb_id,type,created_at) VALUES(?,?,?) ON CONFLICT(kb_id, type) DO NOTHING",
+                (kb_id, type, _now()),
             )
-            row = self._w.execute("SELECT * FROM kb_sources WHERE kb_id=? AND type='upload'", (kb_id,)).fetchone()
+            row = self._w.execute("SELECT * FROM kb_sources WHERE kb_id=? AND type=?", (kb_id, type)).fetchone()
         return dict(row)
 
     def get_source(self, source_id: int) -> dict | None:
@@ -457,6 +463,8 @@ class KBStore:
         local_path: str = "",
         content_hash: str = "",
         force: bool = False,
+        source_type: str = "upload",
+        source_path: str = "",
     ) -> tuple[int, bool]:
         """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
@@ -476,8 +484,8 @@ class KBStore:
             if row:
                 self._w.execute(
                     "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash=?,"
-                    " status='pending', error='', updated_at=? WHERE id=?",
-                    (title, mtime, size, local_path, content_hash, now, row["id"]),
+                    " source_type=?, source_path=?, status='pending', error='', updated_at=? WHERE id=?",
+                    (title, mtime, size, local_path, content_hash, source_type, source_path, now, row["id"]),
                 )
                 # 旧源文件在**行更新成功之后**才删：反过来的话 UPDATE 失败（库满 / 进程退出）
                 # 会留下一行指着已删文件的记录，唯一的重建来源就没了。indexing 态由 worker
@@ -492,10 +500,53 @@ class KBStore:
                 return int(row["id"]), True
             cur = self._w.execute(
                 "INSERT INTO kb_documents(kb_id,source_id,path,title,mtime,size,local_path,content_hash,"
-                "status,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
-                (kb_id, source_id, path, title, mtime, size, local_path, content_hash, now),
+                "source_type,source_path,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)",
+                (kb_id, source_id, path, title, mtime, size, local_path, content_hash, source_type, source_path, now),
             )
             return int(cur.lastrowid), True  # type: ignore[arg-type]
+
+    def replace_document_source(
+        self, doc_id: int, *, expect: dict, title: str, mtime: int, size: int, local_path: str
+    ) -> bool:
+        """网盘刷新：按 id + 刷新开始时看到的 (source_path, mtime, size) 条件更新，不是按 path upsert。
+
+        条件：行还是刷新开始时那份 (source_path, mtime, size)，**或者**行上现在的 mtime 比这次拉到的
+        更旧——两次刷新重叠时不管谁先提交，最终留下的是网盘上更新的那个版本。
+        返回 False 调用方都要丢弃下载：文档在下载期间被删（不能以新行复活）；更新的版本已经写过
+        （旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档（source_path 对不上）。"""
+        with self._lock:
+            row = self._w.execute(
+                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'"
+                " AND source_path=? AND ((mtime=? AND size=?) OR mtime < ?)",
+                (doc_id, expect["source_path"], expect["mtime"], expect["size"], mtime),
+            ).fetchone()
+            if not row:
+                return False
+            old_local = row["local_path"]
+            self._w.execute(
+                "UPDATE kb_documents SET title=?, mtime=?, size=?, local_path=?, content_hash='',"
+                " status='pending', error='', updated_at=? WHERE id=?",
+                (title, mtime, size, local_path, _now(), doc_id),
+            )
+            if old_local and old_local != local_path and row["status"] != "indexing":
+                try:
+                    Path(old_local).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return True
+
+    def mark_source_missing(self, doc_id: int, *, expect: dict) -> bool:
+        """网盘里没了 → source_missing，同样带刷新开始时的版本条件：一次重叠的旧刷新看到的 404
+        不能把更新的刷新刚写进去的 pending 行打成 source_missing。
+        indexing 态也照改：worker 收尾时的 CAS（_still_claimed 要求仍是 indexing）会失败、放弃写入，
+        不会把已删内容标成 ready。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='source_missing', error='网盘里已不存在', updated_at=?"
+                " WHERE id=? AND source_type='bos' AND source_path=? AND mtime=? AND size=?",
+                (_now(), doc_id, expect["source_path"], expect["mtime"], expect["size"]),
+            )
+            return cur.rowcount > 0
 
     def delete_document(self, doc_id: int) -> bool:
         with self._lock:
@@ -578,10 +629,19 @@ class KBStore:
         finally:
             self._close_read(conn)
 
+    def list_bos_documents(self, kb_id: int) -> list[dict]:
+        conn = self._read()
+        try:
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM kb_documents WHERE kb_id=? AND source_type='bos' ORDER BY id", (kb_id,)
+            )]
+        finally:
+            self._close_read(conn)
+
     def status_counts(self, kb_id: int) -> dict[str, int]:
         conn = self._read()
         try:
-            out = {"pending": 0, "indexing": 0, "ready": 0, "failed": 0}
+            out = {"pending": 0, "indexing": 0, "ready": 0, "failed": 0, "source_missing": 0}
             for r in conn.execute("SELECT status, COUNT(*) AS n FROM kb_documents WHERE kb_id=? GROUP BY status", (kb_id,)):
                 out[r["status"]] = int(r["n"])
             return out

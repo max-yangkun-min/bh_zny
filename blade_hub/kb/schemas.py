@@ -57,6 +57,8 @@ class DocumentOut(BaseModel):
     id: int
     kb_id: int
     reindexable: bool = False  # 有本地源文件才能重建（上传件索引后保留，正常都有）
+    source_type: Literal["upload", "bos"] = "upload"
+    source_path: str = ""  # source=bos 时的网盘路径
     path: str
     title: str
     mtime: int
@@ -73,6 +75,33 @@ class CollectionDetail(CollectionOut):
 
 class RejectIn(BaseModel):
     reason: str = Field(default="", max_length=1000)
+
+
+class FromBosIn(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=50)
+
+
+class FromBosError(BaseModel):
+    path: str
+    error: str
+
+
+class FromBosOut(BaseModel):
+    documents: list[DocumentOut] = []
+    errors: list[FromBosError] = []
+
+
+class RefreshOut(BaseModel):
+    # queued：网盘上变了、已重新拉取排队索引；unchanged：mtime+size 没变；source_missing：网盘里没了
+    status: Literal["queued", "unchanged", "source_missing"]
+
+
+class RefreshAllOut(BaseModel):
+    queued: int = 0
+    unchanged: int = 0
+    source_missing: int = 0
+    skipped: int = 0  # 正在索引中、这轮没碰的（网盘上可能已变，需要再刷一次）
+    errors: list[FromBosError] = []
 
 
 class SearchFilters(BaseModel):

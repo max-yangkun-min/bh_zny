@@ -698,7 +698,8 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path / "up"))
-    # preview_url 用 bh 自己的公开地址（公开投影走 endpoints.json）
+    # 内部投影里的 bos 地址：网盘弱同步用（respx 在用例里 mock）。公开投影走 endpoints.json（preview_url）。
+    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos.internal")
     endpoints_file = tmp_path / "endpoints.json"
     endpoints_file.write_text(json.dumps({"services": {"hub": "http://hub.test"}}), encoding="utf-8")
     monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(endpoints_file))
@@ -1040,6 +1041,131 @@ async def test_document_file_and_chunks_endpoints(api):
     assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
 
 
+@pytest.fixture
+def bos(api):
+    """mock Blade OS 网盘：一个可变的 {path: (bytes, mtime)} 字典。stat/download/list 都从它出。"""
+    import respx
+
+    files: dict[str, tuple[bytes, int]] = {}
+    seen_auth: list[str] = []
+
+    def _stat(request):
+        seen_auth.append(request.headers.get("authorization", ""))
+        p = request.url.params.get("path", "")
+        if p not in files:
+            return httpx.Response(404, json={"detail": "not found"})
+        data, mtime = files[p]
+        return httpx.Response(200, json={"name": p.rsplit("/", 1)[-1], "path": p, "is_dir": False, "size": len(data), "modified": mtime, "created": mtime})
+
+    def _download(request):
+        p = request.url.params.get("path", "")
+        if p not in files:
+            return httpx.Response(404)
+        return httpx.Response(200, content=files[p][0])
+
+    def _list(request):
+        p = request.url.params.get("path", "").strip("/")
+        items = [
+            {"name": k.rsplit("/", 1)[-1], "path": k, "is_dir": False, "size": len(v[0]), "modified": v[1]}
+            for k, v in files.items() if k.rsplit("/", 1)[0] == p or (p == "" and "/" not in k)
+        ]
+        return httpx.Response(200, json={"path": p, "items": items})
+
+    with respx.mock(assert_all_called=False) as m:
+        m.get("http://bos.internal/api/v1/files/stat").mock(side_effect=_stat)
+        m.get("http://bos.internal/api/v1/files/download").mock(side_effect=_download)
+        m.get("http://bos.internal/api/v1/files/list").mock(side_effect=_list)
+        yield {"files": files, "auth": seen_auth}
+
+
+async def test_bos_source_pull_refresh_and_missing(api, bos):
+    """网盘弱同步：从网盘选择 → 复制进库并索引；刷新按 mtime+size 判变化；网盘删了标 source_missing。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["docs/q2.md"] = ("# Q2\n\n毛利率下降".encode(), 100)
+    bos["files"]["docs/pic.png"] = (b"\x89PNG", 100)
+    # 目录列表代理：带的是用户自己的令牌
+    r = await c.get("/api/kb/bos/files?path=docs", headers=api["alice"])
+    assert r.status_code == 200 and {i["name"] for i in r.json()["items"]} == {"q2.md", "pic.png"}
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["docs/q2.md", "docs/pic.png", "docs/nope.md"]}, headers=api["alice"])
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert [d["source_path"] for d in body["documents"]] == ["docs/q2.md"]
+    assert {e["path"]: e["error"] for e in body["errors"]}.keys() == {"docs/pic.png", "docs/nope.md"}
+    assert all(a.startswith("Bearer ") for a in bos["auth"])
+    doc = body["documents"][0]
+    assert doc["source_type"] == "bos" and doc["reindexable"] is True
+    await api["drain"]()
+    hits = (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["alice"])).json()["hits"]
+    assert hits and hits[0]["title"] == "q2.md"
+    # 没变 → unchanged
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "unchanged"
+    # 网盘上改了 → queued，重新索引后搜到新内容
+    bos["files"]["docs/q2.md"] = ("# Q2\n\n原材料成本上升".encode(), 200)
+    r = await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["queued"] == 1
+    await api["drain"]()
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["alice"])).json()["hits"] == []
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "原材料"}, headers=api["alice"])).json()["hits"]
+    files = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    assert len(files) == 1  # 旧副本被替换，不攒文件
+    # 网盘里删了 → source_missing，文档还在、不再进检索
+    del bos["files"]["docs/q2.md"]
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.json()["status"] == "source_missing"
+    st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]
+    assert st["source_missing"] == 1
+    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "原材料"}, headers=api["alice"])).json()["hits"] == []
+    # 网盘里没了的不能本地重建（否则已删内容又能搜到）：单篇 409、全量重建跳过、UI 不给按钮
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/reindex", headers=api["alice"])).status_code == 409
+    assert (await c.post("/api/kb/admin/reindex-all", headers=api["admin"])).json()["queued"] == 0
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()["reindexable"] is False
+    # 手动上传的文档没有网盘来源
+    up = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"x", "text/markdown"))], headers=api["alice"])).json()[0]
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{up['id']}/refresh", headers=api["alice"])).status_code == 409
+    # bob 不是主人：403
+    assert (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["bob"])).status_code == 404
+
+
+async def test_bos_source_unavailable_when_os_not_configured(api, monkeypatch):
+    c = api["c"]
+    monkeypatch.delenv("BLADE_SERVICE_OS_URL")
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    assert (await c.get("/api/kb/bos/files", headers=api["alice"])).status_code == 503
+    assert (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).status_code == 503
+
+
+async def test_bos_source_does_not_collide_with_uploads(api, bos):
+    """根目录的网盘文件和同名手动上传件是两份文档：网盘来源单独一个 source 行。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    up = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"upload", "text/markdown"))], headers=api["alice"])).json()[0]
+    bos["files"]["a.md"] = (b"bos", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])
+    assert r.status_code == 202 and not r.json()["errors"]
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert {(d["source_type"], d["path"]) for d in docs} == {("upload", "a.md"), ("bos", "a.md")}
+    # 再上传同名，只覆盖上传件，网盘关联还在
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"upload2", "text/markdown"))], headers=api["alice"])
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert len(docs) == 2 and any(d["source_type"] == "bos" for d in docs)
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{up['id']}", headers=api["alice"])).json()["size"] == 7
+
+
+async def test_bos_import_batch_size_cap(api, bos, monkeypatch):
+    """一次 from-bos 的整批字节上限和 multipart 上传一致，超出的路径按错误列出，不再下载。"""
+    c = api["c"]
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"123456", 1)
+    bos["files"]["b.md"] = (b"123456", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md", "b.md"]}, headers=api["alice"])
+    assert r.status_code == 202
+    assert [d["path"] for d in r.json()["documents"]] == ["a.md"]
+    assert r.json()["errors"][0]["path"] == "b.md" and "上限" in r.json()["errors"][0]["error"]
+
+
 def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
     """v1 库升级：不逐表 DROP（kb_chunks_vec 是 vec0 虚表，没装 sqlite-vec 连 DROP 都会炸），
     直接换文件；留在盘上的源文件先清掉，否则行没了就永远找不到它们。"""
@@ -1064,3 +1190,197 @@ def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
     kb = s.create_collection(owner_user_id="u", name="新库")
     assert s.get_collection(kb["id"])["name"] == "新库"
     s.close()
+
+
+async def test_refresh_all_batch_cap_and_indexing_skipped(api, bos, monkeypatch):
+    """全部刷新：整批字节上限同 from-bos；正在索引的文档如实报 skipped 而不是 unchanged。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"1", 1)
+    bos["files"]["b.md"] = (b"1", 1)
+    bos["files"]["c.md"] = (b"1", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md", "b.md", "c.md"]}, headers=api["alice"])
+    docs = {d["path"]: d for d in r.json()["documents"]}
+    await api["drain"]()
+    # 三个都在网盘上变大；预算只够拉一个
+    for p in ("a.md", "b.md", "c.md"):
+        bos["files"][p] = (b"123456", 2)
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
+    # c 正在索引（先打回 pending 再 claim）
+    api["store"].set_document_status(docs["c.md"]["id"], "pending")
+    assert api["store"].claim(docs["c.md"]["id"]) is not None
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["queued"] == 1 and r["skipped"] == 1 and len(r["errors"]) == 1 and "上限" in r["errors"][0]["error"]
+
+
+async def test_bos_pull_edge_cases(api, bos, monkeypatch):
+    """三个竞态：stat 后被删 → source_missing；upsert 真失败 → 文件清掉；stat 报的大小比实际小 → 按实际字节封顶。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+
+    # 1) 网盘上变了，但 download 时已经被删
+    bos["files"]["a.md"] = (b"v2-longer", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def gone(self, client, path, **kw):
+        raise bs_mod.BosSourceError("网盘里已不存在", status_code=404)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", gone)
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "source_missing"
+    monkeypatch.setattr(bs_mod.BosFiles, "download", orig_download)
+    files_before = {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()}
+
+    # 2) upsert 抛真异常：文件不能留
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    orig_upsert = api["store"].upsert_document
+    monkeypatch.setattr(api["store"], "upsert_document", boom)
+    bos["files"]["b.md"] = (b"bbb", 1)
+    with pytest.raises(RuntimeError):
+        await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["b.md"]}, headers=api["alice"])
+    await asyncio.sleep(0.05)  # 清理挂在写盘任务的回调上
+    assert {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()} == files_before
+    monkeypatch.setattr(api["store"], "upsert_document", orig_upsert)
+
+    # 3) stat 说 1 字节、实际 6 字节，预算 5：按实际字节拒，且不落盘
+    monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 5)
+    orig_stat = bs_mod.BosFiles.stat
+
+    async def small_stat(self, client, path):
+        st = await orig_stat(self, client, path)
+        st.size = 1
+        return st
+
+    monkeypatch.setattr(bs_mod.BosFiles, "stat", small_stat)
+    bos["files"]["c.md"] = (b"123456", 1)
+    r = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["c.md"]}, headers=api["alice"])).json()
+    assert r["documents"] == [] and "上限" in r["errors"][0]["error"]
+    assert {f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()} == files_before
+
+
+async def test_refresh_does_not_resurrect_deleted_document(api, bos, monkeypatch):
+    """刷新下载期间用户把文档删了：下载丢弃、不按 path 新建一行让它复活；单篇 404、全量算 skipped。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["a.md"] = (b"v2-longer", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def delete_then_download(self, client, path, **kw):
+        api["store"].delete_document(doc["id"])
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", delete_then_download)
+    r = await c.post(f"/api/kb/{kb_id}/documents/{doc['id']}/refresh", headers=api["alice"])
+    assert r.status_code == 404
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+    await asyncio.sleep(0.05)
+    assert not [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    # 全量刷新走同一条路
+    bos["files"]["b.md"] = (b"b1", 1)
+    doc_b = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["b.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["b.md"] = (b"b2-longer", 2)
+
+    async def delete_b_then_download(self, client, path, **kw):
+        api["store"].delete_document(doc_b["id"])
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", delete_b_then_download)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["skipped"] == 1 and r["queued"] == 0
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
+
+
+async def test_overlapping_refresh_does_not_overwrite_newer_copy(api, bos, monkeypatch):
+    """两次刷新重叠：先开始、后完成的那次不能用旧字节盖掉新的（按刷新开始时的 mtime/size 条件更新）。"""
+    from blade_hub.kb import bos_source as bs_mod
+
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["a.md"] = (b"v1", 1)
+    doc = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["a.md"]}, headers=api["alice"])).json()["documents"][0]
+    await api["drain"]()
+    bos["files"]["a.md"] = (b"v2-older", 2)
+    orig_download = bs_mod.BosFiles.download
+
+    async def newer_refresh_wins(self, client, path, **kw):
+        # 这次（旧）刷新下载期间，另一次更新的刷新已经把 v3 写进去了
+        api["store"].replace_document_source(
+            doc["id"], expect={"source_path": "a.md", "mtime": 1, "size": 2}, title="a.md", mtime=3, size=9,
+            local_path=str(Path(settings.kb_files_dir) / str(kb_id) / "v3_a.md"),
+        )
+        return await orig_download(self, client, path, **kw)
+
+    monkeypatch.setattr(bs_mod.BosFiles, "download", newer_refresh_wins)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["skipped"] == 1 and r["queued"] == 0
+    d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["mtime"] == 3 and d["size"] == 9  # 新的没被旧字节盖掉
+    # 旧刷新看到的 404 也不能把新写进去的行打成 source_missing
+    stale = {"source_path": "a.md", "mtime": 1, "size": 2}
+    assert api["store"].mark_source_missing(doc["id"], expect=stale) is False
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "pending"
+    # 反过来：这次拉到的是更新的 v4，下载期间一次更旧的提交（v3 已在库里）——更新的仍然能写进去
+    bos["files"]["a.md"] = (b"v4-newest!", 4)
+    monkeypatch.setattr(bs_mod.BosFiles, "download", orig_download)
+    r = (await c.post(f"/api/kb/{kb_id}/refresh", headers=api["alice"])).json()
+    assert r["queued"] == 1
+    d = (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["mtime"] == 4 and d["size"] == 10
+
+
+async def test_bos_import_long_basename(api, bos):
+    """接近 255 字节的合法文件名也能落盘：本地名是 uuid + 后缀，原名只进 title/path。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    name = "长" * 80 + ".md"  # 80×3 字节 + 3 = 243 字节，加 uuid 前缀就超 255
+    bos["files"][name] = (b"x", 1)
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": [name]}, headers=api["alice"])
+    assert r.status_code == 202 and not r.json()["errors"], r.text
+    assert r.json()["documents"][0]["title"] == name
+    up = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", (name, b"y", "text/markdown"))], headers=api["alice"])
+    assert up.status_code == 202
+
+
+async def test_bos_path_whitespace_preserved(api, bos):
+    """网盘里合法的文件名可以带首尾空格，服务端不能 strip 掉。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"][" report.md"] = (b"x", 1)
+    r = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["/ report.md"]}, headers=api["alice"])).json()
+    assert not r["errors"] and r["documents"][0]["source_path"] == " report.md"
+
+
+def test_source_missing_beats_indexing_claim(tmp_path):
+    """文档被 worker 认领后网盘里没了：source_missing 照写，worker 收尾的 CAS 失败、不会标 ready。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u", name="k")
+    src = s.get_or_create_source(kb["id"], "bos")
+    doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=1, size=1,
+                                  source_type="bos", source_path="a.md")
+    snap = s.claim(doc_id)
+    assert s.mark_source_missing(doc_id, expect={"source_path": "a.md", "mtime": 1, "size": 1}) is True
+    assert s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "旧内容")], snapshot=snap) is False
+    s.mark_ready(doc_id, "h")  # 只对 indexing 生效
+    assert s.get_document(doc_id)["status"] == "source_missing"
+    s.close()
+
+
+async def test_bos_lock_entries_are_evicted(api, bos):
+    """失败的导入不能把用户给的路径永久留在锁表里。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["nope-1.md", "nope-2.md"]}, headers=api["alice"])
+    assert router_mod._bos_locks == {}

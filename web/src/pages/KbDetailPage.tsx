@@ -5,6 +5,8 @@ import {
   BookOpen,
   ExternalLink,
   Eye,
+  FolderOpen,
+  FolderSync,
   Loader2,
   RefreshCw,
   Search,
@@ -12,6 +14,7 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  addKbDocumentsFromBos,
   adminTakedownKb,
   deleteKb,
   deleteKbDocument,
@@ -20,6 +23,8 @@ import {
   DOC_LIST_CAP,
   installKb,
   publishKb,
+  refreshKb,
+  refreshKbDocument,
   reindexKbDocument,
   searchKb,
   uninstallKb,
@@ -35,12 +40,14 @@ import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
 import { headerActionClass } from "../components/PageHeader";
 import { VIS } from "./kbVisibility";
+import BosFilePicker from "../components/BosFilePicker";
 
 const STATUS: Record<KbDocument["status"], { label: string; cls: string }> = {
   pending: { label: "排队中", cls: "text-amber-300 bg-amber-500/10 border-amber-500/30" },
   indexing: { label: "索引中", cls: "text-sky-300 bg-sky-500/10 border-sky-500/30" },
   ready: { label: "已索引", cls: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30" },
   failed: { label: "失败", cls: "text-red-300 bg-red-500/10 border-red-500/30" },
+  source_missing: { label: "网盘已删", cls: "text-orange-300 bg-orange-500/10 border-orange-500/30" },
 };
 
 function fmtSize(n: number): string {
@@ -69,6 +76,9 @@ export default function KbDetailPage() {
   const [searching, setSearching] = useState(false);
 
   const [visBusy, setVisBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // 上一轮轮询的状态计数签名 + 是否还在飞行中（见下面轮询 effect 的说明）
   const statusSigRef = useRef("");
@@ -185,6 +195,30 @@ export default function KbDetailPage() {
 
   const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
 
+  const onPickFromBos = async (paths: string[]) => {
+    try {
+      const r = await addKbDocumentsFromBos(kbId, paths);
+      setPicking(false);
+      setNotice(r.errors.length ? `${r.documents.length} 个已加入；${r.errors.map((e) => `${e.path}：${e.error}`).join("；")}` : `${r.documents.length} 个已加入，正在索引`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加入失败");
+    }
+  };
+
+  const onRefreshAll = async () => {
+    setRefreshing(true);
+    try {
+      const r = await refreshKb(kbId);
+      setNotice(`已刷新：${r.queued} 个有更新，${r.unchanged} 个没变${r.source_missing ? `，${r.source_missing} 个网盘里已删除` : ""}${r.skipped ? `，${r.skipped} 个正在索引这轮没碰、稍后再刷` : ""}${r.errors.length ? `；失败 ${r.errors.length} 个：${r.errors.slice(0, 3).map((e) => `${e.path}（${e.error}）`).join("，")}${r.errors.length > 3 ? " …" : ""}` : ""}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "刷新失败");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   if (error && !kb) {
     return (
       <div className="space-y-4">
@@ -200,6 +234,7 @@ export default function KbDetailPage() {
   return (
     <div className="space-y-6">
       {dialog}
+      {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       <Link to="/kb" className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
         <ArrowLeft className="h-4 w-4" /> 全部知识库
       </Link>
@@ -228,6 +263,15 @@ export default function KbDetailPage() {
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                 <span>上传文件</span>
               </button>
+              <button type="button" onClick={() => setPicking(true)} className={headerActionClass}>
+                <FolderOpen className="h-4 w-4" />
+                <span>从网盘选择</span>
+              </button>
+              {/* 不按已加载的文档列表判断有没有网盘来源：列表有 5000 份的截断上限，全在后面就看不见按钮了。没有网盘文档时点了也只是返回全零。 */}
+              <button type="button" onClick={() => void onRefreshAll()} disabled={refreshing} className={headerActionClass} title="把网盘来源的文档全部重新拉一遍">
+                {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSync className="h-4 w-4" />}
+                <span>从网盘刷新</span>
+              </button>
               <button type="button" onClick={() => void onDelete()} className="inline-flex items-center gap-1.5 rounded-lg border border-red-800/60 px-3 py-2 text-sm text-red-300 hover:bg-red-950/40">
                 <Trash2 className="h-4 w-4" /> 删除
               </button>
@@ -237,13 +281,19 @@ export default function KbDetailPage() {
       </div>
 
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-3 text-sm text-red-200">{error}</div>}
+      {notice && (
+        <div className="flex items-start justify-between gap-3 rounded-2xl border border-gray-800 bg-gray-900 px-5 py-3 text-sm text-gray-300">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-gray-500 hover:text-gray-300">×</button>
+        </div>
+      )}
 
       {/* 状态 + 分享 */}
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
           <p className="text-xs uppercase tracking-wide text-gray-500">索引状态</p>
           <div className="mt-2 flex flex-wrap gap-2 text-sm">
-            {(["ready", "pending", "indexing", "failed"] as const).map((s) => (
+            {(["ready", "pending", "indexing", "failed", "source_missing"] as const).filter((s) => s !== "source_missing" || (kb.status.source_missing ?? 0) > 0).map((s) => (
               <span key={s} className={`rounded-full border px-2.5 py-0.5 text-xs ${STATUS[s].cls}`}>
                 {STATUS[s].label} {kb.status[s] ?? 0}
               </span>
@@ -362,7 +412,8 @@ export default function KbDetailPage() {
             )}
             {docs.map((d) => (
               <tr key={d.id}>
-                <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.path}>
+                <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.source_type === "bos" ? `网盘：${d.source_path}` : d.path}>
+                  {d.source_type === "bos" && <FolderSync className="mr-1.5 inline h-3.5 w-3.5 align-text-bottom text-sky-400" />}
                   <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
                 </td>
                 <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
@@ -378,6 +429,11 @@ export default function KbDetailPage() {
                     <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="mr-2 inline-block align-middle text-gray-500 hover:text-sky-300">
                       <Eye className="h-4 w-4" />
                     </Link>
+                    {d.source_type === "bos" && d.status !== "indexing" && (
+                      <button type="button" title="从网盘刷新" onClick={async () => { try { const r = await refreshKbDocument(kbId, d.id); setNotice(r.status === "queued" ? "网盘上有更新，正在重新索引" : r.status === "unchanged" ? "网盘上没有变化" : "网盘里已不存在这个文件"); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
+                        <FolderSync className="h-4 w-4" />
+                      </button>
+                    )}
                     {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
                       <RefreshCw className="h-4 w-4" />
                     </button>}

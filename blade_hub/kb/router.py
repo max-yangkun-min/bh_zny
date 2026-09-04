@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import logging
 import time
 import uuid
@@ -16,6 +17,7 @@ from ..auth.deps import optional_user_id_strict_token, require_admin, require_wr
 from ..config import settings
 from ..endpoints import public_service_url
 
+from .bos_source import BosFiles, BosSourceError, BosStat
 from .parse import SUPPORTED_EXT
 from .pipeline import get_indexer, get_store
 from .schemas import (
@@ -25,7 +27,12 @@ from .schemas import (
     CollectionOut,
     CollectionUpdate,
     DocumentOut,
+    FromBosError,
+    FromBosIn,
+    FromBosOut,
     HitOut,
+    RefreshAllOut,
+    RefreshOut,
     RejectIn,
     SearchIn,
     SearchOut,
@@ -41,6 +48,36 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # 所以再加一层整批的件数 + 总字节上限。
 _MAX_UPLOAD_FILES = 50
 _MAX_UPLOAD_BATCH_BYTES = 200 * 1024 * 1024
+
+
+def _local_name(name: str) -> str:
+    """源文件在 kb_files_dir 里的落盘名：不透明 uuid + 有界后缀。原文件名只进数据库的 title/path，
+    不拼进路径——接近 255 字节的合法文件名加上 uuid 前缀会 ENAMETOOLONG。"""
+    suffix = PurePosixPath(name).suffix.lower()[:16]
+    return f"{uuid.uuid4().hex}{suffix}"
+
+
+# 同一 (kb, 网盘路径) 的导入和刷新在进程内串行：两次重叠的写不管谁先到，后一次都会重新 stat /
+# 重读行看最新状态，不会出现旧字节盖新的、或「同秒不同大小」这类版本条件分不出先后的情况。
+# ponytail: 进程内锁；bh 拆多实例时要换成库级锁。
+_bos_locks: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}  # key → (lock, 持有+等待人数)
+
+
+@asynccontextmanager
+async def _bos_lock(kb_id: int, path: str):
+    """按 (kb_id, path) 串行；最后一个用完就把条目删掉——key 里有用户给的路径，不能常驻积累。"""
+    key = (kb_id, path)
+    lock, n = _bos_locks.get(key) or (asyncio.Lock(), 0)
+    _bos_locks[key] = (lock, n + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        lock, n = _bos_locks[key]
+        if n <= 1:
+            del _bos_locks[key]
+        else:
+            _bos_locks[key] = (lock, n - 1)
 async def kb_reader(request: Request) -> str | None:
     """读路由：auth 开着必须登录（匿名不能看别人的库）；auth 关着（本地模式）返回 None=全可见。"""
     uid = await optional_user_id_strict_token(request)
@@ -241,6 +278,15 @@ async def admin_reindex_all():
     return {"queued": n}
 
 
+@router.get("/bos/files")
+async def bos_list_files(request: Request, path: str = Query(default=""), user_id: str | None = Depends(kb_reader)):
+    """代理 Blade OS 网盘目录列表（「从网盘选择」用），带用户自己的令牌，不让前端跨域直连。"""
+    try:
+        return await BosFiles.from_request(request).list_dir(path)
+    except BosSourceError as exc:
+        raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
 @router.post("/search", response_model=SearchOut)
 async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
     return await _search(body, user_id, kb_id=None)
@@ -316,7 +362,7 @@ async def list_documents(
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
     if response is not None:
         response.headers["X-Total-Count"] = str(total)
-    return [DocumentOut(**r, reindexable=bool(r["local_path"])) for r in rows]
+    return [DocumentOut(**r, reindexable=_reindexable(r)) for r in rows]
 
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
@@ -336,11 +382,11 @@ async def _read_bounded(f: UploadFile, limit: int, name: str) -> bytes:
     return bytes(buf)
 
 
-async def _upload_source(kb_id: int) -> dict:
+async def _source(kb_id: int, type: str = "upload") -> dict:
     # 幂等交给库里的唯一索引 + ON CONFLICT：原来的"先 list 再 add"在两个上传请求并发
     # 打到同一个还没有 upload source 的库时，会双双查到"没有"然后各建一条，之后同名文件
     # 并发上传就落成两份内容冲突的文档，而不是覆盖语义。
-    return await asyncio.to_thread(get_store().get_or_create_upload_source, kb_id)
+    return await asyncio.to_thread(get_store().get_or_create_source, kb_id, type)
 
 
 @router.post("/{kb_id}/upload", response_model=list[DocumentOut], status_code=202)
@@ -352,7 +398,7 @@ async def upload_files(
     """上传文件进库：落到 KB_FILES_DIR/<kb_id>/ 永久保留，再排队索引。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    src = await _upload_source(kb_id)
+    src = await _source(kb_id)
     store = get_store()
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
@@ -380,7 +426,7 @@ async def upload_files(
                     status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                     f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限",
                 )
-            local = updir / f"{uuid.uuid4().hex}_{name}"
+            local = updir / _local_name(name)
             await asyncio.to_thread(local.write_bytes, data)
             staged.append((name, local, len(data)))
     except BaseException:
@@ -401,7 +447,9 @@ async def upload_files(
     committed = 0
     try:
         for name, local, size in staged:
-            doc_id, _ = await asyncio.to_thread(
+            # shield：取消时线程里的写入照样跑完，这份文件按"可能已落库"处理、不清理
+            # （否则 indexer 会拿到一条指向不存在文件的 pending 行）。
+            upsert = asyncio.ensure_future(asyncio.to_thread(
                 store.upsert_document,
                 kb_id=kb_id,
                 source_id=src["id"],
@@ -411,7 +459,16 @@ async def upload_files(
                 size=size,
                 local_path=str(local),
                 force=True,  # 上传同名文件就是要覆盖，不做 mtime/size 去重
-            )
+            ))
+            try:
+                doc_id, _ = await asyncio.shield(upsert)
+            except asyncio.CancelledError:
+                # 这份不进下面的清理列表；写库真失败（库被删、磁盘满）再由完成回调删文件
+                committed += 1
+                upsert.add_done_callback(
+                    lambda t, p=local: p.unlink(missing_ok=True) if (t.cancelled() or t.exception()) else None
+                )
+                raise
             committed += 1  # 行已落库并引用 local，从这一刻起这份文件归 indexer 管
             out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
     except BaseException:
@@ -438,7 +495,7 @@ async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
 async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
     doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
-    return DocumentOut(**doc, reindexable=bool(doc["local_path"]))
+    return DocumentOut(**doc, reindexable=_reindexable(doc))
 
 
 _INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html", ".md": "text/markdown"}
@@ -490,6 +547,199 @@ async def list_document_chunks(
     return [ChunkOut(**r) for r in rows]
 
 
+def _reindexable(d: dict) -> bool:
+    # 网盘里已不存在的文档保留 local_path 只是为了能预览/让用户决定删不删；本地重建会让
+    # 已删内容重新可搜，所以不算可重建——要么从网盘刷新（源回来了），要么删。
+    return bool(d["local_path"]) and d["status"] != "source_missing"
+
+
+def _doc_out(d: dict) -> DocumentOut:
+    return DocumentOut(**d, reindexable=_reindexable(d))
+
+
+async def _pull_from_bos(
+    bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None,
+    doc: dict | None = None,
+) -> dict:
+    """网盘文件 → 落到 kb_files_dir → 写文档行。返回文档行。
+
+    budget 是这一批剩余的字节预算：按**实际下载到的字节**封顶（stat 到 download 之间文件可能变大）。
+    doc 给了就是刷新：按 id + 刷新开始时的 (source_path, mtime, size) 条件更新；行没了或已被更新的
+    刷新写过则丢弃下载并抛 410，不按 path 复活、不用旧字节盖新的。"""
+    store = get_store()
+    st = st or await bos.stat(client, path)
+    if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
+        raise BosSourceError(f"不支持的文件类型: {st.name}", status_code=415)
+    if budget is not None and st.size > budget:
+        raise BosSourceError(
+            f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，剩余文件请分批加入", status_code=413
+        )
+    data = await bos.download(client, path, limit=budget if budget is not None else _MAX_UPLOAD_BYTES)
+    updir = Path(settings.kb_files_dir) / str(kb_id)
+    updir.mkdir(parents=True, exist_ok=True)
+    local = updir / _local_name(st.name)
+    # 文件归属：upsert（shield 过的）一旦启动，行就可能落库指向这份文件，之后不能再删；
+    # 在那之前（写盘、取 source 行）任何失败或取消都要把文件清掉。写盘线程被取消时可能
+    # 还没跑完，所以清理挂在写盘任务的完成回调上，而不是立刻 unlink。
+    write = asyncio.ensure_future(asyncio.to_thread(local.write_bytes, data))
+    commit: asyncio.Future | None = None  # 写库任务；它成功且返回真值时文件才归 indexer 管
+    try:
+        await asyncio.shield(write)
+        # 网盘来源单独一个 source 行：文档唯一键是 (source_id, path)，否则根目录的网盘文件
+        # 会跟同名的手动上传件互相覆盖（导入毁上传、再上传又抹掉网盘关联）。
+        if doc is None:
+            src = await _source(kb_id, "bos")
+            commit = asyncio.ensure_future(asyncio.to_thread(
+                store.upsert_document,
+                kb_id=kb_id, source_id=src["id"], path=path, title=st.name, mtime=st.mtime, size=len(data),
+                local_path=str(local), force=True, source_type="bos", source_path=path,
+            ))
+            doc_id, _ = await asyncio.shield(commit)
+        else:
+            doc_id = int(doc["id"])
+            commit = asyncio.ensure_future(asyncio.to_thread(
+                store.replace_document_source,
+                doc_id, expect=doc, title=st.name, mtime=st.mtime, size=len(data), local_path=str(local),
+            ))
+            if not await asyncio.shield(commit):
+                commit = None  # 行没了 / 被更新的刷新抢先了：没人引用这份文件
+                raise BosSourceError("文档已被删除或已被更新的刷新覆盖", status_code=410)
+    except asyncio.CancelledError:
+        # 取消：写库还没启动就直接清理；启动了的话等它跑完再看——失败或返回 False 也清理，
+        # 只有真正落库（行指向这份文件）才留。
+        if commit is None:
+            write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
+        else:
+            commit.add_done_callback(
+                lambda t: local.unlink(missing_ok=True) if (t.cancelled() or t.exception() or not t.result()) else None
+            )
+        raise
+    except BaseException:
+        # 真正的异常（写库自己失败、库被删、磁盘满…）或 410：没有任何行指向这份文件，删
+        write.add_done_callback(lambda _t: local.unlink(missing_ok=True))
+        raise
+    row = await asyncio.to_thread(store.get_document, doc_id)
+    # 落库成功后、回读之前被用户删了：文件已随行一起清掉，按「文档已删除」处理（refresh 计为 skipped）。
+    # SQLite 的 INTEGER PRIMARY KEY 会复用刚删掉的最大 id，所以 None 之外还要核身份：同库、同网盘路径。
+    if row is None or row["kb_id"] != kb_id or row["source_type"] != "bos" or row["source_path"] != path:
+        raise BosSourceError("文档已被删除", status_code=410)
+    return row
+
+
+@router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)
+async def add_documents_from_bos(
+    kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access)
+):
+    """从 Blade OS 网盘选文件复制进库（一次性复制，之后靠「刷新」跟进）。逐个尽力而为，失败的单独列出来。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    bos = BosFiles.from_request(request)
+    out = FromBosOut()
+    total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
+    async with bos.client() as client:
+        # 只去掉开头的 /，不动空白：网盘里合法的文件名可以以空格开头/结尾，改了就指向别的文件
+        for p in dict.fromkeys(x.lstrip("/") for x in body.paths if x.strip()):
+            try:
+                async with _bos_lock(kb_id, p):
+                    doc = await _pull_from_bos(bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total)
+                total += int(doc["size"])
+                out.documents.append(_doc_out(doc))
+            except BosSourceError as exc:
+                out.errors.append(FromBosError(path=p, error=str(exc)))
+    if out.documents:
+        get_indexer().kick()
+    return out
+
+
+async def _refresh_one(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
+    """返回 (状态, 本次下载的字节数)。budget 给了就是这一批剩余的字节预算，不够不拉。"""
+    doc_id = int(doc["id"])
+    async with _bos_lock(int(doc["kb_id"]), doc["source_path"]):
+        # 拿到锁之后重读一次：前一个重叠的刷新可能已经把行更新了。重读到的必须还是同一份
+        # 文档（同库、同网盘路径、同来源）——等锁期间被删又被 SQLite 复用了 id 的话就是别的文档，跳过。
+        fresh = await asyncio.to_thread(get_store().get_document, doc_id)
+        if not fresh or (fresh["kb_id"], fresh["source_type"], fresh["source_path"]) != (
+            doc["kb_id"], doc["source_type"], doc["source_path"]
+        ):
+            return "skipped", 0
+        return await _refresh_one_locked(bos, client, fresh, budget=budget)
+
+
+async def _refresh_one_locked(bos: BosFiles, client, doc: dict, *, budget: int | None = None) -> tuple[str, int]:
+    store = get_store()
+    if doc["source_type"] != "bos":
+        return "skipped", 0
+    try:
+        st = await bos.stat(client, doc["source_path"])
+    except BosSourceError as exc:
+        if exc.status_code == 404:
+            ok = await asyncio.to_thread(store.mark_source_missing, int(doc["id"]), expect=doc)
+            return ("source_missing" if ok else "skipped"), 0
+        raise
+    if st.mtime == doc["mtime"] and st.size == doc["size"] and doc["status"] in ("ready", "pending", "indexing"):
+        return "unchanged", 0
+    try:
+        row = await _pull_from_bos(bos, client, int(doc["kb_id"]), doc["source_path"], st=st, budget=budget, doc=doc)
+    except BosSourceError as exc:
+        if exc.status_code == 404:  # stat 之后、download 之前被删了：和 stat 404 一样处理
+            ok = await asyncio.to_thread(store.mark_source_missing, int(doc["id"]), expect=doc)
+            return ("source_missing" if ok else "skipped"), 0
+        if exc.status_code == 410:  # 文档本身在刷新期间被用户删了：没什么可做的
+            return "skipped", 0
+        raise
+    return "queued", int(row["size"])
+
+
+@router.post("/{kb_id}/documents/{doc_id}/refresh", response_model=RefreshOut)
+async def refresh_document(kb_id: int, doc_id: int, request: Request, user_id: str | None = Depends(require_write_access)):
+    """从网盘重新拉一次：mtime+size 没变就跳过；网盘里没了标 source_missing，让用户决定删不删。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    if doc["source_type"] != "bos":
+        raise HTTPException(status.HTTP_409_CONFLICT, "手动上传的文档没有网盘来源，请重新上传")
+    if doc["status"] == "indexing":
+        raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
+    bos = BosFiles.from_request(request)
+    try:
+        async with bos.client() as client:
+            result, _ = await _refresh_one(bos, client, doc)
+    except BosSourceError as exc:
+        raise HTTPException(exc.status_code or status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    if result == "skipped":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "文档已被删除")
+    if result == "queued":
+        get_indexer().kick()
+    return RefreshOut(status=result)  # type: ignore[arg-type]
+
+
+@router.post("/{kb_id}/refresh", response_model=RefreshAllOut)
+async def refresh_all(kb_id: int, request: Request, user_id: str | None = Depends(require_write_access)):
+    """全部网盘来源刷新一遍。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    bos = BosFiles.from_request(request)
+    out = RefreshAllOut()
+    docs = await asyncio.to_thread(get_store().list_bos_documents, kb_id)
+    total = 0  # 整批字节上限同 from-bos：很多小文件同时变大不能一次拉几十 GB
+    async with bos.client() as client:
+        for doc in docs:
+            if doc["status"] == "indexing":
+                # 正在索引的这份不动（换文件会让 worker 的 CAS 白跑）；如实报 skipped，
+                # 让用户知道要再刷一次，而不是谎称 unchanged。
+                out.skipped += 1
+                continue
+            try:
+                r, n = await _refresh_one(bos, client, doc, budget=_MAX_UPLOAD_BATCH_BYTES - total)
+                total += n
+                setattr(out, r, getattr(out, r) + 1)
+            except BosSourceError as exc:
+                out.errors.append(FromBosError(path=doc["source_path"], error=str(exc)))
+    if out.queued:
+        get_indexer().kick()
+    return out
+
+
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=204)
 async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends(require_write_access)):
     kb = await _get_kb_or_404(kb_id, user_id)
@@ -512,6 +762,8 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
     if not doc["local_path"]:
         raise HTTPException(status.HTTP_409_CONFLICT, "文档没有源文件，无法重新索引；请重新上传")
+    if doc["status"] == "source_missing":
+        raise HTTPException(status.HTTP_409_CONFLICT, "网盘里已不存在这份文件，不能重建索引；请从网盘刷新或删除该文档")
     if doc["status"] == "indexing":
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
         # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。
