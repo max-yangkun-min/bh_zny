@@ -56,7 +56,13 @@ export function Menu({
         {label && <ChevronDown className="h-3.5 w-3.5 opacity-70" />}
       </button>
       {open && (
-        <div role="menu" onClick={() => setOpen(false)} className={`absolute z-40 mt-1 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 py-1 shadow-lg ${align === "right" ? "right-0" : "left-0"}`}>
+        <div
+          role="menu"
+          onClick={() => {
+            setOpen(false);
+            triggerRef.current?.focus(); // 选中一项收起后焦点也回触发按钮
+          }}
+          className={`absolute z-40 mt-1 min-w-[12rem] rounded-lg border border-gray-800 bg-gray-900 py-1 shadow-lg ${align === "right" ? "right-0" : "left-0"}`}>
           {children}
         </div>
       )}
