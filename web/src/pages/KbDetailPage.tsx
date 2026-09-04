@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   BookOpen,
   ExternalLink,
   Eye,
+  FileText,
   FolderOpen,
   Globe,
   MoreHorizontal,
@@ -15,6 +17,7 @@ import {
   Search,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
   addKbDocumentsFromBos,
@@ -85,6 +88,7 @@ export default function KbDetailPage() {
   const [visBusy, setVisBusy] = useState(false);
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -107,6 +111,19 @@ export default function KbDetailPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!docsOpen) return;
+    // 打开时把焦点移进抽屉，键盘用户不用先 Tab 穿过整个页面
+    drawerRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      // 抽屉上面还有网盘选择 / 设置 / 确认框时，Esc 归它们，别把底下的抽屉一起关了
+      if (e.key === "Escape" && !picking && !editing && !dialog) setDocsOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [docsOpen, picking, editing, dialog]);
 
   // 有排队/索引中的文档时轮询。计数取详情接口的 status（对**全量**文档统计，不受
   // 文档列表分页影响）——只看已加载的那几页的话，超出部分还在 pending 时轮询会提前停，
@@ -156,6 +173,7 @@ export default function KbDetailPage() {
     setUploading(true);
     try {
       await uploadKbFiles(kbId, Array.from(files));
+      setDocsOpen(true);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "上传失败");
@@ -207,6 +225,7 @@ export default function KbDetailPage() {
     try {
       const r = await addKbDocumentsFromBos(kbId, paths);
       setPicking(false);
+      setDocsOpen(true);
       setNotice(r.errors.length ? `${r.documents.length} 个已加入；${r.errors.map((e) => `${e.path}：${e.error}`).join("；")}` : `${r.documents.length} 个已加入，正在索引`);
       await load();
     } catch (e) {
@@ -288,6 +307,10 @@ export default function KbDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setDocsOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800">
+            <FileText className="h-4 w-4" />
+            <span>文档 {kb.doc_count}</span>
+          </button>
           {askUrl && (
             <a href={askUrl} target="_blank" rel="noreferrer" className={headerActionClass}>
               <ExternalLink className="h-4 w-4" />
@@ -343,6 +366,12 @@ export default function KbDetailPage() {
         )}
       </div>
 
+      {kb.doc_count === 0 && canEdit && (
+        <p className="text-sm text-gray-500">
+          还没有文档。点右上角「添加文档」上传或从网盘选择，索引完就能在智能助手里 @ 它提问。
+        </p>
+      )}
+
       {/* 测一下 */}
       <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
         <form onSubmit={onSearch} className="flex gap-2">
@@ -384,76 +413,120 @@ export default function KbDetailPage() {
         )}
       </div>
 
-      {/* 文档表 */}
-      <div className="overflow-hidden rounded-2xl border border-gray-800">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-900 text-left text-xs uppercase tracking-wide text-gray-500">
-            <tr>
-              <th className="px-4 py-2">文档</th>
-              <th className="px-4 py-2">大小</th>
-              <th className="px-4 py-2">切片</th>
-              <th className="px-4 py-2">状态</th>
-              {canEdit && <th className="px-4 py-2 text-right">操作</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-800 bg-gray-950">
-            {docs.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-gray-500">
-                  {canEdit ? (
-                    <span>
-                      还没有文档。点右上角<button type="button" onClick={() => fileRef.current?.click()} className="mx-1 text-sky-400 hover:underline">上传文件</button>或<button type="button" onClick={() => setPicking(true)} className="mx-1 text-sky-400 hover:underline">从网盘选择</button>，索引完就能在智能助手里 @ 它提问。
-                    </span>
-                  ) : (
-                    "暂无文档"
-                  )}
-                </td>
-              </tr>
-            )}
-            {docs.map((d) => (
-              <tr key={d.id}>
-                <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.source_type === "bos" ? `网盘：${d.source_path}` : d.path}>
-                  {d.source_type === "bos" && <FolderSync className="mr-1.5 inline h-3.5 w-3.5 align-text-bottom text-sky-400" />}
-                  <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
-                </td>
-                <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
-                <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
-                <td className="px-4 py-2">
-                  <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
-                    {STATUS[d.status].label}
-                  </span>
-                  {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
-                </td>
-                {canEdit && (
-                  <td className="px-4 py-2 text-right">
-                    <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="mr-2 inline-block align-middle text-gray-500 hover:text-sky-300">
-                      <Eye className="h-4 w-4" />
-                    </Link>
-                    {d.source_type === "bos" && d.status !== "indexing" && (
-                      <button type="button" title="从网盘刷新" onClick={async () => { try { const r = await refreshKbDocument(kbId, d.id); setNotice(r.status === "queued" ? "网盘上有更新，正在重新索引" : r.status === "unchanged" ? "网盘上没有变化" : "网盘里已不存在这个文件"); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
-                        <FolderSync className="h-4 w-4" />
+      {/* 文档抽屉：默认收起，右侧滑出 */}
+      {docsOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
+            <div ref={drawerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文档列表" className="flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl outline-none">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 px-5 py-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <h2 className="text-base font-semibold text-gray-100">文档 <span className="text-gray-500">{kb.doc_count}</span></h2>
+                  <span className="text-xs text-gray-500">已索引 {kb.status.ready ?? 0}{(kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0 ? ` · 处理中 ${(kb.status.pending ?? 0) + (kb.status.indexing ?? 0)}` : ""}{(kb.status.failed ?? 0) > 0 ? ` · 失败 ${kb.status.failed}` : ""}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {canEdit && (
+                    <>
+                      <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-2.5 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50">
+                        {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} 上传
                       </button>
-                    )}
-                    {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
-                      <RefreshCw className="h-4 w-4" />
-                    </button>}
-                    <button type="button" title="删除" onClick={async () => { if (await confirm({ message: `删除文档「${d.path}」的索引？`, danger: true, confirmText: "删除" })) { await deleteKbDocument(kbId, d.id); await load(); } }} className="text-gray-500 hover:text-red-300">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </td>
+                      <button type="button" onClick={() => setPicking(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-2.5 py-1.5 text-xs text-gray-200 hover:bg-gray-800">
+                        <FolderOpen className="h-3.5 w-3.5" /> 网盘
+                      </button>
+                      <button type="button" onClick={() => void onRefreshAll()} disabled={refreshing} title="把网盘来源的文档重新拉一遍" className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-2.5 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50">
+                        {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderSync className="h-3.5 w-3.5" />} 刷新
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setDocsOpen(false)} className="p-1 text-gray-400 hover:text-gray-200" aria-label="关闭">
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {/* 抽屉几乎盖住整页，页面级的提示在下面看不见：这里再显示一份 */}
+                {error && <div className="mb-3 rounded-xl border border-red-800 bg-red-950/40 px-4 py-2 text-sm text-red-200">{error}</div>}
+                {notice && (
+                  <div className="mb-3 flex items-start justify-between gap-3 rounded-xl border border-gray-800 bg-gray-900 px-4 py-2 text-sm text-gray-300">
+                    <span>{notice}</span>
+                    <button type="button" onClick={() => setNotice(null)} className="text-gray-500 hover:text-gray-300">×</button>
+                  </div>
                 )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {docs.length >= DOC_LIST_CAP && (
-        // 截断是有意的上限（见 kbClient.DOC_LIST_CAP），但不能默默停——上面的状态计数
-        // 是全量的，用户光看数字不会知道表格只列了前 5000 份。
-        <p className="mt-2 text-xs text-amber-300/80">
-          文档较多，此处仅列出前 {DOC_LIST_CAP} 份；上方状态统计仍为全量。按状态筛选或使用搜索可定位其余文档。
-        </p>
-      )}
+      <div className="overflow-x-auto rounded-2xl border border-gray-800">
+                <table className="w-full min-w-[40rem] text-sm">
+                  <thead className="bg-gray-900 text-left text-xs uppercase tracking-wide text-gray-500">
+                    <tr>
+                      <th className="px-4 py-2">文档</th>
+                      <th className="px-4 py-2">大小</th>
+                      <th className="px-4 py-2">切片</th>
+                      <th className="px-4 py-2">状态</th>
+                      {canEdit && <th className="px-4 py-2 text-right">操作</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-800 bg-gray-950">
+                    {docs.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-10 text-center text-gray-500">
+                          {canEdit ? (
+                            <span>
+                              还没有文档。点右上角<button type="button" onClick={() => fileRef.current?.click()} className="mx-1 text-sky-400 hover:underline">上传文件</button>或<button type="button" onClick={() => setPicking(true)} className="mx-1 text-sky-400 hover:underline">从网盘选择</button>，索引完就能在智能助手里 @ 它提问。
+                            </span>
+                          ) : (
+                            "暂无文档"
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                    {docs.map((d) => (
+                      <tr key={d.id}>
+                        <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.source_type === "bos" ? `网盘：${d.source_path}` : d.path}>
+                          {d.source_type === "bos" && <FolderSync className="mr-1.5 inline h-3.5 w-3.5 align-text-bottom text-sky-400" />}
+                          <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
+                        </td>
+                        <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
+                        <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
+                        <td className="px-4 py-2">
+                          <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
+                            {STATUS[d.status].label}
+                          </span>
+                          {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
+                        </td>
+                        {canEdit && (
+                          <td className="px-4 py-2">
+                            <div className="flex items-center justify-end gap-3">
+                            <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="text-gray-500 hover:text-sky-300">
+                              <Eye className="h-4 w-4" />
+                            </Link>
+                            {d.source_type === "bos" && d.status !== "indexing" && (
+                              <button type="button" title="从网盘刷新" onClick={async () => { try { const r = await refreshKbDocument(kbId, d.id); setNotice(r.status === "queued" ? "网盘上有更新，正在重新索引" : r.status === "unchanged" ? "网盘上没有变化" : "网盘里已不存在这个文件"); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="text-gray-500 hover:text-sky-300">
+                                <FolderSync className="h-4 w-4" />
+                              </button>
+                            )}
+                            {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="text-gray-500 hover:text-sky-300">
+                              <RefreshCw className="h-4 w-4" />
+                            </button>}
+                            <button type="button" title="删除" onClick={async () => { if (await confirm({ message: `删除文档「${d.path}」的索引？`, danger: true, confirmText: "删除" })) { await deleteKbDocument(kbId, d.id); await load(); } }} className="text-gray-500 hover:text-red-300">
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {docs.length >= DOC_LIST_CAP && (
+                // 截断是有意的上限（见 kbClient.DOC_LIST_CAP），但不能默默停——上面的状态计数
+                // 是全量的，用户光看数字不会知道表格只列了前 5000 份。
+                <p className="mt-2 text-xs text-amber-300/80">
+                  文档较多，此处仅列出前 {DOC_LIST_CAP} 份；上方状态统计仍为全量。按状态筛选或使用搜索可定位其余文档。
+                </p>
+              )}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
