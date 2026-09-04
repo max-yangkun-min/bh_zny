@@ -57,7 +57,8 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={close}>
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+      {/* 展开高级设置时变宽、两栏并排，别往下堆 */}
+      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl transition-[max-width] ${advanced ? "max-w-4xl" : "max-w-lg"}`} onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-50">{editing ? "知识库设置" : "新建知识库"}</h2>
           <button type="button" onClick={close} disabled={saving} className="p-1 text-gray-400 transition-colors hover:text-gray-200 disabled:opacity-50">
@@ -65,6 +66,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
           </button>
         </div>
 
+        <div className={advanced ? "grid gap-6 md:grid-cols-2" : ""}>
         <div className="space-y-4">
           <div>
             <label className="mb-1 block text-sm text-gray-400">名称</label>
@@ -106,8 +108,9 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
           <button type="button" onClick={() => setAdvanced((v) => !v)} className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
             {advanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} 高级设置
           </button>
+        </div>
           {advanced && (
-            <div className="space-y-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3">
+            <div className="space-y-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3 md:self-start">
               <div>
                 <p className="mb-1 text-sm text-gray-400">切片方式</p>
                 <div className="space-y-1.5">
@@ -130,7 +133,9 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
               {reindexWarn && <p className="text-xs text-amber-300">切片方式或词典变了，保存后这个库的文档会全部重新索引，期间检索结果不完整。</p>}
             </div>
           )}
+        </div>
 
+        <div className="mt-4 space-y-3">
           {error && <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-2 text-sm text-red-400">{error}</div>}
 
           <div className="flex justify-end gap-2">
