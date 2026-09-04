@@ -273,6 +273,8 @@ export default function KbDetailPage() {
           if (dragDepth.current === 0) setDragging(false);
         },
         onDrop: (e: DragEvent) => {
+          // 只接文件：拖文字 / 链接进搜索框是浏览器自己的事，别拦
+          if (!e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           dragDepth.current = 0;
           setDragging(false);
@@ -282,7 +284,7 @@ export default function KbDetailPage() {
     : {};
 
   return (
-    <div className="relative min-h-[60vh] space-y-6" {...dropProps}>
+    <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...dropProps}>
       {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
           <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
