@@ -14,6 +14,7 @@ import {
 import { useAuth } from "../AuthContext";
 import { VIS } from "./kbVisibility";
 import KbCreateDialog from "../components/KbCreateDialog";
+import { usePrompt } from "../components/usePrompt";
 
 type Tab = "mine" | "market" | "pending";
 
@@ -28,6 +29,7 @@ export default function KbListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const { prompt, dialog: promptDialog } = usePrompt();
 
   // 切 tab 时上一个 tab 的请求可能还在飞，慢的那个回来会把当前 tab 的列表盖掉
   // （市场的卡片被渲染成待审的审核按钮）。每次 load 领一个序号，只有最新的那次才写状态；
@@ -97,6 +99,7 @@ export default function KbListPage() {
         ))}
       </div>
 
+      {promptDialog}
       {creating && <KbCreateDialog onClose={() => setCreating(false)} onSaved={(id) => navigate(`/kb/${id}`)} />}
 
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>}
@@ -168,8 +171,8 @@ export default function KbListPage() {
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => {
-                      const reason = window.prompt("驳回原因（可空）") ?? null;
+                    onClick={async () => {
+                      const reason = await prompt({ title: `驳回「${kb.name}」的上架申请`, placeholder: "驳回原因，会展示给库的主人（可空）", confirmText: "驳回", danger: true });
                       if (reason !== null) void act(kb.id, () => adminRejectKb(kb.id, reason));
                     }}
                     className="flex-1 rounded-lg border border-gray-600 px-3 py-1.5 text-xs text-gray-300 hover:border-red-500 hover:text-red-400 disabled:opacity-50"
