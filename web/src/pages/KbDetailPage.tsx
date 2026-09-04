@@ -255,26 +255,30 @@ export default function KbDetailPage() {
   }
   if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
 
+  // portal 里的弹窗 / 抽屉在 React 树上还是这个组件的子节点，事件会冒泡进来，但 DOM 上不在拖放区里：
+  // 拖到弹窗上不能当成往页面拖，否则提示层被弹窗挡住、文件却悄悄传了
+  const inZone = (e: DragEvent) => e.currentTarget.contains(e.target as Node);
   const dropProps = canEdit
     ? {
         onDragEnter: (e: DragEvent) => {
-          if (!e.dataTransfer.types.includes("Files")) return;
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           dragDepth.current += 1;
           setDragging(true);
         },
         onDragOver: (e: DragEvent) => {
-          if (!e.dataTransfer.types.includes("Files")) return;
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
         },
-        onDragLeave: () => {
+        onDragLeave: (e: DragEvent) => {
+          if (!inZone(e)) return;
           dragDepth.current = Math.max(0, dragDepth.current - 1);
           if (dragDepth.current === 0) setDragging(false);
         },
         onDrop: (e: DragEvent) => {
           // 只接文件：拖文字 / 链接进搜索框是浏览器自己的事，别拦
-          if (!e.dataTransfer.types.includes("Files")) return;
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           dragDepth.current = 0;
           setDragging(false);
