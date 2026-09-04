@@ -40,7 +40,7 @@ router = APIRouter(prefix="/kb", tags=["kb"])
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # 单文件上限挡不住"很多个各自合规的文件"：一个 multipart 请求可以塞任意多个 50MB 文件，
-# 整批在 kick indexer 之前就全落到 kb_upload_dir 了，足以撑爆数据卷（连带打挂库和服务）。
+# 整批在 kick indexer 之前就全落到 kb_files_dir 了，足以撑爆数据卷（连带打挂库和服务）。
 # 所以再加一层整批的件数 + 总字节上限。
 _MAX_UPLOAD_FILES = 50
 _MAX_UPLOAD_BATCH_BYTES = 200 * 1024 * 1024
@@ -231,10 +231,19 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
 
 @router.delete("/{kb_id}", status_code=204)
 async def delete_collection(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    """级联删文档、切片、源文件；源文件目录一并清掉。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     subs = await asyncio.to_thread(get_store().delete_collection, kb_id)
     await notify_bos_unsubscribe(subs)
+    # 文件已随文档行删掉（indexing 态的由 worker 收尾），目录空了就收掉；没空（worker 还没跑到）就留着，无害
+    # 尽力而为：并发的上传可能正往里写、目录可能已经没了，都不该让已经提交的删库变成 500
+    kb_dir = Path(settings.kb_files_dir) / str(kb_id)
+    try:
+        if kb_dir.is_dir() and not any(kb_dir.iterdir()):
+            kb_dir.rmdir()
+    except OSError:
+        pass
     return None
 
 
@@ -265,7 +274,7 @@ async def list_documents(
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
     if response is not None:
         response.headers["X-Total-Count"] = str(total)
-    return [DocumentOut(**r, reindexable=bool(r["content_url"])) for r in rows]
+    return [DocumentOut(**r, reindexable=bool(r["content_url"] or r["local_path"])) for r in rows]
 
 
 # ---------------------------------------------------------------- shares
@@ -365,9 +374,9 @@ async def upload_files(
     _require_edit(kb, user_id)
     src = await _upload_source(kb_id)
     store = get_store()
-    updir = Path(settings.kb_upload_dir)
+    updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
-    # 两段式：先把整批都校验 + 落到暂存盘，全过了才写文档行。混着做的话
+    # 两段式：先把整批都校验 + 落盘，全过了才写文档行。落的就是永久位置，索引完不删。混着做的话
     # 「第一个文件合法、第三个超限」会变成：调用方收到 413/415 且拿不到任何 document
     # id，但前两个文件已经入库并会被索引——请求语义是整体失败，实际却部分生效。
     if len(files) > _MAX_UPLOAD_FILES:
@@ -395,8 +404,8 @@ async def upload_files(
             await asyncio.to_thread(local.write_bytes, data)
             staged.append((name, local, len(data)))
     except BaseException:
-        # 校验失败（也包括客户端断连导致的 cancel）：把这一批已经落盘的暂存文件删干净，
-        # 否则它们既没有文档行引用、也没人认领，会永久留在 kb_upload_dir 里。
+        # 校验失败（也包括客户端断连导致的 cancel）：把这一批已经落盘的源文件删干净，
+        # 否则它们既没有文档行引用、也没人认领，会永久留在 kb_files_dir 里。
         for _, local, _size in staged:
             try:
                 local.unlink(missing_ok=True)
@@ -407,7 +416,7 @@ async def upload_files(
     out: list[dict] = []
     # 单独记"文档行已提交"的条数，不能用 len(out)：out 是在**第二个 await**（回读文档）
     # 之后才追加的，如果在 upsert 提交之后、回读完成之前被取消或读失败，len(out) 还认为
-    # 这份暂存文件没人引用，清理逻辑就把它删了——可 pending 行已经指向它，indexer 之后
+    # 这份源文件没人引用，清理逻辑就把它删了——可 pending 行已经指向它，indexer 之后
     # 必然因为内容源消失而失败。
     committed = 0
     try:
@@ -427,7 +436,7 @@ async def upload_files(
             out.append(await asyncio.to_thread(store.get_document, doc_id))  # type: ignore[arg-type]
     except BaseException:
         # 写文档行中途出错：已经提交的那些行归 indexer 正常处理（文件必须留着），
-        # 剩下没被任何行引用的暂存文件要清掉。
+        # 剩下没被任何行引用的源文件要清掉。
         for name, local, _size in staged[committed:]:
             try:
                 local.unlink(missing_ok=True)
@@ -435,7 +444,7 @@ async def upload_files(
                 pass
         raise
     get_indexer().kick()
-    return [DocumentOut(**d, reindexable=False) for d in out]
+    return [DocumentOut(**d, reindexable=True) for d in out]
 
 
 @router.delete("/{kb_id}/sources/{source_id}", status_code=204)
@@ -486,11 +495,10 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
     if not doc["content_url"] and not doc["local_path"]:
-        raise HTTPException(status.HTTP_409_CONFLICT, "上传的文件索引后不保留原件，无法重新索引；请重新上传")
+        raise HTTPException(status.HTTP_409_CONFLICT, "文档没有可用的内容来源，无法重新索引；请重新上传")
     if doc["status"] == "indexing":
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
-        # 校验失败、当成终态清理掉 local_path——而这份文件正是新排队的这次重试唯一的内容
-        # 来源，重试必然找不到文件永久失败。索引中直接拒绝，等它跑完（很快）再重试。
+        # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。
         raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
     await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()

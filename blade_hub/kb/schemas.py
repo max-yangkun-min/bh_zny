@@ -68,7 +68,7 @@ class DocumentOut(BaseModel):
     id: int
     kb_id: int
     source_id: int
-    reindexable: bool = False  # 有 content_url 才能重拉；上传件索引后不留原件
+    reindexable: bool = False  # 有 content_url 或本地源文件（上传件索引后保留）才能重建
     path: str
     title: str
     mtime: int

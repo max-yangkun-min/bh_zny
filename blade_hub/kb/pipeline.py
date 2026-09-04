@@ -172,11 +172,9 @@ class Indexer:
         snap = await asyncio.to_thread(self.store.claim, doc_id)
         if snap is None:
             return  # 已被别的循环/事件改走
-        # 只在真正跑到终态（成功/CAS 放弃/失败）时才清理本地暂存文件；应用关闭时
-        # stop() 会 cancel 这个任务，asyncio.CancelledError 会跳过下面所有赋值直接进
-        # finally——此时文档还停在 indexing，不能删文件，否则重启重置回 pending 后
-        # _fetch() 会发现文件已经没了，永久失败。
-        terminal = False
+        # 源文件索引完**保留**（预览 / 重建索引靠它）。只有一种情况要删：文档行已经不再
+        # 指向这份文件（同名重传换了新文件、或文档被删）——那时这份旧文件没人再引用。
+        # 被 cancel（关机）时也走同一条判断，行还指着它就留着给重启后的重试。
         try:
             data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
@@ -198,35 +196,28 @@ class Indexer:
             )
             if not written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
-                terminal = True  # 新事件已经带着新内容把文档改回 pending，这份旧快照的文件可以删了
                 return
             await asyncio.to_thread(self.store.mark_ready, doc_id, content_hash)
-            terminal = True
             logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], len(chunks))
         except UnsupportedFile as exc:
             await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", str(exc), only_if_indexing=True)
-            terminal = True
         except Exception as exc:
             logger.warning("kb: 文档 %s 索引失败: %s", snap.get("path"), exc)
             await asyncio.to_thread(
                 self.store.set_document_status, doc_id, "failed", f"{type(exc).__name__}: {exc}", only_if_indexing=True
             )
-            terminal = True
         finally:
             local = snap.get("local_path")
-            if local and (terminal or not self._still_owns(doc_id, local)):
-                # terminal：跑完了（ready / failed / CAS 放弃），这份快照的文件没人再要。
-                # 非 terminal（被 cancel，如关机）：本来要把文件留给重启后的重试——但只有
-                # 「文档行还指着这份文件」时这个理由才成立。如果索引期间同名文件被重新
-                # 上传，upsert_document 会把行换成新文件、并**有意**不删这份旧的（说好留给
-                # 本 worker 处理）；这时候再跳过清理，旧文件就两头没人管、永久泄漏。
+            if local and not self._still_owns(doc_id, local):
+                # 索引期间同名文件被重新上传：upsert_document 把行换成新文件、并**有意**不删
+                # 这份旧的（说好留给本 worker 处理）；文档被删同理。这里不删就永久泄漏。
                 try:
                     Path(local).unlink(missing_ok=True)
                 except OSError:
                     pass
 
     def _still_owns(self, doc_id: int, local_path: str) -> bool:
-        """文档行是否仍然指向这份暂存文件（决定被取消时该不该删它）。
+        """文档行是否仍然指向这份源文件（决定跑完 / 被取消时该不该删它）。
 
         同步调用：这条路径跑在取消/关机时的 finally 里，再 await 一次 to_thread 有被
         二次取消、清理跑不完的风险；这只是一次带索引的单行 SELECT，直接调就好。

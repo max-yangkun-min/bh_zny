@@ -51,12 +51,304 @@ def test_tokenize_and_fts_query_chinese():
 
 
 def test_parse_and_chunk_markdown_pages():
+    """一节一块：标题行分节，节内不再按固定字数聚合；超长节才硬切。"""
     text = "# 标题一\n\n" + "第一段。" * 30 + "\n\n## 小节\n\n" + "第二段。" * 200
     pages = parse_bytes("a.md", text.encode())
-    chunks = chunk_pages(pages, target=300, overlap=30)
-    assert len(chunks) >= 3
+    chunks = chunk_pages(pages, max_chars=300, overlap=30)
     assert chunks[0].meta.get("heading") == "标题一"
-    assert all(len(c.text) <= 500 for c in chunks)
+    assert chunks[0].text.startswith("# 标题一")
+    assert all(c.meta.get("heading") == "小节" for c in chunks[1:])
+    assert len(chunks) >= 3  # 第二节 800 字，按 300 硬切
+    assert all(len(c.text) <= 330 for c in chunks)
+
+
+def test_chunk_one_section_per_chunk_and_tiny_sections_merge():
+    text = "# 目录\n\n" + "## 一\n\n" + "内容一。" * 60 + "\n\n## 二\n\n" + "内容二。" * 60 + "\n\n## 附\n\n尾注"
+    chunks = chunk_pages([(3, text)])
+    # 「目录」只有标题、并进「一」（标题取「一」）；「附」太短、并进「二」
+    assert [c.meta["heading"] for c in chunks] == ["一", "二"]
+    assert chunks[0].text.startswith("# 目录")
+    assert all(c.meta["page"] == 3 for c in chunks)
+    assert "尾注" in chunks[-1].text
+
+
+def test_chunk_year_line_is_not_heading():
+    chunks = chunk_pages([(None, "## 营收\n\n" + "2024 年营收增长。" * 20 + "\n\n3.2 成本\n\n" + "成本上升。" * 30)])
+    assert [c.meta["heading"] for c in chunks] == ["营收", "3.2 成本"]  # 2024 不算标题，3.2 算
+    assert "page" not in chunks[0].meta
+
+
+def test_chunk_table_rows_with_numeric_ids_are_not_headings():
+    """xlsx 渲染出来的 "12 | Alice" 不能当编号标题，否则每行都成一节。"""
+    text = "# 名单\n\n" + "\n".join(f"{i} | 用户{i} | 部门" for i in range(1, 40))
+    chunks = chunk_pages([(1, text)])
+    assert [c.meta["heading"] for c in chunks] == ["名单"]
+
+
+def test_chunk_indented_heading_like_lines_are_not_headings():
+    code = "# 说明\n\ndef f():\n    # prepare data\n    x = 1\n    return x\n" + "\n".join(f"    y{i} = {i}" for i in range(60))
+    chunks = chunk_pages([(None, code)])
+    assert [c.meta.get("heading") for c in chunks] == ["说明"]
+    assert "    # prepare data" in chunks[0].text  # 缩进原样保留
+
+
+def test_chunk_page_without_headings_is_one_chunk():
+    chunks = chunk_pages([(1, "整页没有标题。" * 50), (2, "第二页。" * 10)])
+    assert [(c.meta["page"], c.meta.get("heading")) for c in chunks] == [(1, None), (2, None)]
+
+
+def _office_zip(tmp_path, name: str, entries: dict[str, str]):
+    import zipfile
+
+    p = tmp_path / name
+    with zipfile.ZipFile(p, "w") as z:
+        for k, v in entries.items():
+            z.writestr(k, v)
+    return p.read_bytes()
+
+
+def test_parse_docx_headings_from_styles(tmp_path):
+    """中文 Word 的标题样式 id 是 "1"/"2"，靠 styles.xml 的 name 判级别。"""
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    data = _office_zip(
+        tmp_path,
+        "h.docx",
+        {
+            "word/styles.xml": f'<w:styles xmlns:w="{w}"><w:style w:styleId="1"><w:name w:val="heading 1"/></w:style>'
+            f'<w:style w:styleId="Heading2"><w:name w:val="heading 2"/></w:style></w:styles>',
+            "word/document.xml": f'<w:document xmlns:w="{w}"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>总则</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>正文一</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>范围</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>正文二</w:t></w:r></w:p>'
+            "</w:body></w:document>",
+        },
+    )
+    assert parse_bytes("h.docx", data) == [(None, "# 总则\n\n正文一\n\n## 范围\n\n正文二")]
+
+
+def test_parse_docx_breaks_between_runs(tmp_path):
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.docx",
+        {"word/document.xml": f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>Revenue</w:t><w:br/><w:t>Costs</w:t><w:tab/><w:t>2024</w:t></w:r></w:p></w:body></w:document>'},
+    )
+    assert parse_bytes("br.docx", data) == [(None, "Revenue\nCosts\t2024")]
+
+
+def test_parse_pptx_one_slide_per_page(tmp_path):
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def slide(t: str) -> str:
+        return f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>'
+
+    data = _office_zip(
+        tmp_path, "s.pptx", {"ppt/slides/slide10.xml": slide("第十页"), "ppt/slides/slide2.xml": slide("第二页")}
+    )
+    assert parse_bytes("s.pptx", data) == [(1, "第二页"), (2, "第十页")]  # 没有清单：按文件编号，页码是位置
+
+
+def test_office_relationship_targets_normalized():
+    assert parse_mod._resolve_part("ppt", "./slides/slide2.xml") == "ppt/slides/slide2.xml"
+    assert parse_mod._resolve_part("ppt", "slides/../slides/slide1.xml") == "ppt/slides/slide1.xml"
+    assert parse_mod._resolve_part("xl", "/xl/worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+    assert parse_mod._resolve_part("xl", "worksheets/sheet1.xml") == "xl/worksheets/sheet1.xml"
+
+
+def test_parse_pptx_soft_line_break(tmp_path):
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    data = _office_zip(
+        tmp_path, "br.pptx",
+        {"ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>Revenue</a:t></a:r><a:br/><a:r><a:t>Costs</a:t></a:r></a:p></p:sld>'},
+    )
+    assert parse_bytes("br.pptx", data) == [(1, "Revenue\nCosts")]
+
+
+def test_office_zip_central_directory_capped(tmp_path, monkeypatch):
+    """几十万条中央目录记录在 ZipFile() 构造时就会把内存吃光，得在构造前按 EOCD 的中央目录
+    大小拦——条目计数字段可以造假（改成 1 也拦得住），字节数是 ZipFile 真正读取的量。"""
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 1000)
+    data = _office_zip(tmp_path, "many.docx", {f"junk/{i}": "" for i in range(100)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", data)
+    # 把 EOCD 里的两个条目计数都改成 1：仍然按目录字节数拦住
+    pos = data.rfind(b"PK\x05\x06")
+    faked = data[: pos + 8] + (1).to_bytes(2, "little") * 2 + data[pos + 12 :]
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.docx", faked)
+    assert parse_mod._zip_central_dir_size(b"not a zip at all") > parse_mod._MAX_ZIP_CD_BYTES
+    # 正常小文档不受影响
+    monkeypatch.setattr(parse_mod, "_MAX_ZIP_CD_BYTES", 2 * 1024 * 1024)
+    assert parse_bytes("x.docx", _office_zip(tmp_path, "ok.docx", {"word/document.xml": "<a/>"})) == [(None, "")]
+
+
+def test_parse_pptx_follows_presentation_slide_order(tmp_path):
+    """被重排过的 deck：slideN.xml 的编号是创建顺序，页码要按 presentation.xml 的 sldIdLst。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    p_ns = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def slide(t: str) -> str:
+        return f'<p:sld xmlns:p="{p_ns}" xmlns:a="{a}"><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:sld>'
+
+    data = _office_zip(
+        tmp_path,
+        "r.pptx",
+        {
+            "ppt/presentation.xml": f'<p:presentation xmlns:p="{p_ns}" xmlns:r="{r_ns}"><p:sldIdLst>'
+            '<p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>',
+            "ppt/_rels/presentation.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId2" Target="slides/slide1.xml"/><Relationship Id="rId3" Target="./slides/slide2.xml"/></Relationships>',
+            "ppt/slides/slide1.xml": slide("创建在前，现在是第二页"),
+            "ppt/slides/slide2.xml": slide("创建在后，现在是第一页"),
+        },
+    )
+    assert parse_bytes("r.pptx", data) == [(1, "创建在后，现在是第一页"), (2, "创建在前，现在是第二页")]
+
+
+def test_parse_xlsx_one_sheet_per_page_with_sheet_name_heading(tmp_path):
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    data = _office_zip(
+        tmp_path,
+        "t.xlsx",
+        {
+            "xl/sharedStrings.xml": f'<sst xmlns="{s}"><si><t>名称</t></si><si><t>毛利率</t></si></sst>',
+            "xl/workbook.xml": f'<workbook xmlns="{s}" xmlns:r="{r}"><sheets><sheet name="Q2" sheetId="1" r:id="rId1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
+            '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>备注</t></is></c></row>'
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>华东</t></is></c><c r="B2"><v>0.23</v></c></row>'
+            '<row r="3"><c r="C3" t="inlineStr"><is><t>只有备注</t></is></c></row>'
+            "</sheetData></worksheet>",
+        },
+    )
+    # 稀疏编码：隔着空列的单元格带列名，C3 的值不会挤到第一列去对上「名称」，也不逐列铺占位
+    assert parse_bytes("t.xlsx", data) == [(1, "# Q2\n\n名称 | 毛利率 | 备注\n华东 | 0.23\nC=只有备注")]
+
+
+def test_office_archive_total_decompression_capped(tmp_path, monkeypatch):
+    """每个条目都不超单条上限、但加起来能撑爆内存的 pptx（很多张高压缩幻灯片）要被整包上限拦住。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    monkeypatch.setattr(parse_mod, "_MAX_ARCHIVE_BYTES", 30_000)
+    big = f'<p:sld xmlns:p="x" xmlns:a="{a}"><a:p><a:r><a:t>{"毛" * 5000}</a:t></a:r></a:p></p:sld>'
+    data = _office_zip(tmp_path, "many.pptx", {f"ppt/slides/slide{i}.xml": big for i in range(1, 6)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.pptx", data)
+    # xlsx 也一样：sheet 数多到累计超限
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheet = f'<worksheet xmlns="{s}"><sheetData><row><c t="inlineStr"><is><t>{"x" * 5000}</t></is></c></row></sheetData></worksheet>'
+    data = _office_zip(tmp_path, "many.xlsx", {f"xl/worksheets/sheet{i}.xml": sheet for i in range(1, 10)})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("many.xlsx", data)
+
+
+def test_parse_xlsx_hostile_column_reference_does_not_explode(tmp_path):
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    data = _office_zip(
+        tmp_path,
+        "bad.xlsx",
+        {
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>'
+            '<row><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="ZZZZZZZ1" t="inlineStr"><is><t>b</t></is></c></row>'
+            "</sheetData></worksheet>",
+        },
+    )
+    assert parse_bytes("bad.xlsx", data) == [(1, "a | b")]  # 畸形引用按出现顺序接在后面，不铺占位
+
+
+def test_clean_keeps_indentation():
+    assert parse_mod._clean("def f():\n    return 1   \n\n\n\n- a\n  - b\r\n") == "def f():\n    return 1\n\n- a\n  - b"
+    assert parse_mod._clean("a   b\t\tc") == "a b\tc"  # 制表符保留（tsv 列分隔），只压成一个
+
+
+def test_chunk_tsv_numeric_rows_are_not_headings():
+    pages = parse_bytes("u.tsv", ("id\tname\n" + "\n".join(f"{i}\t用户{i}" for i in range(1, 40))).encode())
+    chunks = chunk_pages(pages)
+    assert len(chunks) == 1 and "heading" not in chunks[0].meta
+
+
+def test_parse_xlsx_shared_string_amplification_capped(tmp_path, monkeypatch):
+    """几十万个小单元格引用同一条大共享字符串：xml 和解压预算都不超，渲染出来却是几十 GB。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XLSX_TEXT_CHARS", 50_000)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    cells = "".join(f'<row r="{i}"><c r="A{i}" t="s"><v>0</v></c></row>' for i in range(1, 200))
+    data = _office_zip(
+        tmp_path,
+        "amp.xlsx",
+        {
+            "xl/sharedStrings.xml": f'<sst xmlns="{s}"><si><t>{"毛" * 1000}</t></si></sst>',
+            "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{cells}</sheetData></worksheet>',
+        },
+    )
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("amp.xlsx", data)
+
+
+def test_office_xml_node_budget(tmp_path, monkeypatch):
+    """xml 字节数不大、元素数极多的 part（高压缩的几百万个小元素）要被元素上限拦住，而不是先建整棵树。"""
+    monkeypatch.setattr(parse_mod, "_MAX_XML_NODES", 100)
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 500))
+    data = _office_zip(tmp_path, "nodes.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("nodes.xlsx", data)
+    # 只有 1 个目标元素（一行）、里面塞了几百个单元格：按全部元素计数照样拦住
+    cells = "".join(f'<c r="A1"><v>{i}</v></c>' for i in range(500))
+    data = _office_zip(tmp_path, "onerow.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>'})
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("onerow.xlsx", data)
+
+
+def test_iter_xml_detaches_processed_elements(tmp_path):
+    """处理完的元素要从父元素上摘掉，不能只 clear()：否则几十万个空壳仍挂在树上。"""
+    import zipfile as _zf
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"/>' for i in range(1, 30001))
+    data = _office_zip(tmp_path, "shells.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    with _zf.ZipFile(__import__("io").BytesIO(data)) as z:
+        z._kb_budget = parse_mod._MAX_ARCHIVE_BYTES
+        gen = parse_mod._iter_xml(z, "xl/worksheets/sheet1.xml", f"{{{s}}}row")
+        first = next(gen)
+
+        def attached() -> int:  # 生成器内部栈顶就是 sheetData，看它现在挂着几个子元素
+            return len(list(gen.gi_frame.f_locals["stack"][-1]))
+
+        for _ in range(5000):
+            next(gen)
+        at_5k = attached()
+        for _ in range(20000):
+            next(gen)
+        at_25k = attached()
+        # iterparse 会预读一段（十几 KB，一千多个空 row），挂着的数量是这个读缓冲的量级，
+        # 但**不随已处理的行数增长**；不摘的话这里会是 25000+
+        assert at_25k <= at_5k + 50 and at_25k < 5000
+        assert first.tag.endswith("row") and len(first) == 0
+
+
+def test_parse_xlsx_sparse_rows_do_not_expand(tmp_path):
+    """1000 行、每行只在合法的最后一列 XFD 有值：不能每行铺 16384 个字段。"""
+    import time
+
+    s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rows = "".join(f'<row r="{i}"><c r="XFD{i}" t="inlineStr"><is><t>v{i}</t></is></c></row>' for i in range(1, 1001))
+    data = _office_zip(tmp_path, "sparse.xlsx", {"xl/worksheets/sheet1.xml": f'<worksheet xmlns="{s}"><sheetData>{rows}</sheetData></worksheet>'})
+    t0 = time.perf_counter()
+    pages = parse_bytes("sparse.xlsx", data)
+    assert time.perf_counter() - t0 < 2
+    assert len(pages[0][1]) < 20_000 and pages[0][1].splitlines()[0] == "XFD=v1"
+
+
+def test_parse_html_headings_become_markdown():
+    pages = parse_bytes("a.html", b"<h1>Title</h1><p>body</p><h2>Sub</h2><p>more</p>")
+    assert pages == [(None, "# Title\n\nbody\n## Sub\n\nmore")]
+
+
+def test_parse_bad_office_zip_is_unsupported():
+    with pytest.raises(UnsupportedFile):
+        parse_bytes("x.docx", b"not a zip")
 
 
 def test_parse_docx_via_zip(tmp_path):
@@ -77,7 +369,7 @@ def test_docx_zip_bomb_rejected(tmp_path, monkeypatch):
     解压后大小超过上限要在流式读取途中就中断（codex 五轮 review：P1 内存耗尽风险）。"""
     import zipfile
 
-    monkeypatch.setattr(parse_mod, "_MAX_DOCX_XML_BYTES", 1024)
+    monkeypatch.setattr(parse_mod, "_MAX_XML_BYTES", 1024)
     p = tmp_path / "bomb.docx"
     huge_xml = (
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -176,7 +468,7 @@ def test_search_candidate_limit_prefilters_ready(tmp_path):
 
 
 def test_delete_pending_upload_removes_local_file(tmp_path):
-    """删一份还没被 indexer 认领（pending）的上传文档要把本地暂存文件一起清掉，否则 worker
+    """删一份还没被 indexer 认领（pending）的上传文档要把本地源文件一起清掉，否则 worker
     永远认领不到这份已经不存在的任务，文件永久残留（codex 二轮 review）。"""
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u1", name="库")
@@ -274,7 +566,7 @@ def test_rename_document_directory_prefix(tmp_path):
 
 
 def test_delete_collection_cleans_pending_upload_files(tmp_path):
-    """删 collection 级联删文档行时，还没被 indexer 认领的本地暂存文件要一起清掉，
+    """删 collection 级联删文档行时，还没被 indexer 认领的本地源文件要一起清掉，
     否则 worker 永远认领不到已经不存在的任务，文件永久残留（codex 三轮 review）。"""
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u1", name="库")
@@ -316,7 +608,7 @@ def test_search_filters_pushed_before_candidate_limit(tmp_path):
 
 def test_delete_source_cleans_pending_upload_files(tmp_path):
     """通用 source 删除接口删一个包含 pending 文档的 upload source 时，要把还没被 indexer
-    认领的本地暂存文件一起清掉，和 delete_document_by_path/delete_collection 同一类问题
+    认领的本地源文件一起清掉，和 delete_document_by_path/delete_collection 同一类问题
     （codex 四轮 review）。"""
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u1", name="库")
@@ -596,11 +888,11 @@ def test_startup_dedupe_with_vectors_enabled(tmp_path):
 
 
 def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
-    """启动迁移丢弃 source/文档时，必须一并清掉 kb_chunks_vec 和 local_path 暂存文件。
+    """启动迁移丢弃 source/文档时，必须一并清掉 kb_chunks_vec 和 local_path 源文件。
 
     kb_chunks_vec 是 vec0 虚表，没有外键也没有删除触发器——**不受级联保护**：只删
     kb_sources 的话文档和切片被级联带走，embedding 却永久留下，之后每次 KNN 都要扫这些
-    再也匹配不到文档的死行。暂存文件同理：启动阶段没有任何 worker 会来接手清理
+    再也匹配不到文档的死行。源文件同理：启动阶段没有任何 worker 会来接手清理
     （codex 十二轮 review）。"""
     db = tmp_path / "kb.db"
     s = KBStore(db)
@@ -625,7 +917,7 @@ def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
     s.replace_chunks(dup_doc, kb["id"], [ChunkIn(0, "香蕉")], [[0, 1, 0, 0]])
     s.mark_ready(dup_doc, "h2")
 
-    # 再造一条重复 upload source，带一份撞路径、且还挂着暂存文件的 pending 文档
+    # 再造一条重复 upload source，带一份撞路径、且还挂着源文件的 pending 文档
     up_keep = s.add_source(kb["id"], type="upload")
     s.upsert_document(kb_id=kb["id"], source_id=up_keep["id"], path="same.md", title="s", mtime=1, size=1)
     up_dup = s.add_source(kb["id"], type="upload")
@@ -645,7 +937,7 @@ def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
     assert int(s2._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_vec").fetchone()["n"]) == 1
     assert s2.search(kb_ids=[kb["id"]], query="香蕉", query_vec=None, mode="bm25") == []
     assert s2.search(kb_ids=[kb["id"]], query="苹果", query_vec=None, mode="bm25")
-    # 被丢弃的 upload 文档的暂存文件也要删掉（启动阶段没有 worker 会来兜底）
+    # 被丢弃的 upload 文档的源文件也要删掉（启动阶段没有 worker 会来兜底）
     assert not staged.exists()
     s2.close()
 
@@ -675,7 +967,7 @@ def api(tmp_path, monkeypatch):
     # 走 endpoints.json 文件，两者独立、不互相回退（线上部署方案 RFC v2.1 阶段一）。
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
-    monkeypatch.setattr(settings, "kb_upload_dir", str(tmp_path / "up"))
+    monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path / "up"))
     monkeypatch.setattr(settings, "rerank_enabled", False)
     # 内部/公开两套地址**故意不同**：内部 bos.internal（后端拉 content_url、比对
     # origin 用），公开 bos.test（preview_url 用）。任何一边错用另一边都会被断言抓到。
@@ -749,8 +1041,10 @@ async def test_upload_index_search_and_permissions(api):
     assert r.status_code == 202 and r.json()[0]["status"] == "pending"
     await api["drain"]()
     docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
-    assert len(docs) == 2 and all(d["status"] == "ready" and d["reindexable"] is False for d in docs)
-    assert (await c.post(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/reindex", headers=api["alice"])).status_code == 409
+    assert len(docs) == 2 and all(d["status"] == "ready" and d["reindexable"] is True for d in docs)
+    # 上传件保留源文件，随时可重建索引
+    assert (await c.post(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/reindex", headers=api["alice"])).status_code == 202
+    await api["drain"]()
     # 检索
     r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率为什么下降", "top_k": 3}, headers=api["alice"])
     assert r.status_code == 200, r.text
@@ -925,10 +1219,10 @@ async def test_upload_batch_is_all_or_nothing(api):
     ]
     r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
     assert r.status_code == 415
-    # 合法的那个也不能留下：既没有文档行，也没有暂存文件
+    # 合法的那个也不能留下：既没有文档行，也没有源文件
     assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
-    updir = Path(settings.kb_upload_dir)
-    assert not updir.exists() or list(updir.iterdir()) == []
+    updir = Path(settings.kb_files_dir)
+    assert not [f for f in updir.rglob("*") if f.is_file()]
 
 
 async def test_rename_to_existing_name_returns_409(api):
@@ -976,14 +1270,14 @@ async def test_upload_batch_aggregate_caps(api, monkeypatch):
     否则一个 multipart 请求就能把数据卷写满（codex 八轮 review：P1）。"""
     c = api["c"]
     kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
-    updir = Path(settings.kb_upload_dir)
+    updir = Path(settings.kb_files_dir)
 
     monkeypatch.setattr(router_mod, "_MAX_UPLOAD_FILES", 3)
     files = [("files", (f"f{i}.md", b"x", "text/markdown")) for i in range(4)]
     r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
     assert r.status_code == 413 and "最多上传" in r.text
-    # 件数超限是在读取任何文件之前就拒绝的，不该留下任何暂存文件
-    assert not updir.exists() or list(updir.iterdir()) == []
+    # 件数超限是在读取任何文件之前就拒绝的，不该留下任何源文件
+    assert not [f for f in updir.rglob("*") if f.is_file()]
 
     # 总字节上限：每个文件都合规，但加起来超了
     monkeypatch.setattr(router_mod, "_MAX_UPLOAD_BATCH_BYTES", 10)
@@ -991,7 +1285,7 @@ async def test_upload_batch_aggregate_caps(api, monkeypatch):
     r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
     assert r.status_code == 413 and "整批" in r.text
     # 整批失败 → 已暂存的也要清干净、且一份文档行都不能留
-    assert not updir.exists() or list(updir.iterdir()) == []
+    assert not [f for f in updir.rglob("*") if f.is_file()]
     assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
 
     # 刚好在上限内仍然正常
@@ -1127,4 +1421,41 @@ async def test_unsupported_upload_and_failed_doc(api):
     await api["drain"]()
     docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
     assert docs[0]["status"] == "failed" and "不支持" in docs[0]["error"]
-    assert not list(Path(settings.kb_upload_dir).iterdir())  # 暂存文件已清
+    # 失败也保留源文件：修好解析器之后可以直接 reindex，不用重传
+    assert len([f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]) == 1
+    assert docs[0]["reindexable"] is True
+
+
+async def test_upload_keeps_source_file_and_can_reindex(api):
+    """上传件索引完保留源文件（预览 / 重建索引靠它）；删文档时才删文件。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    r = await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", "# 标题\n\n毛利率下降".encode(), "text/markdown"))], headers=api["alice"])
+    assert r.status_code == 202 and r.json()[0]["reindexable"] is True
+    await api["drain"]()
+    files = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    assert len(files) == 1 and files[0].parent.name == str(kb_id)
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert docs[0]["status"] == "ready" and docs[0]["reindexable"] is True
+    r = await c.post(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/reindex", headers=api["alice"])
+    assert r.status_code == 202
+    await api["drain"]()
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    assert docs[0]["status"] == "ready"
+    assert files[0].exists()
+    r = await c.delete(f"/api/kb/{kb_id}/documents/{docs[0]['id']}", headers=api["alice"])
+    assert r.status_code == 204
+    assert not files[0].exists()
+
+
+async def test_reupload_same_name_replaces_source_file(api):
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"v1", "text/markdown"))], headers=api["alice"])
+    await api["drain"]()
+    old = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"v2", "text/markdown"))], headers=api["alice"])
+    await api["drain"]()
+    now = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
+    assert len(old) == 1 and len(now) == 1 and old[0] != now[0]
+    assert now[0].read_bytes() == b"v2" and not old[0].exists()

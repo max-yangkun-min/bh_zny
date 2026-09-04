@@ -471,7 +471,7 @@ class KBStore:
                         "SELECT id FROM kb_documents WHERE source_id=? AND path=?",
                         (d["keep_id"], doc["path"]),
                     ).fetchone()
-                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引与暂存文件）
+                    if clash:  # 保留侧已有同名：丢掉重复那份（含索引与源文件）
                         self._delete_doc_index(int(doc["id"]))
                         self._w.execute("DELETE FROM kb_documents WHERE id=?", (doc["id"],))
                         discarded.append(doc)
@@ -480,7 +480,7 @@ class KBStore:
                             "UPDATE kb_documents SET source_id=? WHERE id=?", (d["keep_id"], doc["id"])
                         )
                 self._w.execute("DELETE FROM kb_sources WHERE id=?", (dup,))
-                # 被丢弃的文档如果还是 pending / 残留的 indexing，local_path 上挂着暂存文件；
+                # 被丢弃的文档如果还是 pending / 残留的 indexing，local_path 上挂着源文件；
                 # 删掉行就抹掉了唯一的引用，而这是**启动阶段**——还没有任何 worker 能来兜底
                 # 清理，不在这里删就永久泄漏（每份最多 50MB）。
                 self._cleanup_local_paths(discarded, force=True)
@@ -646,20 +646,21 @@ class KBStore:
             ):
                 return int(row["id"]), False
             if row:
-                # 覆盖一份还没被 indexer 认领（非 indexing）的旧 local_path：indexing 态由
-                # worker 用自己 claim() 时拿到的快照兜底删除，这里不重复删；pending/failed
-                # 态没人再引用旧文件，这里不删就永久泄漏磁盘（重复同名上传最多可攒 50MB/次）。
+                self._w.execute(
+                    "UPDATE kb_documents SET title=?, mtime=?, size=?, content_url=?, local_path=?, content_hash=?,"
+                    " status='pending', error='', updated_at=? WHERE id=?",
+                    (title, mtime, size, content_url, local_path, content_hash, now, row["id"]),
+                )
+                # 旧源文件在**行更新成功之后**才删：反过来的话 UPDATE 失败（库满 / 进程退出）
+                # 会留下一行指着已删文件的记录，唯一的重建来源就没了。indexing 态由 worker
+                # 用自己 claim() 时拿到的快照兜底删除，这里不重复删；其余状态没人再引用旧文件，
+                # 不删就永久泄漏磁盘。
                 old_local = row["local_path"]
                 if old_local and old_local != local_path and row["status"] != "indexing":
                     try:
                         Path(old_local).unlink(missing_ok=True)
                     except OSError:
                         pass
-                self._w.execute(
-                    "UPDATE kb_documents SET title=?, mtime=?, size=?, content_url=?, local_path=?, content_hash=?,"
-                    " status='pending', error='', updated_at=? WHERE id=?",
-                    (title, mtime, size, content_url, local_path, content_hash, now, row["id"]),
-                )
                 return int(row["id"]), True
             cur = self._w.execute(
                 "INSERT INTO kb_documents(kb_id,source_id,path,title,mtime,size,content_url,local_path,content_hash,"
@@ -778,7 +779,7 @@ class KBStore:
 
     @staticmethod
     def _cleanup_local_paths(rows: Iterable[sqlite3.Row], *, force: bool = False) -> None:
-        """删文档行时顺手删还没被 worker 认领的本地暂存文件（indexing 态留给 worker 自己
+        """删文档行时顺手删还没被 worker 认领的本地源文件（indexing 态留给 worker 自己
         claim() 拿到的快照在 finally 里兜底删，这里删了可能跟它正在读的文件抢跑）。
 
         ``force=True`` 连 indexing 态也删——只给**启动迁移**用：那时进程里还没有任何
@@ -868,7 +869,7 @@ class KBStore:
     def mark_ready(self, doc_id: int, content_hash: str) -> None:
         with self._lock:
             self._w.execute(
-                "UPDATE kb_documents SET content_hash=?, status='ready', error='', local_path='', updated_at=?"
+                "UPDATE kb_documents SET content_hash=?, status='ready', error='', updated_at=?"
                 " WHERE id=? AND status='indexing'",
                 (content_hash, _now(), doc_id),
             )

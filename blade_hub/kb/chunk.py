@@ -1,6 +1,9 @@
-"""切片：按标题/段落聚合到 ~target 字符，超长段落硬切，相邻块带 overlap。
+"""切片：一页 / 一节 = 一块。
 
-按字符不按 token（中文一字≈一 token，英文偏保守），够用。
+parse.py 已把标题写成 markdown `#` 行；这里按标题行（也认「第X章」「1.2 xxx」这类）把每页
+切成节，每节一块，带 heading 元数据。太短的节并进下一节，太长的节按 max_chars 硬切。
+不再按固定 500 字聚合——那种切法把一段话切在句子中间、还把不相干的段落缝在一起，
+引用页码和小标题也对不上。
 # ponytail: 语义切片/表格识别等要时再加。
 """
 
@@ -11,12 +14,14 @@ import re
 from .parse import Page
 from .store import ChunkIn
 
-_HEADING_RE = re.compile(r"^(#{1,6}\s+.+|第[一二三四五六七八九十百\d]+[章节条]\s*.*|\d+(\.\d+)*\s+\S.*)$")
-
-
-def _split_paragraphs(text: str) -> list[str]:
-    parts = [p.strip() for p in re.split(r"\n\s*\n|\n(?=#{1,6}\s)", text)]
-    return [p for p in parts if p]
+# 数字编号标题限 1-2 位、最多四级（"3.2.1 成本"），否则「2024 年营收」这种以年份开头的正文行也会被当标题；
+# 编号后面不能紧跟数字或 "|"、整行不能含 "|" 或制表符——xlsx 渲染出来的 "12 | Alice"、tsv 的
+# "12\tAlice" 都是数据行，不是标题。
+_HEADING_RE = re.compile(
+    r"^(#{1,6}\s+.+|第[一二三四五六七八九十百\d]+[章节条]\s*.*|\d{1,2}(\.\d{1,2}){0,3} +(?![\d|\t])[^|\t]+)$"
+)
+# 比这短的节单独成块没意义（往往是只有标题的分隔页），并进下一节
+_MIN_SECTION = 120
 
 
 def _hard_split(text: str, size: int, overlap: int) -> list[str]:
@@ -37,40 +42,58 @@ def _hard_split(text: str, size: int, overlap: int) -> list[str]:
     return [o for o in out if o]
 
 
-def chunk_pages(pages: list[Page], *, target: int = 500, overlap: int = 60) -> list[ChunkIn]:
+def _sections(text: str) -> list[tuple[str, str]]:
+    """把一页文本按标题行切成 [(heading, body)]；标题行本身保留在 body 里（检索要命中它）。"""
+    out: list[tuple[str, list[str]]] = []
+    heading = ""
+    buf: list[str] = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        # 只认顶格的标题：代码里缩进的 `    # prepare data`、缩进的 Markdown 列表项都不是
+        if stripped and line == line.lstrip() and len(stripped) < 80 and _HEADING_RE.match(stripped):
+            if buf and any(ln.strip() for ln in buf):
+                out.append((heading, buf))
+            heading = stripped.lstrip("#").strip()
+            buf = [stripped]
+            continue
+        buf.append(line)
+    if buf and any(ln.strip() for ln in buf):
+        out.append((heading, buf))
+    return [(h, "\n".join(b).strip()) for h, b in out]
+
+
+def chunk_pages(pages: list[Page], *, max_chars: int = 1500, overlap: int = 60) -> list[ChunkIn]:
     chunks: list[ChunkIn] = []
     ord_ = 0
+
+    def emit(page_no: int | None, heading: str, text: str) -> None:
+        nonlocal ord_
+        meta: dict = {}
+        if page_no is not None:
+            meta["page"] = page_no
+        if heading:
+            meta["heading"] = heading[:120]
+        chunks.append(ChunkIn(ord_, text, meta))
+        ord_ += 1
+
     for page_no, text in pages:
-        heading = ""
-        buf = ""
-        buf_heading = ""
-
-        def flush():
-            nonlocal buf, ord_, buf_heading
-            if buf.strip():
-                meta = {}
-                if page_no is not None:
-                    meta["page"] = page_no
-                if buf_heading:
-                    meta["heading"] = buf_heading[:120]
-                chunks.append(ChunkIn(ord_, buf.strip(), meta))
-                ord_ += 1
-            buf = ""
-
-        for para in _split_paragraphs(text):
-            first_line = para.split("\n", 1)[0].strip()
-            if _HEADING_RE.match(first_line) and len(first_line) < 80:
-                heading = first_line.lstrip("#").strip()
-            if len(para) > target * 1.5:
-                flush()
-                for piece in _hard_split(para, target, overlap):
-                    buf, buf_heading = piece, heading
-                    flush()
-                continue
-            if buf and len(buf) + len(para) + 1 > target:
-                flush()
-            if not buf:
-                buf_heading = heading
-            buf = (buf + "\n" + para) if buf else para
-        flush()
+        secs = _sections(text)
+        # 太短的节并进下一节；最后一节太短就并进上一节
+        merged: list[tuple[str, str]] = []
+        for h, body in secs:
+            if merged and len(merged[-1][1]) < _MIN_SECTION:
+                ph, pb = merged[-1]
+                merged[-1] = (h or ph, pb + "\n\n" + body)  # 标题取内容多的那节
+            else:
+                merged.append((h, body))
+        if len(merged) > 1 and len(merged[-1][1]) < _MIN_SECTION:
+            h, body = merged.pop()
+            ph, pb = merged[-1]
+            merged[-1] = (ph, pb + "\n\n" + body)
+        for h, body in merged:
+            if len(body) <= max_chars:
+                emit(page_no, h, body)
+            else:
+                for piece in _hard_split(body, max_chars, overlap):
+                    emit(page_no, h, piece)
     return chunks

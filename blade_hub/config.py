@@ -122,8 +122,8 @@ class Settings(BaseSettings):
     # 独立 SQLite 文件：元数据 + FTS5 + sqlite-vec 同库同事务。v1 即使主库走 PG，
     # kb 仍是本地 sqlite（sqlite-vec 只能在 sqlite 里跑；PG 版 KBIndex 留待有客户要）。
     kb_db_path: str = "./data/kb.db"
-    # 上传来源的原文件暂存目录（索引完即删）。
-    kb_upload_dir: str = "./data/kb_uploads"
+    # 源文件目录：上传件索引完**保留**（预览、重建索引、从源刷新都靠它），按 <kb_id>/ 分目录。
+    kb_files_dir: str = "./data/kb_files"
     # embedding：local=进程内 fastembed(bge)，openai_compatible=外部 /v1/embeddings，
     # none=只用 BM25（无模型的盒子也能跑，只是没有语义召回）。
     embedding_provider: str = "local"
