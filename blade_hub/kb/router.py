@@ -718,7 +718,7 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
         files.append(p)
         return True
 
-    async def walk(path: str, depth: int, origin: str) -> bool:
+    async def walk(client, path: str, depth: int, origin: str) -> bool:
         """返回 False 表示预算耗尽、这棵目录没走完。"""
         nonlocal dirs_listed
         if depth > _BOS_EXPAND_MAX_DEPTH:
@@ -726,13 +726,13 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
             return True
         if path in visited_dirs:
             return True
-        visited_dirs.add(path)
         if dirs_listed >= _BOS_EXPAND_MAX_DIRS:
             errors.append(FromBosError(path=origin, error=f"一次最多展开 {_BOS_EXPAND_MAX_DIRS} 个目录，这一项没有导完，请分批"))
             return False
+        visited_dirs.add(path)  # 真正列过才算 visited：预算不够没列的，之后被单独选中时还要能报错
         dirs_listed += 1
         try:
-            listing = await bos.list_dir(path)
+            listing = await bos.list_dir(path, client)
         except BosSourceError as exc:
             errors.append(FromBosError(path=path, error=str(exc)))
             return True
@@ -741,7 +741,7 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
             if not p:
                 continue
             if item.get("is_dir"):
-                if not await walk(p, depth + 1, origin):
+                if not await walk(client, p, depth + 1, origin):
                     return False
             elif PurePosixPath(p).suffix.lower() in SUPPORTED_EXT:
                 if not add_file(p, origin=origin):
@@ -750,6 +750,8 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
 
     async with bos.client() as client:
         for p in paths:
+            if p in seen or p in visited_dirs:
+                continue  # 前面的目录展开已经覆盖了它，不重复导也不报「未处理」
             if full():
                 errors.append(FromBosError(path=p, error=f"一次最多导入 {_BOS_EXPAND_MAX_FILES} 个文件，这一项未处理，请分批"))
                 continue
@@ -759,7 +761,7 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
                 errors.append(FromBosError(path=p, error=str(exc)))
                 continue
             if st.get("is_dir"):
-                await walk(p, 1, p)
+                await walk(client, p, 1, p)
             else:
                 add_file(p, origin=p)
     return files, errors

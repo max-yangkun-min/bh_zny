@@ -65,7 +65,9 @@ class BosFiles:
             raise BosSourceError(f"Blade OS 返回 {r.status_code}", status_code=r.status_code)
         return r
 
-    async def list_dir(self, path: str) -> dict:
+    async def list_dir(self, path: str, client: httpx.AsyncClient | None = None) -> dict:
+        if client is not None:  # 展开目录树时复用同一个连接池，别每列一个目录就新建一个
+            return (await self._get(client, "list", path=path)).json()
         async with self.client() as c:
             return (await self._get(c, "list", path=path)).json()
 
