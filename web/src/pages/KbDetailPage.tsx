@@ -6,6 +6,8 @@ import {
   ExternalLink,
   Eye,
   FolderOpen,
+  Globe,
+  MoreHorizontal,
   Settings,
   FolderSync,
   Loader2,
@@ -40,6 +42,7 @@ import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
 import { headerActionClass } from "../components/PageHeader";
+import { Menu, MenuItem } from "../components/Menu";
 import { CHUNK_MODES, VIS } from "./kbVisibility";
 import BosFilePicker from "../components/BosFilePicker";
 import KbCreateDialog from "../components/KbCreateDialog";
@@ -252,17 +255,36 @@ export default function KbDetailPage() {
         <ArrowLeft className="h-4 w-4" /> 全部知识库
       </Link>
 
+      {/* 头部：标题 + 一行状态；右侧两个下拉，别摆一排按钮 */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-200">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-gray-800 bg-gray-950 text-gray-200">
             <BookOpen className="h-6 w-6" />
           </div>
-          <div>
-            <h1 className="text-2xl font-semibold text-gray-50">{kb.name}</h1>
-            <p className="text-sm text-gray-400">{kb.description || "暂无描述"}</p>
+          <div className="min-w-0">
+            <h1 className="truncate text-2xl font-semibold text-gray-50">{kb.name}</h1>
+            <p className="truncate text-sm text-gray-400">{kb.description || "暂无描述"}</p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+              {(() => {
+                const v = VIS[kb.visibility] ?? VIS.private;
+                const VIcon = v.icon;
+                return (
+                  <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${v.cls}`}>
+                    <VIcon className="h-3 w-3" /> {v.label}
+                  </span>
+                );
+              })()}
+              {!canEdit && kb.owner_name && <span className="text-gray-500">by {kb.owner_name}</span>}
+              <span className={`rounded-full border px-2 py-0.5 ${STATUS.ready.cls}`}>已索引 {kb.status.ready ?? 0}</span>
+              {(kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0 && (
+                <span className={`rounded-full border px-2 py-0.5 ${STATUS.indexing.cls}`}>处理中 {(kb.status.pending ?? 0) + (kb.status.indexing ?? 0)}</span>
+              )}
+              {(kb.status.failed ?? 0) > 0 && <span className={`rounded-full border px-2 py-0.5 ${STATUS.failed.cls}`}>失败 {kb.status.failed}</span>}
+              {(kb.status.source_missing ?? 0) > 0 && <span className={`rounded-full border px-2 py-0.5 ${STATUS.source_missing.cls}`}>网盘已删 {kb.status.source_missing}</span>}
+            </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {askUrl && (
             <a href={askUrl} target="_blank" rel="noreferrer" className={headerActionClass}>
               <ExternalLink className="h-4 w-4" />
@@ -271,29 +293,26 @@ export default function KbDetailPage() {
           )}
           {canEdit && (
             <>
-              <button type="button" onClick={() => setEditing(true)} className={headerActionClass}>
-                <Settings className="h-4 w-4" />
-                <span>设置</span>
-              </button>
               <input ref={fileRef} type="file" multiple className="hidden" accept={kbSupportedExt.length ? kbSupportedExt.join(",") : undefined} onChange={(e) => void onUpload(e.target.files)} />
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={headerActionClass}>
-                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                <span>上传文件</span>
-              </button>
-              <button type="button" onClick={() => setPicking(true)} className={headerActionClass}>
-                <FolderOpen className="h-4 w-4" />
-                <span>从网盘选择</span>
-              </button>
-              {/* 不按已加载的文档列表判断有没有网盘来源：列表有 5000 份的截断上限，全在后面就看不见按钮了。没有网盘文档时点了也只是返回全零。 */}
-              <button type="button" onClick={() => void onRefreshAll()} disabled={refreshing} className={headerActionClass} title="把网盘来源的文档全部重新拉一遍">
-                {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSync className="h-4 w-4" />}
-                <span>从网盘刷新</span>
-              </button>
-              <button type="button" onClick={() => void onDelete()} className="inline-flex items-center gap-1.5 rounded-lg border border-red-800/60 px-3 py-2 text-sm text-red-300 hover:bg-red-950/40">
-                <Trash2 className="h-4 w-4" /> 删除
-              </button>
+              <Menu label={uploading ? "上传中…" : "添加文档"} icon={uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />} primary>
+                <MenuItem icon={<Upload className="h-4 w-4" />} onClick={() => fileRef.current?.click()} disabled={uploading}>上传文件</MenuItem>
+                <MenuItem icon={<FolderOpen className="h-4 w-4" />} onClick={() => setPicking(true)}>从网盘选择</MenuItem>
+                <MenuItem icon={refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSync className="h-4 w-4" />} onClick={() => void onRefreshAll()} disabled={refreshing} hint="把网盘来源的文档重新拉一遍">从网盘刷新</MenuItem>
+              </Menu>
             </>
           )}
+          <Menu label="" icon={<MoreHorizontal className="h-4 w-4" />} align="right">
+            {canEdit && <MenuItem icon={<Settings className="h-4 w-4" />} onClick={() => setEditing(true)}>设置</MenuItem>}
+            {canEdit && kb.visibility === "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
+            {canEdit && kb.visibility !== "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => unpublishKb(kbId))} disabled={visBusy}>{kb.visibility === "pending" ? "撤回上架申请" : "从市场下架"}</MenuItem>}
+            {!canEdit && kb.visibility === "public" && authEnabled && (
+              <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} disabled={visBusy}>{kb.installed ? "卸载" : "安装到我的对话"}</MenuItem>
+            )}
+            {isAdmin && !canEdit && kb.visibility === "public" && (
+              <MenuItem icon={<Globe className="h-4 w-4" />} danger disabled={visBusy} onClick={() => { const reason = window.prompt("下架原因（可空）") ?? null; if (reason !== null) void visAct(() => adminTakedownKb(kbId, reason)); }}>管理员下架</MenuItem>
+            )}
+            {canEdit && <MenuItem icon={<Trash2 className="h-4 w-4" />} danger onClick={() => void onDelete()}>删除知识库</MenuItem>}
+          </Menu>
         </div>
       </div>
 
@@ -304,104 +323,21 @@ export default function KbDetailPage() {
           <button type="button" onClick={() => setNotice(null)} className="text-gray-500 hover:text-gray-300">×</button>
         </div>
       )}
+      {canEdit && kb.visibility === "private" && kb.reject_reason && (
+        <p className="text-xs text-red-300/80">上次上架审核未通过：{kb.reject_reason}</p>
+      )}
+      {canEdit && kb.visibility === "pending" && <p className="text-xs text-gray-500">上架申请等待管理员审核；通过后所有人可在市场看到并安装。</p>}
 
-      {/* 状态 + 分享 */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-          <p className="text-xs uppercase tracking-wide text-gray-500">索引状态</p>
-          <div className="mt-2 flex flex-wrap gap-2 text-sm">
-            {(["ready", "pending", "indexing", "failed", "source_missing"] as const).filter((s) => s !== "source_missing" || (kb.status.source_missing ?? 0) > 0).map((s) => (
-              <span key={s} className={`rounded-full border px-2.5 py-0.5 text-xs ${STATUS[s].cls}`}>
-                {STATUS[s].label} {kb.status[s] ?? 0}
-              </span>
-            ))}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-          <p className="text-xs uppercase tracking-wide text-gray-500">可见性</p>
-          {(() => {
-            const v = VIS[kb.visibility] ?? VIS.private;
-            const VIcon = v.icon;
-            return (
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ${v.cls}`}>
-                  <VIcon className="h-3 w-3" /> {v.label}
-                </span>
-                {!canEdit && kb.owner_name && <span className="text-xs text-gray-500">by {kb.owner_name}</span>}
-                {canEdit && kb.visibility === "private" && (
-                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => publishKb(kbId))} className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-200 hover:bg-gray-800 disabled:opacity-50">
-                    申请上架到市场
-                  </button>
-                )}
-                {canEdit && kb.visibility !== "private" && (
-                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => unpublishKb(kbId))} className="rounded-lg border border-gray-700 px-2 py-1 text-xs text-gray-300 hover:border-red-500 hover:text-red-300 disabled:opacity-50">
-                    {kb.visibility === "pending" ? "撤回申请" : "下架"}
-                  </button>
-                )}
-                {!canEdit && kb.visibility === "public" && authEnabled && (
-                  <button type="button" disabled={visBusy} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} className={`rounded-lg px-2 py-1 text-xs disabled:opacity-50 ${kb.installed ? "border border-gray-600 text-gray-300 hover:border-red-500 hover:text-red-300" : "bg-sky-600 text-white hover:bg-sky-500"}`}>
-                    {kb.installed ? "已安装 · 卸载" : "安装到我的对话"}
-                  </button>
-                )}
-                {isAdmin && !canEdit && kb.visibility === "public" && (
-                  <button
-                    type="button"
-                    disabled={visBusy}
-                    onClick={() => {
-                      const reason = window.prompt("下架原因（可空）") ?? null;
-                      if (reason !== null) void visAct(() => adminTakedownKb(kbId, reason));
-                    }}
-                    className="rounded-lg border border-red-800/60 px-2 py-1 text-xs text-red-300 hover:bg-red-950/40 disabled:opacity-50"
-                  >
-                    管理员下架
-                  </button>
-                )}
-              </div>
-            );
-          })()}
-          {canEdit && kb.visibility === "private" && kb.reject_reason && (
-            <p className="mt-2 text-xs text-red-300/80">上次审核未通过：{kb.reject_reason}</p>
-          )}
-          {canEdit && kb.visibility === "pending" && <p className="mt-2 text-xs text-gray-500">等待管理员审核；通过后所有人可在市场看到并安装。</p>}
-        </div>
-      </div>
-
-      {/* 设置 */}
-      <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-        <div className="flex items-center justify-between">
-          <p className="text-xs uppercase tracking-wide text-gray-500">设置</p>
-          {canEdit && (
-            <button type="button" onClick={() => setEditing(true)} className="text-xs text-sky-400 hover:underline">编辑</button>
-          )}
-        </div>
-        <dl className="mt-2 grid gap-x-6 gap-y-2 text-sm md:grid-cols-2">
-          <div>
-            <dt className="text-xs text-gray-500">参与对话的默认检索</dt>
-            <dd className="text-gray-200">{kb.auto_search ? "开：智能助手需要资料时会自动来这里找" : "关：只有 @ 到它才检索"}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-gray-500">切片方式</dt>
-            <dd className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</dd>
-          </div>
-          <div className="md:col-span-2">
-            <dt className="text-xs text-gray-500">给智能助手的使用说明</dt>
-            <dd className="whitespace-pre-wrap text-gray-200">{kb.agent_hint || <span className="text-gray-500">未填</span>}</dd>
-          </div>
-          <div className="md:col-span-2">
-            <dt className="text-xs text-gray-500">专有名词词典</dt>
-            <dd className="text-gray-200">
-              {kb.user_dict ? (
-                <span className="flex flex-wrap gap-1.5">
-                  {(kb.user_dict ?? "").split("\n").map((w) => w.trim()).filter((w) => w && !w.startsWith("#")).map((w) => (
-                    <span key={w} className="rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs">{w}</span>
-                  ))}
-                </span>
-              ) : (
-                <span className="text-gray-500">未填</span>
-              )}
-            </dd>
-          </div>
-        </dl>
+      {/* 设置：一行 chips，占地方小 */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-2xl border border-gray-800 bg-gray-900 px-4 py-2.5 text-xs text-gray-400">
+        <span className="uppercase tracking-wide text-gray-500">设置</span>
+        <span>默认检索 <b className={kb.auto_search ? "text-emerald-300" : "text-gray-300"}>{kb.auto_search ? "开" : "关"}</b></span>
+        <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+        <span title={kb.agent_hint || undefined}>智能助手说明 <b className="text-gray-200">{kb.agent_hint ? "已填" : "未填"}</b></span>
+        <span title={kb.user_dict || undefined}>专有名词 <b className="text-gray-200">{(kb.user_dict ?? "").split("\n").filter((w) => w.trim() && !w.trim().startsWith("#")).length} 个</b></span>
+        {canEdit && (
+          <button type="button" onClick={() => setEditing(true)} className="ml-auto text-sky-400 hover:underline">编辑</button>
+        )}
       </div>
 
       {/* 测一下 */}
