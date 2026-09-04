@@ -530,9 +530,12 @@ export default function KbDetailPage() {
 /** 松开就上传的提示层：盖在拖放区上，不接事件 */
 function DropHint({ name }: { name: string }) {
   return (
-    <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
-      <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
-        <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{name}」
+    <div className="pointer-events-none absolute inset-0 z-30 rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
+      {/* sticky：拖放区比视口高（搜索结果很长）时提示也要在当前视口里，不能沉到文档中间 */}
+      <div className="sticky top-[45vh] flex justify-center">
+        <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
+          <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{name}」
+        </div>
       </div>
     </div>
   );
@@ -571,7 +574,18 @@ function useFileDrop(enabled: boolean, onFiles: (files: FileList) => void) {
           e.stopPropagation(); // 抽屉接了就别再冒泡到主区
           depth.current = 0;
           setDragging(false);
-          if (e.dataTransfer.files?.length) onFiles(e.dataTransfer.files);
+          // Chrome 把拖进来的目录也当成一个 0 字节、无后缀的 File，后端会存成空文档：按条目类型剔掉
+          const items = Array.from(e.dataTransfer.items ?? []);
+          const isDir = (i: number) => {
+            const entry = (items[i] as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null })?.webkitGetAsEntry?.();
+            return !!entry?.isDirectory;
+          };
+          const files = Array.from(e.dataTransfer.files ?? []).filter((_, i) => !isDir(i));
+          if (files.length) {
+            const dt = new DataTransfer();
+            files.forEach((f) => dt.items.add(f));
+            onFiles(dt.files);
+          }
         },
       }
     : {};
