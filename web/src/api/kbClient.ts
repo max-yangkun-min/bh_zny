@@ -16,7 +16,7 @@ export interface KbCollection {
   auto_search: boolean;
   agent_hint: string;
   chunk_mode: "section" | "fixed";
-  user_dict: string;
+  user_dict: string | null; // 列表接口不带，详情才有
   doc_count: number;
   ready_count: number;
   created_at: string;

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -30,9 +31,18 @@ def _now() -> str:
 
 
 def dict_words(user_dict: str) -> tuple[str, ...]:
-    """库的专有名词词典：一行一个词，# 开头是注释。去重、排序，好当缓存键。"""
+    """库的专有名词词典：一行一个词，# 开头是注释。去重、排序，好当缓存键。
+
+    只收「一个词」——字母、数字、汉字、下划线，不含空格和标点：词会原样进 FTS 查询串的引号里，
+    带引号或空格的条目要么把 MATCH 表达式弄坏，要么被拆成几个独立词，都不是用户要的。"""
     words = {ln.strip() for ln in (user_dict or "").splitlines()}
-    return tuple(sorted(w for w in words if w and not w.startswith("#")))
+    return tuple(sorted(w for w in words if w and not w.startswith("#") and _TOKEN_RE.fullmatch(w)))
+
+
+@functools.lru_cache(maxsize=256)
+def _dict_pattern(words: tuple[str, ...]) -> "re.Pattern[str]":
+    """整份词典编成一个正则，一次扫描全文；长词在前，避免短词先吃掉长词。"""
+    return re.compile("|".join(re.escape(w.lower()) for w in sorted(words, key=len, reverse=True)))
 
 
 def tokenize(text: str, words: tuple[str, ...] = ()) -> str:
@@ -44,8 +54,7 @@ def tokenize(text: str, words: tuple[str, ...] = ()) -> str:
     """
     toks = [t.lower() for t in jieba.lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
     if words:
-        low = text.lower()
-        toks += [w.lower() for w in words if w.lower() in low]
+        toks += _dict_pattern(words).findall(text.lower())  # 一次扫描，不按词逐个 in
     return " ".join(toks)
 
 

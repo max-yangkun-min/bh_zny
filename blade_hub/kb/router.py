@@ -122,8 +122,12 @@ def _owner_name(user_id: str | None) -> str | None:
     return u.username if u else user_id
 
 
-def _out(row: dict) -> CollectionOut:
-    return CollectionOut(**row, owner_name=_owner_name(row.get("owner_user_id")))
+def _out(row: dict, *, full: bool = False) -> CollectionOut:
+    """列表不带 user_dict（每库最多 20KB，几百个库的市场列表会变成几 MB）；详情 / 建库 / 改库才带。"""
+    data = dict(row)
+    if not full:
+        data.pop("user_dict", None)
+    return CollectionOut(**data, owner_name=_owner_name(row.get("owner_user_id")))
 
 
 def _hub_public_base() -> str:
@@ -187,7 +191,7 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
         if "UNIQUE" in str(exc):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
         raise
-    return _out(row)
+    return _out(row, full=True)
 
 
 # ---------------------------------------------------------- market / review
@@ -322,7 +326,7 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
         raise
     if reindex and await asyncio.to_thread(get_store().reindex_kb, kb_id):
         get_indexer().kick()
-    return _out(row)  # type: ignore[arg-type]
+    return _out(row, full=True)  # type: ignore[arg-type]
 
 
 @router.delete("/{kb_id}", status_code=204)

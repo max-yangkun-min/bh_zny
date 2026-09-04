@@ -1455,8 +1455,9 @@ async def test_quota_duplicate_names_in_batch_count_once(api, monkeypatch):
 
 
 def test_user_dict_keeps_domain_terms_whole():
-    words = dict_words("# 注释\n智能作战筹划\n\n智能作战筹划\n毛利率预警")
-    assert words == ("智能作战筹划", "毛利率预警")
+    words = dict_words("# 注释\n智能作战筹划\n\n智能作战筹划\n毛利率预警\nfoo\"bar\nBlade Hub")
+    assert words == ("智能作战筹划", "毛利率预警")  # 带引号 / 空格的条目丢弃，不能进 MATCH
+    assert tokenize("毛利率预警和智能作战筹划", words).split()[-2:] == ["毛利率预警", "智能作战筹划"]
     assert "智能作战筹划" in tokenize("智能作战筹划系统上线", words).split()
     assert "智能作战筹划" not in tokenize("智能作战筹划系统上线").split()
     # 跨库查询串：整词和碎词都带上
@@ -1538,3 +1539,11 @@ def test_reindex_kb_requeues_indexing_documents(tmp_path):
     assert s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "旧结果")], snapshot=snap) is False  # CAS 丢弃旧结果
     assert f.exists()
     s.close()
+
+
+async def test_user_dict_only_in_detail_not_list(api):
+    c = api["c"]
+    kb = (await c.post("/api/kb", json={"name": "k", "user_dict": "智能作战筹划"}, headers=api["alice"])).json()
+    assert kb["user_dict"] == "智能作战筹划"
+    assert (await c.get("/api/kb", headers=api["alice"])).json()[0]["user_dict"] is None
+    assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["user_dict"] == "智能作战筹划"

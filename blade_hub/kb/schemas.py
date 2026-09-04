@@ -61,7 +61,7 @@ class CollectionOut(BaseModel):
     auto_search: bool = True
     agent_hint: str = ""
     chunk_mode: ChunkMode = "section"
-    user_dict: str = ""
+    user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
     doc_count: int = 0
     ready_count: int = 0
     created_at: str
