@@ -392,7 +392,7 @@ export default function KbDetailPage() {
             <dd className="text-gray-200">
               {kb.user_dict ? (
                 <span className="flex flex-wrap gap-1.5">
-                  {kb.user_dict.split("\n").map((w) => w.trim()).filter((w) => w && !w.startsWith("#")).map((w) => (
+                  {(kb.user_dict ?? "").split("\n").map((w) => w.trim()).filter((w) => w && !w.startsWith("#")).map((w) => (
                     <span key={w} className="rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs">{w}</span>
                   ))}
                 </span>

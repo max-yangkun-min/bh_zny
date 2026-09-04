@@ -22,12 +22,13 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const [hint, setHint] = useState(kb?.agent_hint ?? "");
   const [chunkMode, setChunkMode] = useState<KbSettings["chunk_mode"]>(kb?.chunk_mode ?? "section");
   const [userDict, setUserDict] = useState(kb?.user_dict ?? "");
+  const origDict = (kb?.user_dict ?? "").trim();
   const [advanced, setAdvanced] = useState(editing && (kb.chunk_mode !== "section" || !!kb.user_dict));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const canSubmit = name.trim().length > 0;
-  const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== kb.user_dict.trim());
+  const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict);
 
   const handleSubmit = async () => {
     if (!canSubmit || saving) return;
@@ -128,7 +129,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
               <div>
                 <label className="mb-1 block text-sm text-gray-400">专有名词词典（可选）</label>
                 <textarea value={userDict} onChange={(e) => setUserDict(e.target.value)} placeholder={"一行一个词，例如：\n智能作战筹划\n毛利率预警"} maxLength={20000} rows={4} className={`${field} resize-y font-mono`} />
-                <p className="mt-1 text-xs text-gray-500">分词器不认识的产品名、项目代号、内部术语写在这里，检索时会当成一个整词匹配，不会被切碎成「智能 / 作战 / 筹划」。</p>
+                <p className="mt-1 text-xs text-gray-500">分词器不认识的产品名、项目代号、内部术语写在这里，检索时会当成一个整词匹配，不会被切碎成「智能 / 作战 / 筹划」。一行一个，不能含空格和标点。</p>
               </div>
               {reindexWarn && <p className="text-xs text-amber-300">切片方式或词典变了，保存后这个库的文档会全部重新索引，期间检索结果不完整。</p>}
             </div>
