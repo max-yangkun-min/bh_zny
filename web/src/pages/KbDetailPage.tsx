@@ -46,6 +46,7 @@ import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
 import { headerActionClass } from "../components/PageHeader";
 import { Menu, MenuItem } from "../components/Menu";
+import { usePrompt } from "../components/usePrompt";
 import { CHUNK_MODES, VIS } from "./kbVisibility";
 import BosFilePicker from "../components/BosFilePicker";
 import KbCreateDialog from "../components/KbCreateDialog";
@@ -71,6 +72,7 @@ export default function KbDetailPage() {
   const { authEnabled, user } = useAuth();
   const { bladeAgentUrl, kbSupportedExt } = useRuntime();
   const { confirm, dialog } = useConfirm();
+  const { prompt, dialog: promptDialog } = usePrompt();
 
   const [kb, setKb] = useState<KbDetail | null>(null);
   const [docs, setDocs] = useState<KbDocument[]>([]);
@@ -259,6 +261,7 @@ export default function KbDetailPage() {
     <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...mainDrop.props}>
       {mainDrop.dragging && <DropHint name={kb.name} />}
       {dialog}
+      {promptDialog}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       {editing && kb && (
         <KbCreateDialog
@@ -332,7 +335,7 @@ export default function KbDetailPage() {
               <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} disabled={visBusy}>{kb.installed ? "卸载" : "安装到我的对话"}</MenuItem>
             )}
             {isAdmin && !canEdit && kb.visibility === "public" && (
-              <MenuItem icon={<Globe className="h-4 w-4" />} danger disabled={visBusy} onClick={() => { const reason = window.prompt("下架原因（可空）") ?? null; if (reason !== null) void visAct(() => adminTakedownKb(kbId, reason)); }}>管理员下架</MenuItem>
+              <MenuItem icon={<Globe className="h-4 w-4" />} danger disabled={visBusy} onClick={async () => { const reason = await prompt({ title: `将「${kb.name}」从市场下架`, placeholder: "下架原因，会展示给库的主人（可空）", confirmText: "下架", danger: true }); if (reason !== null) void visAct(() => adminTakedownKb(kbId, reason)); }}>管理员下架</MenuItem>
             )}
             {canEdit && <MenuItem icon={<Trash2 className="h-4 w-4" />} danger onClick={() => void onDelete()}>删除知识库</MenuItem>}
           </Menu>
