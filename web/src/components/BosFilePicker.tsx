@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { File, Folder, FolderOpen, Loader2, X } from "lucide-react";
 import { listBosFiles, type BosFileItem } from "../api/kbClient";
 
@@ -44,9 +45,10 @@ export default function BosFilePicker({
     });
   const full = picked.size >= MAX_PICK;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-gray-800 bg-gray-900" onClick={(e) => e.stopPropagation()}>
+  // 挂到 body 上：页面容器带 transform（进场动画）会把 fixed 的定位基准变成它自己，遮罩就盖不满视口
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-gray-800 bg-gray-900">
         <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3">
           <div className="flex min-w-0 items-center gap-1 text-sm text-gray-300">
             <button type="button" onClick={() => setPath("")} className="hover:text-gray-100">网盘</button>
@@ -101,5 +103,6 @@ export default function BosFilePicker({
         </div>
       </div>
     </div>
+    , document.body,
   );
 }

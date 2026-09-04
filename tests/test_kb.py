@@ -18,7 +18,7 @@ from blade_hub.kb import parse as parse_mod
 from blade_hub.kb.parse import UnsupportedFile, parse_bytes
 from blade_hub.kb import router as router_mod
 from blade_hub.kb.router import _read_bounded
-from blade_hub.kb.store import SCHEMA_VERSION, ChunkIn, KBStore, fts_query, tokenize
+from blade_hub.kb.store import dict_words, SCHEMA_VERSION, ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
 
 
@@ -1452,3 +1452,101 @@ async def test_quota_duplicate_names_in_batch_count_once(api, monkeypatch):
     files = [("files", ("a.txt", b"s", "text/plain"))] * 5 + [("files", ("a.txt", b"y" * (1024 * 1024 + 1), "text/plain"))]
     r = await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])
     assert r.status_code == 413 and "已用 1 MB" in r.json()["detail"]  # 报的是未调整的用量
+
+
+def test_user_dict_keeps_domain_terms_whole():
+    words = dict_words("# 注释\n智能作战筹划\n\n智能作战筹划\n毛利率预警\nfoo\"bar\nBlade Hub")
+    assert words == ("智能作战筹划", "毛利率预警")  # 带引号 / 空格的条目丢弃，不能进 MATCH
+    assert tokenize("毛利率预警和智能作战筹划", words).split()[-2:] == ["毛利率预警", "智能作战筹划"]
+    # 重叠的词各自命中，不被长词吃掉
+    ov = dict_words("ProjectABC\nABC123")
+    assert {"projectabc", "abc123"} <= set(tokenize("ProjectABC123", ov).split())
+    assert "智能作战筹划" in tokenize("智能作战筹划系统上线", words).split()
+    assert "智能作战筹划" not in tokenize("智能作战筹划系统上线").split()
+    # 跨库查询串：整词和碎词都带上
+    q = fts_query("智能作战筹划", words)
+    assert '"智能作战筹划"' in q and '"作战"' in q
+
+
+def test_chunk_fixed_mode_ignores_headings():
+    text = "# 标题\n\n" + "内容。" * 300
+    fixed = chunk_pages([(1, text)], mode="fixed", max_chars=300)
+    assert len(fixed) >= 3 and all("heading" not in c.meta and c.meta["page"] == 1 for c in fixed)
+    section = chunk_pages([(1, text)], max_chars=300)
+    assert section[0].meta["heading"] == "标题"
+
+
+def test_schema_v5_to_v6_migrates_in_place(tmp_path):
+    """v5 → v6 只加列：库不重建、数据保留（52 这种已经在跑 v5 的环境靠它）。"""
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    kb = s.create_collection(owner_user_id="u", name="留着")
+    for col in ("auto_search", "agent_hint", "chunk_mode", "user_dict"):
+        s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
+    s._set_meta("schema_version", "5")
+    s._w.commit()
+    s.close()
+    s2 = KBStore(db)
+    row = s2.get_collection(kb["id"])
+    assert row and row["name"] == "留着" and row["auto_search"] == 1 and row["chunk_mode"] == "section"
+    assert s2._get_meta("schema_version") == "6"
+    s2.close()
+
+
+async def test_kb_settings_roundtrip_and_reindex(api):
+    """建库带设置；改切片方式 / 词典会把库里文档打回重建；auto_search=false 不进默认检索但 @ 能搜。"""
+    c = api["c"]
+    r = await c.post("/api/kb", json={"name": "k", "auto_search": False, "agent_hint": "问合同条款来这", "chunk_mode": "fixed", "user_dict": "智能作战筹划"}, headers=api["alice"])
+    assert r.status_code == 201, r.text
+    kb = r.json()
+    assert kb["auto_search"] is False and kb["agent_hint"] == "问合同条款来这" and kb["chunk_mode"] == "fixed" and kb["user_dict"] == "智能作战筹划"
+    kb_id = kb["id"]
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", "# 标题\n\n智能作战筹划系统的毛利率".encode(), "text/markdown"))], headers=api["alice"])
+    await api["drain"]()
+    # fixed 模式：切片没有 heading
+    chunks = (await c.get(f"/api/kb/{kb_id}/documents/{(await c.get(f'/api/kb/{kb_id}/documents', headers=api['alice'])).json()[0]['id']}/chunks", headers=api["alice"])).json()
+    assert chunks and "heading" not in chunks[0]["meta"]
+    # 不进默认范围；列表里仍然有；显式 kb_ids 能搜
+    assert (await c.post("/api/kb/search", json={"q": "智能作战筹划"}, headers=api["alice"])).json()["hits"] == []
+    assert [k["id"] for k in (await c.get("/api/kb", headers=api["alice"])).json()] == [kb_id]
+    assert (await c.post("/api/kb/search", json={"q": "智能作战筹划", "kb_ids": [kb_id]}, headers=api["alice"])).json()["hits"]
+    # 打开 auto_search → 进默认范围
+    assert (await c.patch(f"/api/kb/{kb_id}", json={"auto_search": True}, headers=api["alice"])).status_code == 200
+    assert (await c.post("/api/kb/search", json={"q": "智能作战筹划"}, headers=api["alice"])).json()["hits"]
+    # 改切片方式 → 文档回 pending，重建后有 heading
+    r = await c.patch(f"/api/kb/{kb_id}", json={"chunk_mode": "section"}, headers=api["alice"])
+    assert r.status_code == 200 and r.json()["chunk_mode"] == "section"
+    st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]
+    assert st["pending"] == 1
+    await api["drain"]()
+    docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
+    chunks = (await c.get(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/chunks", headers=api["alice"])).json()
+    assert chunks[0]["meta"].get("heading") == "标题"
+    # 只改描述不重建
+    await c.patch(f"/api/kb/{kb_id}", json={"description": "x"}, headers=api["alice"])
+    assert (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]["pending"] == 0
+
+
+def test_reindex_kb_requeues_indexing_documents(tmp_path):
+    """改设置时正在索引的文档也要打回，否则 worker 按旧设置切完的结果会永久留下。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u", name="k")
+    src = s.add_source(kb["id"])
+    f = tmp_path / "a.md"
+    f.write_text("x")
+    doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1, local_path=str(f))
+    snap = s.claim(doc_id)
+    assert snap and snap["status"] == "indexing"
+    assert s.reindex_kb(kb["id"]) == 1
+    assert s.get_document(doc_id)["status"] == "pending"
+    assert s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "旧结果")], snapshot=snap) is False  # CAS 丢弃旧结果
+    assert f.exists()
+    s.close()
+
+
+async def test_user_dict_only_in_detail_not_list(api):
+    c = api["c"]
+    kb = (await c.post("/api/kb", json={"name": "k", "user_dict": "智能作战筹划"}, headers=api["alice"])).json()
+    assert kb["user_dict"] == "智能作战筹划"
+    assert (await c.get("/api/kb", headers=api["alice"])).json()[0]["user_dict"] is None
+    assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["user_dict"] == "智能作战筹划"

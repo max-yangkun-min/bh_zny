@@ -23,9 +23,16 @@ def _normalized_name(v: str | None) -> str | None:
     return v
 
 
+ChunkMode = Literal["section", "fixed"]
+
+
 class CollectionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=2000)
+    auto_search: bool = True  # 主人的库是否进对话默认检索范围（不进就只能 @ 用）
+    agent_hint: str = Field(default="", max_length=2000)  # 给智能助手的使用说明
+    chunk_mode: ChunkMode = "section"
+    user_dict: str = Field(default="", max_length=20000)  # 专有名词，一行一个
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -33,6 +40,10 @@ class CollectionCreate(BaseModel):
 class CollectionUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
+    auto_search: bool | None = None
+    agent_hint: str | None = Field(default=None, max_length=2000)
+    chunk_mode: ChunkMode | None = None
+    user_dict: str | None = Field(default=None, max_length=20000)
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -47,6 +58,10 @@ class CollectionOut(BaseModel):
     installed: bool = False  # 当前用户是否已安装（自己的库恒 False）
     reviewed_at: str | None = None
     reject_reason: str = ""
+    auto_search: bool = True
+    agent_hint: str = ""
+    chunk_mode: ChunkMode = "section"
+    user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
     doc_count: int = 0
     ready_count: int = 0
     created_at: str

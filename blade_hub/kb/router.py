@@ -122,8 +122,12 @@ def _owner_name(user_id: str | None) -> str | None:
     return u.username if u else user_id
 
 
-def _out(row: dict) -> CollectionOut:
-    return CollectionOut(**row, owner_name=_owner_name(row.get("owner_user_id")))
+def _out(row: dict, *, full: bool = False) -> CollectionOut:
+    """列表不带 user_dict（每库最多 20KB，几百个库的市场列表会变成几 MB）；详情 / 建库 / 改库才带。"""
+    data = dict(row)
+    if not full:
+        data.pop("user_dict", None)
+    return CollectionOut(**data, owner_name=_owner_name(row.get("owner_user_id")))
 
 
 def _hub_public_base() -> str:
@@ -178,12 +182,16 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             owner_user_id=user_id,
             name=body.name,
             description=body.description,
+            auto_search=body.auto_search,
+            agent_hint=body.agent_hint,
+            chunk_mode=body.chunk_mode,
+            user_dict=body.user_dict,
         )
     except Exception as exc:  # UNIQUE
         if "UNIQUE" in str(exc):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
         raise
-    return _out(row)
+    return _out(row, full=True)
 
 
 # ---------------------------------------------------------- market / review
@@ -306,15 +314,19 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     fields = body.model_dump(exclude_none=True)
+    # 切片方式或词典变了，已索引的内容就过期了：改完把这个库的文档打回队列重建
+    reindex = any(k in fields and fields[k] != kb.get(k) for k in ("chunk_mode", "user_dict"))
     try:
-        row = await asyncio.to_thread(get_store().update_collection, kb_id, **fields)
+        row = await asyncio.to_thread(get_store().update_collection, kb_id, reindex=reindex, **fields)
     except Exception as exc:  # UNIQUE：改成自己已有的重名，和创建接口一样翻成 409 而不是 500
         if "UNIQUE" in str(exc):
             raise HTTPException(
                 status.HTTP_409_CONFLICT, f"已有同名知识库: {fields.get('name', '')}"
             ) from exc
         raise
-    return _out(row)  # type: ignore[arg-type]
+    if reindex:
+        get_indexer().kick()
+    return _out(row, full=True)  # type: ignore[arg-type]
 
 
 @router.delete("/{kb_id}", status_code=204)
