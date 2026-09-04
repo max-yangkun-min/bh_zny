@@ -59,7 +59,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={close}>
       {/* 展开高级设置时变宽、两栏并排，别往下堆 */}
-      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl transition-[max-width] ${advanced ? "max-w-4xl" : "max-w-lg"}`} onClick={(e) => e.stopPropagation()}>
+      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced ? "max-w-4xl" : "max-w-lg"}`} onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-50">{editing ? "知识库设置" : "新建知识库"}</h2>
           <button type="button" onClick={close} disabled={saving} className="p-1 text-gray-400 transition-colors hover:text-gray-200 disabled:opacity-50">
@@ -111,7 +111,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
           </button>
         </div>
           {advanced && (
-            <div className="space-y-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3 md:self-start">
+            <div className="flex flex-col gap-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3">
               <div>
                 <p className="mb-1 text-sm text-gray-400">切片方式</p>
                 <div className="space-y-1.5">
@@ -126,9 +126,9 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
                   ))}
                 </div>
               </div>
-              <div>
+              <div className="flex min-h-0 flex-1 flex-col">
                 <label className="mb-1 block text-sm text-gray-400">专有名词词典（可选）</label>
-                <textarea value={userDict} onChange={(e) => setUserDict(e.target.value)} placeholder={"一行一个词，例如：\n智能作战筹划\n毛利率预警"} maxLength={20000} rows={4} className={`${field} resize-y font-mono`} />
+                <textarea value={userDict} onChange={(e) => setUserDict(e.target.value)} placeholder={"一行一个词，例如：\n智能作战筹划\n毛利率预警"} maxLength={20000} rows={4} className={`${field} min-h-[6rem] flex-1 resize-none font-mono`} />
                 <p className="mt-1 text-xs text-gray-500">分词器不认识的产品名、项目代号、内部术语写在这里，检索时会当成一个整词匹配，不会被切碎成「智能 / 作战 / 筹划」。一行一个，不能含空格和标点。</p>
               </div>
               {reindexWarn && <p className="text-xs text-amber-300">切片方式或词典变了，保存后这个库的文档会全部重新索引，期间检索结果不完整。</p>}
