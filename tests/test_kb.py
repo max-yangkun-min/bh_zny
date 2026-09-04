@@ -1591,5 +1591,11 @@ async def test_from_bos_caps_are_reported_not_silent(api, bos, monkeypatch):
     bos["dirs"].update({"d", "e"})
     body = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["d", "e", "solo.md"]}, headers=api["alice"])).json()
     assert len(body["documents"]) == 2
+    # 先勾子目录再勾父目录：子树只列一遍，不重复吃目录预算
+    monkeypatch.setattr(router_mod, "_BOS_EXPAND_MAX_FILES", 200)
+    monkeypatch.setattr(router_mod, "_BOS_EXPAND_MAX_DIRS", 2)
+    kb2 = (await c.post("/api/kb", json={"name": "k2"}, headers=api["alice"])).json()["id"]
+    body2 = (await c.post(f"/api/kb/{kb2}/documents/from-bos", json={"paths": ["d", "e", "d"]}, headers=api["alice"])).json()
+    assert len(body2["documents"]) == 4 and body2["errors"] == []
     errs = {e["path"] for e in body["errors"]}
     assert errs == {"d", "e", "solo.md"}  # d 没导完、e 和 solo.md 没处理，全都有说明

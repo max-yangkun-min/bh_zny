@@ -702,6 +702,7 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
     files: list[str] = []
     errors: list[FromBosError] = []
     seen: set[str] = set()
+    visited_dirs: set[str] = set()  # 先勾子目录再勾父目录：子树不列第二遍，别白花目录预算
     dirs_listed = 0
 
     def full() -> bool:
@@ -723,6 +724,9 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
         if depth > _BOS_EXPAND_MAX_DEPTH:
             errors.append(FromBosError(path=path, error=f"目录层级超过 {_BOS_EXPAND_MAX_DEPTH} 层，未进入"))
             return True
+        if path in visited_dirs:
+            return True
+        visited_dirs.add(path)
         if dirs_listed >= _BOS_EXPAND_MAX_DIRS:
             errors.append(FromBosError(path=origin, error=f"一次最多展开 {_BOS_EXPAND_MAX_DIRS} 个目录，这一项没有导完，请分批"))
             return False
