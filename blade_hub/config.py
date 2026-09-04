@@ -1,7 +1,7 @@
 """应用配置——env 通过 `BLADE_HUB_` 前缀注入。
 
 重构后字段大幅精简：skill 存储/搜索/版本/资源全部委托 Gitea，本进程不再维护
-文件系统索引、embedding、watchdog、resource handlers。
+文件系统索引、watchdog、resource handlers。
 """
 
 from __future__ import annotations
@@ -119,24 +119,10 @@ class Settings(BaseSettings):
         return bool(optional_service_url("os"))
 
     # ---- 知识库（docs/knowledge-base-design.md） ----
-    # 独立 SQLite 文件：元数据 + FTS5 + sqlite-vec 同库同事务。v1 即使主库走 PG，
-    # kb 仍是本地 sqlite（sqlite-vec 只能在 sqlite 里跑；PG 版 KBIndex 留待有客户要）。
+    # 独立 SQLite 文件：元数据 + FTS5 同库同事务。主库走 PG 时 kb 仍是本地 sqlite（FTS5 只在 sqlite 里）。
     kb_db_path: str = "./data/kb.db"
     # 源文件目录：上传件索引完**保留**（预览、重建索引、从源刷新都靠它），按 <kb_id>/ 分目录。
     kb_files_dir: str = "./data/kb_files"
-    # embedding：local=进程内 fastembed(bge)，openai_compatible=外部 /v1/embeddings，
-    # none=只用 BM25（无模型的盒子也能跑，只是没有语义召回）。
-    embedding_provider: str = "local"
-    # fastembed 内置的中文模型只有 bge-small-zh-v1.5（95MB, 512 维）和 jinaai/jina-embeddings-v2-base-zh
-    # （base 量级, 768 维, 8k 上下文）。要 bge-base/large 走 openai_compatible 接外部端点。
-    embedding_model: str = "BAAI/bge-small-zh-v1.5"
-    embedding_base_url: str = ""  # openai_compatible 用，例 http://vllm:8000/v1
-    embedding_api_key: str = ""
-    # rerank 默认关：bge-reranker-base 在纯 CPU 上实测约 1s/对（20 候选 = 20s+），首次加载 60s+，
-    # 交互检索扛不住。有 GPU / 更快 CPU 的盒子再打开；关着时按 BM25+向量 RRF 融合分排序。
-    # ponytail: 想默认开需要更小的中文 reranker，fastembed 目前没有。
-    rerank_enabled: bool = False
-    rerank_model: str = "BAAI/bge-reranker-base"
     # 允许调 /api/kb/*/events、/sources(bos_file) 的服务身份（bo client_credentials 的
     # client_id，token 里 sub=client:<id>）。逗号分隔。
     kb_trusted_service_clients: str = "blade-os"

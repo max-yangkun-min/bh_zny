@@ -1,6 +1,6 @@
-"""索引流水线：pending 文档 → 拉内容 → 解析 → 切片 → embedding → 写库。
+"""索引流水线：pending 文档 → 拉内容 → 解析 → 切片 → 写 FTS。
 
-一个后台协程串行消费（SQLite 单 writer 天然匹配），embedding 内部可并发；按 owner
+一个后台协程串行消费（SQLite 单 writer 天然匹配）；按 owner
 轮转取任务，一个人的大导入不饿死别人。进程内单例，lifespan 里 start/stop。
 """
 
@@ -17,7 +17,6 @@ import httpx
 from ..config import settings
 from ..endpoints import optional_service_url
 from .chunk import chunk_pages
-from .embedding import get_embedder, safe_embed
 from .parse import UnsupportedFile, parse_bytes
 from .store import KBStore
 
@@ -180,20 +179,7 @@ class Indexer:
             content_hash = hashlib.sha256(data).hexdigest()
             pages = await asyncio.to_thread(parse_bytes, snap["path"], data)
             chunks = chunk_pages(pages)
-            vecs = None
-            if chunks:
-                vecs = await safe_embed([c.text for c in chunks])
-                if vecs and not self.store.ensure_vec_dim(len(vecs[0])):
-                    vecs = None
-            written = await asyncio.to_thread(
-                self.store.replace_chunks,
-                doc_id,
-                kb_id,
-                chunks,
-                vecs,
-                snapshot=snap,
-                embedding_model=get_embedder().name if vecs else "",
-            )
+            written = await asyncio.to_thread(self.store.replace_chunks, doc_id, kb_id, chunks, snapshot=snap)
             if not written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
                 return

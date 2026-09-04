@@ -47,7 +47,6 @@ class CollectionOut(BaseModel):
     owner_user_id: str | None
     doc_count: int = 0
     ready_count: int = 0
-    embedding_model: str = ""
     created_at: str
     updated_at: str
 
@@ -121,8 +120,9 @@ class SearchIn(BaseModel):
     q: str = Field(min_length=1, max_length=2000)
     kb_ids: list[int] | None = None
     top_k: int = Field(default=8, ge=1, le=80)
-    mode: Literal["hybrid", "bm25", "vector"] = "hybrid"
-    rerank: bool = True
+    # v1 遗留：ba 还在传 mode/rerank，接受但忽略（纯 BM25）。ba 侧清掉后可删。
+    mode: Literal["hybrid", "bm25", "vector"] = "bm25"
+    rerank: bool = False
     filters: SearchFilters = SearchFilters()
 
 
@@ -135,8 +135,6 @@ class HitOut(BaseModel):
     path: str
     score: float
     bm25: float | None = None
-    vector: float | None = None
-    rerank: float | None = None
     text: str
     meta: dict[str, Any] = {}
     preview_url: str | None = None

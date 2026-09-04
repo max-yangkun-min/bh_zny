@@ -1,11 +1,9 @@
-"""知识库子系统：store 单元 + /api/kb 端到端（mock auth、fake embedding、同步驱动索引）。"""
+"""知识库子系统：store 单元 + /api/kb 端到端（mock auth、同步驱动索引）。"""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
-import math
 import sqlite3
 from pathlib import Path
 
@@ -15,32 +13,14 @@ from fastapi import HTTPException
 from httpx import ASGITransport
 
 from blade_hub.config import settings
-from blade_hub.kb import embedding as emb_mod
 from blade_hub.kb import pipeline
 from blade_hub.kb.chunk import chunk_pages
 from blade_hub.kb import parse as parse_mod
 from blade_hub.kb.parse import UnsupportedFile, parse_bytes
 from blade_hub.kb import router as router_mod
 from blade_hub.kb.router import _read_bounded
-from blade_hub.kb.store import ChunkIn, KBStore, fts_query, tokenize
+from blade_hub.kb.store import SCHEMA_VERSION, ChunkIn, KBStore, fts_query, tokenize
 from tests.auth_helpers import install_mock_auth
-
-
-class HashEmbedder:
-    """确定性 8 维假向量：同词相近。够验证向量路径通不通。"""
-
-    name = "hash-8"
-
-    async def embed(self, texts):
-        out = []
-        for t in texts:
-            v = [0.0] * 8
-            for tok in tokenize(t).split():
-                h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
-                v[h % 8] += 1.0
-            n = math.sqrt(sum(x * x for x in v)) or 1.0
-            out.append([x / n for x in v])
-        return out
 
 
 # ------------------------------------------------------------------ 纯函数
@@ -390,13 +370,12 @@ def test_store_replace_search_delete(tmp_path):
     src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub1")
     doc_id, changed = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)
     assert changed
-    assert s.ensure_vec_dim(4)
-    s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率下降 原材料涨价"), ChunkIn(1, "技能注册流程")], [[1, 0, 0, 0], [0, 1, 0, 0]])
+    s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率下降 原材料涨价"), ChunkIn(1, "技能注册流程")])
     # search 只返回 ready 文档的切片（真实流水线里 claim→replace_chunks→mark_ready 才转 ready）
-    assert s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=[1, 0, 0, 0]) == []
+    assert s.search(kb_ids=[kb["id"]], query="毛利率") == []
     assert s.claim(doc_id) is not None
     s.mark_ready(doc_id, "hash1")
-    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=[1, 0, 0, 0])
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率")
     assert hits[0].text.startswith("毛利率")
     # 幂等：同 mtime/size 不重排
     assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)[1] is False
@@ -409,7 +388,7 @@ def test_store_replace_search_delete(tmp_path):
     assert s.lookup_paths("u1", ["docs/x.pdf", "other/y"]) == {"docs/x.pdf": [{"kb_id": kb["id"], "kb_name": "库", "source_id": src["id"]}]}
     # 目录删除
     assert s.delete_document_by_path(src["id"], "docs")
-    assert s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25") == []
+    assert s.search(kb_ids=[kb["id"]], query="毛利率") == []
     assert s.delete_collection(kb["id"]) == ["sub1"]
     s.close()
 
@@ -426,11 +405,11 @@ def test_store_like_escape_and_cas(tmp_path):
     snap = s.claim(b)
     assert snap and snap["status"] == "indexing"
     s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100x/b.md", title="b", mtime=2, size=1)
-    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "旧内容")], None, snapshot=snap) is False
+    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "旧内容")], snapshot=snap) is False
     assert s.get_document(b)["status"] == "pending"
     # 正常路径写入 + ready
     snap = s.claim(b)
-    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "新内容")], None, snapshot=snap) is True
+    assert s.replace_chunks(b, kb["id"], [ChunkIn(0, "新内容")], snapshot=snap) is True
     s.mark_ready(b, "h")
     assert s.get_document(b)["status"] == "ready"
     # 分享全撤 → shared 回 private
@@ -449,7 +428,7 @@ def test_search_candidate_limit_prefilters_ready(tmp_path):
     src = s.add_source(kb["id"], type="upload")
     stale_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="stale.md", title="stale", mtime=1, size=1)
     s.claim(stale_id)
-    s.replace_chunks(stale_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率")], None)
+    s.replace_chunks(stale_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率")])
     s.mark_ready(stale_id, "h1")
     # 后续刷新失败：ready → pending(新事件) → indexing(claim) → failed，旧切片全程没清
     # （这就是要挡的场景：kb_chunks 里还留着这份文档 ready 时代的切片）
@@ -458,10 +437,10 @@ def test_search_candidate_limit_prefilters_ready(tmp_path):
     s.set_document_status(stale_id, "failed", "boom", only_if_indexing=True)
     fresh_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="fresh.md", title="fresh", mtime=1, size=1)
     s.claim(fresh_id)
-    s.replace_chunks(fresh_id, kb["id"], [ChunkIn(0, "毛利率 变化")], None)
+    s.replace_chunks(fresh_id, kb["id"], [ChunkIn(0, "毛利率 变化")])
     s.mark_ready(fresh_id, "h2")
     # candidates=1：如果 failed 文档的切片没在 LIMIT 前被挡掉，稳赢 bm25 排名会独占唯一候选名额
-    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", candidates=1)
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", candidates=1)
     assert len(hits) == 1
     assert hits[0].doc_id == fresh_id
     s.close()
@@ -594,13 +573,13 @@ def test_search_filters_pushed_before_candidate_limit(tmp_path):
             kb_id=kb["id"], source_id=src["id"], path=f"noise{i}.md", title="", mtime=1, size=1
         )
         s.claim(doc_id)
-        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率 毛利率")], None)
+        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率 毛利率 毛利率 毛利率")])
         s.mark_ready(doc_id, f"h{i}")
     target_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="target.md", title="", mtime=1, size=1)
     s.claim(target_id)
-    s.replace_chunks(target_id, kb["id"], [ChunkIn(0, "毛利率")], None)
+    s.replace_chunks(target_id, kb["id"], [ChunkIn(0, "毛利率")])
     s.mark_ready(target_id, "ht")
-    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", doc_ids=[target_id])
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", doc_ids=[target_id])
     assert len(hits) == 1
     assert hits[0].doc_id == target_id
     s.close()
@@ -650,9 +629,9 @@ def test_search_candidates_scale_with_top_k(tmp_path):
     for i in range(50):
         doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path=f"d{i}.md", title="", mtime=1, size=1)
         s.claim(doc_id)
-        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率")], None)
+        s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率")])
         s.mark_ready(doc_id, f"h{i}")
-    hits = s.search(kb_ids=[kb["id"]], query="毛利率", query_vec=None, mode="bm25", top_k=50)
+    hits = s.search(kb_ids=[kb["id"]], query="毛利率", top_k=50)
     assert len(hits) == 50
     s.close()
 
@@ -818,7 +797,7 @@ def test_rename_over_existing_destination(tmp_path):
     src = s.add_source(kb["id"], type="bos_file", root_path="", subscription_id="x")
     victim, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="b.md", title="b", mtime=1, size=1)
     s.claim(victim)
-    s.replace_chunks(victim, kb["id"], [ChunkIn(0, "旧目标内容")], None)
+    s.replace_chunks(victim, kb["id"], [ChunkIn(0, "旧目标内容")])
     s.mark_ready(victim, "h")
     mover, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1)
 
@@ -827,7 +806,7 @@ def test_rename_over_existing_destination(tmp_path):
     assert s.get_document(mover)["path"] == "b.md"  # 源那份搬过去了
     assert len(s.list_documents(kb["id"])) == 1     # 不留脏行
     # 被替换文档的切片也要一起清掉，否则会被搜出来（内容已经不存在了）
-    assert s.search(kb_ids=[kb["id"]], query="旧目标内容", query_vec=None, mode="bm25") == []
+    assert s.search(kb_ids=[kb["id"]], query="旧目标内容") == []
 
     # 目录移动时子孙撞上目标下已有文件，同样要能处理
     m1, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="src/x.md", title="x", mtime=1, size=1)
@@ -841,80 +820,29 @@ def test_rename_over_existing_destination(tmp_path):
     s.close()
 
 
-def test_startup_dedupe_with_vectors_enabled(tmp_path):
-    """启动期的重复 source 清理会调 _delete_doc_index()，那里要读 vector_enabled →
-    self._vec_dim。向量元数据必须在清理之前就绪，否则"装了 sqlite-vec + 库里真有重复
-    source"这个组合（正是这段迁移要修的状态）会在启动时 AttributeError，服务起不来。
-
-    必须同时具备**向量启用**和**真实重复数据**才测得出来，只测干净启动是测不到的
-    （codex 十一轮 review：P1，且是上一轮我自己引入的回归）。"""
+def test_startup_dedupe_cleans_index_and_staged_files(tmp_path):
+    """启动迁移丢弃 source/文档时，切片索引和 local_path 源文件必须一并清掉
+    （启动阶段没有任何 worker 会来接手清理）。"""
     db = tmp_path / "kb.db"
     s = KBStore(db)
-    assert s.ensure_vec_dim(4), "这条用例的前提就是 sqlite-vec 可用"
-    assert s.vector_enabled
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    keep = s.get_or_create_upload_source(kb["id"])
-    doc_a, _ = s.upsert_document(kb_id=kb["id"], source_id=keep["id"], path="dup.md", title="a", mtime=1, size=1)
-    s.claim(doc_a)
-    s.replace_chunks(doc_a, kb["id"], [ChunkIn(0, "苹果")], [[1, 0, 0, 0]])
-    s.mark_ready(doc_a, "h1")
-
-    # 造出"迁移之前"的脏状态：去掉唯一索引，插一条重复的 upload source，并让它带一份
-    # 同路径文档 + 带向量的切片（这样合并时才会走到 _delete_doc_index 的冲突分支）
-    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_upload")
-    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_sub")
-    cur = s._w.execute(
-        "INSERT INTO kb_sources(kb_id,type,root_path,bos_subscription_id,created_at) VALUES(?,'upload','','',?)",
-        (kb["id"], "2026-01-01T00:00:00+00:00"),
-    )
-    dup_src = int(cur.lastrowid)
-    doc_b, _ = s.upsert_document(kb_id=kb["id"], source_id=dup_src, path="dup.md", title="b", mtime=1, size=1)
-    s.claim(doc_b)
-    s.replace_chunks(doc_b, kb["id"], [ChunkIn(0, "香蕉")], [[0, 1, 0, 0]])
-    s.mark_ready(doc_b, "h2")
-    assert len([r for r in s.list_sources(kb["id"]) if r["type"] == "upload"]) == 2
-    s.close()
-
-    # 重开 = 走启动迁移。修复前这里直接 AttributeError: _vec_dim
-    s2 = KBStore(db)
-    assert s2.vector_enabled
-    assert len([r for r in s2.list_sources(kb["id"]) if r["type"] == "upload"]) == 1
-    # 冲突那份被丢掉，保留侧完好；被删那份的切片不能留在索引里
-    assert s2.get_document(doc_a) is not None
-    assert s2.get_document(doc_b) is None
-    assert s2.search(kb_ids=[kb["id"]], query="香蕉", query_vec=None, mode="bm25") == []
-    assert s2.search(kb_ids=[kb["id"]], query="苹果", query_vec=None, mode="bm25")
-    s2.close()
-
-
-def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
-    """启动迁移丢弃 source/文档时，必须一并清掉 kb_chunks_vec 和 local_path 源文件。
-
-    kb_chunks_vec 是 vec0 虚表，没有外键也没有删除触发器——**不受级联保护**：只删
-    kb_sources 的话文档和切片被级联带走，embedding 却永久留下，之后每次 KNN 都要扫这些
-    再也匹配不到文档的死行。源文件同理：启动阶段没有任何 worker 会来接手清理
-    （codex 十二轮 review）。"""
-    db = tmp_path / "kb.db"
-    s = KBStore(db)
-    assert s.ensure_vec_dim(4) and s.vector_enabled
     kb = s.create_collection(owner_user_id="u1", name="库")
 
-    def vec_rows() -> int:
-        return int(s._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_vec").fetchone()["n"])
+    def fts_rows() -> int:
+        return int(s._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_fts").fetchone()["n"])
 
     keep = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
     kept_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=keep["id"], path="d/keep.md", title="k", mtime=1, size=1)
     s.claim(kept_doc)
-    s.replace_chunks(kept_doc, kb["id"], [ChunkIn(0, "苹果")], [[1, 0, 0, 0]])
+    s.replace_chunks(kept_doc, kb["id"], [ChunkIn(0, "苹果")])
     s.mark_ready(kept_doc, "h")
 
-    # 造"迁移之前"的脏状态：去掉唯一索引，插一条重复 bos source，带一份**向量化**文档
+    # 造"迁移之前"的脏状态：去掉唯一索引，插一条重复 bos source，带一份已索引文档
     s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_sub")
     s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_upload")
     dup = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
     dup_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=dup["id"], path="d/dup.md", title="x", mtime=1, size=1)
     s.claim(dup_doc)
-    s.replace_chunks(dup_doc, kb["id"], [ChunkIn(0, "香蕉")], [[0, 1, 0, 0]])
+    s.replace_chunks(dup_doc, kb["id"], [ChunkIn(0, "香蕉")])
     s.mark_ready(dup_doc, "h2")
 
     # 再造一条重复 upload source，带一份撞路径、且还挂着源文件的 pending 文档
@@ -927,16 +855,15 @@ def test_startup_dedupe_cleans_vectors_and_staged_files(tmp_path):
         kb_id=kb["id"], source_id=up_dup["id"], path="same.md", title="s",
         mtime=1, size=1, local_path=str(staged),
     )
-    assert vec_rows() == 2 and staged.exists()
+    assert fts_rows() == 2 and staged.exists()
     s.close()
 
     s2 = KBStore(db)  # 重开 = 跑启动迁移
     assert [r["id"] for r in s2.list_sources(kb["id"]) if r["type"] == "bos_file"] == [keep["id"]]
     assert s2.get_document(dup_doc) is None
-    # 被丢弃文档的 embedding 不能留在 vec 虚表里（级联管不到它）
-    assert int(s2._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_vec").fetchone()["n"]) == 1
-    assert s2.search(kb_ids=[kb["id"]], query="香蕉", query_vec=None, mode="bm25") == []
-    assert s2.search(kb_ids=[kb["id"]], query="苹果", query_vec=None, mode="bm25")
+    assert int(s2._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_fts").fetchone()["n"]) == 1
+    assert s2.search(kb_ids=[kb["id"]], query="香蕉") == []
+    assert s2.search(kb_ids=[kb["id"]], query="苹果")
     # 被丢弃的 upload 文档的源文件也要删掉（启动阶段没有 worker 会来兜底）
     assert not staged.exists()
     s2.close()
@@ -968,7 +895,6 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path / "up"))
-    monkeypatch.setattr(settings, "rerank_enabled", False)
     # 内部/公开两套地址**故意不同**：内部 bos.internal（后端拉 content_url、比对
     # origin 用），公开 bos.test（preview_url 用）。任何一边错用另一边都会被断言抓到。
     monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos.internal")
@@ -978,8 +904,6 @@ def api(tmp_path, monkeypatch):
     configure_user_db(tmp_path / "auth.db")
     store = pipeline.configure_store(str(tmp_path / "kb.db"))
     pipeline.reset_indexer()
-    emb_mod.set_embedder(HashEmbedder())
-    emb_mod.set_reranker(None)
     _, header_for = install_mock_auth(monkeypatch)
     udb = get_user_db()
     alice = udb.ensure_local_user_from_claims("alice-sub", "alice", None)
@@ -1008,7 +932,6 @@ def api(tmp_path, monkeypatch):
         "drain": drain,
         "alice_id": alice.id,
     }
-    emb_mod.set_embedder(None)
 
 
 async def test_upload_index_search_and_permissions(api):
@@ -1034,7 +957,7 @@ async def test_upload_index_search_and_permissions(api):
     assert {d["status"] for d in r.json()} == {"pending"}
     await api["drain"]()
     st = (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()
-    assert st["documents"]["ready"] == 2 and st["vector_enabled"] is True
+    assert st["documents"]["ready"] == 2
     # 同名再传（同大小同秒）也覆盖
     files2 = [("files", ("skill.txt", "技能注册流程分为四步：编写清单、本地自测、提交审核、灰度上架。审核在两个工作日内完成。".encode(), "text/plain"))]
     r = await c.post(f"/api/kb/{kb_id}/upload", files=files2, headers=api["alice"])
@@ -1459,3 +1382,29 @@ async def test_reupload_same_name_replaces_source_file(api):
     now = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
     assert len(old) == 1 and len(now) == 1 and old[0] != now[0]
     assert now[0].read_bytes() == b"v2" and not old[0].exists()
+
+
+def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):
+    """v1 库升级：不逐表 DROP（kb_chunks_vec 是 vec0 虚表，没装 sqlite-vec 连 DROP 都会炸），
+    直接换文件；留在盘上的源文件先清掉，否则行没了就永远找不到它们。"""
+    import sqlite3 as _sq
+
+    db = tmp_path / "kb.db"
+    staged = tmp_path / "old_upload.bin"
+    staged.write_bytes(b"x")
+    conn = _sq.connect(db)
+    conn.executescript(
+        "CREATE TABLE kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        "INSERT INTO kb_meta VALUES('schema_version','1');"
+        "CREATE TABLE kb_documents(id INTEGER PRIMARY KEY, local_path TEXT NOT NULL DEFAULT '');"
+        f"INSERT INTO kb_documents(local_path) VALUES('{staged}');"
+        # 模拟没有模块也打不开的虚表：sqlite 允许建 vec0 声明但没模块时任何操作都报错
+    )
+    conn.commit()
+    conn.close()
+    s = KBStore(db)
+    assert s._get_meta("schema_version") == str(SCHEMA_VERSION)
+    assert not staged.exists()
+    kb = s.create_collection(owner_user_id="u", name="新库")
+    assert s.get_collection(kb["id"])["name"] == "新库"
+    s.close()
