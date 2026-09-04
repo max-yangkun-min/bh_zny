@@ -43,10 +43,11 @@ export function usePrompt() {
             e.preventDefault();
             finish(null);
           }}
+          aria-labelledby="kb-prompt-title"
           className="z-[60] w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-0 text-gray-200 shadow-xl backdrop:bg-black/60"
         >
           <div className="p-6">
-            <h3 className="mb-3 text-base font-semibold text-gray-50">{state.opts.title}</h3>
+            <h3 id="kb-prompt-title" className="mb-3 text-base font-semibold text-gray-50">{state.opts.title}</h3>
             <textarea
               autoFocus
               value={value}
