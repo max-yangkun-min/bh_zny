@@ -416,8 +416,8 @@ export default function KbDetailPage() {
           <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
             <div className="relative flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl" {...drawerDrop.props}>
               {drawerDrop.dragging && <DropHint name={kb.name} />}
-              <div className="flex items-center justify-between border-b border-gray-800 px-5 py-3">
-                <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 px-5 py-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <h2 className="text-base font-semibold text-gray-100">文档 <span className="text-gray-500">{kb.doc_count}</span></h2>
                   <span className="text-xs text-gray-500">已索引 {kb.status.ready ?? 0}{(kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0 ? ` · 处理中 ${(kb.status.pending ?? 0) + (kb.status.indexing ?? 0)}` : ""}{(kb.status.failed ?? 0) > 0 ? ` · 失败 ${kb.status.failed}` : ""}</span>
                 </div>
