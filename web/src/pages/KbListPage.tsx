@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
-import { BookOpen, CirclePlus, FileText, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { BookOpen, CirclePlus, FileText } from "lucide-react";
 import PageHeader, { headerActionClass } from "../components/PageHeader";
 import {
   adminApproveKb,
   adminListPendingKbs,
   adminRejectKb,
-  createKb,
   installKb,
   listKbs,
   uninstallKb,
@@ -14,11 +13,13 @@ import {
 } from "../api/kbClient";
 import { useAuth } from "../AuthContext";
 import { VIS } from "./kbVisibility";
+import KbCreateDialog from "../components/KbCreateDialog";
 
 type Tab = "mine" | "market" | "pending";
 
 export default function KbListPage() {
   const { authEnabled, user } = useAuth();
+  const navigate = useNavigate();
   // 本地模式（auth 关）后端的 require_admin 直接放行，前端也得把唯一的用户当管理员，不然待审的库没人能审
   const isAdmin = !authEnabled || !!user?.is_admin;
   const [tab, setTab] = useState<Tab>("mine");
@@ -27,10 +28,6 @@ export default function KbListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
-  const [desc, setDesc] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveErr, setSaveErr] = useState<string | null>(null);
 
   // 切 tab 时上一个 tab 的请求可能还在飞，慢的那个回来会把当前 tab 的列表盖掉
   // （市场的卡片被渲染成待审的审核按钮）。每次 load 领一个序号，只有最新的那次才写状态；
@@ -70,24 +67,6 @@ export default function KbListPage() {
     }
   };
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setSaving(true);
-    setSaveErr(null);
-    try {
-      await createKb({ name: name.trim(), description: desc.trim() });
-      setCreating(false);
-      setName("");
-      setDesc("");
-      await load();
-    } catch (err) {
-      setSaveErr(err instanceof Error ? err.message : "创建失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const canCreate = !authEnabled || !!user;
 
   return (
@@ -118,40 +97,7 @@ export default function KbListPage() {
         ))}
       </div>
 
-      {creating && tab === "mine" && (
-        <form onSubmit={submit} className="rounded-2xl border border-gray-800 bg-gray-900 p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-gray-100">新建知识库</h2>
-            <button type="button" onClick={() => setCreating(false)} className="text-gray-400 hover:text-gray-200">
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <input
-            autoFocus
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="名称，如：季度报告库"
-            maxLength={100}
-            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 outline-none focus:border-sky-500"
-          />
-          <input
-            value={desc}
-            onChange={(e) => setDesc(e.target.value)}
-            placeholder="描述（可选）"
-            maxLength={2000}
-            className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 outline-none focus:border-sky-500"
-          />
-          {saveErr && <p className="text-sm text-red-300">{saveErr}</p>}
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setCreating(false)} className="rounded-lg px-3 py-1.5 text-sm text-gray-300 hover:bg-gray-800">
-              取消
-            </button>
-            <button type="submit" disabled={saving || !name.trim()} className={headerActionClass}>
-              {saving ? "创建中…" : "创建"}
-            </button>
-          </div>
-        </form>
-      )}
+      {creating && <KbCreateDialog onClose={() => setCreating(false)} onCreated={(id) => navigate(`/kb/${id}`)} />}
 
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>}
 
