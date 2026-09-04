@@ -5,12 +5,15 @@ import { headerActionClass } from "./PageHeader";
 /** 极简下拉菜单：一个触发按钮 + 一个绝对定位面板，点外面或选中一项就收起。 */
 export function Menu({
   label,
+  ariaLabel,
   icon,
   children,
   primary = false,
   align = "left",
 }: {
   label: string;
+  /** label 为空（只有图标）时给屏幕阅读器用 */
+  ariaLabel?: string;
   icon?: ReactNode;
   children: ReactNode;
   primary?: boolean;
@@ -39,6 +42,8 @@ export function Menu({
         className={primary ? headerActionClass : "inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800"}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={label || ariaLabel}
+        title={label ? undefined : ariaLabel}
       >
         {icon}
         {label && <span>{label}</span>}

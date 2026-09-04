@@ -335,7 +335,7 @@ export default function KbDetailPage() {
             </div>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setDocsOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-200 hover:bg-gray-800">
             <FileText className="h-4 w-4" />
             <span>文档 {kb.doc_count}</span>
@@ -356,7 +356,7 @@ export default function KbDetailPage() {
               </Menu>
             </>
           )}
-          <Menu label="" icon={<MoreHorizontal className="h-4 w-4" />} align="right">
+          <Menu label="" ariaLabel="更多操作" icon={<MoreHorizontal className="h-4 w-4" />} align="right">
             {canEdit && <MenuItem icon={<Settings className="h-4 w-4" />} onClick={() => setEditing(true)}>设置</MenuItem>}
             {canEdit && kb.visibility === "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
             {canEdit && kb.visibility !== "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => unpublishKb(kbId))} disabled={visBusy}>{kb.visibility === "pending" ? "撤回上架申请" : "从市场下架"}</MenuItem>}
