@@ -87,9 +87,6 @@ export default function KbDetailPage() {
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
-  // 拖放上传：dragenter/dragleave 在子元素间来回触发，用计数器判断是否还在页面内
-  const [dragging, setDragging] = useState(false);
-  const dragDepth = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -217,6 +214,9 @@ export default function KbDetailPage() {
   };
 
   const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
+  // 两个拖放区：主区和文档抽屉（抽屉是 portal，主区的处理器排除了它，得自己挂一份）
+  const mainDrop = useFileDrop(canEdit, (files) => void onUpload(files));
+  const drawerDrop = useFileDrop(canEdit, (files) => void onUpload(files));
 
   const onPickFromBos = async (paths: string[]) => {
     try {
@@ -255,47 +255,9 @@ export default function KbDetailPage() {
   }
   if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
 
-  // portal 里的弹窗 / 抽屉在 React 树上还是这个组件的子节点，事件会冒泡进来，但 DOM 上不在拖放区里：
-  // 拖到弹窗上不能当成往页面拖，否则提示层被弹窗挡住、文件却悄悄传了
-  const inZone = (e: DragEvent) => e.currentTarget.contains(e.target as Node);
-  const dropProps = canEdit
-    ? {
-        onDragEnter: (e: DragEvent) => {
-          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-          dragDepth.current += 1;
-          setDragging(true);
-        },
-        onDragOver: (e: DragEvent) => {
-          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = "copy";
-        },
-        onDragLeave: (e: DragEvent) => {
-          if (!inZone(e)) return;
-          dragDepth.current = Math.max(0, dragDepth.current - 1);
-          if (dragDepth.current === 0) setDragging(false);
-        },
-        onDrop: (e: DragEvent) => {
-          // 只接文件：拖文字 / 链接进搜索框是浏览器自己的事，别拦
-          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
-          e.preventDefault();
-          dragDepth.current = 0;
-          setDragging(false);
-          if (e.dataTransfer.files?.length) void onUpload(e.dataTransfer.files);
-        },
-      }
-    : {};
-
   return (
-    <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...dropProps}>
-      {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
-          <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
-            <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{kb.name}」
-          </div>
-        </div>
-      )}
+    <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...mainDrop.props}>
+      {mainDrop.dragging && <DropHint name={kb.name} />}
       {dialog}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       {editing && kb && (
@@ -452,7 +414,8 @@ export default function KbDetailPage() {
       {docsOpen &&
         createPortal(
           <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
-            <div className="flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl">
+            <div className="relative flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl" {...drawerDrop.props}>
+              {drawerDrop.dragging && <DropHint name={kb.name} />}
               <div className="flex items-center justify-between border-b border-gray-800 px-5 py-3">
                 <div className="flex items-center gap-3">
                   <h2 className="text-base font-semibold text-gray-100">文档 <span className="text-gray-500">{kb.doc_count}</span></h2>
@@ -562,4 +525,55 @@ export default function KbDetailPage() {
         )}
     </div>
   );
+}
+
+/** 松开就上传的提示层：盖在拖放区上，不接事件 */
+function DropHint({ name }: { name: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
+      <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
+        <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{name}」
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 文件拖放区。dragenter / dragleave 在子元素间来回触发，用计数器判断是否还在区域内；
+ * 只认 Files（拖文字 / 链接不拦）；portal 里的弹窗在 React 树上是子节点、事件会冒泡进来，
+ * 但 DOM 上不在区域里，靠 `currentTarget.contains(target)` 排除——抽屉要接文件就自己再挂一份。
+ */
+function useFileDrop(enabled: boolean, onFiles: (files: FileList) => void) {
+  const [dragging, setDragging] = useState(false);
+  const depth = useRef(0);
+  const inZone = (e: DragEvent) => e.currentTarget.contains(e.target as Node);
+  const props = enabled
+    ? {
+        onDragEnter: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          depth.current += 1;
+          setDragging(true);
+        },
+        onDragOver: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        },
+        onDragLeave: (e: DragEvent) => {
+          if (!inZone(e)) return;
+          depth.current = Math.max(0, depth.current - 1);
+          if (depth.current === 0) setDragging(false);
+        },
+        onDrop: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.stopPropagation(); // 抽屉接了就别再冒泡到主区
+          depth.current = 0;
+          setDragging(false);
+          if (e.dataTransfer.files?.length) onFiles(e.dataTransfer.files);
+        },
+      }
+    : {};
+  return { props, dragging };
 }
