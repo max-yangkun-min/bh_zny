@@ -1,0 +1,70 @@
+import { useCallback, useState } from "react";
+import { createPortal } from "react-dom";
+
+export interface PromptOptions {
+  title: string;
+  placeholder?: string;
+  hint?: string;
+  confirmText?: string;
+  danger?: boolean;
+}
+
+/**
+ * 应用内的 prompt（替代 window.prompt）：`prompt(opts)` 返回 Promise<string | null>，
+ * 取消 / Esc 是 null，确认是文本（可以是空串）。把 `dialog` 渲染进组件树即可。
+ */
+export function usePrompt() {
+  const [state, setState] = useState<{ opts: PromptOptions; resolve: (v: string | null) => void } | null>(null);
+  const [value, setValue] = useState("");
+
+  const prompt = useCallback((opts: PromptOptions) => {
+    setValue("");
+    return new Promise<string | null>((resolve) => setState({ opts, resolve }));
+  }, []);
+
+  const finish = useCallback((v: string | null) => {
+    setState((s) => {
+      s?.resolve(v);
+      return null;
+    });
+  }, []);
+
+  const dialog = state
+    ? createPortal(
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60">
+          <div className="w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl">
+            <h3 className="mb-3 text-base font-semibold text-gray-50">{state.opts.title}</h3>
+            <textarea
+              autoFocus
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={state.opts.placeholder}
+              rows={3}
+              maxLength={1000}
+              className="w-full resize-none rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") finish(null);
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) finish(value.trim());
+              }}
+            />
+            {state.opts.hint && <p className="mt-1 text-xs text-gray-500">{state.opts.hint}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => finish(null)} className="rounded-lg bg-gray-800 px-4 py-2 text-sm text-gray-300 hover:bg-gray-700">
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => finish(value.trim())}
+                className={`rounded-lg px-4 py-2 text-sm text-white ${state.opts.danger ? "bg-red-600 hover:bg-red-500" : "bg-blue-600 hover:bg-blue-500"}`}
+              >
+                {state.opts.confirmText ?? "确定"}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  return { prompt, dialog };
+}
