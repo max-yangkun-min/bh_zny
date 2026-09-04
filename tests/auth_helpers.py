@@ -70,6 +70,7 @@ class MockBladeAuth:
             preferred_username=payload.get("preferred_username"),
             name=payload.get("name"),
             picture=payload.get("picture"),
+            is_admin=bool(payload.get("is_admin", False)),
         )
 
     async def provision(self, claims: CasdoorClaims) -> User:

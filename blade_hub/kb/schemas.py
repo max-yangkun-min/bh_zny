@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-Visibility = Literal["private", "shared", "public"]
+Visibility = Literal["private", "pending", "public"]
 
 
 def _normalized_name(v: str | None) -> str | None:
@@ -26,7 +26,6 @@ def _normalized_name(v: str | None) -> str | None:
 class CollectionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=2000)
-    visibility: Visibility = "private"
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -34,7 +33,6 @@ class CollectionCreate(BaseModel):
 class CollectionUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
-    visibility: Visibility | None = None
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -43,8 +41,12 @@ class CollectionOut(BaseModel):
     id: int
     name: str
     description: str
-    visibility: str
+    visibility: Visibility
     owner_user_id: str | None
+    owner_name: str | None = None  # 市场卡片显示用
+    installed: bool = False  # 当前用户是否已安装（自己的库恒 False）
+    reviewed_at: str | None = None
+    reject_reason: str = ""
     doc_count: int = 0
     ready_count: int = 0
     created_at: str
@@ -67,12 +69,10 @@ class DocumentOut(BaseModel):
 
 class CollectionDetail(CollectionOut):
     status: dict[str, int] = {}
-    shares: list[str] = []
 
 
-class SharesIn(BaseModel):
-    # bh 用户名或用户 id 都行：先按用户名查，查不到当 id。
-    recipients: list[str] = Field(min_length=1)
+class RejectIn(BaseModel):
+    reason: str = Field(default="", max_length=1000)
 
 
 class SearchFilters(BaseModel):

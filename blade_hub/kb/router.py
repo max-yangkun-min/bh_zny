@@ -7,11 +7,12 @@ import logging
 import time
 import uuid
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
-from ..auth.deps import optional_user_id_strict_token, require_write_access
+from ..auth.deps import optional_user_id_strict_token, require_admin, require_write_access
 from ..config import settings
 from ..endpoints import public_service_url
 
@@ -25,9 +26,9 @@ from .schemas import (
     CollectionUpdate,
     DocumentOut,
     HitOut,
+    RejectIn,
     SearchIn,
     SearchOut,
-    SharesIn,
 )
 from .store import Hit
 
@@ -48,14 +49,21 @@ async def kb_reader(request: Request) -> str | None:
     return uid
 
 
+async def kb_admin(request: Request, _uid: str | None = Depends(kb_reader)) -> bool:
+    """当前请求是否平台管理员（bo 的 is_admin 声明；kb_reader 跑完 claims 已在 request.state 上）。
+    只用来放宽**读**：管理员审核前得能点开待审库看文档。写路径仍按主人判。"""
+    claims = getattr(request.state, "blade_auth_claims", None)
+    return bool(getattr(claims, "is_admin", False))
+
+
 
 # ---------------------------------------------------------------- helpers
-async def _get_kb_or_404(kb_id: int, user_id: str | None, *, anonymous_ok: bool = True) -> dict:
+async def _get_kb_or_404(kb_id: int, user_id: str | None, *, admin: bool = False) -> dict:
     store = get_store()
     kb = await asyncio.to_thread(store.get_collection, kb_id)
     if kb is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
-    visible = await asyncio.to_thread(store.visible_kb_ids, user_id)
+    visible = await asyncio.to_thread(store.visible_kb_ids, user_id, admin=admin)
     if kb_id not in visible:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
     return kb
@@ -66,30 +74,19 @@ def _require_edit(kb: dict, user_id: str | None) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
 
 
-def _resolve_user_id(name_or_id: str) -> str | None:
-    """bh 用户名 → id；不是用户名就当 id（须存在）。auth 关着时原样接受。"""
+def _owner_name(user_id: str | None) -> str | None:
+    if not user_id:
+        return None
     if not settings.auth_enabled():
-        return name_or_id
+        return user_id
     from ..auth.db import get_user_db
 
-    udb = get_user_db()
-    uid = udb.find_user_id_by_username(name_or_id)
-    if uid:
-        return uid
-    return name_or_id if udb.get_by_id(name_or_id) else None
+    u = get_user_db().get_by_id(user_id)
+    return u.username if u else user_id
 
 
-def _display_names(user_ids: list[str]) -> list[str]:
-    if not settings.auth_enabled():
-        return user_ids
-    from ..auth.db import get_user_db
-
-    udb = get_user_db()
-    out = []
-    for uid in user_ids:
-        u = udb.get_by_id(uid)
-        out.append(u.username if u else uid)
-    return out
+def _out(row: dict) -> CollectionOut:
+    return CollectionOut(**row, owner_name=_owner_name(row.get("owner_user_id")))
 
 
 def _hub_public_base() -> str:
@@ -126,9 +123,13 @@ def _hit_out(h: Hit, hub_base: str) -> HitOut:
 
 # ---------------------------------------------------------------- collections
 @router.get("", response_model=list[CollectionOut])
-async def list_collections(user_id: str | None = Depends(kb_reader)):
-    rows = await asyncio.to_thread(get_store().list_collections, user_id)
-    return [CollectionOut(**r) for r in rows]
+async def list_collections(
+    scope: Literal["default", "mine", "installed", "market", "all"] = Query(default="default"),
+    user_id: str | None = Depends(kb_reader),
+):
+    """default = 自己的 + 已安装的（ba @ 联想和默认检索范围用同一口径）。"""
+    rows = await asyncio.to_thread(get_store().list_collections, user_id, scope=scope)
+    return [_out(r) for r in rows]
 
 
 @router.post("", response_model=CollectionOut, status_code=201)
@@ -140,13 +141,104 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             owner_user_id=user_id,
             name=body.name,
             description=body.description,
-            visibility=body.visibility,
         )
     except Exception as exc:  # UNIQUE
         if "UNIQUE" in str(exc):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
         raise
-    return CollectionOut(**row)
+    return _out(row)
+
+
+# ---------------------------------------------------------- market / review
+# 注意：/admin/* 必须声明在 /{kb_id} 之前，否则 "admin" 会先匹配 {kb_id} 然后 422。
+@router.post("/{kb_id}/publish", status_code=204)
+async def publish(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    """主人申请公开：private → pending，等管理员审。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    if not await asyncio.to_thread(get_store().set_visibility, kb_id, "pending", only_from=("private",), reject_reason=""):
+        raise HTTPException(status.HTTP_409_CONFLICT, "只有私有库可以申请公开")
+    return None
+
+
+@router.post("/{kb_id}/unpublish", status_code=204)
+async def unpublish(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    """主人撤回：pending / public → private，已安装者立刻失去检索权。"""
+    kb = await _get_kb_or_404(kb_id, user_id)
+    _require_edit(kb, user_id)
+    await asyncio.to_thread(get_store().set_visibility, kb_id, "private", only_from=("pending", "public"))
+    return None
+
+
+@router.post("/{kb_id}/install", status_code=204)
+async def install(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    kb = await _get_kb_or_404(kb_id, user_id)
+    if user_id is None or get_store().can_edit(kb, user_id):
+        return None  # auth 关 / 自己的库：本来就在默认范围里，装了也没意义
+    if not await asyncio.to_thread(get_store().install, kb_id, user_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "只能安装已上架的知识库")
+    return None
+
+
+@router.delete("/{kb_id}/install", status_code=204)
+async def uninstall(kb_id: int, user_id: str | None = Depends(require_write_access)):
+    if user_id is not None:
+        await asyncio.to_thread(get_store().uninstall, kb_id, user_id)
+    return None
+
+
+async def _admin_kb_or_404(kb_id: int) -> dict:
+    kb = await asyncio.to_thread(get_store().get_collection, kb_id)
+    if kb is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
+    return kb
+
+
+@router.get("/admin/pending", response_model=list[CollectionOut], dependencies=[Depends(require_admin)])
+async def admin_pending(user_id: str | None = Depends(kb_reader)):
+    rows = await asyncio.to_thread(get_store().list_collections, user_id, scope="pending")
+    return [_out(r) for r in rows]
+
+
+@router.post("/admin/{kb_id}/approve", status_code=204, dependencies=[Depends(require_admin)])
+async def admin_approve(kb_id: int, user_id: str | None = Depends(kb_reader)):
+    await _admin_kb_or_404(kb_id)
+    if not await asyncio.to_thread(
+        get_store().set_visibility, kb_id, "public", only_from=("pending",), reviewed_by=user_id or "", reject_reason=""
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "该库不在待审状态")
+    return None
+
+
+@router.post("/admin/{kb_id}/reject", status_code=204, dependencies=[Depends(require_admin)])
+async def admin_reject(kb_id: int, body: RejectIn, user_id: str | None = Depends(kb_reader)):
+    await _admin_kb_or_404(kb_id)
+    if not await asyncio.to_thread(
+        get_store().set_visibility, kb_id, "private", only_from=("pending",), reviewed_by=user_id or "",
+        reject_reason=body.reason,
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "该库不在待审状态")
+    return None
+
+
+@router.post("/admin/{kb_id}/takedown", status_code=204, dependencies=[Depends(require_admin)])
+async def admin_takedown(kb_id: int, body: RejectIn, user_id: str | None = Depends(kb_reader)):
+    """下架：public → private，安装记录清空。主人想再上要重新申请。"""
+    await _admin_kb_or_404(kb_id)
+    if not await asyncio.to_thread(
+        get_store().set_visibility, kb_id, "private", only_from=("public",), reviewed_by=user_id or "",
+        reject_reason=body.reason,
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "该库不在上架状态")
+    return None
+
+
+@router.post("/admin/reindex-all", dependencies=[Depends(require_admin)])
+async def admin_reindex_all():
+    n = await asyncio.to_thread(get_store().reindex_all)
+    if n:
+        get_indexer().kick()
+    return {"queued": n}
 
 
 @router.post("/search", response_model=SearchOut)
@@ -155,23 +247,12 @@ async def search_all(body: SearchIn, user_id: str | None = Depends(kb_reader)):
 
 
 @router.get("/{kb_id}", response_model=CollectionDetail)
-async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    kb = await _get_kb_or_404(kb_id, user_id)
+async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     store = get_store()
     counts = await asyncio.to_thread(store.status_counts, kb_id)
-    listing = await asyncio.to_thread(store.list_collections, user_id)
-    me = next((r for r in listing if r["id"] == kb_id), kb)
-    # 分享名单只给 owner：被分享者之间互相枚举、public 库被任何登录用户枚举，都是
-    # 不必要的信息泄露。只读访问者拿到空列表（字段保留，前端不用分支）。
-    shares: list[str] = []
-    if store.can_edit(kb, user_id):
-        rows = await asyncio.to_thread(store.list_shares, kb_id)
-        shares = _display_names([r["recipient_user_id"] for r in rows])
-    return CollectionDetail(
-        **{**kb, "doc_count": me.get("doc_count", 0), "ready_count": me.get("ready_count", 0)},
-        status=counts,
-        shares=shares,
-    )
+    view = await asyncio.to_thread(store.collection_view, kb_id, user_id)
+    return CollectionDetail(**view, owner_name=_owner_name(view.get("owner_user_id")), status=counts)  # type: ignore[arg-type]
 
 
 @router.patch("/{kb_id}", response_model=CollectionOut)
@@ -187,7 +268,7 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
                 status.HTTP_409_CONFLICT, f"已有同名知识库: {fields.get('name', '')}"
             ) from exc
         raise
-    return CollectionOut(**row)  # type: ignore[arg-type]
+    return _out(row)  # type: ignore[arg-type]
 
 
 @router.delete("/{kb_id}", status_code=204)
@@ -208,8 +289,8 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
 
 
 @router.get("/{kb_id}/status")
-async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def kb_status(kb_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     counts = await asyncio.to_thread(get_store().status_counts, kb_id)
     return {"documents": counts}
 
@@ -222,48 +303,20 @@ async def list_documents(
     offset: int = Query(default=0, ge=0),
     response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
+    admin: bool = Depends(kb_admin),
 ):
     """分页返回；总数放在 ``X-Total-Count`` 响应头里（响应体保持数组，前端不用改结构）。
 
     没有分页参数时超出 200 份的文档在 UI 和 API 上都枚举不到——它们的失败状态、重建
     索引、删除入口全都够不着，前端轮询也会因为看不到仍在 pending 的旧文档而提前停。
     """
-    await _get_kb_or_404(kb_id, user_id)
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     store = get_store()
     rows = await asyncio.to_thread(store.list_documents, kb_id, status=status_, limit=limit, offset=offset)
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
     if response is not None:
         response.headers["X-Total-Count"] = str(total)
     return [DocumentOut(**r, reindexable=bool(r["local_path"])) for r in rows]
-
-
-# ---------------------------------------------------------------- shares
-@router.post("/{kb_id}/shares", status_code=204)
-async def add_shares(kb_id: int, body: SharesIn, user_id: str | None = Depends(require_write_access)):
-    kb = await _get_kb_or_404(kb_id, user_id)
-    _require_edit(kb, user_id)
-    store = get_store()
-    ids: list[str] = []
-    for r in body.recipients:
-        r = r.strip()
-        if not r:
-            continue
-        uid = _resolve_user_id(r)
-        if uid is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, f"用户不存在: {r}")
-        ids.append(uid)
-    # private → shared 的翻转在 store.add_shares 里跟写名单一起做（见那里的说明）。
-    await asyncio.to_thread(store.add_shares, kb_id, ids, user_id or "")
-    return None
-
-
-@router.delete("/{kb_id}/shares/{recipient}", status_code=204)
-async def remove_share(kb_id: int, recipient: str, user_id: str | None = Depends(require_write_access)):
-    kb = await _get_kb_or_404(kb_id, user_id)
-    _require_edit(kb, user_id)
-    uid = _resolve_user_id(recipient) or recipient
-    await asyncio.to_thread(get_store().remove_share, kb_id, uid)
-    return None
 
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
@@ -374,8 +427,8 @@ async def upload_files(
     return [DocumentOut(**d, reindexable=True) for d in out]
 
 
-async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
-    await _get_kb_or_404(kb_id, user_id)
+async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin: bool = False) -> dict:
+    await _get_kb_or_404(kb_id, user_id, admin=admin)
     doc = await asyncio.to_thread(get_store().get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
@@ -383,8 +436,8 @@ async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
 
 
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
-async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     return DocumentOut(**doc, reindexable=bool(doc["local_path"]))
 
 
@@ -392,9 +445,11 @@ _INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/h
 
 
 @router.get("/{kb_id}/documents/{doc_id}/file")
-async def get_document_file(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
+async def get_document_file(
+    kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+):
     """源文件字节（预览页用）。鉴权 = 库可见；能搜到就能点开。"""
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     local = Path(doc["local_path"]) if doc["local_path"] else None
     if local is None or not local.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "源文件不存在")
@@ -416,6 +471,7 @@ async def list_document_chunks(
     offset: int = Query(default=0, ge=0),
     response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
+    admin: bool = Depends(kb_admin),
 ):
     """转换后的文本，按切片分页给（预览页对非 pdf 文档展示 + 高亮用）；总数在 ``X-Total-Count``。
 
@@ -423,7 +479,7 @@ async def list_document_chunks(
     /file 已经是新字节、切片却还是旧版本，两边对不上；解析失败的话这个错位会一直留着。
     非 ready 一律给空列表，调用方看文档 status 决定提示什么。
     """
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
     if doc["status"] != "ready":
         if response is not None:
             response.headers["X-Total-Count"] = "0"
@@ -467,8 +523,10 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
 
 # ---------------------------------------------------------------- search
 @router.post("/{kb_id}/search", response_model=SearchOut)
-async def search_one(kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader)):
-    await _get_kb_or_404(kb_id, user_id)
+async def search_one(
+    kb_id: int, body: SearchIn, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+):
+    await _get_kb_or_404(kb_id, user_id, admin=admin)  # 管理员审核时要能在待审库里试搜
     return await _search(body, user_id, kb_id=kb_id)
 
 
@@ -481,7 +539,7 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
     elif body.kb_ids:
         ids = [i for i in body.kb_ids if i in visible]
     else:
-        ids = sorted(visible)
+        ids = await asyncio.to_thread(store.default_scope_kb_ids, user_id)  # 自己的 + 已安装的
     if not ids:
         return SearchOut(took_ms=0, hits=[])
 

@@ -7,8 +7,12 @@ export interface KbCollection {
   id: number;
   name: string;
   description: string;
-  visibility: "private" | "shared" | "public";
+  visibility: "private" | "pending" | "public";
   owner_user_id: string | null;
+  owner_name: string | null;
+  installed: boolean;
+  reviewed_at: string | null;
+  reject_reason: string;
   doc_count: number;
   ready_count: number;
   created_at: string;
@@ -31,8 +35,9 @@ export interface KbDocument {
 
 export interface KbDetail extends KbCollection {
   status: Record<string, number>;
-  shares: string[];
 }
+
+export type KbScope = "default" | "mine" | "installed" | "market" | "all";
 
 export interface KbHit {
   chunk_id: number;
@@ -59,11 +64,11 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const listKbs = () => fetchJSON<KbCollection[]>(BASE);
-export const createKb = (body: { name: string; description?: string; visibility?: string }) =>
+export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
+export const createKb = (body: { name: string; description?: string }) =>
   fetchJSON<KbCollection>(BASE, json(body));
 export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
-export const updateKb = (id: number, body: Partial<Pick<KbCollection, "name" | "description" | "visibility">>) =>
+export const updateKb = (id: number, body: Partial<Pick<KbCollection, "name" | "description">>) =>
   fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });
 export const deleteKb = (id: number) => fetchJSON<void>(`${BASE}/${id}`, { method: "DELETE" });
 // 后端默认 limit=200，不传分页参数就永远只看得到前 200 份——超出的文档在 UI 上
@@ -106,10 +111,15 @@ export const deleteKbDocument = (id: number, docId: number) =>
   fetchJSON<void>(`${BASE}/${id}/documents/${docId}`, { method: "DELETE" });
 export const reindexKbDocument = (id: number, docId: number) =>
   fetchJSON<{ ok: boolean }>(`${BASE}/${id}/documents/${docId}/reindex`, { method: "POST" });
-export const addKbShares = (id: number, recipients: string[]) =>
-  fetchJSON<void>(`${BASE}/${id}/shares`, json({ recipients }));
-export const removeKbShare = (id: number, uid: string) =>
-  fetchJSON<void>(`${BASE}/${id}/shares/${encodeURIComponent(uid)}`, { method: "DELETE" });
+// 市场：主人申请公开 / 撤回；别人安装 / 卸载；管理员审核
+export const publishKb = (id: number) => fetchJSON<void>(`${BASE}/${id}/publish`, { method: "POST" });
+export const unpublishKb = (id: number) => fetchJSON<void>(`${BASE}/${id}/unpublish`, { method: "POST" });
+export const installKb = (id: number) => fetchJSON<void>(`${BASE}/${id}/install`, { method: "POST" });
+export const uninstallKb = (id: number) => fetchJSON<void>(`${BASE}/${id}/install`, { method: "DELETE" });
+export const adminListPendingKbs = () => fetchJSON<KbCollection[]>(`${BASE}/admin/pending`);
+export const adminApproveKb = (id: number) => fetchJSON<void>(`${BASE}/admin/${id}/approve`, { method: "POST" });
+export const adminRejectKb = (id: number, reason: string) => fetchJSON<void>(`${BASE}/admin/${id}/reject`, json({ reason }));
+export const adminTakedownKb = (id: number, reason: string) => fetchJSON<void>(`${BASE}/admin/${id}/takedown`, json({ reason }));
 export const searchKb = (id: number, q: string, topK = 8) =>
   fetchJSON<KbSearchOut>(`${BASE}/${id}/search`, json({ q, top_k: topK }));
 
