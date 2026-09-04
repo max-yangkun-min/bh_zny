@@ -234,8 +234,8 @@ export default function KbDetailPage() {
   }, []);
 
   // 两个拖放区：主区和文档抽屉（抽屉是 portal，主区的处理器排除了它，得自己挂一份）
-  const mainDrop = useFileDrop(canEdit, (files) => void onUpload(files));
-  const drawerDrop = useFileDrop(canEdit, (files) => void onUpload(files));
+  const mainDrop = useFileDrop(canEdit && !uploading, (files) => void onUpload(files)); // 上传中不再接新的，和按钮一致
+  const drawerDrop = useFileDrop(canEdit && !uploading, (files) => void onUpload(files));
 
   const onPickFromBos = async (paths: string[]) => {
     try {
