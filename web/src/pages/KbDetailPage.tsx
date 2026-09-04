@@ -112,14 +112,18 @@ export default function KbDetailPage() {
     void load();
   }, [load]);
 
+  const drawerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!docsOpen) return;
+    // 打开时把焦点移进抽屉，键盘用户不用先 Tab 穿过整个页面
+    drawerRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDocsOpen(false);
+      // 抽屉上面还有网盘选择 / 设置 / 确认框时，Esc 归它们，别把底下的抽屉一起关了
+      if (e.key === "Escape" && !picking && !editing && !dialog) setDocsOpen(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [docsOpen]);
+  }, [docsOpen, picking, editing, dialog]);
 
   // 有排队/索引中的文档时轮询。计数取详情接口的 status（对**全量**文档统计，不受
   // 文档列表分页影响）——只看已加载的那几页的话，超出部分还在 pending 时轮询会提前停，
@@ -413,7 +417,7 @@ export default function KbDetailPage() {
       {docsOpen &&
         createPortal(
           <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
-            <div className="flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl">
+            <div ref={drawerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文档列表" className="flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl outline-none">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 px-5 py-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <h2 className="text-base font-semibold text-gray-100">文档 <span className="text-gray-500">{kb.doc_count}</span></h2>
@@ -447,8 +451,8 @@ export default function KbDetailPage() {
                     <button type="button" onClick={() => setNotice(null)} className="text-gray-500 hover:text-gray-300">×</button>
                   </div>
                 )}
-      <div className="overflow-hidden rounded-2xl border border-gray-800">
-                <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-2xl border border-gray-800">
+                <table className="w-full min-w-[40rem] text-sm">
                   <thead className="bg-gray-900 text-left text-xs uppercase tracking-wide text-gray-500">
                     <tr>
                       <th className="px-4 py-2">文档</th>
