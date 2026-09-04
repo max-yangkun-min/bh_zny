@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -87,6 +87,9 @@ export default function KbDetailPage() {
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
+  // 拖放上传：dragenter/dragleave 在子元素间来回触发，用计数器判断是否还在页面内
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -252,8 +255,41 @@ export default function KbDetailPage() {
   }
   if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
 
+  const dropProps = canEdit
+    ? {
+        onDragEnter: (e: DragEvent) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          dragDepth.current += 1;
+          setDragging(true);
+        },
+        onDragOver: (e: DragEvent) => {
+          if (!e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        },
+        onDragLeave: () => {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (dragDepth.current === 0) setDragging(false);
+        },
+        onDrop: (e: DragEvent) => {
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          if (e.dataTransfer.files?.length) void onUpload(e.dataTransfer.files);
+        },
+      }
+    : {};
+
   return (
-    <div className="space-y-6">
+    <div className="relative min-h-[60vh] space-y-6" {...dropProps}>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
+          <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
+            <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{kb.name}」
+          </div>
+        </div>
+      )}
       {dialog}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       {editing && kb && (
@@ -361,7 +397,7 @@ export default function KbDetailPage() {
 
       {kb.doc_count === 0 && canEdit && (
         <p className="text-sm text-gray-500">
-          还没有文档。点右上角「添加文档」上传或从网盘选择，索引完就能在智能助手里 @ 它提问。
+          还没有文档。把文件拖到这个页面，或点右上角「添加文档」上传 / 从网盘选择，索引完就能在智能助手里 @ 它提问。
         </p>
       )}
 
