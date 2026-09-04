@@ -58,10 +58,11 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   };
 
   // 挂到 body 上：页面容器带 transform（进场动画）会把 fixed 的定位基准变成它自己，遮罩就盖不满视口
+  // 遮罩不响应点击：在输入框里拖选文字、鼠标松在弹窗外面会触发一次遮罩 click，整个表单就没了
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={close}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       {/* 展开高级设置时变宽、两栏并排，别往下堆 */}
-      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced ? "max-w-4xl" : "max-w-lg"}`} onClick={(e) => e.stopPropagation()}>
+      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced ? "max-w-4xl" : "max-w-lg"}`}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-50">{editing ? "知识库设置" : "新建知识库"}</h2>
           <button type="button" onClick={close} disabled={saving} className="p-1 text-gray-400 transition-colors hover:text-gray-200 disabled:opacity-50">
