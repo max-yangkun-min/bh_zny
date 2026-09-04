@@ -62,7 +62,8 @@ def _sections(text: str) -> list[tuple[str, str]]:
     return [(h, "\n".join(b).strip()) for h, b in out]
 
 
-def chunk_pages(pages: list[Page], *, max_chars: int = 1500, overlap: int = 60) -> list[ChunkIn]:
+# 1200 对齐 ba 给模型看的单条上限（knowledge_base._HIT_TEXT_LIMIT）：再长的块前面 1200 字之外模型看不到
+def chunk_pages(pages: list[Page], *, max_chars: int = 1200, overlap: int = 60) -> list[ChunkIn]:
     chunks: list[ChunkIn] = []
     ord_ = 0
 

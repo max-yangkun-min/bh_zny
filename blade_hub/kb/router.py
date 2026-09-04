@@ -368,6 +368,33 @@ async def list_documents(
 _UPLOAD_READ_CHUNK = 1024 * 1024
 
 
+# 配额检查到文档行落库之间按用户串行：并发的两个上传各自读到同一个用量、各自放行，
+# 硬上限就成了软上限。锁只挡同一个用户自己，别人不受影响。
+# ponytail: 锁按 user_id 常驻不清理——用户数是几十个量级，一把锁几十字节。
+_quota_locks: dict[str, asyncio.Lock] = {}
+
+
+def _quota_lock(user_id: str | None) -> asyncio.Lock:
+    return _quota_locks.setdefault(user_id or "", asyncio.Lock())
+
+
+async def _quota_left(user_id: str | None, is_admin: bool) -> int | None:
+    """还能再存多少字节；None = 不限（auth 关 / 配额配 0）。"""
+    if user_id is None:
+        return None
+    limit_mb = settings.kb_admin_quota_mb if is_admin else settings.kb_user_quota_mb
+    if limit_mb <= 0:
+        return None
+    used = await asyncio.to_thread(get_store().owner_total_bytes, user_id)
+    return max(0, limit_mb * 1024 * 1024 - used)
+
+
+def _quota_message(is_admin: bool, left: int) -> str:
+    limit_mb = settings.kb_admin_quota_mb if is_admin else settings.kb_user_quota_mb
+    used_mb = limit_mb - left / 1024 / 1024
+    return f"超出存储配额：已用 {used_mb:.0f} MB / 上限 {limit_mb} MB，请删除不用的文档后再试"
+
+
 async def _read_bounded(f: UploadFile, limit: int, name: str) -> bytes:
     """分块读，边读边计数，一超过上限立刻中断——不读完整个文件再判断长度，防止没有
     上游请求体限制的部署被超大/并发上传撑爆内存。"""
@@ -394,6 +421,7 @@ async def upload_files(
     kb_id: int,
     files: list[UploadFile] = File(...),
     user_id: str | None = Depends(require_write_access),
+    is_admin: bool = Depends(kb_admin),
 ):
     """上传文件进库：落到 KB_FILES_DIR/<kb_id>/ 永久保留，再排队索引。"""
     kb = await _get_kb_or_404(kb_id, user_id)
@@ -412,6 +440,15 @@ async def upload_files(
         )
     staged: list[tuple[str, Path, int]] = []  # (name, local_path, size)
     total = 0
+    async with _quota_lock(user_id):
+        return await _upload_locked(kb_id, files, src, store, updir, staged, total, user_id, is_admin)
+
+
+async def _upload_locked(kb_id, files, src, store, updir, staged, total, user_id, is_admin):
+    quota_left = await _quota_left(user_id, is_admin)
+    # 配额按**这一批落库之后的净增量**判：同名只留最后一份（upsert 覆盖），替换只算差额。
+    final_sizes: dict[str, int] = {}  # name → 这一批里最后一份的大小
+    prev_sizes: dict[str, int] = {}  # name → 库里已有的大小（替换时会被删）
     try:
         for f in files:
             name = PurePosixPath(f.filename or "file").name
@@ -421,6 +458,13 @@ async def upload_files(
             # 总量在**写盘之前**判：单文件已被 _read_bounded 卡在 50MB，所以内存占用有界，
             # 而磁盘占用严格不超过上限（不会先写下去再发现超了）。
             total += len(data)
+            if quota_left is not None:
+                if name not in prev_sizes:
+                    prev_sizes[name] = await asyncio.to_thread(store.document_size_by_path, src["id"], name)
+                final_sizes[name] = len(data)
+                delta = sum(final_sizes.values()) - sum(prev_sizes.values())
+                if delta > quota_left:
+                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, _quota_message(is_admin, quota_left))
             if total > _MAX_UPLOAD_BATCH_BYTES:
                 raise HTTPException(
                     status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -559,6 +603,7 @@ def _doc_out(d: dict) -> DocumentOut:
 
 async def _pull_from_bos(
     bos: BosFiles, client, kb_id: int, path: str, *, st: BosStat | None = None, budget: int | None = None,
+    quota_left: int | None = None, quota_msg: str = "",
     doc: dict | None = None,
 ) -> dict:
     """网盘文件 → 落到 kb_files_dir → 写文档行。返回文档行。
@@ -570,11 +615,17 @@ async def _pull_from_bos(
     st = st or await bos.stat(client, path)
     if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
         raise BosSourceError(f"不支持的文件类型: {st.name}", status_code=415)
+    if quota_left is not None and st.size > quota_left:  # quota_left 已由调用方加回被替换文档的大小
+        raise BosSourceError(quota_msg or "超出存储配额", status_code=413)
     if budget is not None and st.size > budget:
         raise BosSourceError(
             f"整批超过 {_MAX_UPLOAD_BATCH_BYTES // (1024 * 1024)}MB 上限，剩余文件请分批加入", status_code=413
         )
-    data = await bos.download(client, path, limit=budget if budget is not None else _MAX_UPLOAD_BYTES)
+    # 下载按 budget 和配额里更小的那个封顶：stat 到 download 之间文件可能变大
+    limit = min(x for x in (budget, quota_left, _MAX_UPLOAD_BYTES) if x is not None)
+    data = await bos.download(client, path, limit=limit)
+    if quota_left is not None and len(data) > quota_left:
+        raise BosSourceError(quota_msg or "超出存储配额", status_code=413)
     updir = Path(settings.kb_files_dir) / str(kb_id)
     updir.mkdir(parents=True, exist_ok=True)
     local = updir / _local_name(st.name)
@@ -628,7 +679,8 @@ async def _pull_from_bos(
 
 @router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)
 async def add_documents_from_bos(
-    kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access)
+    kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access),
+    is_admin: bool = Depends(kb_admin),
 ):
     """从 Blade OS 网盘选文件复制进库（一次性复制，之后靠「刷新」跟进）。逐个尽力而为，失败的单独列出来。"""
     kb = await _get_kb_or_404(kb_id, user_id)
@@ -636,12 +688,21 @@ async def add_documents_from_bos(
     bos = BosFiles.from_request(request)
     out = FromBosOut()
     total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
-    async with bos.client() as client:
+    async with _quota_lock(user_id), bos.client() as client:
+        quota_left = await _quota_left(user_id, is_admin)
+        quota_delta = 0  # 配额看净增量（替换只算差额），和 200MB 的传输预算 total 分开记
+        bos_src = await _source(kb_id, "bos") if quota_left is not None else None
         # 只去掉开头的 /，不动空白：网盘里合法的文件名可以以空格开头/结尾，改了就指向别的文件
         for p in dict.fromkeys(x.lstrip("/") for x in body.paths if x.strip()):
             try:
                 async with _bos_lock(kb_id, p):
-                    doc = await _pull_from_bos(bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total)
+                    prev = 0 if bos_src is None else await asyncio.to_thread(get_store().document_size_by_path, bos_src["id"], p)
+                    doc = await _pull_from_bos(
+                        bos, client, kb_id, p, budget=_MAX_UPLOAD_BATCH_BYTES - total,
+                        quota_left=None if quota_left is None else quota_left - quota_delta + prev,
+                        quota_msg=_quota_message(is_admin, quota_left or 0),
+                    )
+                    quota_delta += int(doc["size"]) - prev
                 total += int(doc["size"])
                 out.documents.append(_doc_out(doc))
             except BosSourceError as exc:
