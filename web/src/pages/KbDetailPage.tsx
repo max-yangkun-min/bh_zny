@@ -216,6 +216,19 @@ export default function KbDetailPage() {
   };
 
   const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
+  // 页面级兜底：文件拖到弹窗 / 遮罩上（不在任何拖放区里）时，浏览器默认会导航去打开那个文件，整页丢掉
+  useEffect(() => {
+    const block = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+
   // 两个拖放区：主区和文档抽屉（抽屉是 portal，主区的处理器排除了它，得自己挂一份）
   const mainDrop = useFileDrop(canEdit, (files) => void onUpload(files));
   const drawerDrop = useFileDrop(canEdit, (files) => void onUpload(files));
@@ -258,10 +271,12 @@ export default function KbDetailPage() {
   if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
 
   return (
+    <>
+    {/* 确认框不是 portal、在 React 树和 DOM 上都在页面里：放在拖放区外面，拖到它上面不会误传 */}
+    {dialog}
+    {promptDialog}
     <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...mainDrop.props}>
       {mainDrop.dragging && <DropHint name={kb.name} />}
-      {dialog}
-      {promptDialog}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       {editing && kb && (
         <KbCreateDialog
@@ -529,6 +544,7 @@ export default function KbDetailPage() {
           document.body,
         )}
     </div>
+    </>
   );
 }
 
