@@ -691,52 +691,73 @@ async def _pull_from_bos(
 
 _BOS_EXPAND_MAX_FILES = 200
 _BOS_EXPAND_MAX_DEPTH = 5
+_BOS_EXPAND_MAX_DIRS = 100  # 一次导入最多列多少个目录：目录多、支持的文件少（比如照片库）时不能无限发请求
 
 
 async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str], list[FromBosError]]:
-    """把用户选的路径展开成文件列表：目录递归列出里面支持的文件（最多 200 个、5 层），文件原样。
+    """把用户选的路径展开成文件列表：目录递归列出里面支持的文件，文件原样。
 
-    列目录用 bos 的 list 接口，一层一个请求；超过上限就停，剩下的路径进 errors 让用户分批。"""
+    三个预算：文件 200 个、目录 100 个（= list 请求数）、5 层。任何一个耗尽后，剩下的选择项
+    都进 errors 提示分批，不能悄悄漏掉。"""
     files: list[str] = []
     errors: list[FromBosError] = []
     seen: set[str] = set()
+    dirs_listed = 0
 
-    async def walk(path: str, depth: int) -> None:
-        if len(files) >= _BOS_EXPAND_MAX_FILES:
-            return
+    def full() -> bool:
+        return len(files) >= _BOS_EXPAND_MAX_FILES
+
+    def add_file(p: str, *, origin: str) -> bool:
+        if p in seen:
+            return True
+        if full():
+            errors.append(FromBosError(path=origin, error=f"一次最多导入 {_BOS_EXPAND_MAX_FILES} 个文件，这一项没有导完，请分批"))
+            return False
+        seen.add(p)
+        files.append(p)
+        return True
+
+    async def walk(path: str, depth: int, origin: str) -> bool:
+        """返回 False 表示预算耗尽、这棵目录没走完。"""
+        nonlocal dirs_listed
         if depth > _BOS_EXPAND_MAX_DEPTH:
             errors.append(FromBosError(path=path, error=f"目录层级超过 {_BOS_EXPAND_MAX_DEPTH} 层，未进入"))
-            return
+            return True
+        if dirs_listed >= _BOS_EXPAND_MAX_DIRS:
+            errors.append(FromBosError(path=origin, error=f"一次最多展开 {_BOS_EXPAND_MAX_DIRS} 个目录，这一项没有导完，请分批"))
+            return False
+        dirs_listed += 1
         try:
             listing = await bos.list_dir(path)
         except BosSourceError as exc:
             errors.append(FromBosError(path=path, error=str(exc)))
-            return
+            return True
         for item in listing.get("items") or []:
             p = str(item.get("path") or "").lstrip("/")
-            if not p or p in seen:
+            if not p:
                 continue
             if item.get("is_dir"):
-                await walk(p, depth + 1)
+                if not await walk(p, depth + 1, origin):
+                    return False
             elif PurePosixPath(p).suffix.lower() in SUPPORTED_EXT:
-                if len(files) >= _BOS_EXPAND_MAX_FILES:
-                    errors.append(FromBosError(path=path, error=f"一次最多导入 {_BOS_EXPAND_MAX_FILES} 个文件，这个目录没有导完，请分批"))
-                    return
-                seen.add(p)
-                files.append(p)
+                if not add_file(p, origin=origin):
+                    return False
+        return True
 
     async with bos.client() as client:
         for p in paths:
+            if full():
+                errors.append(FromBosError(path=p, error=f"一次最多导入 {_BOS_EXPAND_MAX_FILES} 个文件，这一项未处理，请分批"))
+                continue
             try:
                 st = await bos.stat_any(client, p)
             except BosSourceError as exc:
                 errors.append(FromBosError(path=p, error=str(exc)))
                 continue
             if st.get("is_dir"):
-                await walk(p, 1)
-            elif p not in seen:
-                seen.add(p)
-                files.append(p)
+                await walk(p, 1, p)
+            else:
+                add_file(p, origin=p)
     return files, errors
 
 

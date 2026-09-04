@@ -1574,3 +1574,22 @@ async def test_from_bos_expands_folders(api, bos):
     body = r.json()
     assert sorted(d["source_path"] for d in body["documents"]) == ["docs/a.md", "docs/sub/b.md", "other.md"]
     assert body["errors"] == []  # 目录展开时不支持的 png 直接跳过，不算错
+
+
+async def test_from_bos_caps_are_reported_not_silent(api, bos, monkeypatch):
+    """文件 / 目录预算耗尽后，后面的选择项要进 errors，不能悄悄漏掉；显式选的文件也受同一上限。"""
+    import blade_hub.kb.router as router_mod
+
+    monkeypatch.setattr(router_mod, "_BOS_EXPAND_MAX_FILES", 2)
+    monkeypatch.setattr(router_mod, "_BOS_EXPAND_MAX_DIRS", 1)
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    for i in range(3):
+        bos["files"][f"d/{i}.md"] = (b"x", 1)
+    bos["files"]["e/x.md"] = (b"x", 1)
+    bos["files"]["solo.md"] = (b"x", 1)
+    bos["dirs"].update({"d", "e"})
+    body = (await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["d", "e", "solo.md"]}, headers=api["alice"])).json()
+    assert len(body["documents"]) == 2
+    errs = {e["path"] for e in body["errors"]}
+    assert errs == {"d", "e", "solo.md"}  # d 没导完、e 和 solo.md 没处理，全都有说明
