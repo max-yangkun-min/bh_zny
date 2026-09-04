@@ -4,7 +4,7 @@ import {
   ArrowLeft,
   BookOpen,
   ExternalLink,
-  FolderSync,
+  Eye,
   Loader2,
   RefreshCw,
   Search,
@@ -16,7 +16,6 @@ import {
   addKbShares,
   deleteKb,
   deleteKbDocument,
-  deleteKbSource,
   getKb,
   listAllKbDocuments,
   DOC_LIST_CAP,
@@ -237,8 +236,8 @@ export default function KbDetailPage() {
 
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-3 text-sm text-red-200">{error}</div>}
 
-      {/* 状态 + 来源 */}
-      <div className="grid gap-4 md:grid-cols-3">
+      {/* 状态 + 分享 */}
+      <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
           <p className="text-xs uppercase tracking-wide text-gray-500">索引状态</p>
           <div className="mt-2 flex flex-wrap gap-2 text-sm">
@@ -248,39 +247,6 @@ export default function KbDetailPage() {
               </span>
             ))}
           </div>
-        </div>
-        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-          <p className="text-xs uppercase tracking-wide text-gray-500">来源</p>
-          {kb.sources.length === 0 ? (
-            <p className="mt-2 text-sm text-gray-500">还没有来源——上传文件，或在 Blade OS 文件管理器右键「加入知识库」</p>
-          ) : (
-            <ul className="mt-2 space-y-1.5 text-sm">
-              {kb.sources.map((s) => (
-                <li key={s.id} className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5 text-gray-300">
-                    {s.type === "bos_file" ? <FolderSync className="h-4 w-4 shrink-0 text-sky-400" /> : <Upload className="h-4 w-4 shrink-0 text-gray-400" />}
-                    <span className="truncate">{s.type === "bos_file" ? `OS 文件夹 ${s.root_path}` : "手动上传"}</span>
-                    <span className="text-xs text-gray-500">({s.doc_count})</span>
-                  </span>
-                  {canEdit && s.type === "bos_file" && (
-                    <button
-                      type="button"
-                      title="解绑（停止同步并删除该来源的索引）"
-                      onClick={async () => {
-                        if (await confirm({ message: `解绑文件夹「${s.root_path}」？其索引会被删除。`, danger: true, confirmText: "解绑" })) {
-                          await deleteKbSource(kbId, s.id);
-                          await load();
-                        }
-                      }}
-                      className="text-gray-500 hover:text-red-300"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
         <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
           <p className="flex items-center gap-1.5 text-xs uppercase tracking-wide text-gray-500">
@@ -395,7 +361,7 @@ export default function KbDetailPage() {
             {docs.map((d) => (
               <tr key={d.id}>
                 <td className="max-w-md truncate px-4 py-2 text-gray-200" title={d.path}>
-                  {d.path}
+                  <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
                 </td>
                 <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
                 <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
@@ -407,6 +373,9 @@ export default function KbDetailPage() {
                 </td>
                 {canEdit && (
                   <td className="px-4 py-2 text-right">
+                    <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="mr-2 inline-block align-middle text-gray-500 hover:text-sky-300">
+                      <Eye className="h-4 w-4" />
+                    </Link>
                     {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
                       <RefreshCw className="h-4 w-4" />
                     </button>}

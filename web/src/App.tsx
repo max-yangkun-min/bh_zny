@@ -9,6 +9,7 @@ import DataSourceListPage from "./pages/DataSourceListPage";
 import DataSourceRegisterPage from "./pages/DataSourceRegisterPage";
 import KbDetailPage from "./pages/KbDetailPage";
 import KbListPage from "./pages/KbListPage";
+import KbPreviewPage from "./pages/KbPreviewPage";
 import HomePage from "./pages/HomePage";
 import DashboardPage from "./pages/DashboardPage";
 import LoginPage from "./pages/LoginPage";
@@ -77,6 +78,7 @@ export default function App() {
           <Route path="/tools/:id" element={<ToolDetailPage />} />
           <Route path="/kb" element={<KbListPage />} />
           <Route path="/kb/:id" element={<KbDetailPage />} />
+          <Route path="/kb/:id/docs/:docId/preview" element={<KbPreviewPage />} />
           <Route path="/agents" element={<AgentListPage />} />
           <Route path="/agents/register" element={<AgentRegisterPage />} />
           <Route path="/agents/:id" element={<AgentDetailPage />} />

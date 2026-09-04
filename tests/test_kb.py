@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from pathlib import Path
 
 import httpx
@@ -367,7 +366,7 @@ def test_docx_zip_bomb_rejected(tmp_path, monkeypatch):
 def test_store_replace_search_delete(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub1")
+    src = s.add_source(kb["id"])
     doc_id, changed = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/a.md", title="a.md", mtime=1, size=1)
     assert changed
     s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "毛利率下降 原材料涨价"), ChunkIn(1, "技能注册流程")])
@@ -385,21 +384,20 @@ def test_store_replace_search_delete(tmp_path):
     assert s.visible_kb_ids("u2") == []
     s.add_shares(kb["id"], ["u2"], "u1")
     assert s.visible_kb_ids("u2") == [kb["id"]]
-    assert s.lookup_paths("u1", ["docs/x.pdf", "other/y"]) == {"docs/x.pdf": [{"kb_id": kb["id"], "kb_name": "库", "source_id": src["id"]}]}
-    # 目录删除
-    assert s.delete_document_by_path(src["id"], "docs")
+    assert s.delete_document(doc_id) is True
     assert s.search(kb_ids=[kb["id"]], query="毛利率") == []
-    assert s.delete_collection(kb["id"]) == ["sub1"]
+    s.delete_collection(kb["id"])
+    assert s.get_collection(kb["id"]) is None
     s.close()
 
 
 def test_store_like_escape_and_cas(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     kb = s.create_collection(owner_user_id="u", name="K")
-    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="x")
+    src = s.add_source(kb["id"])
     a, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100%/a.md", title="a", mtime=1, size=1)
     b, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/100x/b.md", title="b", mtime=1, size=1)
-    assert s.delete_document_by_path(src["id"], "docs/100%")
+    assert s.delete_document(a)
     assert s.get_document(a) is None and s.get_document(b) is not None
     # CAS：索引期间来了新事件（mtime 变、回到 pending）→ 旧结果放弃
     snap = s.claim(b)
@@ -454,11 +452,11 @@ def test_delete_pending_upload_removes_local_file(tmp_path):
     src = s.add_source(kb["id"], type="upload")
     local = tmp_path / "pending_upload.bin"
     local.write_bytes(b"data")
-    s.upsert_document(
+    doc_id, _ = s.upsert_document(
         kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
     )
     assert local.exists()
-    assert s.delete_document_by_path(src["id"], "f.bin") is True
+    assert s.delete_document(doc_id) is True
     assert not local.exists()
     s.close()
 
@@ -521,29 +519,6 @@ async def test_read_bounded_stops_before_reading_whole_file():
     assert data == b"x" * 30
 
 
-def test_rename_document_directory_prefix(tmp_path):
-    """bos 目录重命名事件传的是目录路径，不会精确等于任何一份文档的 path；要退化成对旧
-    前缀批量替换所有子孙路径，而不是静默不生效（codex 三轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="x")
-    a, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/old/a.md", title="a", mtime=1, size=1)
-    b, _ = s.upsert_document(
-        kb_id=kb["id"], source_id=src["id"], path="docs/old/sub/b.md", title="b", mtime=1, size=1
-    )
-    # 目录本身不是任何文档的 path：精确匹配必然落空，要走前缀替换分支
-    assert s.rename_document(src["id"], "docs/old", "docs/new") is True
-    assert s.get_document(a)["path"] == "docs/new/a.md"
-    assert s.get_document(b)["path"] == "docs/new/sub/b.md"
-    # 文件重命名走精确匹配那条老路径，不受影响
-    c, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/new/a.md.bak", title="", mtime=1, size=1)
-    assert s.rename_document(src["id"], "docs/new/a.md.bak", "docs/new/a.md.old") is True
-    assert s.get_document(c)["path"] == "docs/new/a.md.old"
-    # 完全不存在的路径：既不精确匹配也没有子孙，返回 False
-    assert s.rename_document(src["id"], "docs/nope", "docs/whatever") is False
-    s.close()
-
-
 def test_delete_collection_cleans_pending_upload_files(tmp_path):
     """删 collection 级联删文档行时，还没被 indexer 认领的本地源文件要一起清掉，
     否则 worker 永远认领不到已经不存在的任务，文件永久残留（codex 三轮 review）。"""
@@ -556,7 +531,7 @@ def test_delete_collection_cleans_pending_upload_files(tmp_path):
         kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
     )
     assert local.exists()
-    assert s.delete_collection(kb["id"]) == []
+    s.delete_collection(kb["id"])
     assert not local.exists()
     s.close()
 
@@ -585,41 +560,6 @@ def test_search_filters_pushed_before_candidate_limit(tmp_path):
     s.close()
 
 
-def test_delete_source_cleans_pending_upload_files(tmp_path):
-    """通用 source 删除接口删一个包含 pending 文档的 upload source 时，要把还没被 indexer
-    认领的本地源文件一起清掉，和 delete_document_by_path/delete_collection 同一类问题
-    （codex 四轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="upload")
-    local = tmp_path / "pending.bin"
-    local.write_bytes(b"data")
-    s.upsert_document(
-        kb_id=kb["id"], source_id=src["id"], path="f.bin", title="f.bin", mtime=1, size=4, local_path=str(local)
-    )
-    assert local.exists()
-    s.delete_source(src["id"])
-    assert not local.exists()
-    s.close()
-
-
-def test_rename_document_updates_source_root_path(tmp_path):
-    """bos 目录重命名事件重命名的正好是某个 source 自己的 root_path 时，root_path 要跟着
-    改，否则 /sources/lookup 拿新路径比对过时的旧 root 会判定不属于这个库
-    （codex 四轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="docs/old", subscription_id="x")
-    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/old/a.md", title="a", mtime=1, size=1)
-    assert s.rename_document(src["id"], "docs/old", "docs/new") is True
-    assert s.get_source(src["id"])["root_path"] == "docs/new"
-    # 空根目录（还没有任何文档）改名也要同步 root_path
-    src2 = s.add_source(kb["id"], type="bos_file", root_path="empty/old", subscription_id="y")
-    assert s.rename_document(src2["id"], "empty/old", "empty/new") is True
-    assert s.get_source(src2["id"])["root_path"] == "empty/new"
-    s.close()
-
-
 def test_search_candidates_scale_with_top_k(tmp_path):
     """候选池大小不能是写死的常量：默认不传 candidates 时要跟着 top_k 走，否则不管调用
     方要多少条，BM25-only 永远出不了超过固定候选数的结果（codex 五轮 review）。"""
@@ -633,18 +573,6 @@ def test_search_candidates_scale_with_top_k(tmp_path):
         s.mark_ready(doc_id, f"h{i}")
     hits = s.search(kb_ids=[kb["id"]], query="毛利率", top_k=50)
     assert len(hits) == 50
-    s.close()
-
-
-def test_rename_single_file_source_root_updates(tmp_path):
-    """单文件 BOS 订阅场景下，被订阅文件本身既是文档又是 source 的 root_path；重命名走
-    精确匹配分支，不能在 root_path 同步之前提前 return 漏掉（codex 五轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="docs/report.md", subscription_id="x")
-    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="docs/report.md", title="report", mtime=1, size=1)
-    assert s.rename_document(src["id"], "docs/report.md", "docs/report-v2.md") is True
-    assert s.get_source(src["id"])["root_path"] == "docs/report-v2.md"
     s.close()
 
 
@@ -700,50 +628,6 @@ def test_private_visibility_revokes_share_access(tmp_path):
     s.close()
 
 
-def test_prefix_predicates_are_case_sensitive(tmp_path):
-    """SQLite LIKE 默认对 ASCII 大小写不敏感；大小写敏感的 bos 文件系统上同时存在
-    foo/ 和 Foo/ 时，删 foo 不能连 Foo 下的文档一起删（codex 六轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="", subscription_id="x")
-    lower, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="foo/a.md", title="a", mtime=1, size=1)
-    upper, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="Foo/b.md", title="b", mtime=1, size=1)
-    assert s.delete_document_by_path(src["id"], "foo") is True
-    assert s.get_document(lower) is None
-    assert s.get_document(upper) is not None  # 大小写不同的另一棵树不能被误删
-    # rename 的前缀分支同理
-    other, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="bar/c.md", title="c", mtime=1, size=1)
-    keep, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="Bar/d.md", title="d", mtime=1, size=1)
-    assert s.rename_document(src["id"], "bar", "baz") is True
-    assert s.get_document(other)["path"] == "baz/c.md"
-    assert s.get_document(keep)["path"] == "Bar/d.md"
-    s.close()
-
-
-def test_bos_source_creation_is_atomically_idempotent(tmp_path):
-    """同 (kb_id, subscription_id) 只能有一条 source：靠唯一约束 + ON CONFLICT，
-    而不是"先查后插"（并发重试会双双查到不存在然后各插一条，codex 六轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    a = s.add_bos_source_idempotent(kb["id"], root_path="docs", subscription_id="sub-1")
-    b = s.add_bos_source_idempotent(kb["id"], root_path="docs", subscription_id="sub-1")
-    assert a["id"] == b["id"]
-    assert len(s.list_sources(kb["id"])) == 1
-    # 绕过幂等入口直接插重复行也必须被库拦下
-    with pytest.raises(sqlite3.IntegrityError):
-        s.add_source(kb["id"], type="bos_file", root_path="docs", subscription_id="sub-1")
-    # upload source 每个库也只能有一条（bos 那个部分索引管不到它，另有一个 type='upload'
-    # 的部分索引）——并发上传各建一条会让同名文件落成两份内容冲突的文档，而不是覆盖。
-    up1 = s.get_or_create_upload_source(kb["id"])
-    up2 = s.get_or_create_upload_source(kb["id"])
-    assert up1["id"] == up2["id"]
-    with pytest.raises(sqlite3.IntegrityError):
-        s.add_source(kb["id"], type="upload")
-    # 两个索引互不干扰：bos source 和 upload source 在同一个库里可以共存
-    assert {r["type"] for r in s.list_sources(kb["id"])} == {"bos_file", "upload"}
-    s.close()
-
-
 async def test_cancel_deletes_superseded_file_but_keeps_current(tmp_path, monkeypatch):
     """「替换」和「关机」两个各自正确的行为叠加出的泄漏：索引中的文件被同名重传替换时，
     upsert_document 有意把旧文件留给当前 worker；worker 又在被 cancel 时有意跳过清理。
@@ -789,86 +673,6 @@ async def test_cancel_deletes_superseded_file_but_keeps_current(tmp_path, monkey
     s.close()
 
 
-def test_rename_over_existing_destination(tmp_path):
-    """bos 的 rename 覆盖已有文件是合法操作：目标位置已有文档时要在同一个事务里先腾位置，
-    否则撞 UNIQUE(source_id,path) 让 events 直接 500、两边还留脏行（codex 十轮 review）。"""
-    s = KBStore(tmp_path / "kb.db")
-    kb = s.create_collection(owner_user_id="u1", name="库")
-    src = s.add_source(kb["id"], type="bos_file", root_path="", subscription_id="x")
-    victim, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="b.md", title="b", mtime=1, size=1)
-    s.claim(victim)
-    s.replace_chunks(victim, kb["id"], [ChunkIn(0, "旧目标内容")])
-    s.mark_ready(victim, "h")
-    mover, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1)
-
-    assert s.rename_document(src["id"], "a.md", "b.md") is True
-    assert s.get_document(victim) is None          # 目标那份被替换掉
-    assert s.get_document(mover)["path"] == "b.md"  # 源那份搬过去了
-    assert len(s.list_documents(kb["id"])) == 1     # 不留脏行
-    # 被替换文档的切片也要一起清掉，否则会被搜出来（内容已经不存在了）
-    assert s.search(kb_ids=[kb["id"]], query="旧目标内容") == []
-
-    # 目录移动时子孙撞上目标下已有文件，同样要能处理
-    m1, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="src/x.md", title="x", mtime=1, size=1)
-    dst_hit, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="dst/x.md", title="x", mtime=1, size=1)
-    assert s.rename_document(src["id"], "src", "dst") is True
-    assert s.get_document(dst_hit) is None
-    assert s.get_document(m1)["path"] == "dst/x.md"
-    # 改成自己现在的名字不应该把自己删掉
-    assert s.rename_document(src["id"], "b.md", "b.md") is True
-    assert s.get_document(mover) is not None
-    s.close()
-
-
-def test_startup_dedupe_cleans_index_and_staged_files(tmp_path):
-    """启动迁移丢弃 source/文档时，切片索引和 local_path 源文件必须一并清掉
-    （启动阶段没有任何 worker 会来接手清理）。"""
-    db = tmp_path / "kb.db"
-    s = KBStore(db)
-    kb = s.create_collection(owner_user_id="u1", name="库")
-
-    def fts_rows() -> int:
-        return int(s._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_fts").fetchone()["n"])
-
-    keep = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
-    kept_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=keep["id"], path="d/keep.md", title="k", mtime=1, size=1)
-    s.claim(kept_doc)
-    s.replace_chunks(kept_doc, kb["id"], [ChunkIn(0, "苹果")])
-    s.mark_ready(kept_doc, "h")
-
-    # 造"迁移之前"的脏状态：去掉唯一索引，插一条重复 bos source，带一份已索引文档
-    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_sub")
-    s._w.execute("DROP INDEX IF EXISTS uq_kb_sources_kb_upload")
-    dup = s.add_source(kb["id"], type="bos_file", root_path="d", subscription_id="sub-1")
-    dup_doc, _ = s.upsert_document(kb_id=kb["id"], source_id=dup["id"], path="d/dup.md", title="x", mtime=1, size=1)
-    s.claim(dup_doc)
-    s.replace_chunks(dup_doc, kb["id"], [ChunkIn(0, "香蕉")])
-    s.mark_ready(dup_doc, "h2")
-
-    # 再造一条重复 upload source，带一份撞路径、且还挂着源文件的 pending 文档
-    up_keep = s.add_source(kb["id"], type="upload")
-    s.upsert_document(kb_id=kb["id"], source_id=up_keep["id"], path="same.md", title="s", mtime=1, size=1)
-    up_dup = s.add_source(kb["id"], type="upload")
-    staged = tmp_path / "staged.bin"
-    staged.write_bytes(b"x")
-    s.upsert_document(
-        kb_id=kb["id"], source_id=up_dup["id"], path="same.md", title="s",
-        mtime=1, size=1, local_path=str(staged),
-    )
-    assert fts_rows() == 2 and staged.exists()
-    s.close()
-
-    s2 = KBStore(db)  # 重开 = 跑启动迁移
-    assert [r["id"] for r in s2.list_sources(kb["id"]) if r["type"] == "bos_file"] == [keep["id"]]
-    assert s2.get_document(dup_doc) is None
-    assert int(s2._w.execute("SELECT COUNT(*) AS n FROM kb_chunks_fts").fetchone()["n"]) == 1
-    assert s2.search(kb_ids=[kb["id"]], query="香蕉") == []
-    assert s2.search(kb_ids=[kb["id"]], query="苹果")
-    # 被丢弃的 upload 文档的源文件也要删掉（启动阶段没有 worker 会来兜底）
-    assert not staged.exists()
-    s2.close()
-
-
 def test_store_round_robin_owner(tmp_path):
     s = KBStore(tmp_path / "kb.db")
     a = s.create_collection(owner_user_id="a", name="A")
@@ -895,11 +699,9 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("BLADE_SERVICE_GITEA_URL", "http://gitea.test")  # gitea 模式才开 auth
     monkeypatch.setattr(type(settings), "auth_enabled", lambda self: True)
     monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path / "up"))
-    # 内部/公开两套地址**故意不同**：内部 bos.internal（后端拉 content_url、比对
-    # origin 用），公开 bos.test（preview_url 用）。任何一边错用另一边都会被断言抓到。
-    monkeypatch.setenv("BLADE_SERVICE_OS_URL", "http://bos.internal")
+    # preview_url 用 bh 自己的公开地址（公开投影走 endpoints.json）
     endpoints_file = tmp_path / "endpoints.json"
-    endpoints_file.write_text(json.dumps({"services": {"os": "http://bos.test"}}), encoding="utf-8")
+    endpoints_file.write_text(json.dumps({"services": {"hub": "http://hub.test"}}), encoding="utf-8")
     monkeypatch.setenv("BLADE_ENDPOINTS_FILE", str(endpoints_file))
     configure_user_db(tmp_path / "auth.db")
     store = pipeline.configure_store(str(tmp_path / "kb.db"))
@@ -908,13 +710,6 @@ def api(tmp_path, monkeypatch):
     udb = get_user_db()
     alice = udb.ensure_local_user_from_claims("alice-sub", "alice", None)
     bob = udb.ensure_local_user_from_claims("bob-sub", "bob", None)
-
-    import blade_hub.auth.deps as deps_module
-
-    # 服务票：sub=client:blade-os
-    svc_auth = deps_module.get_auth()
-    svc_auth._verifier.register("svc-token", {"sub": "client:blade-os"})
-    svc_auth._verifier.register("svc-bad", {"sub": "client:evil"})
 
     async def drain():
         idx = pipeline.Indexer(store)
@@ -926,8 +721,6 @@ def api(tmp_path, monkeypatch):
         "c": client,
         "alice": header_for(alice),
         "bob": header_for(bob),
-        "svc": {"Authorization": "Bearer svc-token"},
-        "svc_bad": {"Authorization": "Bearer svc-bad"},
         "store": store,
         "drain": drain,
         "alice_id": alice.id,
@@ -972,7 +765,8 @@ async def test_upload_index_search_and_permissions(api):
     r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率为什么下降", "top_k": 3}, headers=api["alice"])
     assert r.status_code == 200, r.text
     hits = r.json()["hits"]
-    assert hits and hits[0]["title"] == "q2.md" and hits[0]["preview_url"] is None  # upload 来源无 bos 预览
+    assert hits and hits[0]["title"] == "q2.md"
+    assert hits[0]["preview_url"] == f"http://hub.test/kb/{kb_id}/docs/{hits[0]['doc_id']}/preview"
     # 跨库搜（不指定 kb）
     r = await c.post("/api/kb/search", json={"q": "技能 注册"}, headers=api["alice"])
     assert r.json()["hits"][0]["title"] == "skill.txt"
@@ -995,93 +789,6 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.get("/api/kb", headers=api["alice"])).json() == []
 
 
-async def test_bos_source_maps_casdoor_sub_to_internal_id(api):
-    """回归：bos 服务票带 casdoor sub（≠ bh 内部 user_id），bh 须映射后判归属，不能 404。
-    真实 box 部署里 bh 内部 id 是生成的短 id，casdoor sub 存在 oauth_accounts。"""
-    from blade_hub.auth.db import OAuthUserInfo, get_user_db
-
-    c = api["c"]
-    udb = get_user_db()
-    # 造一个 sub≠id 的用户：内部 id=api["alice_id"]，casdoor sub 是另一个 UUID
-    sub = "7504123c-7dab-4cfb-9bda-2a6c910c0885"
-    udb.link_oauth(api["alice_id"], "casdoor", OAuthUserInfo(provider_user_id=sub, username="alice"))
-    kb_id = (await c.post("/api/kb", json={"name": "映射库"}, headers=api["alice"])).json()["id"]
-    body = {"type": "bos_file", "root_path": "简历", "subscription_id": "sub-map", "owner_user_id": sub}
-    r = await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])
-    assert r.status_code == 201, r.text
-    # 未登录过的陌生 sub → 404（不是内部 id、也没 oauth 映射）
-    body2 = {**body, "subscription_id": "sub-x", "owner_user_id": "nonexistent-sub-999"}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body2, headers=api["svc"])).status_code == 404
-
-
-async def test_bos_events_flow(api, monkeypatch):
-    c = api["c"]
-    kb_id = (await c.post("/api/kb", json={"name": "周报库"}, headers=api["alice"])).json()["id"]
-    # 服务票建 bos_file 来源（需 owner_user_id）
-    body = {"type": "bos_file", "root_path": "文档/周报", "subscription_id": "sub-1"}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 422
-    body["owner_user_id"] = "bob-sub"
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 404  # bob 看不见
-    body["owner_user_id"] = api["alice_id"]
-    r = await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])
-    assert r.status_code == 201, r.text
-    # 幂等
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-    # 不受信服务 / 用户票不能推事件
-    ev = {"subscription_id": "sub-1", "events": [{"op": "upsert", "path": "文档/周报/w1.md", "mtime": 10, "size": 3, "content_url": "http://bos.internal/dl?token=t1"}]}
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc_bad"])).status_code == 403
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["alice"])).status_code == 403
-    assert (await c.post(f"/api/kb/{kb_id}/events", json={**ev, "subscription_id": "nope"}, headers=api["svc"])).status_code == 404
-    r = await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])
-    assert r.status_code == 202 and r.json() == {"accepted": 1, "queued": 1}
-    # 重复推同 mtime → 不重排
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])).json()["queued"] == 0
-    # 图片跳过
-    ev_img = {"subscription_id": "sub-1", "events": [{"op": "upsert", "path": "文档/周报/p.png", "mtime": 1, "size": 1}]}
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev_img, headers=api["svc"])).json()["accepted"] == 0
-
-    # 索引：mock 掉 content_url 拉取
-    async def fake_fetch(self, doc):
-        assert doc["content_url"].endswith("t1")
-        return "本周完成知识库设计评审。".encode()
-
-    monkeypatch.setattr(pipeline.Indexer, "_fetch", fake_fetch)
-    await api["drain"]()
-    r = await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])
-    hit = r.json()["hits"][0]
-    assert hit["path"] == "文档/周报/w1.md"
-    assert hit["preview_url"].startswith("http://bos.test/#open-app?id=file-preview&path=")
-    # lookup 角标
-    r = await c.get("/api/kb/sources/lookup", params=[("paths", "文档/周报/w1.md"), ("paths", "别的/x")], headers=api["alice"])
-    assert list(r.json()) == ["文档/周报/w1.md"]
-    # rename + delete
-    ev2 = {"subscription_id": "sub-1", "events": [{"op": "rename", "old_path": "文档/周报/w1.md", "path": "文档/周报/w1-final.md"}]}
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev2, headers=api["svc"])).json()["accepted"] == 1
-    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"][0]["path"] == "文档/周报/w1-final.md"
-    ev3 = {"subscription_id": "sub-1", "events": [{"op": "delete", "path": "文档/周报/w1-final.md"}]}
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=ev3, headers=api["svc"])).json()["accepted"] == 1
-    assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "设计评审"}, headers=api["alice"])).json()["hits"] == []
-    # 服务票不能走通用 delete_source（只能按自己的 subscription 解绑）
-    sid = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"][0]["id"]
-    assert (await c.delete(f"/api/kb/{kb_id}/sources/{sid}", headers=api["svc"])).status_code in (401, 403, 404)
-    # bos 撤订阅 → 服务票按 subscription_id 解绑（幂等）
-    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["alice"])).status_code == 403
-    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["svc"])).status_code == 204
-    assert (await c.delete(f"/api/kb/{kb_id}/sources/by-subscription/sub-1", headers=api["svc"])).status_code == 204
-    assert (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"] == []
-    # 重新建来源以测删库通知
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-    # 删库通知 bos（记录调用）
-    called = []
-
-    async def fake_notify(ids):
-        called.extend(ids)
-
-    monkeypatch.setattr("blade_hub.kb.router.notify_bos_unsubscribe", fake_notify)
-    assert (await c.delete(f"/api/kb/{kb_id}", headers=api["alice"])).status_code == 204
-    assert called == ["sub-1"]
-
-
 async def test_reindex_rejects_active_indexing_document(api):
     """对正在 indexing 的上传文档发起 reindex 会把行改回 pending，但活跃 worker 随后 CAS
     校验失败、把这次当终态失败删掉 local_path——而这份文件正是新排队重试唯一的内容来源，
@@ -1097,38 +804,6 @@ async def test_reindex_rejects_active_indexing_document(api):
     r = await c.post(f"/api/kb/{kb_id}/documents/{doc_id}/reindex", headers=api["alice"])
     assert r.status_code == 409
     assert (await asyncio.to_thread(store.get_document, doc_id))["status"] == "indexing"
-
-
-async def test_content_url_must_match_bos_origin(api):
-    """content_url 只校验 scheme 不够：调用方能拿到 subscription_id 后入队任意内网
-    地址，抓回的正文会进索引再被搜出去（SSRF + 数据外泄）。origin 必须精确等于配置的
-    bos，且不能被同前缀域名绕过（codex 六轮 review：P1）。"""
-    c = api["c"]
-    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
-    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-
-    async def push(url):
-        ev = {"subscription_id": "s1", "events": [
-            {"op": "upsert", "path": "d/x.md", "mtime": 1, "size": 1, "content_url": url}
-        ]}
-        return await c.post(f"/api/kb/{kb_id}/events", json=ev, headers=api["svc"])
-
-    # 内网直连、同前缀域名、别的端口、非 http scheme —— 一律拒
-    for bad in (
-        "http://169.254.169.254/latest/meta-data/",
-        "http://localhost:8010/api/kb",
-        "http://bos.internal.evil.tld/dl",
-        "http://bos.internal:9999/dl",
-        "file:///etc/passwd",
-    ):
-        assert (await push(bad)).status_code == 422, bad
-    # 配置的 bos origin 放行（fixture 里内部投影 = http://bos.internal）
-    assert (await push("http://bos.internal/dl?token=t")).status_code == 202
-    # 索引器侧的硬门独立于入口校验：直接喂给 _fetch 也必须拒
-    idx = pipeline.Indexer(api["store"])
-    with pytest.raises(RuntimeError, match="bos origin"):
-        await idx._fetch({"content_url": "http://169.254.169.254/"})
 
 
 async def test_upload_batch_is_all_or_nothing(api):
@@ -1216,30 +891,6 @@ async def test_upload_batch_aggregate_caps(api, monkeypatch):
     assert (await c.post(f"/api/kb/{kb_id}/upload", files=files, headers=api["alice"])).status_code == 202
 
 
-async def test_event_batch_validated_before_any_mutation(api):
-    """混合批次里靠后的 upsert 带非法 content_url 时，前面的事件不能已经提交生效
-    ——整批先校验再应用，否则发送方会看到未定义的部分生效状态（codex 八轮 review）。"""
-    c = api["c"]
-    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
-    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-    # 先放一份进去，用来验证批次里的 delete 也不会被提前执行
-    seed = {"subscription_id": "s1", "events": [
-        {"op": "upsert", "path": "d/keep.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/a"}
-    ]}
-    assert (await c.post(f"/api/kb/{kb_id}/events", json=seed, headers=api["svc"])).status_code == 202
-
-    mixed = {"subscription_id": "s1", "events": [
-        {"op": "upsert", "path": "d/new.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/b"},
-        {"op": "delete", "path": "d/keep.md"},
-        {"op": "upsert", "path": "d/bad.md", "mtime": 1, "size": 1, "content_url": "http://169.254.169.254/"},
-    ]}
-    r = await c.post(f"/api/kb/{kb_id}/events", json=mixed, headers=api["svc"])
-    assert r.status_code == 422
-    paths = {d["path"] for d in (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()}
-    assert paths == {"d/keep.md"}  # 前面的 upsert 没生效，delete 也没执行
-
-
 async def test_collection_name_normalized_on_update(api):
     """建库存的是 strip 后的名字，改名也必须一致：否则 " foo " 能绕过 (owner,name)
     唯一索引落出肉眼重复的名字；纯空白名字也要拒（codex 八轮 review）。"""
@@ -1272,65 +923,11 @@ async def test_upload_source_created_once_under_concurrency(api):
 
     rs = await asyncio.gather(up(b"aaa"), up(b"bbb"), up(b"ccc"))
     assert all(r.status_code == 202 for r in rs)
-    sources = (await c.get(f"/api/kb/{kb_id}", headers=api["alice"])).json()["sources"]
-    assert len([s for s in sources if s["type"] == "upload"]) == 1
+    n = api["store"]._w.execute("SELECT COUNT(*) AS n FROM kb_sources WHERE kb_id=?", (kb_id,)).fetchone()["n"]
+    assert n == 1
     # 同名文件是覆盖语义，只该有一份文档
     docs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()
     assert len([d for d in docs if d["path"] == "same.md"]) == 1
-
-
-async def test_lookup_paths_with_commas(api):
-    """路径里合法地可以带逗号；用逗号分隔多路径的话会被切成两个不相干的路径，真实文件
-    反而标不出「已入库」。改成重复传参后要能正确命中（codex 十一轮 review）。"""
-    c = api["c"]
-    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
-    body = {"type": "bos_file", "root_path": "docs/Q1,Q2", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-
-    tricky = "docs/Q1,Q2/report.pdf"
-    r = await c.get("/api/kb/sources/lookup", params=[("paths", tricky)], headers=api["alice"])
-    assert r.status_code == 200
-    # 带逗号的整条路径必须原样匹配到这个库，而不是被切成 "docs/Q1" 和 "Q2/report.pdf"
-    assert list(r.json()) == [tricky]
-    assert r.json()[tricky][0]["kb_id"] == kb_id
-    # 多个路径靠重复传参，互不干扰
-    r = await c.get(
-        "/api/kb/sources/lookup",
-        params=[("paths", tricky), ("paths", "别的/x")],
-        headers=api["alice"],
-    )
-    assert list(r.json()) == [tricky]
-
-
-async def test_upsert_event_requires_content_url(api):
-    """upsert 事件缺 content_url 时必须当场 422：放行的话事件被算作已接受、返回 202 并
-    入队，然后 _fetch() 必然因为没有内容源把文档标成 failed——畸形批次拿到成功响应，
-    却在库里留下注定失败的文档（codex 十三轮 review）。"""
-    c = api["c"]
-    kb_id = (await c.post("/api/kb", json={"name": "库"}, headers=api["alice"])).json()["id"]
-    body = {"type": "bos_file", "root_path": "d", "subscription_id": "s1", "owner_user_id": api["alice_id"]}
-    assert (await c.post(f"/api/kb/{kb_id}/sources", json=body, headers=api["svc"])).status_code == 201
-
-    async def push(events):
-        return await c.post(f"/api/kb/{kb_id}/events", json={"subscription_id": "s1", "events": events}, headers=api["svc"])
-
-    # 缺字段 / 空串都要拒，且整批不生效
-    for bad in ({"op": "upsert", "path": "d/a.md", "mtime": 1, "size": 1},
-                {"op": "upsert", "path": "d/a.md", "mtime": 1, "size": 1, "content_url": ""}):
-        r = await push([bad])
-        # 断言必须落到"缺少 content_url"这句话上：空串也会被 origin 校验拒掉并返回
-        # 另一句同样含 content_url 的错误，只查子串的话两种实现都能过，测不出区别。
-        assert r.status_code == 422 and "缺少 content_url" in r.text, r.text
-    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json() == []
-
-    # 不支持的扩展名照旧是"跳过"而不是报错——预校验必须和应用循环的判定保持一致，
-    # 否则 bos 推一张没有 content_url 的图片就会把整批打成 422
-    r = await push([{"op": "upsert", "path": "d/pic.png", "mtime": 1, "size": 1}])
-    assert r.status_code == 202 and r.json()["accepted"] == 0
-
-    # 正常事件仍然放行
-    r = await push([{"op": "upsert", "path": "d/ok.md", "mtime": 1, "size": 1, "content_url": "http://bos.internal/x"}])
-    assert r.status_code == 202 and r.json()["accepted"] == 1
 
 
 async def test_unsupported_upload_and_failed_doc(api):
@@ -1382,6 +979,36 @@ async def test_reupload_same_name_replaces_source_file(api):
     now = [f for f in Path(settings.kb_files_dir).rglob("*") if f.is_file()]
     assert len(old) == 1 and len(now) == 1 and old[0] != now[0]
     assert now[0].read_bytes() == b"v2" and not old[0].exists()
+
+
+async def test_document_file_and_chunks_endpoints(api):
+    """预览页靠这两个接口：源文件字节（pdf 内联）、切片文本（其他类型）。鉴权 = 库可见。"""
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    body = "# 总则\n\n毛利率下降。".encode()
+    doc = (await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", body, "text/markdown"))], headers=api["alice"])).json()[0]
+    await api["drain"]()
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}", headers=api["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "ready"
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["alice"])
+    assert r.status_code == 200 and r.content == body
+    assert r.headers["content-disposition"].startswith("attachment")  # 只有 pdf 才 inline
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])
+    assert r.status_code == 200 and r.json()[0]["meta"]["heading"] == "总则" and "毛利率" in r.json()[0]["text"]
+    assert r.headers["x-total-count"] == "1"
+    # 分页：limit/offset + 总数；page 过滤在 SQL 里
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks?limit=1&offset=1", headers=api["alice"])
+    assert r.status_code == 200 and r.json() == [] and r.headers["x-total-count"] == "1"
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks?page=2", headers=api["alice"])).json() == []
+    # 同名重传 → 行回 pending：旧切片不再对外给（/file 已是新字节，切片却是旧版本）
+    await c.post(f"/api/kb/{kb_id}/upload", files=[("files", ("a.md", b"# v2", "text/markdown"))], headers=api["alice"])
+    r = await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])
+    assert r.status_code == 200 and r.json() == [] and r.headers["x-total-count"] == "0"
+    await api["drain"]()
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["alice"])).json()[0]["text"] == "# v2"
+    # bob 看不见这个库 → 404，不泄露文件
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/file", headers=api["bob"])).status_code == 404
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{doc['id']}/chunks", headers=api["bob"])).status_code == 404
 
 
 def test_old_schema_db_is_rebuilt_by_replacing_file(tmp_path):

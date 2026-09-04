@@ -1,4 +1,4 @@
-"""索引流水线：pending 文档 → 拉内容 → 解析 → 切片 → 写 FTS。
+"""索引流水线：pending 文档 → 读源文件 → 解析 → 切片 → 写 FTS。
 
 一个后台协程串行消费（SQLite 单 writer 天然匹配）；按 owner
 轮转取任务，一个人的大导入不饿死别人。进程内单例，lifespan 里 start/stop。
@@ -10,47 +10,13 @@ import asyncio
 import hashlib
 import logging
 from pathlib import Path
-from urllib.parse import urlsplit
-
-import httpx
 
 from ..config import settings
-from ..endpoints import optional_service_url
 from .chunk import chunk_pages
 from .parse import UnsupportedFile, parse_bytes
 from .store import KBStore
 
 logger = logging.getLogger(__name__)
-
-_MAX_FETCH_BYTES = 50 * 1024 * 1024
-
-
-def content_url_allowed(url: str) -> bool:
-    """``content_url`` 是否允许拉取——origin 必须精确等于内部投影里的 bos 地址。
-
-    bos 事件里的 ``content_url`` 是它自己签发的下载链接，永远落在自己 origin 上；
-    放开成"任意 http(s) 地址"等于把索引器变成一个能被调用方指挥的内网请求代理
-    （抓到的正文还会进索引、能被搜索读出来）。禁重定向只挡住了重定向型 SSRF，
-    挡不住直接写内网地址，所以这里按 origin 白名单做硬门。
-    bos 没配 = 没有任何允许的 origin，一律拒绝（fail closed）。
-    """
-    base = optional_service_url("os")
-    if not base:
-        return False
-    try:
-        parts, bos = urlsplit(url), urlsplit(base)
-    except ValueError:
-        return False
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        return False
-    # 比 scheme + netloc（含端口）整体，不做前缀/后缀匹配：``bos.example.com.evil.tld``
-    # 这类同前缀域名必须判否。netloc 里可能带 userinfo，用 hostname/port 拆开比更稳。
-    try:
-        same_host = (parts.hostname or "").lower() == (bos.hostname or "").lower()
-        same_port = parts.port == bos.port
-    except ValueError:
-        return False
-    return parts.scheme == bos.scheme and same_host and same_port
 
 _store: KBStore | None = None
 _indexer: "Indexer | None" = None
@@ -140,30 +106,9 @@ class Indexer:
             self._last_owner = doc.get("owner_user_id") or ""
 
     async def _fetch(self, doc: dict) -> bytes:
-        if doc.get("local_path"):
-            p = Path(doc["local_path"])
-            return await asyncio.to_thread(p.read_bytes)
-        url = doc.get("content_url") or ""
-        if not url:
-            raise RuntimeError("文档没有可拉取的内容来源")
-        if not content_url_allowed(url):
-            # 只校验 scheme 不够：调用方（auth 关时甚至是匿名的 require_service）能拿
-            # 到 subscription_id 后入队任意内网地址，抓回来的内容会被索引、再从搜索
-            # 接口读出去——SSRF + 数据外泄。硬门：origin 必须精确等于配置的 bos。
-            raise RuntimeError(f"content_url 不在允许的 bos origin 内: {url[:80]}")
-        headers = {}
-        if settings.blade_os_service_token:
-            headers["Authorization"] = f"Bearer {settings.blade_os_service_token}"
-        # 不跟随重定向（避免跳到别的 origin 带票/内网探测），流式读并封顶。
-        async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout * 4, follow_redirects=False) as c:
-            async with c.stream("GET", url, headers=headers) as resp:
-                resp.raise_for_status()
-                buf = bytearray()
-                async for part in resp.aiter_bytes():
-                    buf.extend(part)
-                    if len(buf) > _MAX_FETCH_BYTES:
-                        raise RuntimeError("内容超过 50MB 上限")
-                return bytes(buf)
+        if not doc.get("local_path"):
+            raise RuntimeError("文档没有源文件")
+        return await asyncio.to_thread(Path(doc["local_path"]).read_bytes)
 
     async def process(self, doc: dict) -> None:
         doc_id = int(doc["id"])
@@ -225,22 +170,3 @@ def get_indexer() -> Indexer:
 def reset_indexer() -> None:
     global _indexer
     _indexer = None
-
-
-async def notify_bos_unsubscribe(subscription_ids: list[str]) -> None:
-    """bh 删库/解绑 → 通知 bos 撤订阅（后端互调，走内部投影）。bos 没配就算了；
-    失败只记日志（bos 侧有对账）。"""
-    if not subscription_ids:
-        return
-    base = optional_service_url("os")
-    if not base:
-        return
-    headers = {"Authorization": f"Bearer {settings.blade_os_service_token}"} if settings.blade_os_service_token else {}
-    async with httpx.AsyncClient(timeout=settings.blade_os_http_timeout, headers=headers) as c:
-        for sid in subscription_ids:
-            try:
-                r = await c.delete(f"{base}/api/v1/kb-subscriptions/{sid}")
-                if r.status_code >= 300 and r.status_code != 404:
-                    logger.warning("kb: 通知 bos 撤订阅 %s 失败: %s %s", sid, r.status_code, r.text[:200])
-            except Exception as exc:
-                logger.warning("kb: 通知 bos 撤订阅 %s 异常: %s", sid, exc)
