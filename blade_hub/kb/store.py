@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import functools
 import json
 import logging
 import re
@@ -36,20 +35,17 @@ def dict_words(user_dict: str) -> tuple[str, ...]:
     return tuple(sorted(w for w in words if w and not w.startswith("#")))
 
 
-@functools.lru_cache(maxsize=64)
-def _tokenizer(words: tuple[str, ...]) -> Any:
-    """带专有名词的 jieba 分词器。jieba.Tokenizer() 初始化要加载主词典（约 1 秒），按词表缓存。"""
-    if not words:
-        return jieba
-    t = jieba.Tokenizer()
-    for w in words:
-        t.add_word(w)
-    return t
-
-
 def tokenize(text: str, words: tuple[str, ...] = ()) -> str:
-    """jieba 搜索模式分词 → 空格串，喂 FTS5 unicode61。中英统一小写，去标点。words 是库的专有名词。"""
-    toks = [t.lower() for t in _tokenizer(words).lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
+    """jieba 搜索模式分词 → 空格串，喂 FTS5 unicode61。中英统一小写，去标点。
+
+    words 是库的专有名词：不另起 jieba.Tokenizer（每个实例都要加载整份主词典，几十 MB，
+    按词表缓存几个就能把小盒子吃满），而是在默认分词之外把文本里出现的整词追加进 token 串。
+    FTS 这边 token 顺序和位置无所谓（查询是 OR、不做短语），整词能命中就够了。
+    """
+    toks = [t.lower() for t in jieba.lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
+    if words:
+        low = text.lower()
+        toks += [w.lower() for w in words if w.lower() in low]
     return " ".join(toks)
 
 
@@ -58,9 +54,7 @@ def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
 
     跨库搜时 words 是各库词典的并集：某个词只在库 A 的词典里，查询串同时含整词和拆开的碎词，
     A 的切片按整词命中、其他库按碎词命中，两边都不漏。"""
-    toks = tokenize(text, words).split()
-    if words:
-        toks += tokenize(text).split()  # 默认分词的碎词也带上
+    toks = tokenize(text, words).split()  # 默认碎词 + 命中的整词
     if not toks:
         return ""
     return " OR ".join(f'"{t}"' for t in dict.fromkeys(t for t in toks if t))
@@ -228,11 +222,18 @@ class KBStore:
             cur = int(ver)
             while cur in _ADDITIVE_MIGRATIONS:
                 logger.info("kb: kb.db schema v%d → v%d（加列，数据保留）", cur, cur + 1)
-                for stmt in _ADDITIVE_MIGRATIONS[cur]:
-                    self._w.execute(stmt)
-                cur += 1
-                self._set_meta("schema_version", str(cur))
-            self._w.commit()
+                # 连接是 isolation_level=None（自动提交），加列和版本号必须显式包成一个事务：
+                # 中途断掉会留下「版本还是旧的、列已经加了一半」，之后每次启动都撞 duplicate column
+                self._w.execute("BEGIN")
+                try:
+                    for stmt in _ADDITIVE_MIGRATIONS[cur]:
+                        self._w.execute(stmt)
+                    cur += 1
+                    self._set_meta("schema_version", str(cur))
+                    self._w.execute("COMMIT")
+                except Exception:
+                    self._w.execute("ROLLBACK")
+                    raise
             if cur == SCHEMA_VERSION:
                 return
             ver = str(cur)
@@ -370,11 +371,12 @@ class KBStore:
             self._close_read(conn)
 
     def default_scope_kb_ids(self, user_id: str | None) -> list[int]:
-        """对话里没 @ 时的默认检索范围 = 自己的 + 无主的 + 已安装且仍上架的。匿名：全部。"""
+        """对话里没 @ 时的默认检索范围 = 自己的 + 无主的 + 已安装且仍上架的，且 auto_search 开着。
+        匿名（auth 关）：所有 auto_search 开着的库。"""
         conn = self._read()
         try:
             if user_id is None:
-                rows = conn.execute("SELECT id FROM kb_collections").fetchall()
+                rows = conn.execute("SELECT id FROM kb_collections WHERE auto_search=1").fetchall()
             else:
                 rows = conn.execute(
                     "SELECT id FROM kb_collections WHERE ((owner_user_id=? OR owner_user_id IS NULL) AND auto_search=1)"
@@ -472,11 +474,15 @@ class KBStore:
             self._w.execute("DELETE FROM kb_installs WHERE kb_id=? AND user_id=?", (kb_id, user_id))
 
     def reindex_kb(self, kb_id: int) -> int:
-        """改了切片方式或词典后重建这个库：有源文件的文档打回 pending。"""
+        """改了切片方式或词典后重建这个库：有源文件的文档打回 pending。
+
+        正在 indexing 的也打回：worker 可能已经按旧设置切完了，放过它的话 CAS 照样通过、
+        旧结果永久留下。打回后 status 不再是 indexing，worker 的 ``_still_claimed`` 失败、
+        丢弃旧结果（文件仍被行引用、不会被删），下一轮按新设置重做。"""
         with self._lock:
             cur = self._w.execute(
                 "UPDATE kb_documents SET status='pending', error='', updated_at=?"
-                " WHERE kb_id=? AND local_path != '' AND status NOT IN ('indexing', 'source_missing')",
+                " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'",
                 (_now(), kb_id),
             )
             return cur.rowcount

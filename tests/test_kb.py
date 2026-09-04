@@ -1521,3 +1521,20 @@ async def test_kb_settings_roundtrip_and_reindex(api):
     # 只改描述不重建
     await c.patch(f"/api/kb/{kb_id}", json={"description": "x"}, headers=api["alice"])
     assert (await c.get(f"/api/kb/{kb_id}/status", headers=api["alice"])).json()["documents"]["pending"] == 0
+
+
+def test_reindex_kb_requeues_indexing_documents(tmp_path):
+    """改设置时正在索引的文档也要打回，否则 worker 按旧设置切完的结果会永久留下。"""
+    s = KBStore(tmp_path / "kb.db")
+    kb = s.create_collection(owner_user_id="u", name="k")
+    src = s.add_source(kb["id"])
+    f = tmp_path / "a.md"
+    f.write_text("x")
+    doc_id, _ = s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a", mtime=1, size=1, local_path=str(f))
+    snap = s.claim(doc_id)
+    assert snap and snap["status"] == "indexing"
+    assert s.reindex_kb(kb["id"]) == 1
+    assert s.get_document(doc_id)["status"] == "pending"
+    assert s.replace_chunks(doc_id, kb["id"], [ChunkIn(0, "旧结果")], snapshot=snap) is False  # CAS 丢弃旧结果
+    assert f.exists()
+    s.close()
