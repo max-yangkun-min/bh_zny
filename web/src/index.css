@@ -92,6 +92,9 @@ body {
   content: "";
   position: absolute;
   inset: 0;
+  /* 纯装饰层。它铺满整张卡片且画在子元素之上，不放行点击的话，卡片里的链接/按钮
+     全都点不到（知识库列表卡片是 div 包 Link + 安装按钮，就被它挡死过）。 */
+  pointer-events: none;
   border-radius: 0.75rem;
   padding: 1px;
   background: linear-gradient(135deg, #6366f1, #8b5cf6, #3b82f6);
