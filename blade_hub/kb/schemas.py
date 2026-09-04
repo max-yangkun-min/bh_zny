@@ -93,7 +93,7 @@ class RejectIn(BaseModel):
 
 
 class FromBosIn(BaseModel):
-    paths: list[str] = Field(min_length=1, max_length=50)
+    paths: list[str] = Field(min_length=1, max_length=50)  # 文件或目录；目录递归展开，最多 200 个文件
 
 
 class FromBosError(BaseModel):

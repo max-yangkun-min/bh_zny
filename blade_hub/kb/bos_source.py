@@ -69,6 +69,10 @@ class BosFiles:
         async with self.client() as c:
             return (await self._get(c, "list", path=path)).json()
 
+    async def stat_any(self, client: httpx.AsyncClient, path: str) -> dict:
+        """stat 的原始结果（文件或目录都行；展开目录用）。"""
+        return (await self._get(client, "stat", path=path)).json()
+
     async def stat(self, client: httpx.AsyncClient, path: str) -> BosStat:
         d = (await self._get(client, "stat", path=path)).json()
         if d.get("is_dir"):

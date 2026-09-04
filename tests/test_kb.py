@@ -1047,11 +1047,14 @@ def bos(api):
     import respx
 
     files: dict[str, tuple[bytes, int]] = {}
+    dirs: set[str] = set()
     seen_auth: list[str] = []
 
     def _stat(request):
         seen_auth.append(request.headers.get("authorization", ""))
         p = request.url.params.get("path", "")
+        if p in dirs:
+            return httpx.Response(200, json={"name": p.rsplit("/", 1)[-1], "path": p, "is_dir": True, "size": 0, "modified": 0, "created": 0})
         if p not in files:
             return httpx.Response(404, json={"detail": "not found"})
         data, mtime = files[p]
@@ -1065,9 +1068,15 @@ def bos(api):
 
     def _list(request):
         p = request.url.params.get("path", "").strip("/")
+        def parent(k: str) -> str:
+            return k.rsplit("/", 1)[0] if "/" in k else ""
+
         items = [
             {"name": k.rsplit("/", 1)[-1], "path": k, "is_dir": False, "size": len(v[0]), "modified": v[1]}
-            for k, v in files.items() if k.rsplit("/", 1)[0] == p or (p == "" and "/" not in k)
+            for k, v in files.items() if parent(k) == p
+        ] + [
+            {"name": d.rsplit("/", 1)[-1], "path": d, "is_dir": True, "size": None, "modified": 0}
+            for d in dirs if parent(d) == p
         ]
         return httpx.Response(200, json={"path": p, "items": items})
 
@@ -1075,7 +1084,7 @@ def bos(api):
         m.get("http://bos.internal/api/v1/files/stat").mock(side_effect=_stat)
         m.get("http://bos.internal/api/v1/files/download").mock(side_effect=_download)
         m.get("http://bos.internal/api/v1/files/list").mock(side_effect=_list)
-        yield {"files": files, "auth": seen_auth}
+        yield {"files": files, "dirs": dirs, "auth": seen_auth}
 
 
 async def test_bos_source_pull_refresh_and_missing(api, bos):
@@ -1550,3 +1559,18 @@ async def test_user_dict_only_in_detail_not_list(api):
     assert kb["user_dict"] == "智能作战筹划"
     assert (await c.get("/api/kb", headers=api["alice"])).json()[0]["user_dict"] is None
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["user_dict"] == "智能作战筹划"
+
+
+async def test_from_bos_expands_folders(api, bos):
+    c = api["c"]
+    kb_id = (await c.post("/api/kb", json={"name": "k"}, headers=api["alice"])).json()["id"]
+    bos["files"]["docs/a.md"] = (b"a", 1)
+    bos["files"]["docs/sub/b.md"] = (b"b", 1)
+    bos["files"]["docs/sub/pic.png"] = (b"p", 1)
+    bos["files"]["other.md"] = (b"o", 1)
+    bos["dirs"].update({"docs", "docs/sub"})
+    r = await c.post(f"/api/kb/{kb_id}/documents/from-bos", json={"paths": ["docs", "other.md"]}, headers=api["alice"])
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert sorted(d["source_path"] for d in body["documents"]) == ["docs/a.md", "docs/sub/b.md", "other.md"]
+    assert body["errors"] == []  # 目录展开时不支持的 png 直接跳过，不算错

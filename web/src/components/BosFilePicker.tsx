@@ -68,9 +68,13 @@ export default function BosFilePicker({
           {!loading && items.filter(ok).map((f) => (
             <label key={f.path} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-gray-200 hover:bg-gray-800">
               {f.is_dir ? (
-                <button type="button" onClick={() => setPath(f.path)} className="flex flex-1 items-center gap-2 text-left">
-                  <Folder className="h-4 w-4 text-sky-400" /> {f.name}
-                </button>
+                <>
+                  <input type="checkbox" checked={picked.has(f.path)} onChange={() => toggle(f.path)} title="勾选整个文件夹" />
+                  <button type="button" onClick={() => setPath(f.path)} className="flex flex-1 items-center gap-2 text-left">
+                    <Folder className="h-4 w-4 text-sky-400" /> {f.name}
+                    <span className="text-xs text-gray-500">进入</span>
+                  </button>
+                </>
               ) : (
                 <>
                   <input type="checkbox" checked={picked.has(f.path)} disabled={full && !picked.has(f.path)} onChange={() => toggle(f.path)} />
@@ -83,7 +87,7 @@ export default function BosFilePicker({
         </div>
         <div className="flex items-center justify-between border-t border-gray-800 px-4 py-3">
           <span className={`text-xs ${full ? "text-amber-300" : "text-gray-500"}`}>
-            已选 {picked.size}/{MAX_PICK} 个文件{full ? "，一次最多 50 个，请分批加入" : "；加入后是一份副本，网盘里改了要点「刷新」"}
+            已选 {picked.size}/{MAX_PICK} 项{full ? "，一次最多 50 项，请分批加入" : "；文件夹会连子目录里支持的文件一起导入（一次最多 200 个）。加入后是一份副本，网盘里改了要点「刷新」"}
           </span>
           <button
             type="button"

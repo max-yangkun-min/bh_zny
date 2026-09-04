@@ -689,6 +689,57 @@ async def _pull_from_bos(
     return row
 
 
+_BOS_EXPAND_MAX_FILES = 200
+_BOS_EXPAND_MAX_DEPTH = 5
+
+
+async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str], list[FromBosError]]:
+    """把用户选的路径展开成文件列表：目录递归列出里面支持的文件（最多 200 个、5 层），文件原样。
+
+    列目录用 bos 的 list 接口，一层一个请求；超过上限就停，剩下的路径进 errors 让用户分批。"""
+    files: list[str] = []
+    errors: list[FromBosError] = []
+    seen: set[str] = set()
+
+    async def walk(path: str, depth: int) -> None:
+        if len(files) >= _BOS_EXPAND_MAX_FILES:
+            return
+        if depth > _BOS_EXPAND_MAX_DEPTH:
+            errors.append(FromBosError(path=path, error=f"目录层级超过 {_BOS_EXPAND_MAX_DEPTH} 层，未进入"))
+            return
+        try:
+            listing = await bos.list_dir(path)
+        except BosSourceError as exc:
+            errors.append(FromBosError(path=path, error=str(exc)))
+            return
+        for item in listing.get("items") or []:
+            p = str(item.get("path") or "").lstrip("/")
+            if not p or p in seen:
+                continue
+            if item.get("is_dir"):
+                await walk(p, depth + 1)
+            elif PurePosixPath(p).suffix.lower() in SUPPORTED_EXT:
+                if len(files) >= _BOS_EXPAND_MAX_FILES:
+                    errors.append(FromBosError(path=path, error=f"一次最多导入 {_BOS_EXPAND_MAX_FILES} 个文件，这个目录没有导完，请分批"))
+                    return
+                seen.add(p)
+                files.append(p)
+
+    async with bos.client() as client:
+        for p in paths:
+            try:
+                st = await bos.stat_any(client, p)
+            except BosSourceError as exc:
+                errors.append(FromBosError(path=p, error=str(exc)))
+                continue
+            if st.get("is_dir"):
+                await walk(p, 1)
+            elif p not in seen:
+                seen.add(p)
+                files.append(p)
+    return files, errors
+
+
 @router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)
 async def add_documents_from_bos(
     kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access),
@@ -699,13 +750,16 @@ async def add_documents_from_bos(
     _require_edit(kb, user_id)
     bos = BosFiles.from_request(request)
     out = FromBosOut()
+    # 选的可能是目录：先展开成文件列表（目录递归、只收支持的类型、封顶 200）
+    expanded, expand_errors = await _expand_bos_paths(bos, [x.lstrip("/") for x in body.paths if x.strip()])
+    out.errors.extend(expand_errors)
     total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
     async with _quota_lock(user_id), bos.client() as client:
         quota_left = await _quota_left(user_id, is_admin)
         quota_delta = 0  # 配额看净增量（替换只算差额），和 200MB 的传输预算 total 分开记
         bos_src = await _source(kb_id, "bos") if quota_left is not None else None
         # 只去掉开头的 /，不动空白：网盘里合法的文件名可以以空格开头/结尾，改了就指向别的文件
-        for p in dict.fromkeys(x.lstrip("/") for x in body.paths if x.strip()):
+        for p in dict.fromkeys(expanded):
             try:
                 async with _bos_lock(kb_id, p):
                     prev = 0 if bos_src is None else await asyncio.to_thread(get_store().document_size_by_path, bos_src["id"], p)
