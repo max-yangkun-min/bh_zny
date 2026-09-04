@@ -16,24 +16,28 @@ export interface PromptOptions {
 export function usePrompt() {
   const [state, setState] = useState<{ opts: PromptOptions; resolve: (v: string | null) => void } | null>(null);
   const [value, setValue] = useState("");
-
-  const prompt = useCallback((opts: PromptOptions) => {
-    setValue("");
-    return new Promise<string | null>((resolve) => setState({ opts, resolve }));
-  }, []);
-
-  const finish = useCallback((v: string | null) => {
-    setState((s) => {
-      s?.resolve(v);
-      return null;
-    });
-  }, []);
-
   // 原生 <dialog>.showModal()：浏览器负责焦点圈定、背景 inert、Esc 关闭，不用自己写焦点陷阱
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (state && ref.current && !ref.current.open) ref.current.showModal();
   }, [state]);
+
+  const opener = useRef<HTMLElement | null>(null);
+  const prompt = useCallback((opts: PromptOptions) => {
+    setValue("");
+    opener.current = document.activeElement as HTMLElement | null; // 关掉后焦点回到打开它的按钮
+    return new Promise<string | null>((resolve) => setState({ opts, resolve }));
+  }, []);
+
+  const finish = useCallback((v: string | null) => {
+    // 先 close() 再卸载：直接移除一个打开着的 dialog 不会走它的关闭聚焦流程，焦点会掉到 body
+    if (ref.current?.open) ref.current.close();
+    setState((s) => {
+      s?.resolve(v);
+      return null;
+    });
+    opener.current?.focus();
+  }, []);
 
   const dialog = state
     ? createPortal(
