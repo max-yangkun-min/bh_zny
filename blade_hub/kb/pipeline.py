@@ -123,7 +123,8 @@ class Indexer:
             data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
             pages = await asyncio.to_thread(parse_bytes, snap["path"], data)
-            chunks = chunk_pages(pages)
+            kb = await asyncio.to_thread(self.store.get_collection, kb_id)
+            chunks = chunk_pages(pages, mode=(kb or {}).get("chunk_mode") or "section")
             written = await asyncio.to_thread(self.store.replace_chunks, doc_id, kb_id, chunks, snapshot=snap)
             if not written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])

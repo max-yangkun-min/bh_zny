@@ -97,7 +97,7 @@ export default function KbListPage() {
         ))}
       </div>
 
-      {creating && <KbCreateDialog onClose={() => setCreating(false)} onCreated={(id) => navigate(`/kb/${id}`)} />}
+      {creating && <KbCreateDialog onClose={() => setCreating(false)} onSaved={(id) => navigate(`/kb/${id}`)} />}
 
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>}
 

@@ -13,6 +13,10 @@ export interface KbCollection {
   installed: boolean;
   reviewed_at: string | null;
   reject_reason: string;
+  auto_search: boolean;
+  agent_hint: string;
+  chunk_mode: "section" | "fixed";
+  user_dict: string;
   doc_count: number;
   ready_count: number;
   created_at: string;
@@ -67,10 +71,10 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
-export const createKb = (body: { name: string; description?: string }) =>
-  fetchJSON<KbCollection>(BASE, json(body));
+export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict">;
+export const createKb = (body: KbSettings) => fetchJSON<KbCollection>(BASE, json(body));
 export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
-export const updateKb = (id: number, body: Partial<Pick<KbCollection, "name" | "description">>) =>
+export const updateKb = (id: number, body: Partial<KbSettings>) =>
   fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });
 export const deleteKb = (id: number) => fetchJSON<void>(`${BASE}/${id}`, { method: "DELETE" });
 // 后端默认 limit=200，不传分页参数就永远只看得到前 200 份——超出的文档在 UI 上

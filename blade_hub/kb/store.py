@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -29,18 +30,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def tokenize(text: str) -> str:
-    """jieba 搜索模式分词 → 空格串，喂 FTS5 unicode61。中英统一小写，去标点。"""
-    toks = [t.lower() for t in jieba.lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
+def dict_words(user_dict: str) -> tuple[str, ...]:
+    """库的专有名词词典：一行一个词，# 开头是注释。去重、排序，好当缓存键。"""
+    words = {ln.strip() for ln in (user_dict or "").splitlines()}
+    return tuple(sorted(w for w in words if w and not w.startswith("#")))
+
+
+@functools.lru_cache(maxsize=64)
+def _tokenizer(words: tuple[str, ...]) -> Any:
+    """带专有名词的 jieba 分词器。jieba.Tokenizer() 初始化要加载主词典（约 1 秒），按词表缓存。"""
+    if not words:
+        return jieba
+    t = jieba.Tokenizer()
+    for w in words:
+        t.add_word(w)
+    return t
+
+
+def tokenize(text: str, words: tuple[str, ...] = ()) -> str:
+    """jieba 搜索模式分词 → 空格串，喂 FTS5 unicode61。中英统一小写，去标点。words 是库的专有名词。"""
+    toks = [t.lower() for t in _tokenizer(words).lcut_for_search(text) if _TOKEN_RE.fullmatch(t)]
     return " ".join(toks)
 
 
-def fts_query(text: str) -> str:
-    """查询串：每个 token 加引号、OR 连接（召回优先，排序交给 bm25/RRF）。"""
-    toks = [t for t in tokenize(text).split() if t]
+def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
+    """查询串：每个 token 加引号、OR 连接（召回优先，排序交给 bm25）。
+
+    跨库搜时 words 是各库词典的并集：某个词只在库 A 的词典里，查询串同时含整词和拆开的碎词，
+    A 的切片按整词命中、其他库按碎词命中，两边都不漏。"""
+    toks = tokenize(text, words).split()
+    if words:
+        toks += tokenize(text).split()  # 默认分词的碎词也带上
     if not toks:
         return ""
-    return " OR ".join(f'"{t}"' for t in dict.fromkeys(toks))
+    return " OR ".join(f'"{t}"' for t in dict.fromkeys(t for t in toks if t))
 
 
 @dataclass
@@ -76,6 +99,12 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   reviewed_by TEXT NOT NULL DEFAULT '',
   reviewed_at TEXT,
   reject_reason TEXT NOT NULL DEFAULT '',
+  -- 库级设置（v6）：auto_search=主人的库是否进对话默认检索范围；agent_hint=给智能助手的使用说明；
+  -- chunk_mode=section(按页/按标题) | fixed(固定长度)；user_dict=专有名词词典（一行一个词，喂 jieba）
+  auto_search INTEGER NOT NULL DEFAULT 1,
+  agent_hint TEXT NOT NULL DEFAULT '',
+  chunk_mode TEXT NOT NULL DEFAULT 'section',
+  user_dict TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -146,7 +175,16 @@ END;
 """
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+# v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
+_ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    5: [
+        "ALTER TABLE kb_collections ADD COLUMN auto_search INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE kb_collections ADD COLUMN agent_hint TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_collections ADD COLUMN chunk_mode TEXT NOT NULL DEFAULT 'section'",
+        "ALTER TABLE kb_collections ADD COLUMN user_dict TEXT NOT NULL DEFAULT ''",
+    ],
+}
 # v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
 # v4 → v5：文档加网盘来源字段（source_type / source_path）。
 # 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
@@ -186,6 +224,18 @@ class KBStore:
         ver = self._get_meta("schema_version")
         if ver == str(SCHEMA_VERSION):
             return
+        if ver is not None and ver.isdigit() and int(ver) in _ADDITIVE_MIGRATIONS:
+            cur = int(ver)
+            while cur in _ADDITIVE_MIGRATIONS:
+                logger.info("kb: kb.db schema v%d → v%d（加列，数据保留）", cur, cur + 1)
+                for stmt in _ADDITIVE_MIGRATIONS[cur]:
+                    self._w.execute(stmt)
+                cur += 1
+                self._set_meta("schema_version", str(cur))
+            self._w.commit()
+            if cur == SCHEMA_VERSION:
+                return
+            ver = str(cur)
         if ver is not None and ver.isdigit() and int(ver) > SCHEMA_VERSION:
             # 比本版本还新：多半是回滚了 bh 镜像。删库重建会把新版本的数据全丢，拒绝启动让人来处理。
             raise RuntimeError(f"kb.db schema v{ver} 比本版本支持的 v{SCHEMA_VERSION} 新，拒绝启动（请升级 bh 或备份后删除 kb.db）")
@@ -244,13 +294,16 @@ class KBStore:
         )
 
     # ------------------------------------------------------------ collections
-    def create_collection(self, *, owner_user_id: str | None, name: str, description: str = "") -> dict:
+    def create_collection(
+        self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
+        agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "",
+    ) -> dict:
         now = _now()
         with self._lock:
             cur = self._w.execute(
-                "INSERT INTO kb_collections(owner_user_id,name,description,created_at,updated_at)"
-                " VALUES(?,?,?,?,?)",
-                (owner_user_id, name.strip(), description, now, now),
+                "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict, now, now),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
 
@@ -263,7 +316,12 @@ class KBStore:
             self._close_read(conn)
 
     def update_collection(self, kb_id: int, **fields: Any) -> dict | None:
-        allowed = {k: v for k, v in fields.items() if k in {"name", "description"} and v is not None}
+        allowed = {
+            k: v for k, v in fields.items()
+            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict"} and v is not None
+        }
+        if "auto_search" in allowed:
+            allowed["auto_search"] = int(bool(allowed["auto_search"]))
         if "name" in allowed:
             # 和 create_collection 的 name.strip() 对齐：两边不一致的话 " foo " 能绕过
             # (owner, name) 唯一索引，落出肉眼重复的名字。schema 层已经归一化过，这里
@@ -319,7 +377,7 @@ class KBStore:
                 rows = conn.execute("SELECT id FROM kb_collections").fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id FROM kb_collections WHERE owner_user_id=? OR owner_user_id IS NULL"
+                    "SELECT id FROM kb_collections WHERE ((owner_user_id=? OR owner_user_id IS NULL) AND auto_search=1)"
                     " OR (visibility='public' AND id IN (SELECT kb_id FROM kb_installs WHERE user_id=?))",
                     (user_id, user_id),
                 ).fetchall()
@@ -412,6 +470,30 @@ class KBStore:
     def uninstall(self, kb_id: int, user_id: str) -> None:
         with self._lock:
             self._w.execute("DELETE FROM kb_installs WHERE kb_id=? AND user_id=?", (kb_id, user_id))
+
+    def reindex_kb(self, kb_id: int) -> int:
+        """改了切片方式或词典后重建这个库：有源文件的文档打回 pending。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='pending', error='', updated_at=?"
+                " WHERE kb_id=? AND local_path != '' AND status NOT IN ('indexing', 'source_missing')",
+                (_now(), kb_id),
+            )
+            return cur.rowcount
+
+    def kb_dict_words(self, kb_ids: Sequence[int]) -> tuple[str, ...]:
+        """这些库的专有名词并集（检索用）。"""
+        if not kb_ids:
+            return ()
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(kb_ids))
+            words: set[str] = set()
+            for r in conn.execute(f"SELECT user_dict FROM kb_collections WHERE id IN ({q})", list(kb_ids)):
+                words.update(dict_words(r["user_dict"]))
+            return tuple(sorted(words))
+        finally:
+            self._close_read(conn)
 
     def reindex_all(self) -> int:
         """换分词或切片规则后全量重建：有源文件的文档全部打回 pending（网盘里已不存在的除外，
@@ -756,15 +838,17 @@ class KBStore:
                     self._w.execute("ROLLBACK")
                     return False
                 row = self._w.execute("SELECT title FROM kb_documents WHERE id=?", (doc_id,)).fetchone()
-                title_tokens = tokenize(row["title"] if row else "")
+                kb_row = self._w.execute("SELECT user_dict FROM kb_collections WHERE id=?", (kb_id,)).fetchone()
+                words = dict_words(kb_row["user_dict"]) if kb_row else ()
+                title_tokens = tokenize(row["title"] if row else "", words)
                 self._delete_doc_index(doc_id)
                 for ch in chunks:
                     self._w.execute(
                         "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,title_tokens,heading_tokens,meta_json)"
                         " VALUES(?,?,?,?,?,?,?,?)",
                         (
-                            kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text), title_tokens,
-                            tokenize(str(ch.meta.get("heading") or "")), json.dumps(ch.meta, ensure_ascii=False),
+                            kb_id, doc_id, ch.ord, ch.text, tokenize(ch.text, words), title_tokens,
+                            tokenize(str(ch.meta.get("heading") or ""), words), json.dumps(ch.meta, ensure_ascii=False),
                         ),
                     )
                 self._w.execute(
@@ -792,7 +876,7 @@ class KBStore:
             return []
         if candidates <= 0:
             candidates = max(30, top_k)
-        fq = fts_query(query)
+        fq = fts_query(query, self.kb_dict_words(kb_ids))
         if not fq:
             return []
         conn = self._read()

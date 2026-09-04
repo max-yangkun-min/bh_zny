@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   FolderOpen,
+  Settings,
   FolderSync,
   Loader2,
   RefreshCw,
@@ -39,8 +40,9 @@ import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useConfirm } from "../components/useConfirm";
 import { headerActionClass } from "../components/PageHeader";
-import { VIS } from "./kbVisibility";
+import { CHUNK_MODES, VIS } from "./kbVisibility";
 import BosFilePicker from "../components/BosFilePicker";
+import KbCreateDialog from "../components/KbCreateDialog";
 
 const STATUS: Record<KbDocument["status"], { label: string; cls: string }> = {
   pending: { label: "排队中", cls: "text-amber-300 bg-amber-500/10 border-amber-500/30" },
@@ -77,6 +79,7 @@ export default function KbDetailPage() {
 
   const [visBusy, setVisBusy] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -235,6 +238,16 @@ export default function KbDetailPage() {
     <div className="space-y-6">
       {dialog}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
+      {editing && kb && (
+        <KbCreateDialog
+          kb={kb}
+          onClose={() => setEditing(false)}
+          onSaved={async () => {
+            setEditing(false);
+            await load();
+          }}
+        />
+      )}
       <Link to="/kb" className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
         <ArrowLeft className="h-4 w-4" /> 全部知识库
       </Link>
@@ -258,6 +271,10 @@ export default function KbDetailPage() {
           )}
           {canEdit && (
             <>
+              <button type="button" onClick={() => setEditing(true)} className={headerActionClass}>
+                <Settings className="h-4 w-4" />
+                <span>设置</span>
+              </button>
               <input ref={fileRef} type="file" multiple className="hidden" accept={kbSupportedExt.length ? kbSupportedExt.join(",") : undefined} onChange={(e) => void onUpload(e.target.files)} />
               <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={headerActionClass}>
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
@@ -347,6 +364,44 @@ export default function KbDetailPage() {
           )}
           {canEdit && kb.visibility === "pending" && <p className="mt-2 text-xs text-gray-500">等待管理员审核；通过后所有人可在市场看到并安装。</p>}
         </div>
+      </div>
+
+      {/* 设置 */}
+      <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
+        <div className="flex items-center justify-between">
+          <p className="text-xs uppercase tracking-wide text-gray-500">设置</p>
+          {canEdit && (
+            <button type="button" onClick={() => setEditing(true)} className="text-xs text-sky-400 hover:underline">编辑</button>
+          )}
+        </div>
+        <dl className="mt-2 grid gap-x-6 gap-y-2 text-sm md:grid-cols-2">
+          <div>
+            <dt className="text-xs text-gray-500">参与对话的默认检索</dt>
+            <dd className="text-gray-200">{kb.auto_search ? "开：智能助手需要资料时会自动来这里找" : "关：只有 @ 到它才检索"}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-gray-500">切片方式</dt>
+            <dd className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</dd>
+          </div>
+          <div className="md:col-span-2">
+            <dt className="text-xs text-gray-500">给智能助手的使用说明</dt>
+            <dd className="whitespace-pre-wrap text-gray-200">{kb.agent_hint || <span className="text-gray-500">未填</span>}</dd>
+          </div>
+          <div className="md:col-span-2">
+            <dt className="text-xs text-gray-500">专有名词词典</dt>
+            <dd className="text-gray-200">
+              {kb.user_dict ? (
+                <span className="flex flex-wrap gap-1.5">
+                  {kb.user_dict.split("\n").map((w) => w.trim()).filter((w) => w && !w.startsWith("#")).map((w) => (
+                    <span key={w} className="rounded-full border border-gray-700 bg-gray-950 px-2 py-0.5 text-xs">{w}</span>
+                  ))}
+                </span>
+              ) : (
+                <span className="text-gray-500">未填</span>
+              )}
+            </dd>
+          </div>
+        </dl>
       </div>
 
       {/* 测一下 */}

@@ -1,30 +1,51 @@
 import { useState } from "react";
-import { Loader2, X } from "lucide-react";
-import { createKb } from "../api/kbClient";
+import { ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
+import { createKb, updateKb, type KbCollection, type KbSettings } from "../api/kbClient";
+import { CHUNK_MODES } from "../pages/kbVisibility";
 
 interface Props {
+  /** 传了就是编辑；不传是新建 */
+  kb?: KbCollection;
   onClose: () => void;
-  onCreated: (id: number) => void;
+  /** 新建：返回新库 id；编辑：返回同一个 id */
+  onSaved: (id: number) => void;
 }
 
-/** 新建知识库弹窗。建完直接进详情页传文档。 */
-export default function KbCreateDialog({ onClose, onCreated }: Props) {
-  const [name, setName] = useState("");
-  const [desc, setDesc] = useState("");
+const field = "w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500";
+
+/** 新建 / 编辑知识库弹窗。基础：名称、描述、参与默认检索、给智能助手的说明；高级折起：切片方式、专有名词。 */
+export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
+  const editing = !!kb;
+  const [name, setName] = useState(kb?.name ?? "");
+  const [desc, setDesc] = useState(kb?.description ?? "");
+  const [autoSearch, setAutoSearch] = useState(kb?.auto_search ?? true);
+  const [hint, setHint] = useState(kb?.agent_hint ?? "");
+  const [chunkMode, setChunkMode] = useState<KbSettings["chunk_mode"]>(kb?.chunk_mode ?? "section");
+  const [userDict, setUserDict] = useState(kb?.user_dict ?? "");
+  const [advanced, setAdvanced] = useState(editing && (kb.chunk_mode !== "section" || !!kb.user_dict));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const canSubmit = name.trim().length > 0;
+  const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== kb.user_dict.trim());
 
   const handleSubmit = async () => {
     if (!canSubmit || saving) return;
     setSaving(true);
     setError(null);
+    const body: KbSettings = {
+      name: name.trim(),
+      description: desc.trim(),
+      auto_search: autoSearch,
+      agent_hint: hint.trim(),
+      chunk_mode: chunkMode,
+      user_dict: userDict.trim(),
+    };
     try {
-      const kb = await createKb({ name: name.trim(), description: desc.trim() });
-      onCreated(kb.id);
+      const saved = editing ? await updateKb(kb.id, body) : await createKb(body);
+      onSaved(saved.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "创建失败");
+      setError(err instanceof Error ? err.message : editing ? "保存失败" : "创建失败");
       setSaving(false);
     }
   };
@@ -35,10 +56,10 @@ export default function KbCreateDialog({ onClose, onCreated }: Props) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={close}>
-      <div className="w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={close}>
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-50">新建知识库</h2>
+          <h2 className="text-lg font-semibold text-gray-50">{editing ? "知识库设置" : "新建知识库"}</h2>
           <button type="button" onClick={close} disabled={saving} className="p-1 text-gray-400 transition-colors hover:text-gray-200 disabled:opacity-50">
             <X className="h-5 w-5" />
           </button>
@@ -53,8 +74,8 @@ export default function KbCreateDialog({ onClose, onCreated }: Props) {
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：季度报告库"
               maxLength={100}
-              autoFocus
-              className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autoFocus={!editing}
+              className={field}
               onKeyDown={(e) => {
                 // 中文输入法选词的回车也会到这里，正在组字时不能当提交（229 是老浏览器的组字 keyCode）
                 if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) void handleSubmit();
@@ -65,15 +86,50 @@ export default function KbCreateDialog({ onClose, onCreated }: Props) {
 
           <div>
             <label className="mb-1 block text-sm text-gray-400">描述（可选）</label>
-            <textarea
-              value={desc}
-              onChange={(e) => setDesc(e.target.value)}
-              placeholder="这个库里放什么、给谁用。上架到市场后别人靠它判断要不要安装。"
-              maxLength={2000}
-              rows={3}
-              className="w-full resize-none rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            <textarea value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="这个库里放什么、给谁用。上架到市场后别人靠它判断要不要安装。" maxLength={2000} rows={2} className={`${field} resize-none`} />
           </div>
+
+          <label className="flex items-start gap-2 text-sm text-gray-300">
+            <input type="checkbox" checked={autoSearch} onChange={(e) => setAutoSearch(e.target.checked)} className="mt-0.5" />
+            <span>
+              参与对话的默认检索
+              <span className="block text-xs text-gray-500">开着：智能助手判断需要资料时会自动来这个库找。关掉：只有在消息里 @ 到它才检索，适合个人存档、临时资料这类不想干扰日常对话的库。</span>
+            </span>
+          </label>
+
+          <div>
+            <label className="mb-1 block text-sm text-gray-400">给智能助手的使用说明（可选）</label>
+            <textarea value={hint} onChange={(e) => setHint(e.target.value)} placeholder="例如：合同条款库。问付款、违约、期限相关的问题先查这里，引用时带上条款号。" maxLength={2000} rows={2} className={`${field} resize-none`} />
+            <p className="mt-1 text-xs text-gray-500">比描述更进一步：告诉智能助手这个库装的是什么、什么问题该来查、引用时注意什么。</p>
+          </div>
+
+          <button type="button" onClick={() => setAdvanced((v) => !v)} className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
+            {advanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} 高级设置
+          </button>
+          {advanced && (
+            <div className="space-y-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3">
+              <div>
+                <p className="mb-1 text-sm text-gray-400">切片方式</p>
+                <div className="space-y-1.5">
+                  {(Object.keys(CHUNK_MODES) as KbSettings["chunk_mode"][]).map((m) => (
+                    <label key={m} className="flex items-start gap-2 text-sm text-gray-300">
+                      <input type="radio" name="chunk_mode" checked={chunkMode === m} onChange={() => setChunkMode(m)} className="mt-0.5" />
+                      <span>
+                        {CHUNK_MODES[m].label}
+                        <span className="block text-xs text-gray-500">{CHUNK_MODES[m].hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-sm text-gray-400">专有名词词典（可选）</label>
+                <textarea value={userDict} onChange={(e) => setUserDict(e.target.value)} placeholder={"一行一个词，例如：\n智能作战筹划\n毛利率预警"} maxLength={20000} rows={4} className={`${field} resize-y font-mono`} />
+                <p className="mt-1 text-xs text-gray-500">分词器不认识的产品名、项目代号、内部术语写在这里，检索时会当成一个整词匹配，不会被切碎成「智能 / 作战 / 筹划」。</p>
+              </div>
+              {reindexWarn && <p className="text-xs text-amber-300">切片方式或词典变了，保存后这个库的文档会全部重新索引，期间检索结果不完整。</p>}
+            </div>
+          )}
 
           {error && <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-2 text-sm text-red-400">{error}</div>}
 
@@ -83,7 +139,7 @@ export default function KbCreateDialog({ onClose, onCreated }: Props) {
             </button>
             <button type="button" onClick={() => void handleSubmit()} disabled={saving || !canSubmit} className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition-colors hover:bg-blue-500 disabled:opacity-50">
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              {saving ? "创建中…" : "创建并上传文档"}
+              {saving ? (editing ? "保存中…" : "创建中…") : editing ? "保存" : "创建并上传文档"}
             </button>
           </div>
         </div>

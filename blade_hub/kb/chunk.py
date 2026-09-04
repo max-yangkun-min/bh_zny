@@ -63,7 +63,11 @@ def _sections(text: str) -> list[tuple[str, str]]:
 
 
 # 1200 对齐 ba 给模型看的单条上限（knowledge_base._HIT_TEXT_LIMIT）：再长的块前面 1200 字之外模型看不到
-def chunk_pages(pages: list[Page], *, max_chars: int = 1200, overlap: int = 60) -> list[ChunkIn]:
+def chunk_pages(
+    pages: list[Page], *, max_chars: int = 1200, overlap: int = 60, mode: str = "section"
+) -> list[ChunkIn]:
+    """mode=section：按页 / 按标题一节一块（默认）；fixed：不看标题，按 max_chars 固定长度切，
+    给表格、FAQ、没有标题结构的资料用。"""
     chunks: list[ChunkIn] = []
     ord_ = 0
 
@@ -76,6 +80,12 @@ def chunk_pages(pages: list[Page], *, max_chars: int = 1200, overlap: int = 60) 
             meta["heading"] = heading[:120]
         chunks.append(ChunkIn(ord_, text, meta))
         ord_ += 1
+
+    if mode == "fixed":
+        for page_no, text in pages:
+            for piece in _hard_split(text, max_chars, overlap):
+                emit(page_no, "", piece)
+        return chunks
 
     for page_no, text in pages:
         secs = _sections(text)
