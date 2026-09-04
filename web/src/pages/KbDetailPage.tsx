@@ -484,21 +484,23 @@ export default function KbDetailPage() {
                           {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
                         </td>
                         {canEdit && (
-                          <td className="px-4 py-2 text-right">
-                            <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="mr-2 inline-block align-middle text-gray-500 hover:text-sky-300">
+                          <td className="px-4 py-2">
+                            <div className="flex items-center justify-end gap-3">
+                            <Link to={`/kb/${kbId}/docs/${d.id}/preview`} title="预览" className="text-gray-500 hover:text-sky-300">
                               <Eye className="h-4 w-4" />
                             </Link>
                             {d.source_type === "bos" && d.status !== "indexing" && (
-                              <button type="button" title="从网盘刷新" onClick={async () => { try { const r = await refreshKbDocument(kbId, d.id); setNotice(r.status === "queued" ? "网盘上有更新，正在重新索引" : r.status === "unchanged" ? "网盘上没有变化" : "网盘里已不存在这个文件"); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
+                              <button type="button" title="从网盘刷新" onClick={async () => { try { const r = await refreshKbDocument(kbId, d.id); setNotice(r.status === "queued" ? "网盘上有更新，正在重新索引" : r.status === "unchanged" ? "网盘上没有变化" : "网盘里已不存在这个文件"); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="text-gray-500 hover:text-sky-300">
                                 <FolderSync className="h-4 w-4" />
                               </button>
                             )}
-                            {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="mr-2 text-gray-500 hover:text-sky-300">
+                            {d.reindexable && <button type="button" title="重新索引" onClick={async () => { try { await reindexKbDocument(kbId, d.id); await load(); } catch (e) { setError(e instanceof Error ? e.message : "失败"); } }} className="text-gray-500 hover:text-sky-300">
                               <RefreshCw className="h-4 w-4" />
                             </button>}
                             <button type="button" title="删除" onClick={async () => { if (await confirm({ message: `删除文档「${d.path}」的索引？`, danger: true, confirmText: "删除" })) { await deleteKbDocument(kbId, d.id); await load(); } }} className="text-gray-500 hover:text-red-300">
                               <Trash2 className="h-4 w-4" />
                             </button>
+                            </div>
                           </td>
                         )}
                       </tr>
