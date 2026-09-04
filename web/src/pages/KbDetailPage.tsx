@@ -405,8 +405,14 @@ export default function KbDetailPage() {
           <tbody className="divide-y divide-gray-800 bg-gray-950">
             {docs.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
-                  暂无文档
+                <td colSpan={5} className="px-4 py-10 text-center text-gray-500">
+                  {canEdit ? (
+                    <span>
+                      还没有文档。点右上角<button type="button" onClick={() => fileRef.current?.click()} className="mx-1 text-sky-400 hover:underline">上传文件</button>或<button type="button" onClick={() => setPicking(true)} className="mx-1 text-sky-400 hover:underline">从网盘选择</button>，索引完就能在智能助手里 @ 它提问。
+                    </span>
+                  ) : (
+                    "暂无文档"
+                  )}
                 </td>
               </tr>
             )}
