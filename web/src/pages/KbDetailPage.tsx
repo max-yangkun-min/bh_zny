@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -220,6 +220,22 @@ export default function KbDetailPage() {
   };
 
   const askUrl = bladeAgentUrl ? buildBaKbAskUrl(kbId, bladeAgentUrl) : null;
+  // 页面级兜底：文件拖到弹窗 / 遮罩上（不在任何拖放区里）时，浏览器默认会导航去打开那个文件，整页丢掉
+  useEffect(() => {
+    const block = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    window.addEventListener("dragover", block);
+    window.addEventListener("drop", block);
+    return () => {
+      window.removeEventListener("dragover", block);
+      window.removeEventListener("drop", block);
+    };
+  }, []);
+
+  // 两个拖放区：主区和文档抽屉（抽屉是 portal，主区的处理器排除了它，得自己挂一份）
+  const mainDrop = useFileDrop(canEdit && !uploading, (files) => void onUpload(files)); // 上传中不再接新的，和按钮一致
+  const drawerDrop = useFileDrop(canEdit && !uploading, (files) => void onUpload(files));
 
   const onPickFromBos = async (paths: string[]) => {
     try {
@@ -259,9 +275,12 @@ export default function KbDetailPage() {
   if (!kb) return <div className="text-sm text-gray-500">加载中…</div>;
 
   return (
-    <div className="space-y-6">
-      {dialog}
-      {promptDialog}
+    <>
+    {/* 确认框不是 portal、在 React 树和 DOM 上都在页面里：放在拖放区外面，拖到它上面不会误传 */}
+    {dialog}
+    {promptDialog}
+    <div className="relative min-h-[calc(100vh-6rem)] space-y-6" {...mainDrop.props}>
+      {mainDrop.dragging && <DropHint name={kb.name} />}
       {picking && <BosFilePicker supportedExt={kbSupportedExt} onConfirm={onPickFromBos} onClose={() => setPicking(false)} />}
       {editing && kb && (
         <KbCreateDialog
@@ -368,7 +387,7 @@ export default function KbDetailPage() {
 
       {kb.doc_count === 0 && canEdit && (
         <p className="text-sm text-gray-500">
-          还没有文档。点右上角「添加文档」上传或从网盘选择，索引完就能在智能助手里 @ 它提问。
+          还没有文档。把文件拖到这个页面，或点右上角「添加文档」上传 / 从网盘选择，索引完就能在智能助手里 @ 它提问。
         </p>
       )}
 
@@ -417,7 +436,8 @@ export default function KbDetailPage() {
       {docsOpen &&
         createPortal(
           <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
-            <div ref={drawerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文档列表" className="flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl outline-none">
+            <div ref={drawerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="文档列表" className="relative flex h-full w-[min(56rem,94vw)] flex-col border-l border-gray-800 bg-gray-950 shadow-2xl outline-none" {...drawerDrop.props}>
+              {drawerDrop.dragging && <DropHint name={kb.name} />}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 px-5 py-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <h2 className="text-base font-semibold text-gray-100">文档 <span className="text-gray-500">{kb.doc_count}</span></h2>
@@ -528,5 +548,71 @@ export default function KbDetailPage() {
           document.body,
         )}
     </div>
+    </>
   );
+}
+
+/** 松开就上传的提示层：盖在拖放区上，不接事件 */
+function DropHint({ name }: { name: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-30 rounded-3xl border-2 border-dashed border-sky-500 bg-sky-500/10">
+      {/* sticky：拖放区比视口高（搜索结果很长）时提示也要在当前视口里，不能沉到文档中间 */}
+      <div className="sticky top-[45vh] flex justify-center">
+        <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-sm text-gray-100 shadow-lg">
+          <Upload className="h-5 w-5 text-sky-400" /> 松开就上传到「{name}」
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 文件拖放区。dragenter / dragleave 在子元素间来回触发，用计数器判断是否还在区域内；
+ * 只认 Files（拖文字 / 链接不拦）；portal 里的弹窗在 React 树上是子节点、事件会冒泡进来，
+ * 但 DOM 上不在区域里，靠 `currentTarget.contains(target)` 排除——抽屉要接文件就自己再挂一份。
+ */
+function useFileDrop(enabled: boolean, onFiles: (files: FileList) => void) {
+  const [dragging, setDragging] = useState(false);
+  const depth = useRef(0);
+  const inZone = (e: DragEvent) => e.currentTarget.contains(e.target as Node);
+  const props = enabled
+    ? {
+        onDragEnter: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          depth.current += 1;
+          setDragging(true);
+        },
+        onDragOver: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        },
+        onDragLeave: (e: DragEvent) => {
+          if (!inZone(e)) return;
+          depth.current = Math.max(0, depth.current - 1);
+          if (depth.current === 0) setDragging(false);
+        },
+        onDrop: (e: DragEvent) => {
+          if (!inZone(e) || !e.dataTransfer.types.includes("Files")) return;
+          e.preventDefault();
+          e.stopPropagation(); // 抽屉接了就别再冒泡到主区
+          depth.current = 0;
+          setDragging(false);
+          // Chrome 把拖进来的目录也当成一个 0 字节、无后缀的 File，后端会存成空文档：按条目类型剔掉
+          const items = Array.from(e.dataTransfer.items ?? []);
+          const isDir = (i: number) => {
+            const entry = (items[i] as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null })?.webkitGetAsEntry?.();
+            return !!entry?.isDirectory;
+          };
+          const files = Array.from(e.dataTransfer.files ?? []).filter((_, i) => !isDir(i));
+          if (files.length) {
+            const dt = new DataTransfer();
+            files.forEach((f) => dt.items.add(f));
+            onFiles(dt.files);
+          }
+        },
+      }
+    : {};
+  return { props, dragging };
 }
