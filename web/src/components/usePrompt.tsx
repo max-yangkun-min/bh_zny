@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export interface PromptOptions {
@@ -29,10 +29,23 @@ export function usePrompt() {
     });
   }, []);
 
+  // 原生 <dialog>.showModal()：浏览器负责焦点圈定、背景 inert、Esc 关闭，不用自己写焦点陷阱
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (state && ref.current && !ref.current.open) ref.current.showModal();
+  }, [state]);
+
   const dialog = state
     ? createPortal(
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60">
-          <div className="w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl">
+        <dialog
+          ref={ref}
+          onCancel={(e) => {
+            e.preventDefault();
+            finish(null);
+          }}
+          className="z-[60] w-full max-w-md rounded-xl border border-gray-700 bg-gray-900 p-0 text-gray-200 shadow-xl backdrop:bg-black/60"
+        >
+          <div className="p-6">
             <h3 className="mb-3 text-base font-semibold text-gray-50">{state.opts.title}</h3>
             <textarea
               autoFocus
@@ -43,7 +56,6 @@ export function usePrompt() {
               maxLength={1000}
               className="w-full resize-none rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
               onKeyDown={(e) => {
-                if (e.key === "Escape") finish(null);
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) finish(value.trim());
               }}
             />
@@ -61,7 +73,7 @@ export function usePrompt() {
               </button>
             </div>
           </div>
-        </div>,
+        </dialog>,
         document.body,
       )
     : null;
