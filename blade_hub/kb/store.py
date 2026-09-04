@@ -41,8 +41,10 @@ def dict_words(user_dict: str) -> tuple[str, ...]:
 
 @functools.lru_cache(maxsize=256)
 def _dict_pattern(words: tuple[str, ...]) -> "re.Pattern[str]":
-    """整份词典编成一个正则，一次扫描全文；长词在前，避免短词先吃掉长词。"""
-    return re.compile("|".join(re.escape(w.lower()) for w in sorted(words, key=len, reverse=True)))
+    """整份词典编成一个正则，一次扫描全文。用零宽前瞻取匹配：重叠的词（ProjectABC / ABC123 在
+    ProjectABC123 里）都能各自命中，不会被先匹配到的长词吃掉。"""
+    alt = "|".join(re.escape(w.lower()) for w in sorted(words, key=len, reverse=True))
+    return re.compile(f"(?=({alt}))")
 
 
 def tokenize(text: str, words: tuple[str, ...] = ()) -> str:
@@ -325,7 +327,9 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def update_collection(self, kb_id: int, **fields: Any) -> dict | None:
+    def update_collection(self, kb_id: int, *, reindex: bool = False, **fields: Any) -> dict | None:
+        """reindex=True 时把该库文档打回 pending，和设置更新同一个事务：改了切片方式 / 词典却没
+        打回（中途断掉）会让旧切片永久留下，且重试同样的 PATCH 因为「值没变」不会再触发重建。"""
         allowed = {
             k: v for k, v in fields.items()
             if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict"} and v is not None
@@ -344,7 +348,19 @@ class KBStore:
         allowed["updated_at"] = _now()
         sets = ", ".join(f"{k}=?" for k in allowed)
         with self._lock:
-            self._w.execute(f"UPDATE kb_collections SET {sets} WHERE id=?", (*allowed.values(), kb_id))
+            self._w.execute("BEGIN")
+            try:
+                self._w.execute(f"UPDATE kb_collections SET {sets} WHERE id=?", (*allowed.values(), kb_id))
+                if reindex:
+                    self._w.execute(
+                        "UPDATE kb_documents SET status='pending', error='', updated_at=?"
+                        " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'",
+                        (_now(), kb_id),
+                    )
+                self._w.execute("COMMIT")
+            except Exception:
+                self._w.execute("ROLLBACK")
+                raise
         return self.get_collection(kb_id)
 
     def delete_collection(self, kb_id: int) -> None:

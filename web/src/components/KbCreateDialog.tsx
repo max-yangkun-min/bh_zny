@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
 import { createKb, updateKb, type KbCollection, type KbSettings } from "../api/kbClient";
 import { CHUNK_MODES } from "../pages/kbVisibility";
@@ -56,7 +57,8 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
     if (!saving) onClose();
   };
 
-  return (
+  // 挂到 body 上：页面容器带 transform（进场动画）会把 fixed 的定位基准变成它自己，遮罩就盖不满视口
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={close}>
       {/* 展开高级设置时变宽、两栏并排，别往下堆 */}
       <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced ? "max-w-4xl" : "max-w-lg"}`} onClick={(e) => e.stopPropagation()}>
@@ -151,5 +153,6 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
         </div>
       </div>
     </div>
+    , document.body,
   );
 }

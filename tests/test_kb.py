@@ -1458,6 +1458,9 @@ def test_user_dict_keeps_domain_terms_whole():
     words = dict_words("# 注释\n智能作战筹划\n\n智能作战筹划\n毛利率预警\nfoo\"bar\nBlade Hub")
     assert words == ("智能作战筹划", "毛利率预警")  # 带引号 / 空格的条目丢弃，不能进 MATCH
     assert tokenize("毛利率预警和智能作战筹划", words).split()[-2:] == ["毛利率预警", "智能作战筹划"]
+    # 重叠的词各自命中，不被长词吃掉
+    ov = dict_words("ProjectABC\nABC123")
+    assert {"projectabc", "abc123"} <= set(tokenize("ProjectABC123", ov).split())
     assert "智能作战筹划" in tokenize("智能作战筹划系统上线", words).split()
     assert "智能作战筹划" not in tokenize("智能作战筹划系统上线").split()
     # 跨库查询串：整词和碎词都带上

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { File, Folder, FolderOpen, Loader2, X } from "lucide-react";
 import { listBosFiles, type BosFileItem } from "../api/kbClient";
 
@@ -44,7 +45,8 @@ export default function BosFilePicker({
     });
   const full = picked.size >= MAX_PICK;
 
-  return (
+  // 挂到 body 上：页面容器带 transform（进场动画）会把 fixed 的定位基准变成它自己，遮罩就盖不满视口
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-gray-800 bg-gray-900" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-gray-800 px-4 py-3">
@@ -101,5 +103,6 @@ export default function BosFilePicker({
         </div>
       </div>
     </div>
+    , document.body,
   );
 }

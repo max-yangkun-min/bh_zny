@@ -317,14 +317,14 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
     # 切片方式或词典变了，已索引的内容就过期了：改完把这个库的文档打回队列重建
     reindex = any(k in fields and fields[k] != kb.get(k) for k in ("chunk_mode", "user_dict"))
     try:
-        row = await asyncio.to_thread(get_store().update_collection, kb_id, **fields)
+        row = await asyncio.to_thread(get_store().update_collection, kb_id, reindex=reindex, **fields)
     except Exception as exc:  # UNIQUE：改成自己已有的重名，和创建接口一样翻成 409 而不是 500
         if "UNIQUE" in str(exc):
             raise HTTPException(
                 status.HTTP_409_CONFLICT, f"已有同名知识库: {fields.get('name', '')}"
             ) from exc
         raise
-    if reindex and await asyncio.to_thread(get_store().reindex_kb, kb_id):
+    if reindex:
         get_indexer().kick()
     return _out(row, full=True)  # type: ignore[arg-type]
 
