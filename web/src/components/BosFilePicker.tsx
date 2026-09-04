@@ -69,7 +69,7 @@ export default function BosFilePicker({
             <label key={f.path} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-gray-200 hover:bg-gray-800">
               {f.is_dir ? (
                 <>
-                  <input type="checkbox" checked={picked.has(f.path)} onChange={() => toggle(f.path)} title="勾选整个文件夹" />
+                  <input type="checkbox" checked={picked.has(f.path)} disabled={full && !picked.has(f.path)} onChange={() => toggle(f.path)} title="勾选整个文件夹" />
                   <button type="button" onClick={() => setPath(f.path)} className="flex flex-1 items-center gap-2 text-left">
                     <Folder className="h-4 w-4 text-sky-400" /> {f.name}
                     <span className="text-xs text-gray-500">进入</span>
