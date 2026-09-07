@@ -39,11 +39,23 @@ export default function KbPreviewPage() {
   const [error, setError] = useState<string | null>(null);
 
   const isPdf = useMemo(() => !!doc && doc.path.toLowerCase().endsWith(".pdf"), [doc]);
-  // 外部库的切片在平台侧，bh 没有；非 pdf 只能给原文件。undefined = 还没拿到库信息（先别拉切片）
+  // 外部库的切片在平台侧，bh 没有；非 pdf 只能给原文件。undefined = 还没拿到库信息（先别拉切片）；
+  // null = 拿失败——不能当成本地库去拉切片，给错误和重试
   const [kb, setKb] = useState<KbDetail | null | undefined>(undefined);
+  const [kbTry, setKbTry] = useState(0);
   useEffect(() => {
-    getKb(kbId).then(setKb).catch(() => setKb(null));
-  }, [kbId]);
+    let alive = true;
+    getKb(kbId)
+      .then((k) => {
+        if (alive) setKb(k);
+      })
+      .catch(() => {
+        if (alive) setKb(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [kbId, kbTry]);
   const external = !!kb && kb.engine !== "local";
   const fileUrl = kbDocumentFileUrl(kbId, dId);
   const indexing = !!doc && (doc.status === "pending" || doc.status === "indexing");
@@ -51,7 +63,7 @@ export default function KbPreviewPage() {
   // 文档还在排队/索引中时每 2 秒看一次状态，转 ready 后再拉切片（刚上传就点进来的场景）。
   // 切片强制分页：先拉第一页，剩下的「加载更多」。
   useEffect(() => {
-    if (kb === undefined) return;
+    if (!kb) return; // 库信息还没拿到 / 拿失败：不知道引擎，不拉切片
     let alive = true;
     let timer: number | undefined;
     setChunks([]);
@@ -135,10 +147,16 @@ export default function KbPreviewPage() {
           )}
           {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
           {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
+          {kb === null && (
+            <p className="text-sm text-amber-300">
+              知识库信息加载失败，无法判断文档存放位置。
+              <button type="button" onClick={() => setKbTry((n) => n + 1)} className="ml-1 text-sky-400 hover:underline">重试</button>
+            </p>
+          )}
           {!indexing && doc.status === "ready" && external && (
             <p className="text-sm text-gray-500">这份文档存放在 {kb?.platform_name ?? kb?.engine}，切片在平台侧，这里只能查看或下载原文件。</p>
           )}
-          {!indexing && doc.status === "ready" && !external && chunks.length === 0 && (
+          {!indexing && doc.status === "ready" && kb && !external && chunks.length === 0 && (
             <p className="text-sm text-gray-500">{onlyPage ? `第 ${onlyPage} 页没有可提取的文字。` : "这份文档没有可提取的文字。"}</p>
           )}
           {chunks.map((c, i) => {
