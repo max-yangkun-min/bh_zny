@@ -2120,6 +2120,15 @@ async def test_external_kb_end_to_end(api, fake_platform):
     assert [h["kb_id"] for h in r.json()["hits"]] == [loc["id"]]
     eng.fail_at = None
 
+    # 全量重建 / 改切片设置只重排本地库的文档，外部库的不动（远端切片和本地规则无关）
+    eng.calls.clear()
+    assert (await c.post("/api/kb/admin/reindex-all", headers=api["admin"])).json()["queued"] == 1
+    await api["drain"]()
+    assert "ingest" not in eng.calls and "delete_doc" not in eng.calls
+    assert (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "ready"
+    assert (await c.patch(f"/api/kb/{kb['id']}", json={"chunk_mode": "fixed"}, headers=api["alice"])).status_code == 200
+    assert (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "ready"
+
     # 平台解析失败（如密钥解不开）：外部这一路返回空，本地照常，不 500
     from blade_hub.kb import external as _ext
 

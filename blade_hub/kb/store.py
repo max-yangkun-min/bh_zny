@@ -406,10 +406,12 @@ class KBStore:
             try:
                 self._w.execute(f"UPDATE kb_collections SET {sets} WHERE id=?", (*allowed.values(), kb_id))
                 if reindex:
+                    # 外部引擎的库：切片 / 词典是本地的事，改了也不重排（远端不会因此变）
                     self._w.execute(
                         "UPDATE kb_documents SET status='pending', error='', updated_at=?"
-                        " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'",
-                        (_now(), kb_id),
+                        " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'"
+                        " AND (SELECT engine FROM kb_collections WHERE id=?) = 'local'",
+                        (_now(), kb_id, kb_id),
                     )
                 self._w.execute("COMMIT")
             except Exception:
@@ -610,12 +612,14 @@ class KBStore:
             self._close_read(conn)
 
     def reindex_all(self) -> int:
-        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending（网盘里已不存在的除外，
-        重建会让已删内容重新可搜）。"""
+        """换分词或切片规则后全量重建：有源文件的**本地引擎**文档全部打回 pending（网盘里已不存在的除外，
+        重建会让已删内容重新可搜）。外部引擎的切片在平台侧，本地分词 / 切片规则和它无关，不动；
+        单份外部文档要重建走 reindex 接口（删远端再传）。"""
         with self._lock:
             cur = self._w.execute(
                 "UPDATE kb_documents SET status='pending', error='', updated_at=?"
-                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')",
+                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')"
+                " AND kb_id IN (SELECT id FROM kb_collections WHERE engine='local')",
                 (_now(),),
             )
             return cur.rowcount
