@@ -834,13 +834,15 @@ class KBStore:
             self._close_read(conn)
 
     def list_external_indexing(self, limit: int = 200) -> list[dict]:
-        """状态巡检用：外部引擎、还在 indexing 的文档（带库的引擎和平台 id）。"""
+        """状态巡检用：外部引擎、已传到平台（有远端 id）、还在 indexing 的文档（带库的引擎和平台 id）。
+        没远端 id 的 indexing 行是 worker 正在传，不归巡检管。"""
         conn = self._read()
         try:
             rows = conn.execute(
                 "SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key FROM kb_documents d"
                 " JOIN kb_collections c ON c.id=d.kb_id"
-                " WHERE c.engine != 'local' AND d.status='indexing' ORDER BY d.updated_at LIMIT ?",
+                " WHERE c.engine != 'local' AND d.status='indexing' AND d.external_doc_id != ''"
+                " ORDER BY d.updated_at LIMIT ?",
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -849,18 +851,25 @@ class KBStore:
 
     # ---------------------------------------------------------------- platforms
     def create_platform(self, *, engine: str, name: str, config_json: str, created_by: str) -> dict:
+        name = name.strip()
+        if not name:
+            raise ValueError("平台名不能为空")
         now = _now()
         with self._lock:
             cur = self._w.execute(
                 "INSERT INTO kb_platforms(engine,name,config_json,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (engine, name.strip(), config_json, created_by, now, now),
+                (engine, name, config_json, created_by, now, now),
             )
         return self.get_platform(int(cur.lastrowid))  # type: ignore[arg-type,return-value]
 
     def get_platform(self, platform_id: int) -> dict | None:
         conn = self._read()
         try:
-            row = conn.execute("SELECT * FROM kb_platforms WHERE id=?", (platform_id,)).fetchone()
+            row = conn.execute(
+                "SELECT p.*, (SELECT COUNT(*) FROM kb_collections c WHERE c.platform_id=p.id) AS kb_count"
+                " FROM kb_platforms p WHERE p.id=?",
+                (platform_id,),
+            ).fetchone()
             return dict(row) if row else None
         finally:
             self._close_read(conn)

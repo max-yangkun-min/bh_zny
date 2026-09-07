@@ -1560,8 +1560,10 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert load_config(dump_config({"label": "enc:custom", "api_key": ""})) == {"label": "enc:custom", "api_key": ""}
 
     s = KBStore(tmp_path / "kb.db")
+    with pytest.raises(ValueError):
+        s.create_platform(engine="weknora", name="  ", config_json=cfg, created_by="admin")
     p = s.create_platform(engine="weknora", name="公司WeKnora", config_json=cfg, created_by="admin")
-    assert p["id"] and p["probe_ok"] == 0
+    assert p["id"] and p["probe_ok"] == 0 and p["kb_count"] == 0
     assert s.update_platform(p["id"], probe_ok=True, probe_version="0.8.1")["probe_ok"] == 1
     assert s.update_platform(p["id"], name="  改名 ")["name"] == "改名"
     with pytest.raises(ValueError):
@@ -1571,10 +1573,12 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
         s.create_collection(owner_user_id="u", name="孤儿", engine="weknora", platform_id=p["id"] + 99)
     kb = s.create_collection(owner_user_id="u", name="外部库", engine="weknora", platform_id=p["id"], external_kb_id="kb-remote-1")
     assert kb["engine"] == "weknora" and kb["platform_id"] == p["id"]
-    assert s.list_platforms()[0]["kb_count"] == 1
+    assert s.list_platforms()[0]["kb_count"] == 1 and s.get_platform(p["id"])["kb_count"] == 1
     assert s.platform_kb_count(p["id"]) == 1
     assert s.delete_platform(p["id"]) is False  # 有库引用，拒绝
     doc_id = _mk_doc(s, kb["id"])
+    s.claim(doc_id)
+    assert s.list_external_indexing() == []  # 还没远端 id：worker 在传，不归巡检
     s.set_external_doc_id(doc_id, "rd-1", status="indexing")
     d = s.get_document(doc_id)
     assert d["external_doc_id"] == "rd-1" and d["status"] == "indexing"
