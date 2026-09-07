@@ -30,14 +30,24 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   // 存放位置：null = 内嵌；否则是管理员登记并探测通过的外部平台（列表为空就不显示这一项）
   const [platforms, setPlatforms] = useState<KbPlatformPublic[]>([]);
   const [platformId, setPlatformId] = useState<number | null>(null);
+  // 平台列表没拿到之前不许建：不然用户可能在下拉出现前就把库建成了本机的；拿失败要说清楚，别当成「没有平台」
+  const [platformsState, setPlatformsState] = useState<"loading" | "ready" | "error">(editing ? "ready" : "loading");
+  const loadPlatforms = () => {
+    setPlatformsState("loading");
+    listKbPlatforms()
+      .then((rows) => {
+        setPlatforms(rows);
+        setPlatformsState("ready");
+      })
+      .catch(() => setPlatformsState("error"));
+  };
   useEffect(() => {
-    if (editing) return;
-    listKbPlatforms().then(setPlatforms).catch(() => setPlatforms([]));
+    if (!editing) void Promise.resolve().then(loadPlatforms);
   }, [editing]);
   // 新建时看选的平台；编辑时看库本身的引擎——外部库没有本机的切片 / 词典这些设置
   const external = platformId !== null || (kb?.engine ?? "local") !== "local";
 
-  const canSubmit = name.trim().length > 0;
+  const canSubmit = name.trim().length > 0 && platformsState === "ready";
   const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict);
 
   const handleSubmit = async () => {
@@ -106,6 +116,12 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
             <textarea value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="这个库里放什么、给谁用。上架到市场后别人靠它判断要不要安装。" maxLength={2000} rows={2} className={`${field} resize-none`} />
           </div>
 
+          {!editing && platformsState === "error" && (
+            <p className="text-xs text-amber-300">
+              外部平台列表加载失败，暂时不能建库。
+              <button type="button" onClick={loadPlatforms} className="ml-1 text-sky-400 hover:underline">重试</button>
+            </p>
+          )}
           {!editing && platforms.length > 0 && (
             <div>
               <label className="mb-1 block text-sm text-gray-400">存放位置</label>

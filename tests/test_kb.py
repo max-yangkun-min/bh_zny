@@ -2092,6 +2092,9 @@ async def test_external_kb_end_to_end(api, fake_platform):
         assert (await c.delete(f"/api/kb/{i}", headers=api["alice"])).status_code == 204
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
 
+    # 外部库不进市场（建库时承诺其他用户不可见）
+    assert (await c.post(f"/api/kb/{kb['id']}/publish", headers=api["alice"])).status_code == 409
+
     # 上传：worker 传到平台后置 indexing，巡检问到 ready
     r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", "毛利率为什么下降".encode(), "text/markdown"))], headers=api["alice"])
     assert r.status_code == 202, r.text

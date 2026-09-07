@@ -291,6 +291,9 @@ async def publish(kb_id: int, user_id: str | None = Depends(require_write_access
     """主人申请公开：private → pending，等管理员审。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
+    if kb.get("engine", "local") != "local":
+        # 建库时承诺的「其他用户不可见」：外部库第一版不进市场（平台侧公用 key 下的数据不该被安装者拿到）
+        raise HTTPException(status.HTTP_409_CONFLICT, "存放在外部平台的知识库不能上架到市场")
     if not await asyncio.to_thread(get_store().set_visibility, kb_id, "pending", only_from=("private",), reject_reason=""):
         raise HTTPException(status.HTTP_409_CONFLICT, "只有私有库可以申请公开")
     return None

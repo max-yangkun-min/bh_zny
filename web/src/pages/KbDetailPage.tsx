@@ -350,7 +350,7 @@ export default function KbDetailPage() {
           )}
           <Menu label="" ariaLabel="更多操作" icon={<MoreHorizontal className="h-4 w-4" />} align="right">
             {canEdit && <MenuItem icon={<Settings className="h-4 w-4" />} onClick={() => setEditing(true)}>设置</MenuItem>}
-            {canEdit && kb.visibility === "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
+            {canEdit && kb.visibility === "private" && kb.engine === "local" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
             {canEdit && kb.visibility !== "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => unpublishKb(kbId))} disabled={visBusy}>{kb.visibility === "pending" ? "撤回上架申请" : "从市场下架"}</MenuItem>}
             {!canEdit && kb.visibility === "public" && authEnabled && (
               <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} disabled={visBusy}>{kb.installed ? "卸载" : "安装到我的对话"}</MenuItem>
