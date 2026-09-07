@@ -160,6 +160,13 @@ class WeKnoraEngine:
     async def delete_kb(self, cfg: dict[str, Any], external_kb_id: str) -> None:
         async with self._client(cfg) as c:
             self._data(await c.delete(f"/knowledge-bases/{external_kb_id}"), ok=(200, 204, 404))
+            # 删库也是异步的：等到 404 再返回，不然同名重建会按名反查认领到这个正在删的库
+            deadline = asyncio.get_running_loop().time() + _DELETE_WAIT_S
+            while asyncio.get_running_loop().time() < deadline:
+                if (await c.get(f"/knowledge-bases/{external_kb_id}")).status_code == 404:
+                    return
+                await asyncio.sleep(1)
+            raise WeKnoraError(f"WeKnora 知识库 {external_kb_id} 删除 {int(_DELETE_WAIT_S)}s 后仍存在，请稍后重试")
 
     async def ingest(self, cfg: dict[str, Any], kb: dict[str, Any], doc: dict[str, Any], data: bytes) -> IngestResult:
         if len(data) > self.caps.max_file_mb * 1024 * 1024:

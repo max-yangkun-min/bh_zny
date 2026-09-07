@@ -140,6 +140,17 @@ async def test_create_ingest_status_search_delete(wk):
     wk.delete("/knowledge-bases/kb-1").mock(return_value=httpx.Response(500, json={"message": "boom"}))
     with pytest.raises(WeKnoraError, match="boom"):
         await e.delete_kb(cfg, "kb-1")
+    # 删库异步：DELETE 200 后等到 GET 404
+    wk.delete("/knowledge-bases/kb-1").mock(return_value=_ok(None))
+    getkb = wk.get("/knowledge-bases/kb-1").mock(side_effect=[_ok({"id": "kb-1"}), httpx.Response(404)])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("blade_hub.kb.engines.weknora.asyncio.sleep", lambda *_: real_sleep(0))
+        await e.delete_kb(cfg, "kb-1")
+        assert getkb.call_count == 2
+        mp.setattr("blade_hub.kb.engines.weknora._DELETE_WAIT_S", 0.01)
+        getkb.mock(return_value=_ok({"id": "kb-1"}))
+        with pytest.raises(WeKnoraError, match="仍存在"):
+            await e.delete_kb(cfg, "kb-1")
 
 
 async def test_full_probe_against_fake_server(wk):
@@ -151,6 +162,7 @@ async def test_full_probe_against_fake_server(wk):
     wk.get("/knowledge/k-p").mock(side_effect=[_ok({"id": "k-p", "parse_status": "processing"}), _ok({"id": "k-p", "parse_status": "finalizing"})])
     wk.post("/knowledge-bases/kb-tmp/hybrid-search").mock(return_value=_ok([{"content": "……琥珀色鲸落。", "knowledge_id": "k-p", "chunk_index": 0}]))
     deleted = wk.delete("/knowledge-bases/kb-tmp").mock(return_value=_ok(None))
+    wk.get("/knowledge-bases/kb-tmp").mock(return_value=httpx.Response(404))
     import asyncio
 
     real = asyncio.sleep
