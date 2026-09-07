@@ -340,7 +340,14 @@ async def admin_pending(user_id: str | None = Depends(kb_reader)):
 
 @router.post("/admin/{kb_id}/approve", status_code=204, dependencies=[Depends(require_admin)])
 async def admin_approve(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    await _admin_kb_or_404(kb_id)
+    kb = await _admin_kb_or_404(kb_id)
+    if kb.get("engine", "local") != "local":
+        # 外部库不进市场；万一有在加拦截之前提交的待审外部库，审核这里也拒绝，让它退回 private
+        await asyncio.to_thread(
+            get_store().set_visibility, kb_id, "private", only_from=("pending",), reviewed_by=user_id or "",
+            reject_reason="存放在外部平台的知识库不能上架到市场",
+        )
+        raise HTTPException(status.HTTP_409_CONFLICT, "存放在外部平台的知识库不能上架到市场")
     if not await asyncio.to_thread(
         get_store().set_visibility, kb_id, "public", only_from=("pending",), reviewed_by=user_id or "", reject_reason=""
     ):
