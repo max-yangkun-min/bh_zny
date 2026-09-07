@@ -43,12 +43,13 @@ async def search_external(
     只认 bh 侧 status='ready' 且有远端 id 的文档：failed / source_missing 的远端内容可能还在平台上。
     """
     allowed = store.ready_external_docs([int(k["id"]) for k in kbs], doc_ids=doc_ids, path_prefix=path_prefix)
-    by_ext: dict[tuple[str, str], dict[str, Any]] = {}  # (external_kb_id, external_doc_id) → doc 行
+    kb_by_id = {int(k["id"]): k for k in kbs}
+    # 两个独立部署的平台完全可能撞库 id / 文档 id（自增数字），映射和去重都要带上平台
+    by_ext: dict[tuple[Any, str, str], dict[str, Any]] = {}  # (platform_id, external_kb_id, external_doc_id) → doc 行
     for d in allowed:
-        by_ext[(d["external_kb_id"], d["external_doc_id"])] = d
+        by_ext[(kb_by_id[int(d["kb_id"])].get("platform_id"), d["external_kb_id"], d["external_doc_id"])] = d
     if not by_ext:
         return []
-    kb_by_id = {int(k["id"]): k for k in kbs}
     per_kb: dict[int, list[str]] = {}
     for d in allowed:
         per_kb.setdefault(int(d["kb_id"]), []).append(d["external_doc_id"])
@@ -59,39 +60,41 @@ async def search_external(
         kb = kb_by_id[kb_id]
         groups.setdefault((kb.get("engine"), kb.get("platform_id"), kb.get("user_key") or ""), []).append(kb)
 
-    async def one(engine: Engine, cfg: dict[str, Any], ext_kb_ids: list[str], ext_doc_ids: list[str]) -> list[EngineHit]:
+    async def one(
+        platform_id: Any, engine: Engine, cfg: dict[str, Any], ext_kb_ids: list[str], ext_doc_ids: list[str],
+    ) -> tuple[Any, list[EngineHit]]:
         try:
             if engine.caps.doc_filter:
-                return await engine.search(cfg, ext_kb_ids, query, top_k, external_doc_ids=ext_doc_ids)
-            return await engine.search(cfg, ext_kb_ids, query, overfetch(top_k))
+                return platform_id, await engine.search(cfg, ext_kb_ids, query, top_k, external_doc_ids=ext_doc_ids)
+            return platform_id, await engine.search(cfg, ext_kb_ids, query, overfetch(top_k))
         except Exception as e:  # noqa: BLE001 — 一个平台挂了不该让整次检索 500
             logger.warning("kb: 外部检索失败 engine=%s kbs=%s: %s", engine.name, ext_kb_ids, e)
-            return []
+            return platform_id, []
 
     calls = []
-    for members in groups.values():
+    for (_, platform_id, _), members in groups.items():
         engine, cfg = resolve(store, members[0])
         if engine.caps.multi_kb_search:
             ids = [m["external_kb_id"] for m in members]
             docs = [x for m in members for x in per_kb[int(m["id"])]]
-            calls.append(one(engine, cfg, ids, docs))
+            calls.append(one(platform_id, engine, cfg, ids, docs))
         else:
             for m in members:
-                calls.append(one(engine, cfg, [m["external_kb_id"]], per_kb[int(m["id"])]))
+                calls.append(one(platform_id, engine, cfg, [m["external_kb_id"]], per_kb[int(m["id"])]))
     results = await asyncio.gather(*calls)
 
     # 名次合并：各路结果按各自名次轮流取（RRF 小数、余弦分之间没法比大小）
     merged: list[Hit] = []
-    seen: set[str] = set()
-    for rank in range(max((len(r) for r in results), default=0)):
-        for r in results:
+    seen: set[tuple[Any, str]] = set()
+    for rank in range(max((len(r) for _, r in results), default=0)):
+        for platform_id, r in results:
             if rank >= len(r):
                 continue
             h = r[rank]
-            d = by_ext.get((h.external_kb_id, h.external_doc_id))
-            if d is None or h.chunk_id in seen:
+            d = by_ext.get((platform_id, h.external_kb_id, h.external_doc_id))
+            if d is None or (platform_id, h.chunk_id) in seen:
                 continue  # 不在白名单（overfetch 回来的、或平台里的别的文档）
-            seen.add(h.chunk_id)
+            seen.add((platform_id, h.chunk_id))
             meta: dict[str, Any] = {"engine": kb_by_id[int(d["kb_id"])].get("engine")}
             if h.page is not None:
                 meta["page"] = h.page

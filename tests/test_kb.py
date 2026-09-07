@@ -2146,5 +2146,13 @@ async def test_external_sweep_timeout_and_restart(api, fake_platform, monkeypatc
     await idx.process(store.next_pending())
     assert "ingest" not in eng.calls and store.get_document(doc_id)["external_doc_id"] == "rd-1"
     monkeypatch.setattr(settings, "kb_external_index_timeout", -1)
+    # 超时也走 (远端 id, hash) CAS：先把行换成新内容（hash 清空）再巡检，不该被标失败
+    src = store.get_or_create_source(kb["id"])
+    lp = store.get_document(doc_id)["local_path"]
+    store.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=9, size=9, local_path=lp)
+    store.claim(doc_id)
+    assert await idx.sweep_external() == 0 and store.get_document(doc_id)["status"] == "indexing"
+    store.reset_stuck_indexing()
+    await idx.process(store.next_pending())  # 重传后 (id, hash) 成对
     assert await idx.sweep_external() == 1
     assert store.get_document(doc_id)["status"] == "failed"

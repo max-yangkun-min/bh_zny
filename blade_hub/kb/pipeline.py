@@ -231,10 +231,12 @@ class Indexer:
         for row in rows:
             doc_id = int(row["id"])
             if _age_seconds(row.get("updated_at", "")) > settings.kb_external_index_timeout:
-                await asyncio.to_thread(
-                    self.store.set_document_status, doc_id, "failed", "平台侧解析超时", only_if_indexing=True
-                )
-                n += 1
+                # 超时也走 (远端 id, hash) 的 CAS：期间被换内容重传的行不该被标失败
+                if await asyncio.to_thread(
+                    self.store.finish_external, doc_id, "failed", "平台侧解析超时",
+                    external_doc_id=row["external_doc_id"], content_hash=row.get("content_hash") or "",
+                ):
+                    n += 1
                 continue
             try:
                 engine, cfg = await asyncio.to_thread(_resolve, self.store, row)
