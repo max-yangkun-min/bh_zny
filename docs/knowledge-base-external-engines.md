@@ -86,7 +86,7 @@ POST /api/kb/admin/platforms/{id}/probe
 
 | 动作 | local | 外部引擎 |
 |------|-------|---------|
-| 建库 | 插行 | 先调 `engine.create_kb`（库名带 bh 侧标记 `blade-kb-{owner}-{name}`），拿到 id 后再插 bh 行；插行失败则尽力删远端库。`create_kb` 超时 / 响应丢了：按名字反查一次远端（引擎有 list_kb 能力时），查到就认领，查不到就报错让用户重试，**不留没有 external_kb_id 的外部库行** |
+| 建库 | 插行 | 先调 `engine.create_kb`（库名带 bh 侧标记 `blade-kb-{owner}-{name}`），拿到 id 后再插 bh 行；插行失败则尽力删远端库。`create_kb` 超时 / 响应丢了：按名字反查远端认领。**按名字反查是引擎接入的准入条件**（`find_kb_by_name`，用列表接口或按名查询都行；首期 WeKnora 有 `GET /knowledge-bases`），没有任何查库能力的平台不接——否则丢响应只能留孤儿。远端库名 `blade-kb-{owner}-{name}` 是确定的，重试用同一个名字，反查到就认领、查不到才再建，不会重复建。**不留没有 external_kb_id 的外部库行** |
 | 上传 / 网盘导入 | 落盘 + pending | 落盘（bh 留源文件）+ pending；worker 取到后 `engine.ingest` 上传 → **同一事务**回填 external_doc_id 并置 `indexing` → worker 立即去取下一份，不等 |
 | 状态 | worker 解析完标 ready | **单独的状态巡检循环**（`_sweep_external`，每 5s 一轮）扫 `engine != local AND status = indexing` 的行，逐份调 `doc_status`；ready / failed 就落状态；超过 `KB_EXTERNAL_INDEX_TIMEOUT`（默认 2h）标 failed。worker 只负责上传，一份卡住不拖累队列 |
 | 检索 | `store.search` | 按 caps 原生联检或扇出，名次合并，external_doc_id → bh doc 行。**只认 `status='ready'` 的行**：先从 bh 查出该库 ready 文档的 external_doc_id 集合，引擎支持 doc_filter 就下推，不支持就按 §1 的 overfetch 拿回来再过滤，和本地 `d.status='ready'` 的语义对齐。`failed` / `source_missing` 行的远端内容可能还在平台上，不能因为平台返回了就当可用 |
@@ -98,7 +98,7 @@ POST /api/kb/admin/platforms/{id}/probe
 worker 仍是单 worker 串行，外部引擎只在上传那一下占它；解析等待全在巡检循环里。
 
 幂等规则（平台按 MD5 去重返回 409、或上传成功但 bh 提交前崩了）：
-- worker 取到 pending 文档时先看行上有没有 external_doc_id：有就不再上传，直接置 `indexing` 交给巡检。
+- 回填远端 id 时**和这份内容的 sha256 成对写**（`external_doc_id` + `content_hash`）。同名重传 / 网盘刷新换内容的路径本来就会把 `content_hash` 清空，所以「有远端 id 且 hash 等于当前源文件」= 崩溃重试，不再上传、直接交给巡检；「有远端 id 但 hash 对不上 / 为空」= 换了内容，先删平台侧旧文档（404 视为成功）再上传新内容。巡检只认 (id, hash) 成对的行；重启后 `reset_stuck_indexing` 也只放过成对的行。
 - 上传返回「已存在」且带出远端 id 时：查同库有没有别的 bh 文档行已映射到这个远端 id。**没有** → 认领这个 id（正是崩溃重试的情形）；**有** → 本行标 `failed`，原因「平台里已有相同内容的文档：<那一行的 path>」，绝不让两行指向同一个远端文档（否则删一份另一份的远端数据也没了）。
 - 删文档：先删平台侧，404 视为成功，再删 bh 行。
 
