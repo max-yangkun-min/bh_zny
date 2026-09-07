@@ -526,7 +526,11 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader), a
     store = get_store()
     counts = await asyncio.to_thread(store.status_counts, kb_id)
     view = await asyncio.to_thread(store.collection_view, kb_id, user_id)
-    return CollectionDetail(**view, owner_name=_owner_name(view.get("owner_user_id")), status=counts)  # type: ignore[arg-type]
+    view.pop("user_key", None)
+    view.pop("external_kb_id", None)
+    return CollectionDetail(  # type: ignore[arg-type]
+        **view, owner_name=_owner_name(view.get("owner_user_id")), status=counts, supported_ext=sorted(_supported_ext(view)),
+    )
 
 
 @router.patch("/{kb_id}", response_model=CollectionOut)

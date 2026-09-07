@@ -24,7 +24,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const [chunkMode, setChunkMode] = useState<KbSettings["chunk_mode"]>(kb?.chunk_mode ?? "section");
   const [userDict, setUserDict] = useState(kb?.user_dict ?? "");
   const origDict = (kb?.user_dict ?? "").trim();
-  const [advanced, setAdvanced] = useState(editing && (kb.chunk_mode !== "section" || !!kb.user_dict));
+  const [advanced, setAdvanced] = useState(editing && kb.engine === "local" && (kb.chunk_mode !== "section" || !!kb.user_dict));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 存放位置：null = 内嵌；否则是管理员登记并探测通过的外部平台（列表为空就不显示这一项）
@@ -34,7 +34,8 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
     if (editing) return;
     listKbPlatforms().then(setPlatforms).catch(() => setPlatforms([]));
   }, [editing]);
-  const external = platformId !== null;
+  // 新建时看选的平台；编辑时看库本身的引擎——外部库没有本机的切片 / 词典这些设置
+  const external = platformId !== null || (kb?.engine ?? "local") !== "local";
 
   const canSubmit = name.trim().length > 0;
   const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict);
@@ -43,14 +44,16 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
     if (!canSubmit || saving) return;
     setSaving(true);
     setError(null);
-    const body: KbSettings = {
+    const body: Partial<KbSettings> & Pick<KbSettings, "name"> = {
       name: name.trim(),
       description: desc.trim(),
       auto_search: autoSearch,
       agent_hint: hint.trim(),
-      chunk_mode: chunkMode,
-      user_dict: userDict.trim(),
     };
+    if (!external) {
+      body.chunk_mode = chunkMode;
+      body.user_dict = userDict.trim();
+    }
     try {
       const saved = editing ? await updateKb(kb.id, body) : await createKb({ ...body, platform_id: platformId });
       onSaved(saved.id);
@@ -134,7 +137,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
             <p className="mt-1 text-xs text-gray-500">比描述更进一步：告诉智能助手这个库装的是什么、什么问题该来查、引用时注意什么。</p>
           </div>
 
-          {!external && (kb?.engine ?? "local") === "local" && (
+          {!external && (
             <button type="button" onClick={() => setAdvanced((v) => !v)} className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
               {advanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} 高级设置
             </button>

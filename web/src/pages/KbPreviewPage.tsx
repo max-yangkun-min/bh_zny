@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Download } from "lucide-react";
-import { CHUNK_PAGE, getKbDocument, kbDocumentFileUrl, listKbDocumentChunks, type KbChunk, type KbDocument } from "../api/kbClient";
+import { CHUNK_PAGE, getKb, getKbDocument, kbDocumentFileUrl, listKbDocumentChunks, type KbChunk, type KbDetail, type KbDocument } from "../api/kbClient";
 
 /** 把 q 里的词（空格分隔）在文本里高亮。只做子串匹配，够用；分词级高亮要后端配合。 */
 function highlight(text: string, q: string) {
@@ -39,12 +39,19 @@ export default function KbPreviewPage() {
   const [error, setError] = useState<string | null>(null);
 
   const isPdf = useMemo(() => !!doc && doc.path.toLowerCase().endsWith(".pdf"), [doc]);
+  // 外部库的切片在平台侧，bh 没有；非 pdf 只能给原文件。undefined = 还没拿到库信息（先别拉切片）
+  const [kb, setKb] = useState<KbDetail | null | undefined>(undefined);
+  useEffect(() => {
+    getKb(kbId).then(setKb).catch(() => setKb(null));
+  }, [kbId]);
+  const external = !!kb && kb.engine !== "local";
   const fileUrl = kbDocumentFileUrl(kbId, dId);
   const indexing = !!doc && (doc.status === "pending" || doc.status === "indexing");
 
   // 文档还在排队/索引中时每 2 秒看一次状态，转 ready 后再拉切片（刚上传就点进来的场景）。
   // 切片强制分页：先拉第一页，剩下的「加载更多」。
   useEffect(() => {
+    if (kb === undefined) return;
     let alive = true;
     let timer: number | undefined;
     setChunks([]);
@@ -58,7 +65,7 @@ export default function KbPreviewPage() {
           timer = window.setTimeout(() => void tick(), 2000);
           return;
         }
-        if (d.status === "ready" && !d.path.toLowerCase().endsWith(".pdf")) {
+        if (d.status === "ready" && !d.path.toLowerCase().endsWith(".pdf") && !external) {
           const r = await listKbDocumentChunks(kbId, dId, { page: onlyPage, offset: 0 });
           if (!alive) return;
           setChunks(r.items);
@@ -73,7 +80,7 @@ export default function KbPreviewPage() {
       alive = false;
       if (timer) window.clearTimeout(timer);
     };
-  }, [kbId, dId, onlyPage]);
+  }, [kbId, dId, onlyPage, kb, external]);
 
   const loadMore = async () => {
     setLoadingMore(true);
@@ -128,7 +135,10 @@ export default function KbPreviewPage() {
           )}
           {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
           {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
-          {!indexing && doc.status === "ready" && chunks.length === 0 && (
+          {!indexing && doc.status === "ready" && external && (
+            <p className="text-sm text-gray-500">这份文档存放在 {kb?.platform_name ?? kb?.engine}，切片在平台侧，这里只能查看或下载原文件。</p>
+          )}
+          {!indexing && doc.status === "ready" && !external && chunks.length === 0 && (
             <p className="text-sm text-gray-500">{onlyPage ? `第 ${onlyPage} 页没有可提取的文字。` : "这份文档没有可提取的文字。"}</p>
           )}
           {chunks.map((c, i) => {

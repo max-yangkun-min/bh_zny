@@ -44,6 +44,7 @@ export interface KbDocument {
 
 export interface KbDetail extends KbCollection {
   status: Record<string, number>;
+  supported_ext: string[]; // 这个库能收的扩展名（外部库按引擎能力表）
 }
 
 export type KbScope = "default" | "mine" | "installed" | "market" | "all";
@@ -76,7 +77,8 @@ const json = (body: unknown): RequestInit => ({
 export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
 export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict">;
 /** 建库多一个 platform_id：给了就是外部库，bh 用平台公用 key 替用户在平台上建库 */
-export const createKb = (body: KbSettings & { platform_id?: number | null }) => fetchJSON<KbCollection>(BASE, json(body));
+export const createKb = (body: Partial<KbSettings> & Pick<KbSettings, "name"> & { platform_id?: number | null }) =>
+  fetchJSON<KbCollection>(BASE, json(body));
 export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
 export const updateKb = (id: number, body: Partial<KbSettings>) =>
   fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });

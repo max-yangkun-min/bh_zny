@@ -70,11 +70,13 @@ export default function KbDetailPage() {
   const kbId = Number(id);
   const navigate = useNavigate();
   const { authEnabled, user } = useAuth();
-  const { bladeAgentUrl, kbSupportedExt } = useRuntime();
+  const { bladeAgentUrl, kbSupportedExt: runtimeExt } = useRuntime();
   const { confirm, dialog } = useConfirm();
   const { prompt, dialog: promptDialog } = usePrompt();
 
   const [kb, setKb] = useState<KbDetail | null>(null);
+  // 外部库按引擎能力表；本地库退回运行时给的全局列表
+  const kbSupportedExt = kb?.supported_ext?.length ? kb.supported_ext : runtimeExt;
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
