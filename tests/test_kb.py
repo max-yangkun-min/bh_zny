@@ -1614,14 +1614,16 @@ async def test_local_engine_is_registered_and_maps_hits(tmp_path):
     f.write_text("# 标题\n\n毛利率下降")
     doc_id, _ = store.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=1, size=1, local_path=str(f))
     snap = store.claim(doc_id)
-    r = await eng.ingest({}, kb, snap, f.read_bytes())
+    r = await eng.ingest({"store": store}, kb, snap, f.read_bytes())
     assert r.status == "ready" and r.written and r.chunks == 1
     store.mark_ready(doc_id, "h")
-    hits = await eng.search({}, [str(kb["id"])], "毛利率", 5)
+    hits = await eng.search({"store": store}, [str(kb["id"])], "毛利率", 5)
     assert hits and hits[0].external_doc_id == str(doc_id) and hits[0].heading == "标题" and hits[0].title == "a.md"
+    assert hits[0].chunk_id.isdigit()
+    assert await eng.search({"store": store}, [str(kb["id"])], "毛利率", 5, external_doc_ids=["999"]) == []
     # 不支持的文件 → failed，不抛
     snap2 = dict(snap, path="x.bin")
-    r2 = await eng.ingest({}, kb, snap2, b"\x00\x01")
+    r2 = await eng.ingest({"store": store}, kb, snap2, b"\x00\x01")
     assert r2.status == "failed" and "不支持" in r2.error
 
 

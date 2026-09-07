@@ -18,6 +18,7 @@ class LocalEngine:
     name = "local"
     caps = Capabilities(
         multi_kb_search=True,
+        doc_filter=True,
         hit_page=True,
         download=True,
         per_user_key=False,
@@ -26,7 +27,12 @@ class LocalEngine:
     )
 
     def __init__(self, store_getter) -> None:
-        self._store = store_getter  # 延迟取 store：测试会换库文件
+        self._store = store_getter  # 兜底：调用方没在 cfg 里给 store 时才用全局单例
+
+    def _pick(self, cfg: dict[str, Any]):
+        # 用调用方（Indexer）自己的 store：它 claim / mark_ready 用的是哪个库，切片就得写进哪个库，
+        # 否则测试或多实例场景下 CAS 会对不上、切片写错库
+        return cfg.get("store") or self._store()
 
     async def probe(self, cfg: dict[str, Any]) -> ProbeResult:
         return ProbeResult(ok=True, version="fts5")
@@ -39,7 +45,7 @@ class LocalEngine:
 
     async def ingest(self, cfg: dict[str, Any], kb: dict[str, Any], doc: dict[str, Any], data: bytes) -> IngestResult:
         """解析 → 按库设置切片 → 事务内替换切片。doc 是 claim() 时的快照，用来做 CAS。"""
-        store = self._store()
+        store = self._pick(cfg)
         try:
             pages = await asyncio.to_thread(parse_bytes, doc["path"], data)
         except UnsupportedFile as exc:
@@ -49,28 +55,36 @@ class LocalEngine:
         return IngestResult(status="ready", chunks=len(chunks), written=written)
 
     async def doc_status(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> DocStatus:
-        row = await asyncio.to_thread(self._store().get_document, int(external_doc_id))
+        row = await asyncio.to_thread(self._pick(cfg).get_document, int(external_doc_id))
         return DocStatus(status=row["status"], error=row.get("error", "")) if row else DocStatus(status="failed", error="文档不存在")
 
     async def delete_doc(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> None:
         return None
 
     async def search(
-        self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int
+        self,
+        cfg: dict[str, Any],
+        external_kb_ids: list[str],
+        query: str,
+        top_k: int,
+        external_doc_ids: list[str] | None = None,
     ) -> list[EngineHit]:
         kb_ids = [int(x) for x in external_kb_ids]
-        hits = await asyncio.to_thread(self._store().search, kb_ids=kb_ids, query=query, top_k=top_k)
+        doc_ids = [int(x) for x in external_doc_ids] if external_doc_ids else None
+        hits = await asyncio.to_thread(
+            self._pick(cfg).search, kb_ids=kb_ids, query=query, top_k=top_k, doc_ids=doc_ids
+        )
         return [
             EngineHit(
                 external_kb_id=str(h.kb_id),
                 external_doc_id=str(h.doc_id),
+                chunk_id=str(h.chunk_id),
                 text=h.text,
                 title=h.title,
                 page=h.meta.get("page"),
                 position=None,
                 heading=str(h.meta.get("heading") or ""),
                 raw_score=h.score,
-                chunk_id=str(h.chunk_id),
             )
             for h in hits
         ]

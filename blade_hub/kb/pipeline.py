@@ -129,14 +129,14 @@ class Indexer:
             content_hash = hashlib.sha256(data).hexdigest()
             kb = await asyncio.to_thread(self.store.get_collection, kb_id) or {}
             engine = get_engine(kb.get("engine") or "local")
-            result = await engine.ingest({}, kb, snap, data)
+            result = await engine.ingest({"store": self.store}, kb, snap, data)
             if not result.written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
                 return
             if result.status == "failed":
                 await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", result.error, only_if_indexing=True)
                 return
-            # ponytail: processing（外部平台异步解析）在接线 PR 里接轮询；本地引擎永远是 ready
+            # ponytail: indexing（外部平台异步解析）在接线 PR 里交给状态巡检；本地引擎永远是 ready
             await asyncio.to_thread(self.store.mark_ready, doc_id, content_hash)
             logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], result.chunks)
         except Exception as exc:

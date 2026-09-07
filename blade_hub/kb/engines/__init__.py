@@ -12,12 +12,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
-DocState = Literal["pending", "processing", "ready", "failed", "source_missing"]
+# 沿用 kb_documents 现有的五态，不新造：外部平台的「异步解析中」也存成 indexing
+DocState = Literal["pending", "indexing", "ready", "failed", "source_missing"]
 
 
 @dataclass(frozen=True, slots=True)
 class Capabilities:
     multi_kb_search: bool = False  # 一次请求搜多库；否则由 bh 逐库扇出再按名次合并
+    doc_filter: bool = False  # search 支持按文档 id 过滤；不支持的由 bh 超取后过滤
     hit_page: bool = False  # 命中带页码
     download: bool = True  # 能拿回原文件（bh 自己留了源文件，外部引擎这项只影响「从平台取」）
     per_user_key: bool = False  # 支持库级用用户自己的 key
@@ -38,7 +40,7 @@ class ProbeResult:
 class IngestResult:
     """一份文档送进引擎的结果。
 
-    ready：已可检索（本地引擎同步切完）；processing：平台在异步解析，之后靠 doc_status 轮询；
+    ready：已可检索（本地引擎同步切完）；indexing：平台在异步解析，之后靠状态巡检轮询 doc_status；
     failed：解析失败。written=False 表示 CAS 失败（索引期间文档被更新），本次结果已丢弃。"""
 
     status: DocState
@@ -60,13 +62,13 @@ class EngineHit:
 
     external_kb_id: str  # 本地引擎填 bh 的 kb_id 字符串
     external_doc_id: str  # 本地引擎填 bh 的 doc_id 字符串
+    chunk_id: str  # 本地是 kb_chunks 整数 id 的字符串；外部是 "<engine>:<external_doc_id>:<chunk>"，稳定不撞
     text: str
     title: str = ""
     page: int | None = None
     position: int | None = None  # 块序号 / 字符偏移等，各家自定义，只用来定位
     heading: str = ""
     raw_score: float | None = None
-    chunk_id: str = ""
 
 
 @runtime_checkable
@@ -81,7 +83,12 @@ class Engine(Protocol):
     async def doc_status(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> DocStatus: ...
     async def delete_doc(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> None: ...
     async def search(
-        self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int
+        self,
+        cfg: dict[str, Any],
+        external_kb_ids: list[str],
+        query: str,
+        top_k: int,
+        external_doc_ids: list[str] | None = None,
     ) -> list[EngineHit]: ...
 
 
