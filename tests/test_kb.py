@@ -1628,6 +1628,24 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.find_document_by_external_id(kb["id"], "rd-1") is None
     s._w.execute("UPDATE kb_documents SET content_hash='h1' WHERE id=?", (doc_id,))
     assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
+    # 每个平台各取 limit 份：另一个平台积压再多也挤不掉这一份
+    p2 = s.create_platform(engine="weknora", name="第二个", config_json=cfg, created_by="admin")
+    kb2 = s.create_collection(owner_user_id="u", name="外部库2", engine="weknora", platform_id=p2["id"], external_kb_id="kb-remote-2")
+    src2 = s.get_or_create_source(kb2["id"])
+    for i in range(3):
+        did = s.upsert_document(kb_id=kb2["id"], source_id=src2["id"], path=f"{i}.md", title="x", mtime=1, size=1)[0]
+        s.set_external_doc_id(f"r2-{i}", snapshot=s.claim(did), status="indexing", content_hash="h")
+    rows = s.list_external_indexing(limit=2)
+    assert sorted(r["platform_id"] for r in rows) == sorted([p["id"], p2["id"], p2["id"]])
+    s.delete_collection(kb2["id"])
+    s.delete_platform(p2["id"])
+    # 插行时平台快照对不上：拒绝
+    from blade_hub.kb.store import PlatformChanged
+
+    with pytest.raises(PlatformChanged):
+        s.create_collection(owner_user_id="u", name="晚到", engine="weknora", platform_id=p["id"], external_kb_id="x", platform_snapshot=("{}", "1999"))
+    cur = s.get_platform(p["id"])
+    s.delete_collection(s.create_collection(owner_user_id="u", name="准时", engine="weknora", platform_id=p["id"], external_kb_id="x", platform_snapshot=(cur["config_json"], cur["created_at"]))["id"])
     s.delete_collection(kb["id"])
     assert s.delete_platform(p["id"], expect_created_at="1999") is False  # 不是读到的那一代
     assert s.delete_platform(p["id"], expect_created_at=s.get_platform(p["id"])["created_at"]) is True
@@ -2119,14 +2137,13 @@ async def test_external_kb_end_to_end(api, fake_platform):
 
     async def swap_then_delete(cfg, ext_kb, ext_doc):
         await orig_delete_doc(cfg, ext_kb, ext_doc)
-        # 模拟同名重传抢在删行之前把远端 id 换掉
-        store._w.execute("UPDATE kb_documents SET external_doc_id='rd-swapped' WHERE id=?", (doc["id"],))
+        # 模拟同名重传抢在删行之前换了内容（mtime/size 变、远端 id 还是旧的）
+        store._w.execute("UPDATE kb_documents SET mtime=mtime+1, content_hash='' WHERE id=?", (doc["id"],))
 
     eng.delete_doc = swap_then_delete
     assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 409
     eng.delete_doc = orig_delete_doc
-    assert store.get_document(doc["id"])["external_doc_id"] == "rd-swapped"
-    store._w.execute("UPDATE kb_documents SET external_doc_id='rd-3' WHERE id=?", (doc["id"],))
+    assert store.get_document(doc["id"])["external_doc_id"] == "rd-3"
     assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 204
     assert "rd-3" not in eng.docs
     orig = eng.delete_kb

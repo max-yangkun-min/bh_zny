@@ -71,6 +71,10 @@ def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
     return " OR ".join(f'"{t}"' for t in dict.fromkeys(t for t in toks if t))
 
 
+class PlatformChanged(RuntimeError):
+    """建外部库时平台在中途被改 / 被删。"""
+
+
 @dataclass
 class Hit:
     chunk_id: int | str  # 本地是 kb_chunks 整数 id；外部是 "<engine>:<external_doc_id>:<chunk>"
@@ -344,9 +348,16 @@ class KBStore:
         self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
         agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "",
         engine: str = "local", platform_id: int | None = None, external_kb_id: str = "",
+        platform_snapshot: tuple[str, str] | None = None,
     ) -> dict:
+        """platform_snapshot=(config_json, created_at) 给了就在同一把写锁里核对平台还是那一个、配置没变，
+        否则抛 PlatformChanged（远端库是在旧配置下建的，插了行也够不着）。"""
         now = _now()
         with self._lock:
+            if platform_snapshot is not None:
+                p = self._w.execute("SELECT config_json, created_at FROM kb_platforms WHERE id=?", (platform_id,)).fetchone()
+                if not p or (p["config_json"], p["created_at"]) != tuple(platform_snapshot):
+                    raise PlatformChanged("平台配置刚被修改，请重试")
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
                 "engine,platform_id,external_kb_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -727,15 +738,18 @@ class KBStore:
             )
             return cur.rowcount > 0
 
-    def delete_document(self, doc_id: int, *, expect_external_doc_id: str | None = None) -> bool:
-        """expect_external_doc_id 给了就只在行上的远端 id 还是它时删（外部库：先删远端再删行，中间行可能被同名重传换成新远端）。"""
+    def delete_document(self, doc_id: int, *, expect: dict | None = None) -> bool:
+        """expect 给了就做 CAS：行上的远端 id / mtime / size 还和读到时一样才删（外部库：先删远端再删行，
+        中间行可能被同名重传换成了新内容——远端 id 可能还没换、但 mtime/size 已经变了）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, local_path, status, external_doc_id FROM kb_documents WHERE id=?", (doc_id,)
+                "SELECT id, local_path, status, external_doc_id, mtime, size FROM kb_documents WHERE id=?", (doc_id,)
             ).fetchone()
             if not row:
                 return False
-            if expect_external_doc_id is not None and row["external_doc_id"] != expect_external_doc_id:
+            if expect is not None and (row["external_doc_id"], row["mtime"], row["size"]) != (
+                expect.get("external_doc_id") or "", expect["mtime"], expect["size"]
+            ):
                 return False
             self._w.execute("BEGIN")
             try:
@@ -913,17 +927,20 @@ class KBStore:
     def list_external_indexing(self, limit: int = 200) -> list[dict]:
         """状态巡检用：外部引擎、已传到平台、还在 indexing 的文档（带库的引擎和平台 id）。
         「已传到平台」= external_doc_id 和 content_hash 都非空（回填时成对写）；同名重传 / 网盘刷新会把
-        content_hash 清空，那时旧远端 id 就不再代表本地这份内容，worker 重传前不归巡检管。"""
+        content_hash 清空，那时旧远端 id 就不再代表本地这份内容，worker 重传前不归巡检管。
+        limit 是**每个平台（+库级 key）各取**最老的 limit 份：一个平台积压几百份不该把别的平台挤出这一轮。"""
         conn = self._read()
         try:
             rows = conn.execute(
-                "SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key FROM kb_documents d"
-                " JOIN kb_collections c ON c.id=d.kb_id"
+                "SELECT * FROM ("
+                " SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key,"
+                "  ROW_NUMBER() OVER (PARTITION BY c.platform_id, c.user_key ORDER BY d.updated_at) AS rn"
+                " FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id"
                 " WHERE c.engine != 'local' AND d.status='indexing' AND d.external_doc_id != '' AND d.content_hash != ''"
-                " ORDER BY d.updated_at LIMIT ?",
+                ") WHERE rn <= ? ORDER BY updated_at",
                 (limit,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [{k: v for k, v in dict(r).items() if k != "rn"} for r in rows]
         finally:
             self._close_read(conn)
 
