@@ -79,11 +79,11 @@ export default function KbPlatformsPanel() {
     setSaving(true);
     setError(null);
     try {
-      // 密钥回显是 ***：没改就原样传回去，后端按 *** 保留原值
+      // 密钥回显是 ***：没改就原样传回去，后端按 *** 保留原值；非密钥字段清空也要传空串，PATCH 才能把旧值抹掉
       const config: Record<string, string> = {};
       for (const f of fieldsFor(form.engine)) {
         const v = (form.config[f.key] ?? "").trim();
-        if (v) config[f.key] = v;
+        if (v || !f.secret) config[f.key] = v;
       }
       if (form.id) await adminUpdateKbPlatform(form.id, { name: form.name.trim(), config });
       else await adminCreateKbPlatform({ engine: form.engine, name: form.name.trim(), config });
