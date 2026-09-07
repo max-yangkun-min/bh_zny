@@ -70,7 +70,7 @@ kb_documents     + external_doc_id
 ```
 
 - `engine='local'` 的库行为与 v2 完全一致。
-- 一个库建时用的哪把 key 之后就归那把 key，不可中途切换（平台侧归属已定）。
+- 一个库建时用的哪把 key 之后就归那把 key，不可中途切换（平台侧归属已定）。落地方式：平台 PATCH 时若已有库引用它，**只允许改名字和非身份字段（如超时）**，`base_url` / key 类字段一律拒绝（提示「先把引用这个平台的 N 个库删掉」）。平台没有库引用时才可以换 key。这样库的凭据绑定不用另存一份也能保证不变。
 - 平台删除：有库引用时拒绝。
 
 ## 4. 平台登记与探测（管理员）
@@ -80,18 +80,18 @@ GET/POST/PATCH/DELETE /api/kb/admin/platforms          require_admin
 POST /api/kb/admin/platforms/{id}/probe
 ```
 
-探测顺序：取版本（低于 `min_version` 直接失败并提示最低版本）→ 建临时库 → 传一段文本 → 轮询到 ready（上限 60s）→ 检索命中 → 删临时库。任一步失败记 `probe_error`，平台不可选。探测结果里带 embedding 模型等信息，前端展示。
+探测顺序：取版本（低于 `min_version` 直接失败并提示最低版本）→ 建临时库 → 传一段文本 → 轮询到 ready（上限 60s）→ 检索命中 → 删临时库。临时库一旦建成就记下 id，后面不管哪步失败都在 `finally` 里尽力删掉（删失败只记日志），不让反复探测把平台侧堆满临时库。任一步失败记 `probe_error`，平台不可选。探测结果里带 embedding 模型等信息，前端展示。
 
 ## 5. 流程分流
 
 | 动作 | local | 外部引擎 |
 |------|-------|---------|
-| 建库 | 插行 | 插行 → `engine.create_kb` → 回填 external_kb_id（失败回滚删行） |
+| 建库 | 插行 | 先调 `engine.create_kb`（库名带 bh 侧标记 `blade-kb-{owner}-{name}`），拿到 id 后再插 bh 行；插行失败则尽力删远端库。`create_kb` 超时 / 响应丢了：按名字反查一次远端（引擎有 list_kb 能力时），查到就认领，查不到就报错让用户重试，**不留没有 external_kb_id 的外部库行** |
 | 上传 / 网盘导入 | 落盘 + pending | 落盘（bh 留源文件）+ pending；worker 取到后 `engine.ingest` 上传 → **同一事务**回填 external_doc_id 并置 `indexing` → worker 立即去取下一份，不等 |
 | 状态 | worker 解析完标 ready | **单独的状态巡检循环**（`_sweep_external`，每 5s 一轮）扫 `engine != local AND status = indexing` 的行，逐份调 `doc_status`；ready / failed 就落状态；超过 `KB_EXTERNAL_INDEX_TIMEOUT`（默认 2h）标 failed。worker 只负责上传，一份卡住不拖累队列 |
-| 检索 | `store.search` | 按 caps 原生联检或扇出，名次合并，external_doc_id → bh doc 行 |
+| 检索 | `store.search` | 按 caps 原生联检或扇出，名次合并，external_doc_id → bh doc 行。**只认 `status='ready'` 的行**：先从 bh 查出该库 ready 文档的 external_doc_id 集合，引擎支持 doc_filter 就下推，不支持就按 §1 的 overfetch 拿回来再过滤，和本地 `d.status='ready'` 的语义对齐。`failed` / `source_missing` 行的远端内容可能还在平台上，不能因为平台返回了就当可用 |
 | 删文档 / 删库 | 现有 | 先删平台侧，再删 bh 行；平台侧 404 视为成功 |
-| 重建索引 | 打回 pending | 删平台侧文档再重传 |
+| 重建索引 | 打回 pending | 先删平台侧文档（404 视为成功），**同一事务清空 external_doc_id 并打回 pending**，worker 再按空 id 正常重传。删远端失败就不动行、报错，避免留下「远端已删、本地还记着 id」 |
 | 重复 / 重试 | — | 见下「幂等规则」 |
 | 预览 | 切片 + 源文件 | 源文件（无切片时预览页只给下载 / pdf 内联） |
 
