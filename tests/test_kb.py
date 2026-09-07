@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import json
 from pathlib import Path
 
@@ -1551,12 +1552,16 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         merge_config(cfg, {"base_url": "http://other"}, frozen=True)
     assert load_config(merge_config(cfg, {"base_url": "http://wk:8080", "timeout": 30}, frozen=True))["timeout"] == 30
+    with pytest.raises(ValueError):  # 嵌套的 key 管不到，拒收
+        dump_config({"headers": {"Authorization": "Bearer x"}})
 
     s = KBStore(tmp_path / "kb.db")
     p = s.create_platform(engine="weknora", name="公司WeKnora", config_json=cfg, created_by="admin")
     assert p["id"] and p["probe_ok"] == 0
     assert s.update_platform(p["id"], probe_ok=True, probe_version="0.8.1")["probe_ok"] == 1
     assert s.list_platforms()[0]["kb_count"] == 0
+    with pytest.raises(sqlite3.IntegrityError):  # platform_id 是外键，不存在的平台插不进去
+        s.create_collection(owner_user_id="u", name="孤儿", engine="weknora", platform_id=p["id"] + 99)
     kb = s.create_collection(owner_user_id="u", name="外部库", engine="weknora", platform_id=p["id"], external_kb_id="kb-remote-1")
     assert kb["engine"] == "weknora" and kb["platform_id"] == p["id"]
     assert s.list_platforms()[0]["kb_count"] == 1

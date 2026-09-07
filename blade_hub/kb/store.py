@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   -- 引擎（v7）：local = 内嵌 FTS5；其余是外部平台（weknora…），external_kb_id 是平台侧的库 id，
   -- platform_id 指向 kb_platforms。user_key 是库级用户自己的 key（加密，第一版不暴露入口）。
   engine TEXT NOT NULL DEFAULT 'local',
-  platform_id INTEGER,
+  platform_id INTEGER REFERENCES kb_platforms(id),
   external_kb_id TEXT NOT NULL DEFAULT '',
   user_key TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -206,16 +206,16 @@ SCHEMA_VERSION = 7
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
     6: [
-        "ALTER TABLE kb_collections ADD COLUMN engine TEXT NOT NULL DEFAULT 'local'",
-        "ALTER TABLE kb_collections ADD COLUMN platform_id INTEGER",
-        "ALTER TABLE kb_collections ADD COLUMN external_kb_id TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE kb_collections ADD COLUMN user_key TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE kb_documents ADD COLUMN external_doc_id TEXT NOT NULL DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS kb_platforms("
         " id INTEGER PRIMARY KEY, engine TEXT NOT NULL, name TEXT NOT NULL UNIQUE,"
         " config_json TEXT NOT NULL DEFAULT '{}', probe_ok INTEGER NOT NULL DEFAULT 0,"
         " probe_version TEXT NOT NULL DEFAULT '', probe_error TEXT NOT NULL DEFAULT '', probed_at TEXT,"
         " created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "ALTER TABLE kb_collections ADD COLUMN engine TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE kb_collections ADD COLUMN platform_id INTEGER REFERENCES kb_platforms(id)",
+        "ALTER TABLE kb_collections ADD COLUMN external_kb_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_collections ADD COLUMN user_key TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_documents ADD COLUMN external_doc_id TEXT NOT NULL DEFAULT ''",
     ],
     5: [
         "ALTER TABLE kb_collections ADD COLUMN auto_search INTEGER NOT NULL DEFAULT 1",

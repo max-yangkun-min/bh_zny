@@ -15,9 +15,15 @@ from ..secret_keys import is_secret_key
 _ENC_PREFIX = "enc:"
 
 
+_SCALAR = (str, int, float, bool, type(None))
+
+
 def dump_config(config: dict[str, Any]) -> str:
+    """只收扁平的标量配置：嵌套对象里的 key（如 headers.Authorization）加密 / 脱敏 / 冻结都照顾不到，直接拒绝。"""
     out: dict[str, Any] = {}
     for k, v in config.items():
+        if not isinstance(v, _SCALAR):
+            raise ValueError(f"配置项 {k} 只能是字符串 / 数字 / 布尔，不支持嵌套")
         if is_secret_key(k) and isinstance(v, str) and v:
             out[k] = _ENC_PREFIX + encrypt_pat(v)
         else:
