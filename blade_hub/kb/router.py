@@ -230,10 +230,15 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
         engine, cfg = await asyncio.to_thread(_resolve, store, {"engine": engine_name, "platform_id": platform["id"]})
         # 先建远端再插行（设计 §5）：远端库名带 bh 标记且确定，上一次建了但响应丢了的话这次按名反查认领，不重复建
         remote_name = f"blade-kb-{user_id or 'anon'}-{body.name}"
+        created_here = False
         try:
             external_kb_id = await engine.find_kb(cfg, remote_name) or ""
+            # 反查到的远端库已被本地别的库引用（比如那个库后来改了名）：不能两个库共用一个远端，重新建
+            if external_kb_id and await asyncio.to_thread(store.external_kb_referenced, platform["id"], external_kb_id):
+                external_kb_id = ""
             if not external_kb_id:
                 external_kb_id = await engine.create_kb(cfg, remote_name, body.description)
+                created_here = True
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"在 {platform['name']} 上建库失败：{exc}") from exc
     try:
@@ -253,7 +258,8 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             platform_snapshot=(platform["config_json"], platform["created_at"]) if body.platform_id is not None else None,
         )
     except Exception as exc:  # UNIQUE / PlatformChanged
-        if engine is not None and external_kb_id:
+        # 只回滚本次新建的远端库；按名认领来的可能已经被并发的同名请求插行引用了，不能删
+        if engine is not None and external_kb_id and created_here:
             try:
                 await engine.delete_kb(cfg, external_kb_id)
             except Exception as e:  # noqa: BLE001

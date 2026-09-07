@@ -475,6 +475,15 @@ class KBStore:
         "FROM kb_collections c"
     )
 
+    def external_kb_referenced(self, platform_id: int, external_kb_id: str) -> bool:
+        conn = self._read()
+        try:
+            return conn.execute(
+                "SELECT 1 FROM kb_collections WHERE platform_id=? AND external_kb_id=?", (platform_id, external_kb_id)
+            ).fetchone() is not None
+        finally:
+            self._close_read(conn)
+
     def collection_exists(self, owner_user_id: str | None, name: str) -> bool:
         conn = self._read()
         try:
@@ -739,16 +748,16 @@ class KBStore:
             return cur.rowcount > 0
 
     def delete_document(self, doc_id: int, *, expect: dict | None = None) -> bool:
-        """expect 给了就做 CAS：行上的远端 id / mtime / size 还和读到时一样才删（外部库：先删远端再删行，
-        中间行可能被同名重传换成了新内容——远端 id 可能还没换、但 mtime/size 已经变了）。"""
+        """expect 给了就做 CAS：行上的远端 id / mtime / size / local_path 还和读到时一样才删（外部库：先删远端再删行，
+        中间行可能被同名重传换成了新内容——远端 id 可能还没换；同一秒内同大小重传 mtime/size 也不变，local_path 每次上传都是新的）。"""
         with self._lock:
             row = self._w.execute(
                 "SELECT id, local_path, status, external_doc_id, mtime, size FROM kb_documents WHERE id=?", (doc_id,)
             ).fetchone()
             if not row:
                 return False
-            if expect is not None and (row["external_doc_id"], row["mtime"], row["size"]) != (
-                expect.get("external_doc_id") or "", expect["mtime"], expect["size"]
+            if expect is not None and (row["external_doc_id"], row["mtime"], row["size"], row["local_path"]) != (
+                expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or ""
             ):
                 return False
             self._w.execute("BEGIN")

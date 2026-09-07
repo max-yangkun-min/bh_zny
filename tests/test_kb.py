@@ -1812,10 +1812,11 @@ class _FakeEngine:
 
     async def create_kb(self, cfg, name, description):
         self._step("create_kb")
-        self.kbs.add("rk-1")
         self.names = getattr(self, "names", {})
-        self.names[name] = "rk-1"
-        return "rk-1"
+        rid = f"rk-{len(self.names) + 1}"
+        self.kbs.add(rid)
+        self.names[name] = rid
+        return rid
 
     async def find_kb(self, cfg, name):
         self._step("find_kb")
@@ -1830,7 +1831,7 @@ class _FakeEngine:
         from blade_hub.kb.engines import IngestResult
 
         self._step("ingest")
-        assert kb["external_kb_id"] == "rk-1"
+        assert kb["external_kb_id"] in self.kbs
         self.text = data.decode()
         return IngestResult(status="indexing", external_doc_id="rd-1")
 
@@ -1939,7 +1940,8 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
     assert r.json()["probe_ok"] is False and "no delete perm" in r.json()["probe_error"]
     fake_engine.delete_kb = orig_delete
-    await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    assert r.json()["probe_ok"] is True, r.json()["probe_error"]
 
     # PATCH：只传 *** / 同值不算改配置，探测结果保留
     r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"config": {"base_url": "http://wk:8080", "api_key": "***"}}, headers=api["admin"])
@@ -2048,18 +2050,29 @@ async def test_external_kb_end_to_end(api, fake_platform):
     kb = r.json()
     assert kb["engine"] == "fake" and kb["platform_id"] == pid and kb["platform_name"] == "WK"
     assert "external_kb_id" not in kb and "user_key" not in kb
-    assert "rk-1" in eng.kbs
+    assert len(eng.kbs) == 1  # 探测的临时库已删，只剩这个库的
     # 同名：不会去远端再建一个
     eng.calls.clear()
     assert (await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])).status_code == 409
     assert "create_kb" not in eng.calls
     # 上次建远端成功但响应丢了（bh 没插行）：重试按名反查认领，不再 create_kb
     eng.calls.clear()
-    eng.names["blade-kb-" + api["alice_id"] + "-lost"] = "rk-1"
+    eng.names["blade-kb-" + api["alice_id"] + "-lost"] = "rk-lost"
+    eng.kbs.add("rk-lost")
     r = await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])
     assert r.status_code == 201 and eng.calls == ["find_kb"]
-    assert (await c.delete(f"/api/kb/{r.json()['id']}", headers=api["alice"])).status_code == 204
-    eng.kbs.add("rk-1")  # 假引擎两个库共用一个远端 id，删库把它删了；补回去
+    lost_id = r.json()["id"]
+    # 反查到的远端库已被本地库引用（rk-lost 现在归 lost）：另建一个同远端名的库不能共用，得重新 create_kb
+    eng.calls.clear()
+    eng.names["blade-kb-" + api["alice_id"] + "-lost2"] = "rk-lost"
+    r2 = await c.post("/api/kb", json={"name": "lost2", "platform_id": pid}, headers=api["alice"])
+    assert r2.status_code == 201 and eng.calls == ["find_kb", "create_kb"]
+    # 同名 UNIQUE 冲突时只回滚本次新建的远端库；认领来的不删
+    eng.calls.clear()
+    assert (await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])).status_code == 409
+    assert "delete_kb" not in eng.calls
+    for i in (lost_id, r2.json()["id"]):
+        assert (await c.delete(f"/api/kb/{i}", headers=api["alice"])).status_code == 204
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
 
     # 上传：worker 传到平台后置 indexing，巡检问到 ready
