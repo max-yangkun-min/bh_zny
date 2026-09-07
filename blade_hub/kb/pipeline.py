@@ -12,14 +12,17 @@ import logging
 from pathlib import Path
 
 from ..config import settings
-from .chunk import chunk_pages
-from .parse import UnsupportedFile, parse_bytes
+from .engines import get_engine
+from .engines.local import install as _install_local
 from .store import KBStore
 
 logger = logging.getLogger(__name__)
 
 _store: KBStore | None = None
 _indexer: "Indexer | None" = None
+
+
+_install_local(lambda: get_store())
 
 
 def get_store() -> KBStore:
@@ -122,17 +125,18 @@ class Indexer:
         try:
             data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
-            pages = await asyncio.to_thread(parse_bytes, snap["path"], data)
-            kb = await asyncio.to_thread(self.store.get_collection, kb_id)
-            chunks = chunk_pages(pages, mode=(kb or {}).get("chunk_mode") or "section")
-            written = await asyncio.to_thread(self.store.replace_chunks, doc_id, kb_id, chunks, snapshot=snap)
-            if not written:
+            kb = await asyncio.to_thread(self.store.get_collection, kb_id) or {}
+            engine = get_engine(kb.get("engine") or "local")
+            result = await engine.ingest({}, kb, snap, data)
+            if not result.written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
                 return
+            if result.status == "failed":
+                await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", result.error, only_if_indexing=True)
+                return
+            # ponytail: processing（外部平台异步解析）在接线 PR 里接轮询；本地引擎永远是 ready
             await asyncio.to_thread(self.store.mark_ready, doc_id, content_hash)
-            logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], len(chunks))
-        except UnsupportedFile as exc:
-            await asyncio.to_thread(self.store.set_document_status, doc_id, "failed", str(exc), only_if_indexing=True)
+            logger.info("kb: 文档 %s 索引完成，%d 块", snap["path"], result.chunks)
         except Exception as exc:
             logger.warning("kb: 文档 %s 索引失败: %s", snap.get("path"), exc)
             await asyncio.to_thread(

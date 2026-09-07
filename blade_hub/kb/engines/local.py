@@ -1,0 +1,80 @@
+"""本地引擎：SQLite FTS5 + jieba，就是 v2 的那条路，收进引擎接口后行为不变。
+
+id 空间直接用 bh 自己的 kb_id / doc_id（字符串化）；create_kb / delete_kb / delete_doc 是空操作，
+因为 bh 的表就是它的存储。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from ..chunk import chunk_pages
+from ..parse import SUPPORTED_EXT, UnsupportedFile, parse_bytes
+from . import Capabilities, DocStatus, EngineHit, IngestResult, ProbeResult, register
+
+
+class LocalEngine:
+    name = "local"
+    caps = Capabilities(
+        multi_kb_search=True,
+        hit_page=True,
+        download=True,
+        per_user_key=False,
+        max_file_mb=50,
+        supported_ext=frozenset(SUPPORTED_EXT),
+    )
+
+    def __init__(self, store_getter) -> None:
+        self._store = store_getter  # 延迟取 store：测试会换库文件
+
+    async def probe(self, cfg: dict[str, Any]) -> ProbeResult:
+        return ProbeResult(ok=True, version="fts5")
+
+    async def create_kb(self, cfg: dict[str, Any], name: str, description: str) -> str:
+        return ""
+
+    async def delete_kb(self, cfg: dict[str, Any], external_kb_id: str) -> None:
+        return None
+
+    async def ingest(self, cfg: dict[str, Any], kb: dict[str, Any], doc: dict[str, Any], data: bytes) -> IngestResult:
+        """解析 → 按库设置切片 → 事务内替换切片。doc 是 claim() 时的快照，用来做 CAS。"""
+        store = self._store()
+        try:
+            pages = await asyncio.to_thread(parse_bytes, doc["path"], data)
+        except UnsupportedFile as exc:
+            return IngestResult(status="failed", error=str(exc))
+        chunks = chunk_pages(pages, mode=kb.get("chunk_mode") or "section")
+        written = await asyncio.to_thread(store.replace_chunks, int(doc["id"]), int(doc["kb_id"]), chunks, snapshot=doc)
+        return IngestResult(status="ready", chunks=len(chunks), written=written)
+
+    async def doc_status(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> DocStatus:
+        row = await asyncio.to_thread(self._store().get_document, int(external_doc_id))
+        return DocStatus(status=row["status"], error=row.get("error", "")) if row else DocStatus(status="failed", error="文档不存在")
+
+    async def delete_doc(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> None:
+        return None
+
+    async def search(
+        self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int
+    ) -> list[EngineHit]:
+        kb_ids = [int(x) for x in external_kb_ids]
+        hits = await asyncio.to_thread(self._store().search, kb_ids=kb_ids, query=query, top_k=top_k)
+        return [
+            EngineHit(
+                external_kb_id=str(h.kb_id),
+                external_doc_id=str(h.doc_id),
+                text=h.text,
+                title=h.title,
+                page=h.meta.get("page"),
+                position=None,
+                heading=str(h.meta.get("heading") or ""),
+                raw_score=h.score,
+                chunk_id=str(h.chunk_id),
+            )
+            for h in hits
+        ]
+
+
+def install(store_getter) -> LocalEngine:
+    return register(LocalEngine(store_getter))  # type: ignore[arg-type]
