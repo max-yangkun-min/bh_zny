@@ -10,10 +10,14 @@
 - 传文件 multipart，channel=api；平台按 MD5 去重返回 409 且 data 里带已存在的文档 → IngestResult 带回远端 id，由上层按幂等规则认领或判重
 - parse_status：pending/processing → indexing；finalizing/completed → ready；failed/cancelled → failed；deleting → 当 failed
 - hybrid-search 的 score 是 RRF 小数，只用来排序不当分数；无页码，start_at 当 position
+- 删文档 / 删库在平台侧是**异步**的（先标 deleting 再由任务队列删）。删完立刻按同一内容重传会撞 MD5 去重、
+  拿回那份正在删的 id（52 上实测）。所以 delete_doc 等到 404 再返回（有上限），ingest 遇到 409 且对方是
+  deleting 就等一会再传
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -23,6 +27,9 @@ import httpx
 from . import Capabilities, DocState, DocStatus, EngineHit, IngestResult, ProbeResult, register
 
 logger = logging.getLogger(__name__)
+
+_DELETE_WAIT_S = 20.0  # 等平台侧真的删掉的上限
+_DUP_DELETING_RETRIES = 6  # 409 撞上正在删的文档：重试次数（每次 2s）
 
 _STATE: dict[str, DocState] = {
     "pending": "indexing",
@@ -150,10 +157,23 @@ class WeKnoraEngine:
                 files={"file": (title, data)},
                 data={"fileName": title, "channel": "api"},
             )
-            if r.status_code == 409:
-                # 平台按 MD5 去重：data 里是已存在的那份。带回 id，认领还是判重由上层按幂等规则定
+            for _ in range(_DUP_DELETING_RETRIES):
+                if r.status_code != 409:
+                    break
                 existing = (r.json() or {}).get("data") or {}
-                return IngestResult(status="indexing", external_doc_id=str(existing.get("id", "")), error="duplicate")
+                if existing.get("parse_status") != "deleting":
+                    # 平台按 MD5 去重：data 里是已存在的那份。带回 id，认领还是判重由上层按幂等规则定
+                    return IngestResult(status="indexing", external_doc_id=str(existing.get("id", "")), error="duplicate")
+                # 撞上的是一份正在异步删除的（重建索引 / 换内容重传刚删过）：等它删完再传
+                await asyncio.sleep(2)
+                r = await c.post(
+                    f"/knowledge-bases/{kb['external_kb_id']}/knowledge/file",
+                    files={"file": (title, data)},
+                    data={"fileName": title, "channel": "api"},
+                )
+            if r.status_code == 409:
+                existing = (r.json() or {}).get("data") or {}
+                return IngestResult(status="failed", error=f"平台侧同内容文档 {existing.get('id', '')} 仍在删除中，稍后重试")
             kd = self._data(r) or {}
         return IngestResult(status=_STATE.get(str(kd.get("parse_status", "pending")), "indexing"), external_doc_id=str(kd["id"]))
 
@@ -169,6 +189,13 @@ class WeKnoraEngine:
     async def delete_doc(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> None:
         async with self._client(cfg) as c:
             self._data(await c.delete(f"/knowledge/{external_doc_id}"), ok=(200, 204, 404))
+            # 平台侧异步删：等到真的没了再返回，不然紧接着的重传会撞 MD5 去重拿回这份的 id
+            deadline = asyncio.get_running_loop().time() + _DELETE_WAIT_S
+            while asyncio.get_running_loop().time() < deadline:
+                if (await c.get(f"/knowledge/{external_doc_id}")).status_code == 404:
+                    return
+                await asyncio.sleep(1)
+            logger.warning("kb: weknora 文档 %s 删除 %ss 后仍存在，不再等", external_doc_id, _DELETE_WAIT_S)
 
     async def search(
         self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int,

@@ -100,7 +100,28 @@ async def test_create_ingest_status_search_delete(wk):
     with pytest.raises(ValueError):  # 多库由上层扇出
         await e.search(cfg, ["kb-1", "kb-2"], "x", 5)
 
+    # 删文档是异步的：DELETE 200 后轮询到 404 才返回
+    wk.delete("/knowledge/k-1").mock(return_value=_ok(None))
+    st.mock(side_effect=[_ok({"id": "k-1", "parse_status": "deleting"}), httpx.Response(404)])
+    import asyncio as _aio
+
+    real_sleep = _aio.sleep
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("blade_hub.kb.engines.weknora.asyncio.sleep", lambda *_: real_sleep(0))
+        await e.delete_doc(cfg, "kb-1", "k-1")
+        assert st.call_count == 2 + 6  # 前面状态映射用了 6 次
+        # 409 撞上正在删的：等一轮再传成功
+        up.mock(side_effect=[
+            httpx.Response(409, json={"success": False, "data": {"id": "k-old", "parse_status": "deleting"}}),
+            _ok({"id": "k-new", "parse_status": "pending"}),
+        ])
+        res = await e.ingest(cfg, kb, {"title": "a.md"}, b"# hi")
+        assert res.status == "indexing" and res.external_doc_id == "k-new"
+        # 一直在删：放弃，failed 交给用户重试
+        up.mock(return_value=httpx.Response(409, json={"success": False, "data": {"id": "k-old", "parse_status": "deleting"}}))
+        assert (await e.ingest(cfg, kb, {"title": "a.md"}, b"# hi")).status == "failed"
     wk.delete("/knowledge/k-1").mock(return_value=httpx.Response(404))
+    st.mock(return_value=httpx.Response(404))
     await e.delete_doc(cfg, "kb-1", "k-1")  # 404 视为成功
     wk.delete("/knowledge-bases/kb-1").mock(return_value=httpx.Response(500, json={"message": "boom"}))
     with pytest.raises(WeKnoraError, match="boom"):
