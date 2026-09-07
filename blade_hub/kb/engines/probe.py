@@ -50,11 +50,17 @@ async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.
         hits = await engine.search(cfg, [ext_kb], _PROBE_QUERY, 5)
         if not any(_PROBE_QUERY in h.text for h in hits):
             return ProbeResult(ok=False, version=base.version, detail=detail, error="检索未命中探测文本")
+        # 成功路径上删库也是探测的一部分：key 没有删权限的平台，库的生命周期走不完，不能算通过
+        try:
+            await engine.delete_kb(cfg, ext_kb)
+        except Exception as e:  # noqa: BLE001
+            return ProbeResult(ok=False, version=base.version, detail=detail, error=f"删除临时库失败（key 可能没有删除权限）：{e}")
+        ext_kb = ""
         return ProbeResult(ok=True, version=base.version, detail=detail)
     except Exception as e:  # noqa: BLE001
         return ProbeResult(ok=False, version=base.version, detail=detail, error=f"探测失败：{e}")
     finally:
-        if ext_kb:
+        if ext_kb:  # 失败路径：尽力删，删不掉只记日志
             try:
                 await engine.delete_kb(cfg, ext_kb)
             except Exception as e:  # noqa: BLE001

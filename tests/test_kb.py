@@ -1848,7 +1848,17 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
     assert r.json()["probe_ok"] is False and "boom@search" in r.json()["probe_error"]
     assert fake_engine.calls[-1] == "delete_kb" and fake_engine.kbs == set()
+    # 删临时库失败：走完了也不算通过
+    orig_delete = fake_engine.delete_kb
+
+    async def no_delete(cfg, ext):
+        raise RuntimeError("no delete perm")
+
     fake_engine.fail_at = None
+    fake_engine.delete_kb = no_delete
+    r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    assert r.json()["probe_ok"] is False and "no delete perm" in r.json()["probe_error"]
+    fake_engine.delete_kb = orig_delete
     await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
 
     # PATCH：只传 *** / 同值不算改配置，探测结果保留
