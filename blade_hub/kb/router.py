@@ -21,6 +21,8 @@ from ..endpoints import public_service_url
 from .bos_source import BosFiles, BosSourceError, BosStat
 from .engines import engine_names, get_engine
 from .engines.probe import run_probe
+from .external import resolve as _resolve
+from .external import search_external
 from .parse import SUPPORTED_EXT
 from .platform_config import dump_config, identity_keys, load_config, masked_config, merge_config
 from .pipeline import get_indexer, get_store
@@ -137,6 +139,8 @@ def _out(row: dict, *, full: bool = False) -> CollectionOut:
     data = dict(row)
     if not full:
         data.pop("user_dict", None)
+    data.pop("user_key", None)  # 永远不出网
+    data.pop("external_kb_id", None)
     return CollectionOut(**data, owner_name=_owner_name(row.get("owner_user_id")))
 
 
@@ -172,6 +176,35 @@ def _hit_out(h: Hit, hub_base: str) -> HitOut:
     )
 
 
+def _interleave(a: list[Hit], b: list[Hit], top_k: int) -> list[Hit]:
+    """本地 BM25 分和外部引擎的分没法比大小，按各自名次轮流取（设计 §1）。"""
+    out: list[Hit] = []
+    for i in range(max(len(a), len(b))):
+        if i < len(a):
+            out.append(a[i])
+        if i < len(b):
+            out.append(b[i])
+        if len(out) >= top_k:
+            break
+    return out[:top_k]
+
+
+async def _external_call(kb: dict, fn, what: str) -> None:
+    """对库所在外部平台调一下；平台不通给 502 而不是 500，附上原因。"""
+    try:
+        engine, cfg = await asyncio.to_thread(_resolve, get_store(), kb)
+        await fn(engine, cfg)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{what}失败：{exc}") from exc
+
+
+def _supported_ext(kb: dict) -> frozenset[str]:
+    """上传能收哪些扩展名：本地按解析器，外部按引擎能力表。"""
+    if kb.get("engine", "local") == "local":
+        return SUPPORTED_EXT
+    return get_engine(kb["engine"]).caps.supported_ext or SUPPORTED_EXT
+
+
 # ---------------------------------------------------------------- collections
 @router.get("", response_model=list[CollectionOut])
 async def list_collections(
@@ -186,6 +219,20 @@ async def list_collections(
 @router.post("", response_model=CollectionOut, status_code=201)
 async def create_collection(body: CollectionCreate, user_id: str | None = Depends(require_write_access)):
     store = get_store()
+    engine_name, external_kb_id, engine, cfg = "local", "", None, {}
+    if body.platform_id is not None:
+        platform = await asyncio.to_thread(store.get_platform, body.platform_id)
+        if not platform or not platform["probe_ok"]:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "平台不存在或尚未探测通过")
+        if await asyncio.to_thread(store.collection_exists, user_id, body.name):
+            raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}")
+        engine_name = platform["engine"]
+        engine, cfg = await asyncio.to_thread(_resolve, store, {"engine": engine_name, "platform_id": platform["id"]})
+        # 先建远端再插行（设计 §5）：远端库名带 bh 标记，便于在平台里认出来
+        try:
+            external_kb_id = await engine.create_kb(cfg, f"blade-kb-{user_id or 'anon'}-{body.name}", body.description)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"在 {platform['name']} 上建库失败：{exc}") from exc
     try:
         row = await asyncio.to_thread(
             store.create_collection,
@@ -196,8 +243,16 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             agent_hint=body.agent_hint,
             chunk_mode=body.chunk_mode,
             user_dict=body.user_dict,
+            engine=engine_name,
+            platform_id=body.platform_id,
+            external_kb_id=external_kb_id,
         )
     except Exception as exc:  # UNIQUE
+        if engine is not None and external_kb_id:
+            try:
+                await engine.delete_kb(cfg, external_kb_id)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("kb: 回滚远端库 %s 失败: %s", external_kb_id, e)
         if "UNIQUE" in str(exc):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
         raise
@@ -474,6 +529,9 @@ async def delete_collection(kb_id: int, user_id: str | None = Depends(require_wr
     """级联删文档、切片、源文件；源文件目录一并清掉。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
+    if kb.get("engine", "local") != "local":
+        # 先删平台侧（404 视为成功），删不掉就不动 bh 行——否则远端数据成孤儿
+        await _external_call(kb, lambda e, c: e.delete_kb(c, kb["external_kb_id"]), "删除平台侧知识库")
     await asyncio.to_thread(get_store().delete_collection, kb_id)
     # 文件已随文档行删掉（indexing 态的由 worker 收尾），目录空了就收掉；没空（worker 还没跑到）就留着，无害
     # 尽力而为：并发的上传可能正往里写、目录可能已经没了，都不该让已经提交的删库变成 500
@@ -598,13 +656,14 @@ async def upload_files(
 
 async def _upload_locked(kb_id, files, src, store, updir, staged, total, user_id, is_admin):
     quota_left = await _quota_left(user_id, is_admin)
+    allowed_ext = _supported_ext(await asyncio.to_thread(store.get_collection, kb_id) or {})
     # 配额按**这一批落库之后的净增量**判：同名只留最后一份（upsert 覆盖），替换只算差额。
     final_sizes: dict[str, int] = {}  # name → 这一批里最后一份的大小
     prev_sizes: dict[str, int] = {}  # name → 库里已有的大小（替换时会被删）
     try:
         for f in files:
             name = PurePosixPath(f.filename or "file").name
-            if PurePosixPath(name).suffix.lower() not in SUPPORTED_EXT and PurePosixPath(name).suffix:
+            if PurePosixPath(name).suffix.lower() not in allowed_ext and PurePosixPath(name).suffix:
                 raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
             data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
             # 总量在**写盘之前**判：单文件已被 _read_bounded 卡在 50MB，所以内存占用有界，
@@ -1042,6 +1101,8 @@ async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends
     doc = await asyncio.to_thread(store.get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
+    if kb.get("engine", "local") != "local" and doc.get("external_doc_id"):
+        await _external_call(kb, lambda e, c: e.delete_doc(c, kb["external_kb_id"], doc["external_doc_id"]), "删除平台侧文档")
     await asyncio.to_thread(store.delete_document, doc_id)
     return None
 
@@ -1062,7 +1123,13 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
         # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。
         raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
-    await asyncio.to_thread(store.set_document_status, doc_id, "pending")
+    if kb.get("engine", "local") != "local":
+        # 外部引擎：删远端（404 视为成功）→ 同一条 UPDATE 清远端 id + 打回 pending → worker 重传
+        if doc.get("external_doc_id"):
+            await _external_call(kb, lambda e, c: e.delete_doc(c, kb["external_kb_id"], doc["external_doc_id"]), "删除平台侧文档")
+        await asyncio.to_thread(store.reset_for_reindex, doc_id)
+    else:
+        await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()
     return {"ok": True}
 
@@ -1089,14 +1156,25 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
     if not ids:
         return SearchOut(took_ms=0, hits=[])
 
-    hits = await asyncio.to_thread(
-        store.search,
-        kb_ids=ids,
-        query=body.q,
-        top_k=body.top_k,
-        doc_ids=body.filters.doc_ids or None,
-        path_prefix=body.filters.path_prefix,
-    )
+    kbs = await asyncio.to_thread(store.get_collections, ids)
+    local_ids = [int(k["id"]) for k in kbs if k.get("engine", "local") == "local"]
+    external = [k for k in kbs if k.get("engine", "local") != "local"]
+    hits: list[Hit] = []
+    if local_ids:
+        hits = await asyncio.to_thread(
+            store.search,
+            kb_ids=local_ids,
+            query=body.q,
+            top_k=body.top_k,
+            doc_ids=body.filters.doc_ids or None,
+            path_prefix=body.filters.path_prefix,
+        )
+    if external:
+        ext_hits = await search_external(
+            store, external, body.q, body.top_k,
+            doc_ids=body.filters.doc_ids or None, path_prefix=body.filters.path_prefix,
+        )
+        hits = _interleave(hits, ext_hits, body.top_k)
     hub_base = _hub_public_base()
     return SearchOut(
         took_ms=int((time.perf_counter() - t0) * 1000),

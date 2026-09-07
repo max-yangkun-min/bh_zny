@@ -33,6 +33,7 @@ class CollectionCreate(BaseModel):
     agent_hint: str = Field(default="", max_length=2000)  # 给智能助手的使用说明
     chunk_mode: ChunkMode = "section"
     user_dict: str = Field(default="", max_length=20000)  # 专有名词，一行一个
+    platform_id: int | None = None  # 给了就是外部库：bh 用平台公用 key 替用户在平台上建库
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -62,6 +63,9 @@ class CollectionOut(BaseModel):
     agent_hint: str = ""
     chunk_mode: ChunkMode = "section"
     user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
+    engine: str = "local"
+    platform_id: int | None = None
+    platform_name: str | None = None
     doc_count: int = 0
     ready_count: int = 0
     created_at: str
@@ -135,7 +139,7 @@ class SearchIn(BaseModel):
 
 
 class HitOut(BaseModel):
-    chunk_id: int
+    chunk_id: int | str  # 外部引擎是 "<engine>:<external_doc_id>:<chunk>"
     kb_id: int
     kb_name: str
     doc_id: int

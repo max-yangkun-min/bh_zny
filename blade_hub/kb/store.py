@@ -73,7 +73,7 @@ def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
 
 @dataclass
 class Hit:
-    chunk_id: int
+    chunk_id: int | str  # 本地是 kb_chunks 整数 id；外部是 "<engine>:<external_doc_id>:<chunk>"
     kb_id: int
     kb_name: str
     doc_id: int
@@ -455,9 +455,29 @@ class KBStore:
         "SELECT c.*, "
         "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id) AS doc_count, "
         "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id AND d.status='ready') AS ready_count, "
-        "EXISTS(SELECT 1 FROM kb_installs i WHERE i.kb_id=c.id AND i.user_id=?) AS installed "
+        "EXISTS(SELECT 1 FROM kb_installs i WHERE i.kb_id=c.id AND i.user_id=?) AS installed, "
+        "(SELECT p.name FROM kb_platforms p WHERE p.id=c.platform_id) AS platform_name "
         "FROM kb_collections c"
     )
+
+    def collection_exists(self, owner_user_id: str | None, name: str) -> bool:
+        conn = self._read()
+        try:
+            return conn.execute(
+                "SELECT 1 FROM kb_collections WHERE COALESCE(owner_user_id,'')=? AND name=?", (owner_user_id or "", name.strip())
+            ).fetchone() is not None
+        finally:
+            self._close_read(conn)
+
+    def get_collections(self, kb_ids: Sequence[int]) -> list[dict]:
+        if not kb_ids:
+            return []
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(kb_ids))
+            return [dict(r) for r in conn.execute(f"SELECT * FROM kb_collections WHERE id IN ({q})", list(kb_ids))]
+        finally:
+            self._close_read(conn)
 
     def list_collections(self, user_id: str | None, *, scope: str = "default") -> list[dict]:
         """scope：default=自己的+已安装（ba @ 联想用）；mine=自己的；installed；market=已上架；
@@ -829,6 +849,47 @@ class KBStore:
             )
             return cur.rowcount > 0
 
+    def finish_external(self, doc_id: int, status: str, error: str, *, external_doc_id: str, content_hash: str) -> bool:
+        """巡检拿到平台侧终态后落状态；CAS：行上的远端 id 和 hash 还是问的那一份才写（问的期间可能已换内容重传）。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status=?, error=?, updated_at=?"
+                " WHERE id=? AND status='indexing' AND external_doc_id=? AND content_hash=?",
+                (status, error[:2000], _now(), doc_id, external_doc_id, content_hash),
+            )
+            return cur.rowcount > 0
+
+    def reset_for_reindex(self, doc_id: int) -> None:
+        """外部引擎重建索引：清远端 id + 打回 pending，同一条 UPDATE。"""
+        with self._lock:
+            self._w.execute(
+                "UPDATE kb_documents SET external_doc_id='', status='pending', error='', updated_at=? WHERE id=?",
+                (_now(), doc_id),
+            )
+
+    def ready_external_docs(self, kb_ids: Sequence[int], *, doc_ids: Sequence[int] | None = None, path_prefix: str = "") -> list[dict]:
+        """外部检索的白名单：这些库里 ready 且已有远端 id 的文档行（id, kb_id, title, path, external_doc_id, kb_name）。"""
+        if not kb_ids:
+            return []
+        q = ",".join("?" * len(kb_ids))
+        sql = (
+            "SELECT d.id, d.kb_id, d.title, d.path, d.external_doc_id, c.name AS kb_name, c.external_kb_id"
+            f" FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id WHERE d.kb_id IN ({q})"
+            " AND d.status='ready' AND d.external_doc_id != ''"
+        )
+        args: list[Any] = list(kb_ids)
+        if doc_ids:
+            sql += f" AND d.id IN ({','.join('?' * len(doc_ids))})"
+            args += list(doc_ids)
+        if path_prefix:
+            sql += " AND substr(d.path, 1, ?) = ?"  # 和本地检索同一写法，不走 LIKE 转义
+            args += [len(path_prefix), path_prefix]
+        conn = self._read()
+        try:
+            return [dict(r) for r in conn.execute(sql, args)]
+        finally:
+            self._close_read(conn)
+
     def find_document_by_external_id(self, kb_id: int, external_doc_id: str) -> dict | None:
         """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。
         只算 (id, hash) 成对的行：换了内容 hash 被清空的行，旧远端 id 已经不代表它了。"""
@@ -1027,7 +1088,12 @@ class KBStore:
     def reset_stuck_indexing(self) -> int:
         """进程重启后把上次没做完的 indexing 打回 pending。"""
         with self._lock:
-            cur = self._w.execute("UPDATE kb_documents SET status='pending' WHERE status='indexing'")
+            # 已经传到外部平台的（远端 id 和 content_hash 成对）不算卡住：平台那边还在解析，交给状态巡检。
+            # 只有 id 没有 hash 的是「换了内容、旧 id 还没作废」，worker 得重新拿到它去删旧传新。
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='pending' WHERE status='indexing'"
+                " AND (external_doc_id='' OR content_hash='')"
+            )
             return cur.rowcount
 
     # ----------------------------------------------------------------- chunks

@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     kb_files_dir: str = "./data/kb_files"
     # 源文件配额（按上传者名下所有库累计，MB；0 = 不限）。管理员按 bo 的 is_admin 声明用另一档。
     kb_user_quota_mb: int = 1024
+    # 外部引擎：平台侧异步解析的巡检间隔 / 超时（秒）
+    kb_external_sweep_interval: float = 5.0
+    kb_external_index_timeout: int = 7200
     kb_admin_quota_mb: int = 5120
     # ---- 本地模式 ----
     # gitea 内部地址未配时 fallback 到本地文件夹后端——一个 root 下挂
