@@ -258,8 +258,11 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             platform_snapshot=(platform["config_json"], platform["created_at"]) if body.platform_id is not None else None,
         )
     except Exception as exc:  # UNIQUE / PlatformChanged
-        # 只回滚本次新建的远端库；按名认领来的可能已经被并发的同名请求插行引用了，不能删
-        if engine is not None and external_kb_id and created_here:
+        # 只回滚本次新建的远端库，且插行失败后再确认一次没被别的请求认领（并发同名建库：对方按名反查到我建的、先插了行）
+        if (
+            engine is not None and external_kb_id and created_here
+            and not await asyncio.to_thread(store.external_kb_referenced, platform["id"], external_kb_id)
+        ):
             try:
                 await engine.delete_kb(cfg, external_kb_id)
             except Exception as e:  # noqa: BLE001
@@ -1146,7 +1149,8 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         # 外部引擎：删远端（404 视为成功）→ 同一条 UPDATE 清远端 id + 打回 pending → worker 重传
         if doc.get("external_doc_id"):
             await _external_call(kb, lambda e, c: e.delete_doc(c, kb["external_kb_id"], doc["external_doc_id"]), "删除平台侧文档")
-        await asyncio.to_thread(store.reset_for_reindex, doc_id)
+        if not await asyncio.to_thread(store.reset_for_reindex, doc_id, expect=doc):
+            raise HTTPException(status.HTTP_409_CONFLICT, "文档刚被重新上传，请刷新后再试")
     else:
         await asyncio.to_thread(store.set_document_status, doc_id, "pending")
     get_indexer().kick()

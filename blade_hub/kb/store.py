@@ -889,13 +889,19 @@ class KBStore:
             )
             return cur.rowcount > 0
 
-    def reset_for_reindex(self, doc_id: int) -> None:
-        """外部引擎重建索引：清远端 id + 打回 pending，同一条 UPDATE。"""
+    def reset_for_reindex(self, doc_id: int, *, expect: dict | None = None) -> bool:
+        """外部引擎重建索引：清远端 id + 打回 pending，同一条 UPDATE。expect 给了做 CAS（同 delete_document）：
+        删远端期间行被同名重传换了内容 / 远端 id，就别把新的清掉重排一遍。"""
+        where, args = "id=?", [doc_id]
+        if expect is not None:
+            where += " AND external_doc_id=? AND mtime=? AND size=? AND local_path=?"
+            args += [expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or ""]
         with self._lock:
-            self._w.execute(
-                "UPDATE kb_documents SET external_doc_id='', status='pending', error='', updated_at=? WHERE id=?",
-                (_now(), doc_id),
+            cur = self._w.execute(
+                f"UPDATE kb_documents SET external_doc_id='', status='pending', error='', updated_at=? WHERE {where}",
+                (_now(), *args),
             )
+            return cur.rowcount > 0
 
     def ready_external_docs(self, kb_ids: Sequence[int], *, doc_ids: Sequence[int] | None = None, path_prefix: str = "") -> list[dict]:
         """外部检索的白名单：这些库里 ready 且已有远端 id 的文档行（id, kb_id, title, path, external_doc_id, kb_name）。"""

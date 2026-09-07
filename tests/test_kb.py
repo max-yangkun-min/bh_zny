@@ -1618,7 +1618,8 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     s.set_external_doc_id("rd-9", snapshot=snap, status="indexing", content_hash="h3")
     assert s.finish_external(doc_id, "ready", "", external_doc_id="rd-9", content_hash="h3") is True
     assert s.get_document(doc_id)["status"] == "ready"
-    s.reset_for_reindex(doc_id)
+    assert s.reset_for_reindex(doc_id, expect=dict(s.get_document(doc_id), mtime=-1)) is False  # 版本对不上
+    assert s.reset_for_reindex(doc_id, expect=s.get_document(doc_id)) is True
     d = s.get_document(doc_id)
     assert d["external_doc_id"] == "" and d["status"] == "pending"
     snap = s.claim(doc_id)
@@ -2071,6 +2072,21 @@ async def test_external_kb_end_to_end(api, fake_platform):
     eng.calls.clear()
     assert (await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])).status_code == 409
     assert "delete_kb" not in eng.calls
+    # 并发同名：我新建的远端库被对方按名反查认领并先插了行 → 我插行失败时不能删它
+    orig_create_kb = eng.create_kb
+
+    async def create_and_let_other_adopt(cfg, name, desc):
+        rid = await orig_create_kb(cfg, name, desc)
+        api["store"].create_collection(owner_user_id=api["alice_id"], name="race", engine="fake", platform_id=pid, external_kb_id=rid)
+        return rid
+
+    eng.create_kb = create_and_let_other_adopt
+    eng.calls.clear()
+    assert (await c.post("/api/kb", json={"name": "race", "platform_id": pid}, headers=api["alice"])).status_code == 409
+    assert "delete_kb" not in eng.calls
+    eng.create_kb = orig_create_kb
+    race_id = [k["id"] for k in api["store"].list_collections(api["alice_id"], scope="mine") if k["name"] == "race"][0]
+    assert (await c.delete(f"/api/kb/{race_id}", headers=api["alice"])).status_code == 204
     for i in (lost_id, r2.json()["id"]):
         assert (await c.delete(f"/api/kb/{i}", headers=api["alice"])).status_code == 204
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
