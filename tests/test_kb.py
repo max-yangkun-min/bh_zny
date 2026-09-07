@@ -1577,11 +1577,21 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.platform_kb_count(p["id"]) == 1
     assert s.delete_platform(p["id"]) is False  # 有库引用，拒绝
     doc_id = _mk_doc(s, kb["id"])
-    s.claim(doc_id)
+    pending_snap = s.get_document(doc_id)
+    assert s.set_external_doc_id("rd-x", snapshot=pending_snap) is False  # 还是 pending，不该写
+    snap = s.claim(doc_id)
     assert s.list_external_indexing() == []  # 还没远端 id：worker 在传，不归巡检
-    s.set_external_doc_id(doc_id, "rd-1", status="indexing")
+    assert s.set_external_doc_id("rd-1", snapshot=snap, status="indexing", content_hash="h1") is True
     d = s.get_document(doc_id)
-    assert d["external_doc_id"] == "rd-1" and d["status"] == "indexing"
+    assert d["external_doc_id"] == "rd-1" and d["status"] == "indexing" and d["content_hash"] == "h1"
+    # 同名重传换内容：hash 清空 → 旧远端 id 不再归巡检；上传期间被换掉的回填 CAS 失败
+    src = s.get_or_create_source(kb["id"])
+    assert s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=2, size=2)[0] == doc_id
+    assert s.get_document(doc_id)["content_hash"] == ""
+    assert s.set_external_doc_id("rd-late", snapshot=snap, status="indexing", content_hash="h1") is False
+    snap = s.claim(doc_id)
+    assert s.list_external_indexing() == []
+    assert s.set_external_doc_id("rd-1", snapshot=snap, status="indexing", content_hash="h2") is True
     assert s.find_document_by_external_id(kb["id"], "rd-1")["id"] == doc_id
     assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
     s.delete_collection(kb["id"])

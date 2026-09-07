@@ -808,19 +808,25 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def set_external_doc_id(self, doc_id: int, external_doc_id: str, *, status: str | None = None) -> None:
-        """上传到外部平台后回填远端 id；status 给了就一起改（和回填同一条 UPDATE，崩溃不会留半截）。"""
+    def set_external_doc_id(
+        self, external_doc_id: str, *, snapshot: dict, status: str | None = None, content_hash: str = "",
+    ) -> bool:
+        """上传到外部平台后回填远端 id + 这份内容的 hash；status 给了就一起改（同一条 UPDATE，崩溃不会留半截）。
+
+        CAS：只在行仍是 claim() 时的那个版本（indexing 且 mtime/size 未变）时写——上传期间文档被删、被同名
+        重传换掉、或 id 被新行复用，这个远端 id 都不该落上去。返回 False 表示没写成，调用方该删远端那份。
+        content_hash 和 id 一起写，(id, hash) 成对才算「远端这份就是本地这份」；换内容的路径会把 hash 清空。"""
+        sets, args = ["external_doc_id=?", "content_hash=?"], [external_doc_id, content_hash]
+        if status is not None:
+            sets += ["status=?", "error=''"]
+            args.append(status)
         with self._lock:
-            if status is None:
-                self._w.execute(
-                    "UPDATE kb_documents SET external_doc_id=?, updated_at=? WHERE id=?",
-                    (external_doc_id, _now(), doc_id),
-                )
-            else:
-                self._w.execute(
-                    "UPDATE kb_documents SET external_doc_id=?, status=?, error='', updated_at=? WHERE id=?",
-                    (external_doc_id, status, _now(), doc_id),
-                )
+            cur = self._w.execute(
+                f"UPDATE kb_documents SET {', '.join(sets)}, updated_at=?"
+                " WHERE id=? AND status='indexing' AND mtime=? AND size=?",
+                (*args, _now(), snapshot["id"], snapshot["mtime"], snapshot["size"]),
+            )
+            return cur.rowcount > 0
 
     def find_document_by_external_id(self, kb_id: int, external_doc_id: str) -> dict | None:
         """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。"""
@@ -834,14 +840,15 @@ class KBStore:
             self._close_read(conn)
 
     def list_external_indexing(self, limit: int = 200) -> list[dict]:
-        """状态巡检用：外部引擎、已传到平台（有远端 id）、还在 indexing 的文档（带库的引擎和平台 id）。
-        没远端 id 的 indexing 行是 worker 正在传，不归巡检管。"""
+        """状态巡检用：外部引擎、已传到平台、还在 indexing 的文档（带库的引擎和平台 id）。
+        「已传到平台」= external_doc_id 和 content_hash 都非空（回填时成对写）；同名重传 / 网盘刷新会把
+        content_hash 清空，那时旧远端 id 就不再代表本地这份内容，worker 重传前不归巡检管。"""
         conn = self._read()
         try:
             rows = conn.execute(
                 "SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key FROM kb_documents d"
                 " JOIN kb_collections c ON c.id=d.kb_id"
-                " WHERE c.engine != 'local' AND d.status='indexing' AND d.external_doc_id != ''"
+                " WHERE c.engine != 'local' AND d.status='indexing' AND d.external_doc_id != '' AND d.content_hash != ''"
                 " ORDER BY d.updated_at LIMIT ?",
                 (limit,),
             ).fetchall()
