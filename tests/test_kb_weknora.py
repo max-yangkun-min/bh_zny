@@ -42,6 +42,8 @@ async def test_probe_checks_key_version_and_embedding(wk):
     assert "无法识别" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "dev"}))
     assert "无法识别" in (await e.probe(CFG)).error
+    wk.get("/system/info").mock(return_value=_ok({"version": "0.8.0-rc.1"}))
+    assert "过低" in (await e.probe(CFG)).error  # 预发布版低于同号正式版
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.7.9"}))
     assert "0.7.9 过低" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.8.1", "vector_store_engine": "pg"}))

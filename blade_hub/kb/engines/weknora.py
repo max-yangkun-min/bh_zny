@@ -41,12 +41,15 @@ _STATE: dict[str, DocState] = {
     "deleting": "failed",
 }
 
-_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?")
 
 
 def _vtuple(v: str) -> tuple[int, ...]:
+    """(major, minor, patch, 是否正式版)：0.8.0-rc.1 < 0.8.0（SemVer 预发布版优先级更低），最低版本按正式版算。"""
     m = _VERSION_RE.search(v or "")
-    return tuple(int(x) for x in m.groups()) if m else ()
+    if not m:
+        return ()
+    return (*(int(x) for x in m.groups()[:3]), 0 if m.group(4) else 1)
 
 
 class WeKnoraError(RuntimeError):
