@@ -233,6 +233,14 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             external_kb_id = await engine.create_kb(cfg, f"blade-kb-{user_id or 'anon'}-{body.name}", body.description)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"在 {platform['name']} 上建库失败：{exc}") from exc
+        # 建远端期间平台还没有库引用、管理员可能改了地址 / 密钥：那这个远端库已经不归新配置管，回滚
+        now_platform = await asyncio.to_thread(store.get_platform, body.platform_id)
+        if not now_platform or (now_platform["config_json"], now_platform["created_at"]) != (platform["config_json"], platform["created_at"]):
+            try:
+                await engine.delete_kb(cfg, external_kb_id)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("kb: 回滚远端库 %s 失败: %s", external_kb_id, e)
+            raise HTTPException(status.HTTP_409_CONFLICT, "平台配置刚被修改，请重试")
     try:
         row = await asyncio.to_thread(
             store.create_collection,
@@ -1102,8 +1110,13 @@ async def delete_document(kb_id: int, doc_id: int, user_id: str | None = Depends
     doc = await asyncio.to_thread(store.get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
-    if kb.get("engine", "local") != "local" and doc.get("external_doc_id"):
-        await _external_call(kb, lambda e, c: e.delete_doc(c, kb["external_kb_id"], doc["external_doc_id"]), "删除平台侧文档")
+    if kb.get("engine", "local") != "local":
+        if doc.get("external_doc_id"):
+            await _external_call(kb, lambda e, c: e.delete_doc(c, kb["external_kb_id"], doc["external_doc_id"]), "删除平台侧文档")
+        # 删远端期间行可能被同名重传换成了新远端 id：那份远端还在，不能把行删了让它成孤儿
+        if not await asyncio.to_thread(store.delete_document, doc_id, expect_external_doc_id=doc.get("external_doc_id") or ""):
+            raise HTTPException(status.HTTP_409_CONFLICT, "文档刚被重新上传，请刷新后再删")
+        return None
     await asyncio.to_thread(store.delete_document, doc_id)
     return None
 

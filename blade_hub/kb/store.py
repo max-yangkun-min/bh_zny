@@ -727,12 +727,15 @@ class KBStore:
             )
             return cur.rowcount > 0
 
-    def delete_document(self, doc_id: int) -> bool:
+    def delete_document(self, doc_id: int, *, expect_external_doc_id: str | None = None) -> bool:
+        """expect_external_doc_id 给了就只在行上的远端 id 还是它时删（外部库：先删远端再删行，中间行可能被同名重传换成新远端）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, local_path, status FROM kb_documents WHERE id=?", (doc_id,)
+                "SELECT id, local_path, status, external_doc_id FROM kb_documents WHERE id=?", (doc_id,)
             ).fetchone()
             if not row:
+                return False
+            if expect_external_doc_id is not None and row["external_doc_id"] != expect_external_doc_id:
                 return False
             self._w.execute("BEGIN")
             try:

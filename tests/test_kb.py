@@ -2066,6 +2066,17 @@ async def test_external_kb_end_to_end(api, fake_platform):
     assert [h["kb_id"] for h in r.json()["hits"]] == [loc["id"]]
     eng.fail_at = None
 
+    # 平台解析失败（如密钥解不开）：外部这一路返回空，本地照常，不 500
+    from blade_hub.kb import external as _ext
+
+    def bad_resolve(store, kb):
+        raise RuntimeError("key rotated")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_ext, "resolve", bad_resolve)
+        r = await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["alice"])
+    assert r.status_code == 200 and [h["kb_id"] for h in r.json()["hits"]] == [loc["id"]]
+
     # 去重：平台说「已有 rd-1」→ 另一行判 failed，不让两行指向同一个远端文档
     eng.dup_of = "rd-1"
     r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("copy.md", "毛利率为什么下降".encode(), "text/markdown"))], headers=api["alice"])
@@ -2096,7 +2107,19 @@ async def test_external_kb_end_to_end(api, fake_platform):
     d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
     assert d["status"] == "ready" and eng.calls[0] == "delete_doc" and "rd-2" not in eng.docs and "rd-3" in eng.docs
 
-    # 删文档：先删远端；删库：先删远端库，删不掉就 502 且 bh 行还在
+    # 删文档：先删远端；删远端期间行被换成新远端 id → 不删行，409
+    orig_delete_doc = eng.delete_doc
+
+    async def swap_then_delete(cfg, ext_kb, ext_doc):
+        await orig_delete_doc(cfg, ext_kb, ext_doc)
+        # 模拟同名重传抢在删行之前把远端 id 换掉
+        store._w.execute("UPDATE kb_documents SET external_doc_id='rd-swapped' WHERE id=?", (doc["id"],))
+
+    eng.delete_doc = swap_then_delete
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 409
+    eng.delete_doc = orig_delete_doc
+    assert store.get_document(doc["id"])["external_doc_id"] == "rd-swapped"
+    store._w.execute("UPDATE kb_documents SET external_doc_id='rd-3' WHERE id=?", (doc["id"],))
     assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 204
     assert "rd-3" not in eng.docs
     orig = eng.delete_kb

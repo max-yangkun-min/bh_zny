@@ -61,20 +61,25 @@ async def search_external(
         groups.setdefault((kb.get("engine"), kb.get("platform_id"), kb.get("user_key") or ""), []).append(kb)
 
     async def one(
-        platform_id: Any, engine: Engine, cfg: dict[str, Any], ext_kb_ids: list[str], ext_doc_ids: list[str],
+        platform_id: Any, engine: Engine | None, cfg: dict[str, Any], ext_kb_ids: list[str], ext_doc_ids: list[str],
     ) -> tuple[Any, list[EngineHit]]:
         try:
+            if engine is None:
+                raise RuntimeError(cfg.get("error", "平台配置解析失败"))
             if engine.caps.doc_filter:
                 return platform_id, await engine.search(cfg, ext_kb_ids, query, top_k, external_doc_ids=ext_doc_ids)
             return platform_id, await engine.search(cfg, ext_kb_ids, query, overfetch(top_k))
         except Exception as e:  # noqa: BLE001 — 一个平台挂了不该让整次检索 500
-            logger.warning("kb: 外部检索失败 engine=%s kbs=%s: %s", engine.name, ext_kb_ids, e)
+            logger.warning("kb: 外部检索失败 engine=%s kbs=%s: %s", getattr(engine, "name", "?"), ext_kb_ids, e)
             return platform_id, []
 
     calls = []
     for (_, platform_id, _), members in groups.items():
-        engine, cfg = resolve(store, members[0])
-        if engine.caps.multi_kb_search:
+        try:
+            engine, cfg = resolve(store, members[0])
+        except Exception as e:  # noqa: BLE001 — 平台被删 / 密钥解不开：这一路记警告返回空，别拖累别的库
+            engine, cfg = None, {"error": str(e)}  # type: ignore[assignment]
+        if engine is not None and engine.caps.multi_kb_search:
             ids = [m["external_kb_id"] for m in members]
             docs = [x for m in members for x in per_kb[int(m["id"])]]
             calls.append(one(platform_id, engine, cfg, ids, docs))
