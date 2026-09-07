@@ -387,11 +387,17 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
             identity_changed = any(old.get(k) != new.get(k) for k in identity_keys(new) | identity_keys(old))
     try:
         # 改身份字段的写和「没有库引用」的检查在同一条 UPDATE 里（和建库同一把锁），没有竞争窗口
-        row = await asyncio.to_thread(get_store().update_platform, platform_id, only_if_unreferenced=identity_changed, **fields)
+        # 也按读到时的 config_json 做 CAS：两个管理员同时改不同字段，后写的不能把先写的覆盖掉
+        row = await asyncio.to_thread(
+            get_store().update_platform, platform_id, only_if_config=row["config_json"],
+            only_if_unreferenced=identity_changed, **fields,
+        )
     except sqlite3.IntegrityError:
         raise HTTPException(status.HTTP_409_CONFLICT, "已有同名平台") from None
     if row is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "平台已有知识库引用，不能修改地址或密钥；先删掉引用它的库再改")
+        if identity_changed and await asyncio.to_thread(get_store().platform_kb_count, platform_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "平台已有知识库引用，不能修改地址或密钥；先删掉引用它的库再改")
+        raise HTTPException(status.HTTP_409_CONFLICT, "平台配置刚被别人修改，请刷新后重试")
     return _platform_out(row)
 
 
