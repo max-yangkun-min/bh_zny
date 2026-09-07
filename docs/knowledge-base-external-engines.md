@@ -1,0 +1,138 @@
+# 知识库外部引擎接入设计（WeKnora 首期）
+
+> 2026-09-07 定稿。接在 `knowledge-base-design.md`（v2，内嵌 FTS5）之后：bh 仍是唯一门面，本文只讲「引擎可换」。
+> 调研覆盖 Dify 1.17 / RAGFlow 0.27 / WeKnora 0.8 / FastGPT 4.16 / MaxKB 2.10 / AnythingLLM 1.16 / Open WebUI 0.11，
+> 首期只接 WeKnora，但接口、表结构、能力声明按七家的差异一次留够。
+
+## 0. 一页纸
+
+- **外部平台 = 引擎，bh = 门面。** 外部库在 bh 里就是一条普通 kb 记录，多「引擎 + 外部库 id」；主人 / 私有 / 上架 / 安装 / 审核全套照用。
+- **ba 一行不改。** ba 只认 bh 的检索接口和 `HitOut`；外部库只是 @ 列表里多几条。
+- **key 只存 bh，ba 从不直连外部平台。**
+- **第一版只有管理员登记的平台级 key。** 用户建外部库时 bh 用平台 key 替他在平台上建库，隔离在 bh 做；用户级 key 的字段留着、不暴露入口。
+- **两层：平台（管理员登记，= 网络白名单）/ 库（任何用户建，私有起步）。**
+- **bh 自己留源文件。** 预览、页码定位不指望外部平台（七家里只有 RAGFlow 的 PDF 带坐标）。
+- **分数按名次归一，多库检索由 bh 扇出合并。** 各家分数量纲不同（相似度 / RRF 小数 / ts_rank / 数组），单库接口的平台（Dify、FastGPT、MaxKB）也统一处理。
+- **平台登记时做探测：版本、建临时库、传文本、检索、删。** 低于最低版本或 embedding 没配，当场拒绝，不让用户建库后才发现文档卡死。
+
+## 1. 七家差异与归一化决定
+
+| | Dify | RAGFlow | WeKnora | FastGPT | MaxKB | AnythingLLM | Open WebUI |
+|---|---|---|---|---|---|---|---|
+| key 级别 | 工作空间（以 owner 执行） | 用户=租户 | 空间，带能力范围与 KB 白名单 | 团队账号 | 社区版无 key | 实例 | 用户，默认关 |
+| 上传后 | 自动解析 | 需 `POST /chunks` 触发 | 自动 | 自动入队 | 分段 + 入库两步 | 同步 | 异步 + `file/add` |
+| 状态 | batch 轮询 | run/progress | parse_status | trainingAmount | 四位状态串 | 无（同步） | process/status |
+| 多库联检 | 否 | 是 | 是 | 否 | 否 | 否 | 是 |
+| 命中页码 | 否 | PDF 有 positions | 否（字符偏移） | 块序号 | 段落序号 | 否 | 部分 |
+| 命中文档句柄 | 有 | 有 | 有 | 有 | 有 | **无** | 有 |
+| 原文下载 | 有 | 有 | 有 | 有 | 有 | **无** | 有 |
+| 免 embedding | economy 可 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 用户级 key | 弱（按工作空间） | 支持 | 支持（含管理员签受限 key） | 支持 | 专业版 | 无 | 天然 |
+
+归一化决定（都由上表逼出来）：
+
+1. 引擎接口只有六个动作加一个探测，任何一家都有。
+2. 状态统一五态 `pending / processing / ready / failed / source_missing`，各引擎自己映射。
+3. 命中统一成现有 `Hit`：`text / title / doc_id(bh 的) / score(名次换算) / meta{position?, page?}`。外部文档 id 只在 bh 表里，不出现在响应。
+4. 多库检索：引擎声明 `multi_kb_search`，声明了就原生联检，否则每库一次请求、按名次 RRF 合并。
+5. 页码 / 预览走 bh 自己的源文件和切片接口；外部引擎没有本地切片时预览页只展示原文件。
+6. 平台配置是 JSON，各家自定义键（地址、key、embedding_model_id、版本…），不为某一家加列。
+
+## 2. 引擎接口（`blade_hub/kb/engines/`）
+
+```
+class Engine(Protocol):
+    name: str                      # "local" | "weknora" | "dify" | ...
+    caps: Capabilities             # 见下
+    async def probe(cfg) -> ProbeResult          # 版本、模型、可写可搜；失败带原因
+    async def create_kb(cfg, name, description) -> str        # external_kb_id
+    async def delete_kb(cfg, external_kb_id) -> None
+    async def upload(cfg, external_kb_id, filename, data: bytes) -> str   # external_doc_id
+    async def doc_status(cfg, external_kb_id, external_doc_id) -> DocStatus   # 五态 + error
+    async def delete_doc(cfg, external_kb_id, external_doc_id) -> None
+    async def search(cfg, external_kb_ids, query, top_k) -> list[EngineHit]  # 按名次排好
+
+Capabilities: multi_kb_search, hit_page, download, per_user_key, min_version, max_file_mb, supported_ext
+EngineHit: external_kb_id, external_doc_id, text, title, position(int|None), page(int|None), raw_score
+```
+
+- `cfg` 是平台配置加库级覆盖（用户 key 有就替换平台 key）。
+- `LocalEngine` 把现有 FTS5 路径包起来：`upload` = 落盘排队，`doc_status` = 读 kb_documents，`search` = 现有 `store.search`。本地引擎不走 `external_*` id，直接用 bh 的 id。
+- 引擎不感知 bh 的用户和权限；权限全在路由层按 bh 的表判。
+
+## 3. 数据模型（schema v7，原地加列）
+
+```
+kb_platforms     id, engine, name, config_json(加密存 key), min_version_ok, probed_at, probe_error, created_by, created_at
+kb_collections   + engine TEXT DEFAULT 'local', platform_id, external_kb_id, user_key(加密, 可空, 第一版不暴露)
+kb_documents     + external_doc_id
+```
+
+- `engine='local'` 的库行为与 v2 完全一致。
+- 一个库建时用的哪把 key 之后就归那把 key，不可中途切换（平台侧归属已定）。
+- 平台删除：有库引用时拒绝。
+
+## 4. 平台登记与探测（管理员）
+
+```
+GET/POST/PATCH/DELETE /api/kb/admin/platforms          require_admin
+POST /api/kb/admin/platforms/{id}/probe
+```
+
+探测顺序：取版本（低于 `min_version` 直接失败并提示最低版本）→ 建临时库 → 传一段文本 → 轮询到 ready（上限 60s）→ 检索命中 → 删临时库。任一步失败记 `probe_error`，平台不可选。探测结果里带 embedding 模型等信息，前端展示。
+
+## 5. 流程分流
+
+| 动作 | local | 外部引擎 |
+|------|-------|---------|
+| 建库 | 插行 | 插行 → `engine.create_kb` → 回填 external_kb_id（失败回滚删行） |
+| 上传 / 网盘导入 | 落盘 + pending | 落盘（bh 留源文件）+ pending；worker 取到后 `engine.upload` → 回填 external_doc_id → `processing` |
+| 状态 | worker 解析完标 ready | worker 轮询 `doc_status`（间隔 5s，超时 `KB_EXTERNAL_INDEX_TIMEOUT` 默认 2h）→ ready / failed |
+| 检索 | `store.search` | 按 caps 原生联检或扇出，名次合并，external_doc_id → bh doc 行 |
+| 删文档 / 删库 | 现有 | 先删平台侧，再删 bh 行；平台侧 404 视为成功 |
+| 重建索引 | 打回 pending | 删平台侧文档再重传 |
+| 预览 | 切片 + 源文件 | 源文件（无切片时预览页只给下载 / pdf 内联） |
+
+worker 仍是单 worker 串行；外部引擎的等待是网络 IO，不占解析 CPU。
+
+## 6. 身份模式
+
+- **第一版：平台级 key。** 用户建库提示：「其他用户不可见，但管理员可见」。「管理员」指两个：外部平台 key 的持有者（在平台侧能看到全部用平台 key 建的库）和 Blade 管理员（bh 全读）。
+- **预留：用户级 key。** 库记录 `user_key` 有值就替换平台 key。支持情况：Open WebUI 天然、RAGFlow / FastGPT 各自账号、WeKnora 可由管理员签受限 key（建库仍用平台 key，建完把库 id 加进白名单）、Dify 等单库限定 key 发版、MaxKB 仅专业版。
+- 不做 OIDC 换票。
+
+## 7. WeKnora 适配器要点（首期）
+
+- 鉴权 `X-API-Key`；平台 key 必须 `full_access` 或 `manage_kbs+ingest+retrieve` 且 KB 白名单留空。
+- `embedding_model_id` 事实必填：探测时从 `GET /models` 取（需 `manage_models`，否则管理员手填），建库时带上；否则文档卡 `processing` 两小时。
+- 上传 `POST /knowledge-bases/{id}/knowledge/file`（multipart，`channel=api`，默认 50MB，MD5 重复 409 → 视为已存在）；状态 `parse_status`：`finalizing` 起即 ready。
+- 检索 `POST /knowledge-bases/{id}/hybrid-search`（`knowledge_base_ids` 原生多库，需同 embedding），命中 `knowledge_id / knowledge_filename / chunk_index / start_at`，score 是 RRF 小数 → 只取名次。
+- 版本 `GET /system/capabilities`（0.8 起）；最低 0.8.0。
+
+## 8. 前端
+
+- 管理员：平台列表页（登记、探测结果、版本、错误）。
+- 建库弹窗：「来源」下拉，本地 / 各已探测通过的平台；外部库不显示切片方式和词典（那是本地引擎的）。
+- 文档抽屉：状态五态照旧；外部库文档行不显示「重新索引」以外的本地专属操作。
+- 卡片来源标记（ba 侧，可选，不在本期）。
+
+## 9. PR 拆分（每个都小）
+
+| # | 内容 |
+|---|------|
+| 0 | 本文档 |
+| 1 | `kb/engines/`：接口、能力声明、`LocalEngine` 收编现有路径。纯重构，测试全绿 |
+| 2 | schema v7：三张表的新列、`kb_platforms` 表、加密存 key |
+| 3 | 平台登记：管理员接口 + 探测 + 管理页 |
+| 4 | WeKnora 适配器 + respx 测试（不接线） |
+| 5 | 分流接线：建库 / worker / 检索 / 删除 |
+| 6 | 前端：建库来源、抽屉状态、平台页收尾 |
+
+叠在 #265（feat/kb-bos-folders）之上，按序合。
+
+## 10. 已知天花板
+
+- 平台级 key 的可达范围 = 对全 Blade 用户公开；管理员 key 的权限要只对准公司级库。
+- 外部库没有本地切片：预览无高亮、无按页定位（RAGFlow 可补页码）。
+- 外部引擎的解析失败原因只能透传平台的 `error_message`。
+- 单 worker 串行轮询外部状态：上千份并发上传会拉长队列，需要时给外部引擎单独一个 worker。
