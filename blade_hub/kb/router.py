@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from contextlib import asynccontextmanager
 import logging
 import time
@@ -18,7 +19,10 @@ from ..config import settings
 from ..endpoints import public_service_url
 
 from .bos_source import BosFiles, BosSourceError, BosStat
+from .engines import engine_names, get_engine
+from .engines.probe import run_probe
 from .parse import SUPPORTED_EXT
+from .platform_config import dump_config, load_config, masked_config, merge_config
 from .pipeline import get_indexer, get_store
 from .schemas import (
     ChunkOut,
@@ -27,10 +31,15 @@ from .schemas import (
     CollectionOut,
     CollectionUpdate,
     DocumentOut,
+    EngineOut,
     FromBosError,
     FromBosIn,
     FromBosOut,
     HitOut,
+    PlatformCreate,
+    PlatformOut,
+    PlatformPublicOut,
+    PlatformUpdate,
     RefreshAllOut,
     RefreshOut,
     RejectIn,
@@ -38,6 +47,7 @@ from .schemas import (
     SearchOut,
 )
 from .store import Hit
+from .store import _now as _store_now
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/kb", tags=["kb"])
@@ -284,6 +294,116 @@ async def admin_reindex_all():
     if n:
         get_indexer().kick()
     return {"queued": n}
+
+
+# ---------------------------------------------------------------- 外部平台（设计 §4）
+def _platform_out(row: dict) -> PlatformOut:
+    data = dict(row)
+    data["config"] = masked_config(data.pop("config_json", "{}"))
+    data["probe_ok"] = bool(data.get("probe_ok"))
+    data.setdefault("kb_count", 0)
+    return PlatformOut(**data)
+
+
+def _external_engine_or_400(name: str):
+    if name == "local":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "local 是内置引擎，不需要登记平台")
+    try:
+        return get_engine(name)
+    except KeyError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"未知的知识库引擎：{name}") from None
+
+
+def _check_base_url(config: dict) -> None:
+    url = str(config.get("base_url") or "")
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "base_url 必须以 http:// 或 https:// 开头")
+
+
+async def _platform_or_404(platform_id: int) -> dict:
+    row = await asyncio.to_thread(get_store().get_platform, platform_id)
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "平台不存在")
+    return row
+
+
+@router.get("/engines", response_model=list[EngineOut], dependencies=[Depends(require_admin)])
+async def list_engines():
+    out = []
+    for n in engine_names():
+        if n == "local":
+            continue
+        caps = get_engine(n).caps
+        out.append(EngineOut(name=n, min_version=caps.min_version, max_file_mb=caps.max_file_mb, supported_ext=sorted(caps.supported_ext)))
+    return out
+
+
+@router.get("/platforms", response_model=list[PlatformPublicOut])
+async def list_platforms_public(_uid: str | None = Depends(kb_reader)):
+    rows = await asyncio.to_thread(get_store().list_platforms)
+    return [PlatformPublicOut(id=r["id"], engine=r["engine"], name=r["name"]) for r in rows if r["probe_ok"]]
+
+
+@router.get("/admin/platforms", response_model=list[PlatformOut], dependencies=[Depends(require_admin)])
+async def admin_list_platforms():
+    return [_platform_out(r) for r in await asyncio.to_thread(get_store().list_platforms)]
+
+
+@router.post("/admin/platforms", response_model=PlatformOut, status_code=201, dependencies=[Depends(require_admin)])
+async def admin_create_platform(body: PlatformCreate, user_id: str | None = Depends(kb_reader)):
+    _external_engine_or_400(body.engine)
+    _check_base_url(body.config)
+    try:
+        row = await asyncio.to_thread(
+            get_store().create_platform, engine=body.engine, name=body.name,
+            config_json=dump_config(body.config), created_by=user_id or "",
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "已有同名平台") from None
+    return _platform_out(row)
+
+
+@router.patch("/admin/platforms/{platform_id}", response_model=PlatformOut, dependencies=[Depends(require_admin)])
+async def admin_update_platform(platform_id: int, body: PlatformUpdate):
+    row = await _platform_or_404(platform_id)
+    fields: dict = {"name": body.name}
+    if body.config is not None:
+        frozen = await asyncio.to_thread(get_store().platform_kb_count, platform_id) > 0
+        try:
+            merged = merge_config(row["config_json"], body.config, frozen=frozen)
+        except ValueError as e:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+        _check_base_url(load_config(merged))
+        if merged != row["config_json"]:
+            # 配置变了，之前的探测结果不作数
+            fields.update(config_json=merged, probe_ok=False, probe_version="", probe_error="", probed_at="")
+    try:
+        row = await asyncio.to_thread(get_store().update_platform, platform_id, **fields)
+    except sqlite3.IntegrityError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "已有同名平台") from None
+    return _platform_out(row)  # type: ignore[arg-type]
+
+
+@router.delete("/admin/platforms/{platform_id}", status_code=204, dependencies=[Depends(require_admin)])
+async def admin_delete_platform(platform_id: int):
+    await _platform_or_404(platform_id)
+    if not await asyncio.to_thread(get_store().delete_platform, platform_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "仍有知识库引用该平台，先删掉这些库")
+    return None
+
+
+@router.post("/admin/platforms/{platform_id}/probe", response_model=PlatformOut, dependencies=[Depends(require_admin)])
+async def admin_probe_platform(platform_id: int):
+    row = await _platform_or_404(platform_id)
+    engine = _external_engine_or_400(row["engine"])
+    res = await run_probe(engine, load_config(row["config_json"]))
+    row = await asyncio.to_thread(
+        get_store().update_platform, platform_id,
+        probe_ok=res.ok, probe_version=res.version, probe_error=res.error, probed_at=_store_now(),
+    )
+    out = _platform_out(row)  # type: ignore[arg-type]
+    out.config.update({f"probe_{k}": v for k, v in res.detail.items()})
+    return out
 
 
 @router.get("/bos/files")

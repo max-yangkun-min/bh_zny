@@ -1735,3 +1735,136 @@ def test_get_engine_unknown():
 
     with pytest.raises(KeyError):
         get_engine("nope")
+
+
+# ------------------------------------------------------------------ platforms（管理员登记 + 探测）
+class _FakeEngine:
+    """假外部引擎：记录调用，探测能走完全链路；fail_at 让某一步炸，验证临时库一定被删。"""
+
+    name = "fake"
+
+    def __init__(self):
+        from blade_hub.kb.engines import Capabilities
+
+        self.caps = Capabilities(min_version="1.0.0")
+        self.calls: list[str] = []
+        self.fail_at: str | None = None
+        self.kbs: set[str] = set()
+
+    def _step(self, name):
+        self.calls.append(name)
+        if self.fail_at == name:
+            raise RuntimeError(f"boom@{name}")
+
+    async def probe(self, cfg):
+        from blade_hub.kb.engines import ProbeResult
+
+        self._step("probe")
+        assert cfg["api_key"] == "sk-1"  # 必须拿到解密后的 key
+        return ProbeResult(ok=True, version="1.2.0", detail={"embedding": "bge-m3"})
+
+    async def create_kb(self, cfg, name, description):
+        self._step("create_kb")
+        self.kbs.add("rk-1")
+        return "rk-1"
+
+    async def delete_kb(self, cfg, ext):
+        self.calls.append("delete_kb")
+        self.kbs.discard(ext)
+
+    async def ingest(self, cfg, kb, doc, data):
+        from blade_hub.kb.engines import IngestResult
+
+        self._step("ingest")
+        self.text = data.decode()
+        return IngestResult(status="indexing", external_doc_id="rd-1")
+
+    async def doc_status(self, cfg, ext_kb, ext_doc):
+        from blade_hub.kb.engines import DocStatus
+
+        self._step("doc_status")
+        return DocStatus(status="ready")
+
+    async def delete_doc(self, cfg, ext_kb, ext_doc):
+        pass
+
+    async def search(self, cfg, ids, query, top_k, external_doc_ids=None):
+        from blade_hub.kb.engines import EngineHit
+
+        self._step("search")
+        return [EngineHit(external_kb_id=ids[0], external_doc_id="rd-1", chunk_id="fake:rd-1:0", text=self.text)]
+
+
+@pytest.fixture
+def fake_engine(monkeypatch):
+    from blade_hub.kb import engines
+
+    eng = _FakeEngine()
+    monkeypatch.setitem(engines._REGISTRY, "fake", eng)
+    _real_sleep = asyncio.sleep
+
+    async def _fast_sleep(*_):
+        await _real_sleep(0)
+
+    monkeypatch.setattr("blade_hub.kb.engines.probe.asyncio.sleep", _fast_sleep)
+    from blade_hub.config import settings
+
+    monkeypatch.setattr(settings, "pat_encryption_key", "eDm8N0mXjJ2y0Dj0fR8T1iM4c2m8w1q3Yf6Xx7GtVw0=")
+    return eng
+
+
+async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
+    c = api["c"]
+    cfg = {"engine": "fake", "name": "公司WK", "config": {"base_url": "http://wk:8080", "api_key": "sk-1"}}
+    assert (await c.post("/api/kb/admin/platforms", json=cfg, headers=api["bob"])).status_code == 403
+    assert (await c.post("/api/kb/admin/platforms", json={**cfg, "engine": "local"}, headers=api["admin"])).status_code == 400
+    assert (await c.post("/api/kb/admin/platforms", json={**cfg, "engine": "nope"}, headers=api["admin"])).status_code == 400
+    assert (await c.post("/api/kb/admin/platforms", json={**cfg, "config": {"base_url": "ftp://x"}}, headers=api["admin"])).status_code == 400
+    r = await c.post("/api/kb/admin/platforms", json=cfg, headers=api["admin"])
+    assert r.status_code == 201, r.text
+    p = r.json()
+    assert p["config"] == {"base_url": "http://wk:8080", "api_key": "***"} and p["probe_ok"] is False
+    assert (await c.post("/api/kb/admin/platforms", json=cfg, headers=api["admin"])).status_code == 409  # 同名
+    assert [e["name"] for e in (await c.get("/api/kb/engines", headers=api["admin"])).json()] == ["fake"]
+    # 没探测通过前，普通用户列表看不到
+    assert (await c.get("/api/kb/platforms", headers=api["bob"])).json() == []
+
+    r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    assert r.status_code == 200, r.text
+    assert r.json()["probe_ok"] is True, r.json()["probe_error"]
+    assert r.json()["probe_version"] == "1.2.0"
+    assert r.json()["config"]["probe_embedding"] == "bge-m3"
+    assert fake_engine.calls == ["probe", "create_kb", "ingest", "doc_status", "search", "delete_kb"]
+    assert fake_engine.kbs == set()
+    assert (await c.get("/api/kb/platforms", headers=api["bob"])).json() == [{"id": p["id"], "engine": "fake", "name": "公司WK"}]
+    # 管理员列表带脱敏配置，不带明文 key
+    assert "sk-1" not in (await c.get("/api/kb/admin/platforms", headers=api["admin"])).text
+
+    # 探测中途炸：临时库照样删，probe_ok 变 false
+    fake_engine.calls.clear()
+    fake_engine.fail_at = "search"
+    r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    assert r.json()["probe_ok"] is False and "boom@search" in r.json()["probe_error"]
+    assert fake_engine.calls[-1] == "delete_kb" and fake_engine.kbs == set()
+    fake_engine.fail_at = None
+    await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+
+    # PATCH：key 传 *** 保留；改 base_url 后探测结果作废
+    r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"name": "WK2", "config": {"base_url": "http://wk2", "api_key": "***"}}, headers=api["admin"])
+    assert r.status_code == 200 and r.json()["name"] == "WK2" and r.json()["probe_ok"] is False
+    assert r.json()["config"]["base_url"] == "http://wk2" and r.json()["config"]["api_key"] == "***"
+    from blade_hub.kb.pipeline import get_store
+    from blade_hub.kb.platform_config import load_config
+
+    store = get_store()
+
+    assert load_config(store.get_platform(p["id"])["config_json"])["api_key"] == "sk-1"
+
+    # 有库引用后：身份字段冻结、不能删
+    store.create_collection(owner_user_id="u", name="ext", engine="fake", platform_id=p["id"], external_kb_id="rk-9")
+    r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"config": {"api_key": "sk-2"}}, headers=api["admin"])
+    assert r.status_code == 409
+    assert (await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"name": "WK3"}, headers=api["admin"])).status_code == 200
+    assert (await c.delete(f"/api/kb/admin/platforms/{p['id']}", headers=api["admin"])).status_code == 409
+    assert (await c.get("/api/kb/admin/platforms", headers=api["admin"])).json()[0]["kb_count"] == 1
+    assert (await c.delete("/api/kb/admin/platforms/999", headers=api["admin"])).status_code == 404
