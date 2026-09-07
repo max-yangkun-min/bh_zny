@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
-import { createKb, updateKb, type KbCollection, type KbSettings } from "../api/kbClient";
+import { createKb, listKbPlatforms, updateKb, type KbCollection, type KbPlatformPublic, type KbSettings } from "../api/kbClient";
 import { CHUNK_MODES } from "../pages/kbVisibility";
 
 interface Props {
@@ -27,6 +27,14 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const [advanced, setAdvanced] = useState(editing && (kb.chunk_mode !== "section" || !!kb.user_dict));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 存放位置：null = 内嵌；否则是管理员登记并探测通过的外部平台（列表为空就不显示这一项）
+  const [platforms, setPlatforms] = useState<KbPlatformPublic[]>([]);
+  const [platformId, setPlatformId] = useState<number | null>(null);
+  useEffect(() => {
+    if (editing) return;
+    listKbPlatforms().then(setPlatforms).catch(() => setPlatforms([]));
+  }, [editing]);
+  const external = platformId !== null;
 
   const canSubmit = name.trim().length > 0;
   const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict);
@@ -44,7 +52,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
       user_dict: userDict.trim(),
     };
     try {
-      const saved = editing ? await updateKb(kb.id, body) : await createKb(body);
+      const saved = editing ? await updateKb(kb.id, body) : await createKb({ ...body, platform_id: platformId });
       onSaved(saved.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : editing ? "保存失败" : "创建失败");
@@ -62,7 +70,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       {/* 展开高级设置时变宽、两栏并排，别往下堆 */}
-      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced ? "max-w-4xl" : "max-w-lg"}`}>
+      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-6 shadow-xl ${advanced && !external ? "max-w-4xl" : "max-w-lg"}`}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-50">{editing ? "知识库设置" : "新建知识库"}</h2>
           <button type="button" onClick={close} disabled={saving} className="p-1 text-gray-400 transition-colors hover:text-gray-200 disabled:opacity-50">
@@ -70,7 +78,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
           </button>
         </div>
 
-        <div className={advanced ? "grid gap-6 md:grid-cols-2" : ""}>
+        <div className={advanced && !external ? "grid gap-6 md:grid-cols-2" : ""}>
         <div className="space-y-4">
           <div>
             <label className="mb-1 block text-sm text-gray-400">名称</label>
@@ -95,6 +103,23 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
             <textarea value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="这个库里放什么、给谁用。上架到市场后别人靠它判断要不要安装。" maxLength={2000} rows={2} className={`${field} resize-none`} />
           </div>
 
+          {!editing && platforms.length > 0 && (
+            <div>
+              <label className="mb-1 block text-sm text-gray-400">存放位置</label>
+              <select value={platformId ?? ""} onChange={(e) => setPlatformId(e.target.value ? Number(e.target.value) : null)} className={field}>
+                <option value="">Blade 内置（本机索引）</option>
+                {platforms.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}（{p.engine}）</option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-gray-500">
+                {external
+                  ? "文档会上传到该平台解析和检索，Blade 只保留一份源文件用于预览。这个库其他用户不可见，但管理员可见（平台管理员和 Blade 管理员）。"
+                  : "文档在 Blade 本机切片和检索，不出网。"}
+              </p>
+            </div>
+          )}
+
           <label className="flex items-start gap-2 text-sm text-gray-300">
             <input type="checkbox" checked={autoSearch} onChange={(e) => setAutoSearch(e.target.checked)} className="mt-0.5" />
             <span>
@@ -109,11 +134,13 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
             <p className="mt-1 text-xs text-gray-500">比描述更进一步：告诉智能助手这个库装的是什么、什么问题该来查、引用时注意什么。</p>
           </div>
 
-          <button type="button" onClick={() => setAdvanced((v) => !v)} className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
-            {advanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} 高级设置
-          </button>
+          {!external && (kb?.engine ?? "local") === "local" && (
+            <button type="button" onClick={() => setAdvanced((v) => !v)} className="flex items-center gap-1 text-sm text-gray-400 hover:text-gray-200">
+              {advanced ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} 高级设置
+            </button>
+          )}
         </div>
-          {advanced && (
+          {advanced && !external && (
             <div className="flex flex-col gap-4 rounded-lg border border-gray-800 bg-gray-950/60 p-3">
               <div>
                 <p className="mb-1 text-sm text-gray-400">切片方式</p>

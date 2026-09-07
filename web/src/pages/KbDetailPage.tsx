@@ -377,7 +377,11 @@ export default function KbDetailPage() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-2xl border border-gray-800 bg-gray-900 px-4 py-2.5 text-xs text-gray-400">
         <span className="uppercase tracking-wide text-gray-500">设置</span>
         <span>默认检索 <b className={kb.auto_search ? "text-emerald-300" : "text-gray-300"}>{kb.auto_search ? "开" : "关"}</b></span>
-        <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+        {kb.engine !== "local" ? (
+          <span title={`文档在 ${kb.platform_name ?? kb.engine} 上解析和检索`}>存放 <b className="text-violet-300">{kb.platform_name ?? kb.engine}</b></span>
+        ) : (
+          <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+        )}
         <span title={kb.agent_hint || undefined}>智能助手说明 <b className="text-gray-200">{kb.agent_hint ? "已填" : "未填"}</b></span>
         <span title={kb.user_dict || undefined}>专有名词 <b className="text-gray-200">{(kb.user_dict ?? "").split("\n").filter((w) => w.trim() && !w.trim().startsWith("#")).length} 个</b></span>
         {canEdit && (
@@ -503,10 +507,10 @@ export default function KbDetailPage() {
                           <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
                         </td>
                         <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
-                        <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
+                        <td className="px-4 py-2 text-gray-400">{kb.engine === "local" ? d.chunk_count : "—"}</td>
                         <td className="px-4 py-2">
                           <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
-                            {STATUS[d.status].label}
+                            {d.status === "indexing" && kb.engine !== "local" ? "平台解析中" : STATUS[d.status].label}
                           </span>
                           {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
                         </td>

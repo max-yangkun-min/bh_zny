@@ -17,6 +17,9 @@ export interface KbCollection {
   agent_hint: string;
   chunk_mode: "section" | "fixed";
   user_dict: string | null; // 列表接口不带，详情才有
+  engine: string; // local = 内嵌；其余是外部平台引擎名（weknora…）
+  platform_id: number | null;
+  platform_name: string | null;
   doc_count: number;
   ready_count: number;
   created_at: string;
@@ -46,7 +49,7 @@ export interface KbDetail extends KbCollection {
 export type KbScope = "default" | "mine" | "installed" | "market" | "all";
 
 export interface KbHit {
-  chunk_id: number;
+  chunk_id: number | string; // 外部引擎是 "<engine>:<external_doc_id>:<chunk>"
   kb_id: number;
   kb_name: string;
   doc_id: number;
@@ -72,7 +75,8 @@ const json = (body: unknown): RequestInit => ({
 
 export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
 export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict">;
-export const createKb = (body: KbSettings) => fetchJSON<KbCollection>(BASE, json(body));
+/** 建库多一个 platform_id：给了就是外部库，bh 用平台公用 key 替用户在平台上建库 */
+export const createKb = (body: KbSettings & { platform_id?: number | null }) => fetchJSON<KbCollection>(BASE, json(body));
 export const getKb = (id: number) => fetchJSON<KbDetail>(`${BASE}/${id}`);
 export const updateKb = (id: number, body: Partial<KbSettings>) =>
   fetchJSON<KbCollection>(`${BASE}/${id}`, { ...json(body), method: "PATCH" });
@@ -190,3 +194,37 @@ export const refreshKbDocument = (id: number, docId: number) =>
   fetchJSON<{ status: "queued" | "unchanged" | "source_missing" }>(`${BASE}/${id}/documents/${docId}/refresh`, { method: "POST" });
 export const refreshKb = (id: number) =>
   fetchJSON<{ queued: number; unchanged: number; source_missing: number; skipped: number; errors: { path: string; error: string }[] }>(`${BASE}/${id}/refresh`, { method: "POST" });
+
+// ---------------------------------------------------------------- 外部平台
+/** 普通用户可见：只有探测通过的平台，不带配置 */
+export interface KbPlatformPublic {
+  id: number;
+  engine: string;
+  name: string;
+}
+export interface KbPlatform extends KbPlatformPublic {
+  config: Record<string, unknown>; // 密钥已脱敏成 "***"；探测后附带 probe_* 字段
+  probe_ok: boolean;
+  probe_version: string;
+  probe_error: string;
+  probed_at: string | null;
+  kb_count: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface KbEngine {
+  name: string;
+  min_version: string;
+  max_file_mb: number;
+  supported_ext: string[];
+}
+export const listKbPlatforms = () => fetchJSON<KbPlatformPublic[]>(`${BASE}/platforms`);
+export const adminListKbEngines = () => fetchJSON<KbEngine[]>(`${BASE}/engines`);
+export const adminListKbPlatforms = () => fetchJSON<KbPlatform[]>(`${BASE}/admin/platforms`);
+export const adminCreateKbPlatform = (body: { engine: string; name: string; config: Record<string, unknown> }) =>
+  fetchJSON<KbPlatform>(`${BASE}/admin/platforms`, json(body));
+export const adminUpdateKbPlatform = (id: number, body: { name?: string; config?: Record<string, unknown> }) =>
+  fetchJSON<KbPlatform>(`${BASE}/admin/platforms/${id}`, { ...json(body), method: "PATCH" });
+export const adminDeleteKbPlatform = (id: number) => fetchJSON<void>(`${BASE}/admin/platforms/${id}`, { method: "DELETE" });
+export const adminProbeKbPlatform = (id: number) => fetchJSON<KbPlatform>(`${BASE}/admin/platforms/${id}/probe`, { method: "POST" });
