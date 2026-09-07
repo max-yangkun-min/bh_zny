@@ -2073,16 +2073,31 @@ async def test_external_kb_end_to_end(api, fake_platform):
     assert d2["status"] == "failed" and "a.md" in d2["error"]
     eng.dup_of = None
 
+    # 同名重传换了内容：旧远端 id 作废（删旧传新），不会拿旧 id 去等
+    eng.calls.clear()
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", "毛利率换了内容".encode(), "text/markdown"))], headers=api["alice"])
+    assert r.status_code == 202 and r.json()[0]["id"] == doc["id"]
+    await api["drain"]()
+    d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["status"] == "ready" and eng.calls[:2] == ["delete_doc", "ingest"]
+    assert "rd-1" not in eng.docs and eng.docs["rd-2"]["text"] == "毛利率换了内容"
+    # 再传一遍同样内容：mtime/size 没变 → 不重排（原有幂等）；即使排了也因 hash 相同不重传
+    eng.calls.clear()
+    store = api["store"]
+    store.set_document_status(doc["id"], "pending")
+    await api["drain"]()
+    assert "ingest" not in eng.calls and store.get_document(doc["id"])["external_doc_id"] == "rd-2"
+
     # 重建索引：删远端 + 清 id + 重传
     eng.calls.clear()
     assert (await c.post(f"/api/kb/{kb['id']}/documents/{doc['id']}/reindex", headers=api["alice"])).status_code == 202
     await api["drain"]()
     d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
-    assert d["status"] == "ready" and eng.calls[0] == "delete_doc" and "rd-1" not in eng.docs and "rd-2" in eng.docs
+    assert d["status"] == "ready" and eng.calls[0] == "delete_doc" and "rd-2" not in eng.docs and "rd-3" in eng.docs
 
     # 删文档：先删远端；删库：先删远端库，删不掉就 502 且 bh 行还在
     assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 204
-    assert "rd-2" not in eng.docs
+    assert "rd-3" not in eng.docs
     orig = eng.delete_kb
 
     async def boom(cfg, ext):

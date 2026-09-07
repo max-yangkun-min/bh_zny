@@ -142,12 +142,18 @@ class Indexer:
         try:
             kb = await asyncio.to_thread(self.store.get_collection, kb_id) or {}
             engine, cfg = await asyncio.to_thread(_resolve, self.store, kb)
-            if snap.get("external_doc_id"):
-                # 上次已经传到平台、bh 提交前崩了（或 reindex-all 打回的）：不再上传，直接交给巡检
-                logger.info("kb: 文档 %s 已在平台侧（%s），只等解析", snap["path"], snap["external_doc_id"])
-                return
             data = await self._fetch(snap)
             content_hash = hashlib.sha256(data).hexdigest()
+            if snap.get("external_doc_id"):
+                if snap.get("content_hash") == content_hash:
+                    # 上次已经传到平台、bh 提交前崩了（或 reindex-all 打回的）：内容没变，不再上传，交给巡检
+                    logger.info("kb: 文档 %s 已在平台侧（%s），只等解析", snap["path"], snap["external_doc_id"])
+                    return
+                # 同名重传 / 网盘刷新换了内容：远端那份是旧的，删掉再传（删不掉只记日志，不阻塞新内容）
+                try:
+                    await engine.delete_doc(cfg, kb["external_kb_id"], snap["external_doc_id"])
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("kb: 删除平台侧旧文档 %s 失败: %s", snap["external_doc_id"], e)
             result = await engine.ingest(cfg, kb, snap, data)
             if not result.written:
                 logger.info("kb: 文档 %s 索引期间被更新，放弃本次结果等下一轮", snap["path"])
@@ -212,11 +218,17 @@ class Indexer:
             await asyncio.sleep(settings.kb_external_sweep_interval)
 
     async def sweep_external(self) -> int:
+        """按平台分组并发问：一个平台不通（每次请求等到超时）不能拖住别的平台的文档。组内串行。"""
         rows = await asyncio.to_thread(self.store.list_external_indexing)
+        groups: dict[tuple, list[dict]] = {}
+        for row in rows:
+            groups.setdefault((row.get("engine"), row.get("platform_id"), row.get("user_key") or ""), []).append(row)
+        counts = await asyncio.gather(*(self._sweep_group(g) for g in groups.values()))
+        return sum(counts)
+
+    async def _sweep_group(self, rows: list[dict]) -> int:
         n = 0
         for row in rows:
-            if not row.get("external_doc_id"):
-                continue  # worker 正在传
             doc_id = int(row["id"])
             if _age_seconds(row.get("updated_at", "")) > settings.kb_external_index_timeout:
                 await asyncio.to_thread(
@@ -227,9 +239,9 @@ class Indexer:
             try:
                 engine, cfg = await asyncio.to_thread(_resolve, self.store, row)
                 st = await engine.doc_status(cfg, row["external_kb_id"], row["external_doc_id"])
-            except Exception as e:  # noqa: BLE001 — 平台暂时不通，下一轮再问
+            except Exception as e:  # noqa: BLE001 — 平台暂时不通，下一轮再问；这一组剩下的也别再撞了
                 logger.warning("kb: 查询平台侧状态失败 doc=%s: %s", doc_id, e)
-                continue
+                return n
             if st.status in ("ready", "failed"):
                 # CAS：问的期间行可能已换内容重传（远端 id / hash 变了），旧远端的结果不能落到新内容上
                 if await asyncio.to_thread(

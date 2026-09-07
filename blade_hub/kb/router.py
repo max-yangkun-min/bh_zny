@@ -824,7 +824,8 @@ async def _pull_from_bos(
     刷新写过则丢弃下载并抛 410，不按 path 复活、不用旧字节盖新的。"""
     store = get_store()
     st = st or await bos.stat(client, path)
-    if PurePosixPath(st.name).suffix.lower() not in SUPPORTED_EXT:
+    allowed_ext = _supported_ext(await asyncio.to_thread(store.get_collection, kb_id) or {})
+    if PurePosixPath(st.name).suffix.lower() not in allowed_ext:
         raise BosSourceError(f"不支持的文件类型: {st.name}", status_code=415)
     if quota_left is not None and st.size > quota_left:  # quota_left 已由调用方加回被替换文档的大小
         raise BosSourceError(quota_msg or "超出存储配额", status_code=413)
@@ -893,7 +894,7 @@ _BOS_EXPAND_MAX_DEPTH = 5
 _BOS_EXPAND_MAX_DIRS = 100  # 一次导入最多列多少个目录：目录多、支持的文件少（比如照片库）时不能无限发请求
 
 
-async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str], list[FromBosError]]:
+async def _expand_bos_paths(bos: BosFiles, paths: list[str], allowed_ext: frozenset[str] = SUPPORTED_EXT) -> tuple[list[str], list[FromBosError]]:
     """把用户选的路径展开成文件列表：目录递归列出里面支持的文件，文件原样。
 
     三个预算：文件 200 个、目录 100 个（= list 请求数）、5 层。任何一个耗尽后，剩下的选择项
@@ -942,7 +943,7 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str]) -> tuple[list[str],
             if item.get("is_dir"):
                 if not await walk(client, p, depth + 1, origin):
                     return False
-            elif PurePosixPath(p).suffix.lower() in SUPPORTED_EXT:
+            elif PurePosixPath(p).suffix.lower() in allowed_ext:
                 if not add_file(p, origin=origin):
                     return False
         return True
@@ -977,7 +978,7 @@ async def add_documents_from_bos(
     bos = BosFiles.from_request(request)
     out = FromBosOut()
     # 选的可能是目录：先展开成文件列表（目录递归、只收支持的类型、封顶 200）
-    expanded, expand_errors = await _expand_bos_paths(bos, [x.lstrip("/") for x in body.paths if x.strip()])
+    expanded, expand_errors = await _expand_bos_paths(bos, [x.lstrip("/") for x in body.paths if x.strip()], _supported_ext(kb))
     out.errors.extend(expand_errors)
     total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
     async with _quota_lock(user_id), bos.client() as client:
