@@ -146,6 +146,14 @@ class WeKnoraEngine:
             data = self._data(await c.post("/knowledge-bases", json=body))
             return str(data["id"])
 
+    async def find_kb(self, cfg: dict[str, Any], name: str) -> str | None:
+        async with self._client(cfg) as c:
+            rows = self._data(await c.get("/knowledge-bases")) or []
+        for kb in rows:
+            if kb.get("name") == name:
+                return str(kb["id"])
+        return None
+
     async def delete_kb(self, cfg: dict[str, Any], external_kb_id: str) -> None:
         async with self._client(cfg) as c:
             self._data(await c.delete(f"/knowledge-bases/{external_kb_id}"), ok=(200, 204, 404))

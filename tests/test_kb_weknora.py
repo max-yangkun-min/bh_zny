@@ -61,6 +61,9 @@ async def test_probe_checks_key_version_and_embedding(wk):
 async def test_create_ingest_status_search_delete(wk):
     e = WeKnoraEngine()
     cfg = {**CFG, "embedding_model_id": "m-emb"}
+    wk.get("/knowledge-bases").mock(return_value=_ok([{"id": "kb-0", "name": "other"}, {"id": "kb-1", "name": "blade-kb-u-n"}]))
+    assert await e.find_kb(cfg, "blade-kb-u-n") == "kb-1"
+    assert await e.find_kb(cfg, "nope") is None
     create = wk.post("/knowledge-bases").mock(return_value=_ok({"id": "kb-1"}, 201))
     assert await e.create_kb(cfg, "n", "d") == "kb-1"
     import json
