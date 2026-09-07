@@ -32,9 +32,10 @@
 归一化决定（都由上表逼出来）：
 
 1. 引擎接口只有六个动作加一个探测，任何一家都有。
-2. 状态统一五态 `pending / processing / ready / failed / source_missing`，各引擎自己映射。
-3. 命中统一成现有 `Hit`：`text / title / doc_id(bh 的) / score(名次换算) / meta{position?, page?}`。外部文档 id 只在 bh 表里，不出现在响应。
+2. 状态沿用现有五态 `pending / indexing / ready / failed / source_missing`，**不新造状态**：外部平台的「异步解析中」存成 `indexing`，前端轮询、状态表都不用改；各引擎自己把平台状态映射过来。
+3. 命中统一成现有 `Hit`：`text / title / doc_id(bh 的) / score(名次换算) / meta{position?, page?}`。外部文档 id 只在 bh 表里，不出现在响应。`chunk_id` 放宽成 `int | str`：本地是 kb_chunks 的整数 id，外部是 `"<engine>:<external_doc_id>:<chunk>"` 这样稳定、不会撞的字符串（ba 的 `parse_hit` 对非整数 chunk_id 取 None，本来就容忍）。
 4. 多库检索：引擎声明 `multi_kb_search`，声明了就原生联检，否则每库一次请求、按名次 RRF 合并。
+   过滤条件下推：`search` 带可选的 `external_doc_ids` 过滤（RAGFlow `document_ids`、WeKnora `knowledge_ids` 都原生支持）；`path_prefix` 由 bh 先按自己的表换成文档 id 再下推。引擎声明 `doc_filter=False` 的（如 Dify），bh 超取 `max(top_k*4, 40)` 条后再过滤，仍不够就再翻一页，直到凑够或平台没有更多。
 5. 页码 / 预览走 bh 自己的源文件和切片接口；外部引擎没有本地切片时预览页只展示原文件。
 6. 平台配置是 JSON，各家自定义键（地址、key、embedding_model_id、版本…），不为某一家加列。
 
@@ -50,10 +51,10 @@ class Engine(Protocol):
     async def upload(cfg, external_kb_id, filename, data: bytes) -> str   # external_doc_id
     async def doc_status(cfg, external_kb_id, external_doc_id) -> DocStatus   # 五态 + error
     async def delete_doc(cfg, external_kb_id, external_doc_id) -> None
-    async def search(cfg, external_kb_ids, query, top_k) -> list[EngineHit]  # 按名次排好
+    async def search(cfg, external_kb_ids, query, top_k, external_doc_ids=None) -> list[EngineHit]  # 按名次排好
 
-Capabilities: multi_kb_search, hit_page, download, per_user_key, min_version, max_file_mb, supported_ext
-EngineHit: external_kb_id, external_doc_id, text, title, position(int|None), page(int|None), raw_score
+Capabilities: multi_kb_search, doc_filter, hit_page, download, per_user_key, min_version, max_file_mb, supported_ext
+EngineHit: external_kb_id, external_doc_id, chunk_id(str), text, title, position(int|None), page(int|None), raw_score
 ```
 
 - `cfg` 是平台配置加库级覆盖（用户 key 有就替换平台 key）。
@@ -86,14 +87,20 @@ POST /api/kb/admin/platforms/{id}/probe
 | 动作 | local | 外部引擎 |
 |------|-------|---------|
 | 建库 | 插行 | 插行 → `engine.create_kb` → 回填 external_kb_id（失败回滚删行） |
-| 上传 / 网盘导入 | 落盘 + pending | 落盘（bh 留源文件）+ pending；worker 取到后 `engine.upload` → 回填 external_doc_id → `processing` |
-| 状态 | worker 解析完标 ready | worker 轮询 `doc_status`（间隔 5s，超时 `KB_EXTERNAL_INDEX_TIMEOUT` 默认 2h）→ ready / failed |
+| 上传 / 网盘导入 | 落盘 + pending | 落盘（bh 留源文件）+ pending；worker 取到后 `engine.ingest` 上传 → **同一事务**回填 external_doc_id 并置 `indexing` → worker 立即去取下一份，不等 |
+| 状态 | worker 解析完标 ready | **单独的状态巡检循环**（`_sweep_external`，每 5s 一轮）扫 `engine != local AND status = indexing` 的行，逐份调 `doc_status`；ready / failed 就落状态；超过 `KB_EXTERNAL_INDEX_TIMEOUT`（默认 2h）标 failed。worker 只负责上传，一份卡住不拖累队列 |
 | 检索 | `store.search` | 按 caps 原生联检或扇出，名次合并，external_doc_id → bh doc 行 |
 | 删文档 / 删库 | 现有 | 先删平台侧，再删 bh 行；平台侧 404 视为成功 |
 | 重建索引 | 打回 pending | 删平台侧文档再重传 |
+| 重复 / 重试 | — | 见下「幂等规则」 |
 | 预览 | 切片 + 源文件 | 源文件（无切片时预览页只给下载 / pdf 内联） |
 
-worker 仍是单 worker 串行；外部引擎的等待是网络 IO，不占解析 CPU。
+worker 仍是单 worker 串行，外部引擎只在上传那一下占它；解析等待全在巡检循环里。
+
+幂等规则（平台按 MD5 去重返回 409、或上传成功但 bh 提交前崩了）：
+- worker 取到 pending 文档时先看行上有没有 external_doc_id：有就不再上传，直接置 `indexing` 交给巡检。
+- 上传返回「已存在」且带出远端 id 时：查同库有没有别的 bh 文档行已映射到这个远端 id。**没有** → 认领这个 id（正是崩溃重试的情形）；**有** → 本行标 `failed`，原因「平台里已有相同内容的文档：<那一行的 path>」，绝不让两行指向同一个远端文档（否则删一份另一份的远端数据也没了）。
+- 删文档：先删平台侧，404 视为成功，再删 bh 行。
 
 ## 6. 身份模式
 
