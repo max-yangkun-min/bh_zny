@@ -30,7 +30,10 @@ async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.
     ext_kb = ""
     try:
         ext_kb = await engine.create_kb(cfg, f"blade-probe-{int(time.time())}", "Blade 探测用临时库，可删")
-        res = await engine.ingest(cfg, {}, {"title": "probe.txt", "path": "probe.txt"}, _PROBE_TEXT.encode())
+        res = await engine.ingest(
+            cfg, {"external_kb_id": ext_kb, "chunk_mode": "section"},
+            {"title": "probe.txt", "path": "probe.txt"}, _PROBE_TEXT.encode(),
+        )
         if res.status == "failed":
             return ProbeResult(ok=False, version=base.version, detail=detail, error=f"上传失败：{res.error}")
         deadline = time.monotonic() + timeout

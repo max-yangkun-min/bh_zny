@@ -1776,6 +1776,7 @@ class _FakeEngine:
         from blade_hub.kb.engines import IngestResult
 
         self._step("ingest")
+        assert kb["external_kb_id"] == "rk-1"
         self.text = data.decode()
         return IngestResult(status="indexing", external_doc_id="rd-1")
 
