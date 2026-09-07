@@ -1870,3 +1870,7 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     assert (await c.delete(f"/api/kb/admin/platforms/{p['id']}", headers=api["admin"])).status_code == 409
     assert (await c.get("/api/kb/admin/platforms", headers=api["admin"])).json()[0]["kb_count"] == 1
     assert (await c.delete("/api/kb/admin/platforms/999", headers=api["admin"])).status_code == 404
+    # 探测期间配置被改：结果不落库
+    stale = store.get_platform(p["id"])["config_json"]
+    store.update_platform(p["id"], config_json=stale.replace("http://wk2", "http://wk3"), probe_ok=False)
+    assert store.update_platform(p["id"], only_if_config=stale, probe_ok=True)["probe_ok"] == 0

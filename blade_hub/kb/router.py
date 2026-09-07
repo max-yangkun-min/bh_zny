@@ -402,10 +402,13 @@ async def admin_probe_platform(platform_id: int):
     row = await _platform_or_404(platform_id)
     engine = _external_engine_or_400(row["engine"])
     res = await run_probe(engine, load_config(row["config_json"]))
+    # 探测期间配置若被 PATCH 过，结果作废（只在 config_json 没变时落库）
     row = await asyncio.to_thread(
-        get_store().update_platform, platform_id,
+        get_store().update_platform, platform_id, only_if_config=row["config_json"],
         probe_ok=res.ok, probe_version=res.version, probe_error=res.error, probed_at=_store_now(),
     )
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "平台不存在")
     out = _platform_out(row)  # type: ignore[arg-type]
     out.config.update({f"probe_{k}": v for k, v in res.detail.items()})
     return out
