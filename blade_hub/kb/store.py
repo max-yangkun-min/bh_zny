@@ -940,14 +940,18 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def delete_platform(self, platform_id: int) -> bool:
-        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。"""
+    def delete_platform(self, platform_id: int, *, expect_created_at: str | None = None) -> bool:
+        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。
+        expect_created_at 给了就只删读到时的那一代（id 可能被删后新建的平台复用）。"""
         with self._lock:
             n = self._w.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"]
             if n:
                 return False
-            self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
-            return True
+            if expect_created_at is not None:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=? AND created_at=?", (platform_id, expect_created_at))
+            else:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
+            return cur.rowcount > 0
 
     def list_bos_documents(self, kb_id: int) -> list[dict]:
         conn = self._read()

@@ -27,7 +27,7 @@ async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.
     """整个探测有总预算 budget（默认 timeout + 30s；timeout 是等解析的上限）：平台挂住不能让管理员的请求和临时库
     一起挂住。临时库的清理单独限时。"""
     budget = timeout + 30 if budget is None else budget
-    state: dict[str, Any] = {"ext_kb": "", "version": "", "detail": {}}
+    state: dict[str, Any] = {"ext_kb": "", "name": "", "version": "", "detail": {}}
     try:
         return await asyncio.wait_for(_probe_steps(engine, cfg, timeout, state), timeout=budget)
     except asyncio.TimeoutError:
@@ -35,11 +35,20 @@ async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.
     except Exception as e:  # noqa: BLE001
         return ProbeResult(ok=False, version=state["version"], detail=state["detail"], error=f"探测失败：{e}")
     finally:
-        if state["ext_kb"]:  # 失败路径：尽力删，删不掉只记日志；也限时，别在这里再挂住
-            try:
-                await asyncio.wait_for(engine.delete_kb(cfg, state["ext_kb"]), timeout=_CLEANUP_TIMEOUT)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("kb: 探测临时库 %s 删除失败：%s", state["ext_kb"], e)
+        await _cleanup(engine, cfg, state)
+
+
+async def _cleanup(engine: Engine, cfg: dict[str, Any], state: dict[str, Any]) -> None:
+    """失败路径：尽力删临时库，限时，删不掉只记日志。create_kb 丢了响应（或被总预算取消）时 ext_kb 是空的，
+    这时按生成的名字反查一次——远端可能已经建好了。"""
+    ext_kb = state["ext_kb"]
+    try:
+        if not ext_kb and state["name"]:
+            ext_kb = await asyncio.wait_for(engine.find_kb(cfg, state["name"]), timeout=_CLEANUP_TIMEOUT) or ""
+        if ext_kb:
+            await asyncio.wait_for(engine.delete_kb(cfg, ext_kb), timeout=_CLEANUP_TIMEOUT)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("kb: 探测临时库 %s 清理失败：%s", ext_kb or state["name"], e)
 
 
 async def _probe_steps(engine: Engine, cfg: dict[str, Any], timeout: float, state: dict[str, Any]) -> ProbeResult:
@@ -52,7 +61,8 @@ async def _probe_steps(engine: Engine, cfg: dict[str, Any], timeout: float, stat
     detail = state["detail"] = dict(base.detail)
     state["version"] = base.version
     fail = lambda msg: ProbeResult(ok=False, version=base.version, detail=detail, error=msg)  # noqa: E731
-    state["ext_kb"] = ext_kb = await engine.create_kb(cfg, f"blade-probe-{uuid.uuid4().hex[:12]}", "Blade 探测用临时库，可删")
+    state["name"] = f"blade-probe-{uuid.uuid4().hex[:12]}"
+    state["ext_kb"] = ext_kb = await engine.create_kb(cfg, state["name"], "Blade 探测用临时库，可删")
     res = await engine.ingest(
         cfg, {"external_kb_id": ext_kb, "chunk_mode": "section"},
         {"title": "probe.txt", "path": "probe.txt"}, _PROBE_TEXT.encode(),
@@ -77,5 +87,5 @@ async def _probe_steps(engine: Engine, cfg: dict[str, Any], timeout: float, stat
         await engine.delete_kb(cfg, ext_kb)
     except Exception as e:  # noqa: BLE001
         return fail(f"删除临时库失败（key 可能没有删除权限）：{e}")
-    state["ext_kb"] = ""
+    state["ext_kb"] = state["name"] = ""
     return ProbeResult(ok=True, version=base.version, detail=detail)

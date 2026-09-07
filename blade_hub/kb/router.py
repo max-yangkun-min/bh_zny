@@ -389,7 +389,7 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
         # 改身份字段的写和「没有库引用」的检查在同一条 UPDATE 里（和建库同一把锁），没有竞争窗口
         # 也按读到时的 config_json 做 CAS：两个管理员同时改不同字段，后写的不能把先写的覆盖掉
         row = await asyncio.to_thread(
-            get_store().update_platform, platform_id, only_if_config=row["config_json"],
+            get_store().update_platform, platform_id, only_if_config=row["config_json"], only_if_created_at=row["created_at"],
             only_if_unreferenced=identity_changed, **fields,
         )
     except sqlite3.IntegrityError:
@@ -403,9 +403,9 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
 
 @router.delete("/admin/platforms/{platform_id}", status_code=204, dependencies=[Depends(require_admin)])
 async def admin_delete_platform(platform_id: int):
-    await _platform_or_404(platform_id)
-    if not await asyncio.to_thread(get_store().delete_platform, platform_id):
-        raise HTTPException(status.HTTP_409_CONFLICT, "仍有知识库引用该平台，先删掉这些库")
+    row = await _platform_or_404(platform_id)
+    if not await asyncio.to_thread(get_store().delete_platform, platform_id, expect_created_at=row["created_at"]):
+        raise HTTPException(status.HTTP_409_CONFLICT, "仍有知识库引用该平台，先删掉这些库；或平台刚被别人改动，请刷新")
     return None
 
 

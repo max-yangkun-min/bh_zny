@@ -1604,7 +1604,8 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     s._w.execute("UPDATE kb_documents SET content_hash='h1' WHERE id=?", (doc_id,))
     assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
     s.delete_collection(kb["id"])
-    assert s.delete_platform(p["id"]) is True
+    assert s.delete_platform(p["id"], expect_created_at="1999") is False  # 不是读到的那一代
+    assert s.delete_platform(p["id"], expect_created_at=s.get_platform(p["id"])["created_at"]) is True
     s.close()
 
 
@@ -1769,11 +1770,18 @@ class _FakeEngine:
     async def create_kb(self, cfg, name, description):
         self._step("create_kb")
         self.kbs.add("rk-1")
+        self.names = getattr(self, "names", {})
+        self.names[name] = "rk-1"
         return "rk-1"
+
+    async def find_kb(self, cfg, name):
+        self._step("find_kb")
+        return getattr(self, "names", {}).get(name)
 
     async def delete_kb(self, cfg, ext):
         self.calls.append("delete_kb")
         self.kbs.discard(ext)
+        self.names = {k: v for k, v in getattr(self, "names", {}).items() if v != ext}
 
     async def ingest(self, cfg, kb, doc, data):
         from blade_hub.kb.engines import IngestResult
@@ -1864,6 +1872,18 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     r0 = await run_probe(fake_engine, {"api_key": "sk-1"}, timeout=0.05, budget=0.3)
     assert not r0.ok and "无响应" in r0.error and fake_engine.calls[-1] == "delete_kb" and fake_engine.kbs == set()
     fake_engine.search = orig_search
+    # create_kb 建成了但响应丢了（被取消）：清理按名反查到并删掉
+    orig_create = fake_engine.create_kb
+
+    async def create_then_hang(cfg, name, desc):
+        await orig_create(cfg, name, desc)
+        await asyncio.Event().wait()
+
+    fake_engine.create_kb = create_then_hang
+    fake_engine.calls.clear()
+    r0 = await run_probe(fake_engine, {"api_key": "sk-1"}, timeout=0.05, budget=0.3)
+    assert not r0.ok and fake_engine.calls[-2:] == ["find_kb", "delete_kb"] and fake_engine.kbs == set()
+    fake_engine.create_kb = orig_create
 
     # 删临时库失败：走完了也不算通过
     orig_delete = fake_engine.delete_kb
