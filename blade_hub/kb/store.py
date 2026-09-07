@@ -884,6 +884,10 @@ class KBStore:
         }
         if not allowed:
             return self.get_platform(platform_id)
+        if "name" in allowed:
+            allowed["name"] = str(allowed["name"]).strip()
+            if not allowed["name"]:
+                raise ValueError("平台名不能为空")
         if "probe_ok" in allowed:
             allowed["probe_ok"] = int(bool(allowed["probe_ok"]))
         allowed["updated_at"] = _now()

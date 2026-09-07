@@ -1554,11 +1554,18 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert load_config(merge_config(cfg, {"base_url": "http://wk:8080", "timeout": 30}, frozen=True))["timeout"] == 30
     with pytest.raises(ValueError):  # 嵌套的 key 管不到，拒收
         dump_config({"headers": {"Authorization": "Bearer x"}})
+    with pytest.raises(ValueError):  # 数字密钥没法加密，拒收
+        dump_config({"api_key": 123456})
+    # 非密钥字段的字面 enc: 前缀不能被当密文解
+    assert load_config(dump_config({"label": "enc:custom", "api_key": ""})) == {"label": "enc:custom", "api_key": ""}
 
     s = KBStore(tmp_path / "kb.db")
     p = s.create_platform(engine="weknora", name="公司WeKnora", config_json=cfg, created_by="admin")
     assert p["id"] and p["probe_ok"] == 0
     assert s.update_platform(p["id"], probe_ok=True, probe_version="0.8.1")["probe_ok"] == 1
+    assert s.update_platform(p["id"], name="  改名 ")["name"] == "改名"
+    with pytest.raises(ValueError):
+        s.update_platform(p["id"], name="   ")
     assert s.list_platforms()[0]["kb_count"] == 0
     with pytest.raises(sqlite3.IntegrityError):  # platform_id 是外键，不存在的平台插不进去
         s.create_collection(owner_user_id="u", name="孤儿", engine="weknora", platform_id=p["id"] + 99)

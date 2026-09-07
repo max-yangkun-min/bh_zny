@@ -24,8 +24,13 @@ def dump_config(config: dict[str, Any]) -> str:
     for k, v in config.items():
         if not isinstance(v, _SCALAR):
             raise ValueError(f"配置项 {k} 只能是字符串 / 数字 / 布尔，不支持嵌套")
-        if is_secret_key(k) and isinstance(v, str) and v:
-            out[k] = _ENC_PREFIX + encrypt_pat(v)
+        if is_secret_key(k):
+            if v not in (None, ""):
+                if not isinstance(v, str):
+                    raise ValueError(f"配置项 {k} 是密钥，必须是字符串")
+                out[k] = _ENC_PREFIX + encrypt_pat(v)
+            else:
+                out[k] = ""
         else:
             out[k] = v
     return json.dumps(out, ensure_ascii=False)
@@ -39,7 +44,7 @@ def load_config(config_json: str) -> dict[str, Any]:
         raw = {}
     out: dict[str, Any] = {}
     for k, v in raw.items():
-        if isinstance(v, str) and v.startswith(_ENC_PREFIX):
+        if is_secret_key(k) and isinstance(v, str) and v.startswith(_ENC_PREFIX):
             out[k] = decrypt_pat(v[len(_ENC_PREFIX):])
         else:
             out[k] = v
