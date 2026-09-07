@@ -79,17 +79,19 @@ export default function KbPlatformsPanel() {
     setSaving(true);
     setError(null);
     try {
-      // 密钥回显是 ***：没改就原样传回去，后端按 *** 保留原值；非密钥字段清空也要传空串，PATCH 才能把旧值抹掉
+      // 只传改过的字段：另一个管理员刚改过的值不会被这个表单里的缓存盖回去。
+      // 密钥回显是 ***，没动就不传（后端 *** 也是保留）；非密钥字段清空要传空串，PATCH 才能把旧值抹掉
+      const before = form.id ? rows.find((r) => r.id === form.id) : undefined;
       const config: Record<string, string> = {};
       for (const f of fieldsFor(form.engine)) {
         const v = (form.config[f.key] ?? "").trim();
+        const prev = before ? String(before.config[f.key] ?? "") : undefined;
+        if (before && prev === v) continue;
         if (v || !f.secret) config[f.key] = v;
       }
       if (form.id) {
-        // 名字没改就不传：另一个管理员刚改过名的话，这里的缓存值会把它盖回去
-        const before = rows.find((r) => r.id === form.id);
         const name = before && before.name === form.name.trim() ? undefined : form.name.trim();
-        await adminUpdateKbPlatform(form.id, { name, config });
+        await adminUpdateKbPlatform(form.id, { name, ...(Object.keys(config).length ? { config } : {}) });
       }
       else await adminCreateKbPlatform({ engine: form.engine, name: form.name.trim(), config });
       setForm(null);
