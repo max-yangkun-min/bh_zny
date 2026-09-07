@@ -113,8 +113,14 @@ worker 仍是单 worker 串行，外部引擎只在上传那一下占它；解�
 - 鉴权 `X-API-Key`；平台 key 必须 `full_access` 或 `manage_kbs+ingest+retrieve` 且 KB 白名单留空。
 - `embedding_model_id` 事实必填：探测时从 `GET /models` 取（需 `manage_models`，否则管理员手填），建库时带上；否则文档卡 `processing` 两小时。
 - 上传 `POST /knowledge-bases/{id}/knowledge/file`（multipart，`channel=api`，默认 50MB，MD5 重复 409 → 视为已存在）；状态 `parse_status`：`finalizing` 起即 ready。
-- 检索 `POST /knowledge-bases/{id}/hybrid-search`（`knowledge_base_ids` 原生多库，需同 embedding），命中 `knowledge_id / knowledge_filename / chunk_index / start_at`，score 是 RRF 小数 → 只取名次。
-- 版本 `GET /system/capabilities`（0.8 起）；最低 0.8.0。
+- 检索 `POST /knowledge-bases/{id}/hybrid-search`，命中 `knowledge_id / knowledge_title / chunk_index / start_at`，score 是 RRF 小数 → 只取名次。虽有 `knowledge_base_ids` 多库参数，但命中里**不带 knowledge_base_id**，归属不了库 → `multi_kb_search=False`，bh 逐库扇出。
+- 版本：`GET /system/capabilities`（任何 key 可达；404 = 太老）+ `GET /system/info` 取 `version`（受限 key 403 就跳过版本检查，其他非 200 或版本号不可解析都算探测失败）；最低 0.8.0。
+- **删文档 / 删库是异步的**（先标 `deleting` 再进任务队列）；MD5 去重只排除 `failed`，所以删完立刻重传同内容会撞 409 拿回那份正在删的 id（52 实测）。适配器 `delete_doc` 等到 `GET /knowledge/{id}` 404 再返回（上限 20s）；`ingest` 遇 409 且对方 `parse_status=deleting` 等 2s 重试（最多 6 次），仍撞就标 failed 让用户稍后重试。
+- 部署侧的坑（不在 bh 代码里，写给运维）：WeKnora 对模型 `base_url` 做 SSRF 校验，`host.docker.internal` / 裸 IP / 私网段默认都拒，embedding 走 Ollama 之类内网服务时要配 `SSRF_WHITELIST`。
+
+### 52 实测（2026-09-07，WeKnora v0.8.0 + Ollama bge-m3）
+
+探测约 7s；上传 → ready 约 6s；建库 / 上传 / 检索 / 混合检索交错 / 重建索引 / 同名换内容 / 删文档 / 删库 / 扩展名拒收 / 外部库禁止上架全部走通，平台侧不留孤儿库。
 
 ## 8. 前端
 
