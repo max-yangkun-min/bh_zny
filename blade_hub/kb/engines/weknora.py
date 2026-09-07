@@ -41,12 +41,13 @@ _STATE: dict[str, DocState] = {
     "deleting": "failed",
 }
 
-_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?")
+_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?$")
 
 
 def _vtuple(v: str) -> tuple[int, ...]:
-    """(major, minor, patch, 是否正式版)：0.8.0-rc.1 < 0.8.0（SemVer 预发布版优先级更低），最低版本按正式版算。"""
-    m = _VERSION_RE.search(v or "")
+    """(major, minor, patch, 是否正式版)：0.8.0-rc.1 < 0.8.0（SemVer 预发布版优先级更低），最低版本按正式版算。
+    整串必须是 [v]x.y.z[-pre][+build]，别的形态（0.8.0rc1、dev-0.8.0-x）不认。"""
+    m = _VERSION_RE.match((v or "").strip())
     if not m:
         return ()
     return (*(int(x) for x in m.groups()[:3]), 0 if m.group(4) else 1)
