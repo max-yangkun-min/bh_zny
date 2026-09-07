@@ -40,6 +40,9 @@ class LocalEngine:
     async def create_kb(self, cfg: dict[str, Any], name: str, description: str) -> str:
         return ""
 
+    async def find_kb(self, cfg: dict[str, Any], name: str) -> str | None:
+        return None  # 本地没有远端库
+
     async def delete_kb(self, cfg: dict[str, Any], external_kb_id: str) -> None:
         return None
 
