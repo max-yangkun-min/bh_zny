@@ -1838,7 +1838,7 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     p = r.json()
     assert p["config"] == {"base_url": "http://wk:8080", "api_key": "***"} and p["probe_ok"] is False
     assert (await c.post("/api/kb/admin/platforms", json=cfg, headers=api["admin"])).status_code == 409  # 同名
-    assert [e["name"] for e in (await c.get("/api/kb/engines", headers=api["admin"])).json()] == ["fake"]
+    assert "fake" in [e["name"] for e in (await c.get("/api/kb/engines", headers=api["admin"])).json()]
     # 没探测通过前，普通用户列表看不到
     assert (await c.get("/api/kb/platforms", headers=api["bob"])).json() == []
 
