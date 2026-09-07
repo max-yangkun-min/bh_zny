@@ -85,7 +85,12 @@ export default function KbPlatformsPanel() {
         const v = (form.config[f.key] ?? "").trim();
         if (v || !f.secret) config[f.key] = v;
       }
-      if (form.id) await adminUpdateKbPlatform(form.id, { name: form.name.trim(), config });
+      if (form.id) {
+        // 名字没改就不传：另一个管理员刚改过名的话，这里的缓存值会把它盖回去
+        const before = rows.find((r) => r.id === form.id);
+        const name = before && before.name === form.name.trim() ? undefined : form.name.trim();
+        await adminUpdateKbPlatform(form.id, { name, config });
+      }
       else await adminCreateKbPlatform({ engine: form.engine, name: form.name.trim(), config });
       setForm(null);
       await load();
