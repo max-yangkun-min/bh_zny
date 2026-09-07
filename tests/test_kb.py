@@ -1619,6 +1619,7 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.finish_external(doc_id, "ready", "", external_doc_id="rd-9", content_hash="h3") is True
     assert s.get_document(doc_id)["status"] == "ready"
     assert s.reset_for_reindex(doc_id, expect=dict(s.get_document(doc_id), mtime=-1)) is False  # 版本对不上
+    assert s.reset_for_reindex(doc_id, expect=dict(s.get_document(doc_id), status="source_missing")) is False  # 状态变了
     assert s.reset_for_reindex(doc_id, expect=s.get_document(doc_id)) is True
     d = s.get_document(doc_id)
     assert d["external_doc_id"] == "" and d["status"] == "pending"

@@ -898,8 +898,12 @@ class KBStore:
         删远端期间行被同名重传换了内容 / 远端 id，就别把新的清掉重排一遍。"""
         where, args = "id=?", [doc_id]
         if expect is not None:
-            where += " AND external_doc_id=? AND mtime=? AND size=? AND local_path=?"
-            args += [expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or ""]
+            # 连 status / updated_at 一起比：删远端期间网盘刷新发现源没了会标 source_missing，那就不能再把它排回去
+            where += " AND external_doc_id=? AND mtime=? AND size=? AND local_path=? AND status=? AND updated_at=?"
+            args += [
+                expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or "",
+                expect["status"], expect["updated_at"],
+            ]
         with self._lock:
             cur = self._w.execute(
                 f"UPDATE kb_documents SET external_doc_id='', status='pending', error='', updated_at=? WHERE {where}",
