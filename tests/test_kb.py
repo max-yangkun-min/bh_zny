@@ -1490,6 +1490,7 @@ def test_schema_v5_to_v6_migrates_in_place(tmp_path):
     db = tmp_path / "kb.db"
     s = KBStore(db)
     kb = s.create_collection(owner_user_id="u", name="留着")
+    _downgrade_to_v6(s)
     for col in ("auto_search", "agent_hint", "chunk_mode", "user_dict"):
         s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
     s._set_meta("schema_version", "5")
@@ -1498,8 +1499,78 @@ def test_schema_v5_to_v6_migrates_in_place(tmp_path):
     s2 = KBStore(db)
     row = s2.get_collection(kb["id"])
     assert row and row["name"] == "留着" and row["auto_search"] == 1 and row["chunk_mode"] == "section"
-    assert s2._get_meta("schema_version") == "6"
+    assert row["engine"] == "local" and row["external_kb_id"] == ""
+    assert s2._get_meta("schema_version") == "7"
     s2.close()
+
+
+def _mk_doc(s: KBStore, kb_id: int) -> int:
+    src = s.get_or_create_source(kb_id)
+    return s.upsert_document(kb_id=kb_id, source_id=src["id"], path="a.md", title="a.md", mtime=1, size=1)[0]
+
+
+def _downgrade_to_v6(s: KBStore) -> None:
+    for col in ("engine", "platform_id", "external_kb_id", "user_key"):
+        s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
+    s._w.execute("ALTER TABLE kb_documents DROP COLUMN external_doc_id")
+    s._w.execute("DROP TABLE kb_platforms")
+    s._set_meta("schema_version", "6")
+
+
+def test_schema_v6_to_v7_migrates_in_place(tmp_path):
+    """v6 → v7：加引擎/平台列 + kb_platforms 表，老库和老文档原地变 local。"""
+    db = tmp_path / "kb.db"
+    s = KBStore(db)
+    kb = s.create_collection(owner_user_id="u", name="老库")
+    doc_id = _mk_doc(s, kb["id"])
+    _downgrade_to_v6(s)
+    s._w.commit()
+    s.close()
+    s2 = KBStore(db)
+    assert s2._get_meta("schema_version") == "7"
+    assert s2.get_collection(kb["id"])["engine"] == "local"
+    assert s2.get_document(doc_id)["external_doc_id"] == ""
+    assert s2.list_platforms() == []
+    s2.close()
+
+
+def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
+    from blade_hub.config import settings
+    from blade_hub.kb.platform_config import dump_config, load_config, masked_config, merge_config
+
+    monkeypatch.setattr(settings, "pat_encryption_key", "eDm8N0mXjJ2y0Dj0fR8T1iM4c2m8w1q3Yf6Xx7GtVw0=")
+    cfg = dump_config({"base_url": "http://wk:8080", "api_key": "sk-secret"})
+    assert "sk-secret" not in cfg and '"enc:' in cfg
+    assert load_config(cfg) == {"base_url": "http://wk:8080", "api_key": "sk-secret"}
+    assert masked_config(cfg) == {"base_url": "http://wk:8080", "api_key": "***"}
+    # PATCH 时 key 传 *** 表示保留原值
+    assert load_config(merge_config(cfg, {"base_url": "http://wk2", "api_key": "***"})) == {"base_url": "http://wk2", "api_key": "sk-secret"}
+    # 有库引用后身份字段冻结；同值 / 改非身份字段仍可
+    with pytest.raises(ValueError):
+        merge_config(cfg, {"api_key": "sk-new"}, frozen=True)
+    with pytest.raises(ValueError):
+        merge_config(cfg, {"base_url": "http://other"}, frozen=True)
+    assert load_config(merge_config(cfg, {"base_url": "http://wk:8080", "timeout": 30}, frozen=True))["timeout"] == 30
+
+    s = KBStore(tmp_path / "kb.db")
+    p = s.create_platform(engine="weknora", name="公司WeKnora", config_json=cfg, created_by="admin")
+    assert p["id"] and p["probe_ok"] == 0
+    assert s.update_platform(p["id"], probe_ok=True, probe_version="0.8.1")["probe_ok"] == 1
+    assert s.list_platforms()[0]["kb_count"] == 0
+    kb = s.create_collection(owner_user_id="u", name="外部库", engine="weknora", platform_id=p["id"], external_kb_id="kb-remote-1")
+    assert kb["engine"] == "weknora" and kb["platform_id"] == p["id"]
+    assert s.list_platforms()[0]["kb_count"] == 1
+    assert s.platform_kb_count(p["id"]) == 1
+    assert s.delete_platform(p["id"]) is False  # 有库引用，拒绝
+    doc_id = _mk_doc(s, kb["id"])
+    s.set_external_doc_id(doc_id, "rd-1", status="indexing")
+    d = s.get_document(doc_id)
+    assert d["external_doc_id"] == "rd-1" and d["status"] == "indexing"
+    assert s.find_document_by_external_id(kb["id"], "rd-1")["id"] == doc_id
+    assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
+    s.delete_collection(kb["id"])
+    assert s.delete_platform(p["id"]) is True
+    s.close()
 
 
 async def test_kb_settings_roundtrip_and_reindex(api):

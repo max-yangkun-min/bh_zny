@@ -94,6 +94,20 @@ class ChunkIn:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- 外部平台登记（v7，管理员）：config_json 里的 key 类字段加密存（见 platform_config 读写）
+CREATE TABLE IF NOT EXISTS kb_platforms(
+  id INTEGER PRIMARY KEY,
+  engine TEXT NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  probe_ok INTEGER NOT NULL DEFAULT 0,
+  probe_version TEXT NOT NULL DEFAULT '',
+  probe_error TEXT NOT NULL DEFAULT '',
+  probed_at TEXT,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kb_collections(
   id INTEGER PRIMARY KEY,
   owner_user_id TEXT,
@@ -110,6 +124,12 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   agent_hint TEXT NOT NULL DEFAULT '',
   chunk_mode TEXT NOT NULL DEFAULT 'section',
   user_dict TEXT NOT NULL DEFAULT '',
+  -- 引擎（v7）：local = 内嵌 FTS5；其余是外部平台（weknora…），external_kb_id 是平台侧的库 id，
+  -- platform_id 指向 kb_platforms。user_key 是库级用户自己的 key（加密，第一版不暴露入口）。
+  engine TEXT NOT NULL DEFAULT 'local',
+  platform_id INTEGER,
+  external_kb_id TEXT NOT NULL DEFAULT '',
+  user_key TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -149,6 +169,8 @@ CREATE TABLE IF NOT EXISTS kb_documents(
   -- （刷新时按 mtime+size 判断有没有变）。status 多一个 source_missing：刷新时网盘里已不存在。
   source_type TEXT NOT NULL DEFAULT 'upload',
   source_path TEXT NOT NULL DEFAULT '',
+  -- 外部引擎侧的文档 id（v7）；本地引擎为空
+  external_doc_id TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, path)
 );
@@ -180,9 +202,21 @@ END;
 """
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    6: [
+        "ALTER TABLE kb_collections ADD COLUMN engine TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE kb_collections ADD COLUMN platform_id INTEGER",
+        "ALTER TABLE kb_collections ADD COLUMN external_kb_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_collections ADD COLUMN user_key TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_documents ADD COLUMN external_doc_id TEXT NOT NULL DEFAULT ''",
+        "CREATE TABLE IF NOT EXISTS kb_platforms("
+        " id INTEGER PRIMARY KEY, engine TEXT NOT NULL, name TEXT NOT NULL UNIQUE,"
+        " config_json TEXT NOT NULL DEFAULT '{}', probe_ok INTEGER NOT NULL DEFAULT 0,"
+        " probe_version TEXT NOT NULL DEFAULT '', probe_error TEXT NOT NULL DEFAULT '', probed_at TEXT,"
+        " created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ],
     5: [
         "ALTER TABLE kb_collections ADD COLUMN auto_search INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE kb_collections ADD COLUMN agent_hint TEXT NOT NULL DEFAULT ''",
@@ -193,7 +227,7 @@ _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
 # v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
 # v4 → v5：文档加网盘来源字段（source_type / source_path）。
 # 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
-_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
+_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_platforms", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
 
@@ -309,13 +343,17 @@ class KBStore:
     def create_collection(
         self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
         agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "",
+        engine: str = "local", platform_id: int | None = None, external_kb_id: str = "",
     ) -> dict:
         now = _now()
         with self._lock:
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict, now, now),
+                "engine,platform_id,external_kb_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict,
+                    engine, platform_id, external_kb_id, now, now,
+                ),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
 
@@ -332,7 +370,8 @@ class KBStore:
         打回（中途断掉）会让旧切片永久留下，且重试同样的 PATCH 因为「值没变」不会再触发重建。"""
         allowed = {
             k: v for k, v in fields.items()
-            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict"} and v is not None
+            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict", "external_kb_id"}
+            and v is not None
         }
         if "auto_search" in allowed:
             allowed["auto_search"] = int(bool(allowed["auto_search"]))
@@ -768,6 +807,106 @@ class KBStore:
             return int(row["size"]) if row else 0
         finally:
             self._close_read(conn)
+
+    def set_external_doc_id(self, doc_id: int, external_doc_id: str, *, status: str | None = None) -> None:
+        """上传到外部平台后回填远端 id；status 给了就一起改（和回填同一条 UPDATE，崩溃不会留半截）。"""
+        with self._lock:
+            if status is None:
+                self._w.execute(
+                    "UPDATE kb_documents SET external_doc_id=?, updated_at=? WHERE id=?",
+                    (external_doc_id, _now(), doc_id),
+                )
+            else:
+                self._w.execute(
+                    "UPDATE kb_documents SET external_doc_id=?, status=?, error='', updated_at=? WHERE id=?",
+                    (external_doc_id, status, _now(), doc_id),
+                )
+
+    def find_document_by_external_id(self, kb_id: int, external_doc_id: str) -> dict | None:
+        """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。"""
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT * FROM kb_documents WHERE kb_id=? AND external_doc_id=? LIMIT 1", (kb_id, external_doc_id)
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_external_indexing(self, limit: int = 200) -> list[dict]:
+        """状态巡检用：外部引擎、还在 indexing 的文档（带库的引擎和平台 id）。"""
+        conn = self._read()
+        try:
+            rows = conn.execute(
+                "SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key FROM kb_documents d"
+                " JOIN kb_collections c ON c.id=d.kb_id"
+                " WHERE c.engine != 'local' AND d.status='indexing' ORDER BY d.updated_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            self._close_read(conn)
+
+    # ---------------------------------------------------------------- platforms
+    def create_platform(self, *, engine: str, name: str, config_json: str, created_by: str) -> dict:
+        now = _now()
+        with self._lock:
+            cur = self._w.execute(
+                "INSERT INTO kb_platforms(engine,name,config_json,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (engine, name.strip(), config_json, created_by, now, now),
+            )
+        return self.get_platform(int(cur.lastrowid))  # type: ignore[arg-type,return-value]
+
+    def get_platform(self, platform_id: int) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute("SELECT * FROM kb_platforms WHERE id=?", (platform_id,)).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_platforms(self) -> list[dict]:
+        conn = self._read()
+        try:
+            return [
+                dict(r) for r in conn.execute(
+                    "SELECT p.*, (SELECT COUNT(*) FROM kb_collections c WHERE c.platform_id=p.id) AS kb_count"
+                    " FROM kb_platforms p ORDER BY p.id"
+                )
+            ]
+        finally:
+            self._close_read(conn)
+
+    def update_platform(self, platform_id: int, **fields: Any) -> dict | None:
+        allowed = {
+            k: v for k, v in fields.items()
+            if k in {"name", "config_json", "probe_ok", "probe_version", "probe_error", "probed_at"} and v is not None
+        }
+        if not allowed:
+            return self.get_platform(platform_id)
+        if "probe_ok" in allowed:
+            allowed["probe_ok"] = int(bool(allowed["probe_ok"]))
+        allowed["updated_at"] = _now()
+        sets = ", ".join(f"{k}=?" for k in allowed)
+        with self._lock:
+            self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE id=?", (*allowed.values(), platform_id))
+        return self.get_platform(platform_id)
+
+    def platform_kb_count(self, platform_id: int) -> int:
+        conn = self._read()
+        try:
+            return int(conn.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"])
+        finally:
+            self._close_read(conn)
+
+    def delete_platform(self, platform_id: int) -> bool:
+        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。"""
+        with self._lock:
+            n = self._w.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"]
+            if n:
+                return False
+            self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
+            return True
 
     def list_bos_documents(self, kb_id: int) -> list[dict]:
         conn = self._read()
