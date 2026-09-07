@@ -379,8 +379,8 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
             code = status.HTTP_409_CONFLICT if "引用" in str(e) else status.HTTP_400_BAD_REQUEST
             raise HTTPException(code, str(e)) from None
         _check_base_url(load_config(merged))
-        if merged != row["config_json"]:
-            # 配置变了，之前的探测结果不作数
+        if load_config(merged) != load_config(row["config_json"]):
+            # 配置变了（比解密后的值：Fernet 每次密文都不同），之前的探测结果不作数
             fields.update(config_json=merged, probe_ok=False, probe_version="", probe_error="", probed_at="")
     try:
         row = await asyncio.to_thread(get_store().update_platform, platform_id, **fields)

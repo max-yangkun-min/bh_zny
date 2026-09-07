@@ -1851,6 +1851,9 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     fake_engine.fail_at = None
     await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
 
+    # PATCH：只传 *** / 同值不算改配置，探测结果保留
+    r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"config": {"base_url": "http://wk:8080", "api_key": "***"}}, headers=api["admin"])
+    assert r.status_code == 200 and r.json()["probe_ok"] is True
     # PATCH：key 传 *** 保留；改 base_url 后探测结果作废
     r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"name": "WK2", "config": {"base_url": "http://wk2", "api_key": "***"}}, headers=api["admin"])
     assert r.status_code == 200 and r.json()["name"] == "WK2" and r.json()["probe_ok"] is False
