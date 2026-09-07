@@ -360,7 +360,11 @@ class KBStore:
     def get_collection(self, kb_id: int) -> dict | None:
         conn = self._read()
         try:
-            row = conn.execute("SELECT * FROM kb_collections WHERE id=?", (kb_id,)).fetchone()
+            row = conn.execute(
+                "SELECT c.*, (SELECT p.name FROM kb_platforms p WHERE p.id=c.platform_id) AS platform_name"
+                " FROM kb_collections c WHERE c.id=?",
+                (kb_id,),
+            ).fetchone()
             return dict(row) if row else None
         finally:
             self._close_read(conn)

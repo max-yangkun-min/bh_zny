@@ -2028,7 +2028,8 @@ async def test_external_kb_end_to_end(api, fake_platform):
     r = await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])
     assert r.status_code == 201, r.text
     kb = r.json()
-    assert kb["engine"] == "fake" and kb["platform_id"] == pid and "external_kb_id" not in kb and "user_key" not in kb
+    assert kb["engine"] == "fake" and kb["platform_id"] == pid and kb["platform_name"] == "WK"
+    assert "external_kb_id" not in kb and "user_key" not in kb
     assert "rk-1" in eng.kbs
     # 同名：不会去远端再建一个
     eng.calls.clear()
