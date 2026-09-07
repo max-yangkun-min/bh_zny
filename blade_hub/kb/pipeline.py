@@ -33,11 +33,13 @@ def get_store() -> KBStore:
 
 
 def configure_store(path: str) -> KBStore:
-    """测试/重配用。"""
-    global _store
+    """测试/重配用。换库文件时顺手把 indexer 单例也丢掉：它还攥着旧 store 的连接，
+    旧连接已 close，之后谁用到 get_indexer() 都会撞「Cannot operate on a closed database」。"""
+    global _store, _indexer
     if _store is not None:
         _store.close()
     _store = KBStore(path)
+    _indexer = None
     return _store
 
 
