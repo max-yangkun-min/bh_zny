@@ -113,6 +113,15 @@ export default function KbPreviewPage() {
   }, [page, isPdf, chunks]);
 
   if (error) return <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>;
+  if (kb === null) {
+    // 库信息拿失败时文档请求根本没发（不知道引擎），得在「加载中」之前给出口
+    return (
+      <div className="rounded-2xl border border-amber-800 bg-amber-950/30 px-5 py-4 text-sm text-amber-200">
+        知识库信息加载失败，无法判断文档存放位置。
+        <button type="button" onClick={() => setKbTry((n) => n + 1)} className="ml-1 text-sky-400 hover:underline">重试</button>
+      </div>
+    );
+  }
   if (!doc) return <div className="text-sm text-gray-500">加载中…</div>;
 
   return (
@@ -147,16 +156,10 @@ export default function KbPreviewPage() {
           )}
           {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
           {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
-          {kb === null && (
-            <p className="text-sm text-amber-300">
-              知识库信息加载失败，无法判断文档存放位置。
-              <button type="button" onClick={() => setKbTry((n) => n + 1)} className="ml-1 text-sky-400 hover:underline">重试</button>
-            </p>
-          )}
           {!indexing && doc.status === "ready" && external && (
             <p className="text-sm text-gray-500">这份文档存放在 {kb?.platform_name ?? kb?.engine}，切片在平台侧，这里只能查看或下载原文件。</p>
           )}
-          {!indexing && doc.status === "ready" && kb && !external && chunks.length === 0 && (
+          {!indexing && doc.status === "ready" && !external && chunks.length === 0 && (
             <p className="text-sm text-gray-500">{onlyPage ? `第 ${onlyPage} 页没有可提取的文字。` : "这份文档没有可提取的文字。"}</p>
           )}
           {chunks.map((c, i) => {
