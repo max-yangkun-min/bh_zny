@@ -1851,6 +1851,20 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
     assert r.json()["probe_ok"] is False and "boom@search" in r.json()["probe_error"]
     assert fake_engine.calls[-1] == "delete_kb" and fake_engine.kbs == set()
+    # 某一步挂住：总预算到了返回超时，临时库照样删
+    orig_search = fake_engine.search
+
+    async def hang(*a, **k):
+        await asyncio.Event().wait()  # 永不返回（fixture 把 probe 里的 sleep 打成了 0，不能用 sleep 装挂）
+
+    fake_engine.search = hang
+    fake_engine.calls.clear()
+    from blade_hub.kb.engines.probe import run_probe
+
+    r0 = await run_probe(fake_engine, {"api_key": "sk-1"}, timeout=0.05, budget=0.3)
+    assert not r0.ok and "无响应" in r0.error and fake_engine.calls[-1] == "delete_kb" and fake_engine.kbs == set()
+    fake_engine.search = orig_search
+
     # 删临时库失败：走完了也不算通过
     orig_delete = fake_engine.delete_kb
 
@@ -1891,3 +1905,6 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     store.update_platform(p["id"], config_json=stale.replace("http://wk2", "http://wk3"), probe_ok=False)
     assert store.update_platform(p["id"], only_if_config=stale, probe_ok=True) is None
     assert store.get_platform(p["id"])["probe_ok"] == 0
+    cur = store.get_platform(p["id"])
+    assert store.update_platform(p["id"], only_if_config=cur["config_json"], only_if_created_at="1999", probe_ok=True) is None
+    assert store.update_platform(p["id"], only_if_config=cur["config_json"], only_if_created_at=cur["created_at"], probe_ok=True)["probe_ok"] == 1

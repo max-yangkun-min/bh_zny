@@ -20,48 +20,62 @@ _PROBE_TEXT = "Blade 知识库连通性探测。这句话里有一个不太常�
 _PROBE_QUERY = "琥珀色鲸落"
 
 
-async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.0) -> ProbeResult:
+_CLEANUP_TIMEOUT = 15.0
+
+
+async def run_probe(engine: Engine, cfg: dict[str, Any], *, timeout: float = 60.0, budget: float | None = None) -> ProbeResult:
+    """整个探测有总预算 budget（默认 timeout + 30s；timeout 是等解析的上限）：平台挂住不能让管理员的请求和临时库
+    一起挂住。临时库的清理单独限时。"""
+    budget = timeout + 30 if budget is None else budget
+    state: dict[str, Any] = {"ext_kb": "", "version": "", "detail": {}}
+    try:
+        return await asyncio.wait_for(_probe_steps(engine, cfg, timeout, state), timeout=budget)
+    except asyncio.TimeoutError:
+        return ProbeResult(ok=False, version=state["version"], detail=state["detail"], error=f"探测超过 {int(budget)}s 未完成，平台无响应")
+    except Exception as e:  # noqa: BLE001
+        return ProbeResult(ok=False, version=state["version"], detail=state["detail"], error=f"探测失败：{e}")
+    finally:
+        if state["ext_kb"]:  # 失败路径：尽力删，删不掉只记日志；也限时，别在这里再挂住
+            try:
+                await asyncio.wait_for(engine.delete_kb(cfg, state["ext_kb"]), timeout=_CLEANUP_TIMEOUT)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("kb: 探测临时库 %s 删除失败：%s", state["ext_kb"], e)
+
+
+async def _probe_steps(engine: Engine, cfg: dict[str, Any], timeout: float, state: dict[str, Any]) -> ProbeResult:
     try:
         base = await engine.probe(cfg)
     except Exception as e:  # noqa: BLE001 — 网络 / 鉴权错误都要变成 probe_error
         return ProbeResult(ok=False, error=f"连接失败：{e}")
     if not base.ok:
         return base
-    detail = dict(base.detail)
-    ext_kb = ""
+    detail = state["detail"] = dict(base.detail)
+    state["version"] = base.version
+    fail = lambda msg: ProbeResult(ok=False, version=base.version, detail=detail, error=msg)  # noqa: E731
+    state["ext_kb"] = ext_kb = await engine.create_kb(cfg, f"blade-probe-{uuid.uuid4().hex[:12]}", "Blade 探测用临时库，可删")
+    res = await engine.ingest(
+        cfg, {"external_kb_id": ext_kb, "chunk_mode": "section"},
+        {"title": "probe.txt", "path": "probe.txt"}, _PROBE_TEXT.encode(),
+    )
+    if res.status == "failed":
+        return fail(f"上传失败：{res.error}")
+    deadline = time.monotonic() + timeout
+    status = res.status
+    while status == "indexing":
+        if time.monotonic() > deadline:
+            return fail(f"解析超过 {int(timeout)}s 未完成")
+        await asyncio.sleep(2)
+        st = await engine.doc_status(cfg, ext_kb, res.external_doc_id)
+        status = st.status
+        if status == "failed":
+            return fail(f"解析失败：{st.error}")
+    hits = await engine.search(cfg, [ext_kb], _PROBE_QUERY, 5)
+    if not any(_PROBE_QUERY in h.text for h in hits):
+        return fail("检索未命中探测文本")
+    # 成功路径上删库也是探测的一部分：key 没有删权限的平台，库的生命周期走不完，不能算通过
     try:
-        ext_kb = await engine.create_kb(cfg, f"blade-probe-{uuid.uuid4().hex[:12]}", "Blade 探测用临时库，可删")
-        res = await engine.ingest(
-            cfg, {"external_kb_id": ext_kb, "chunk_mode": "section"},
-            {"title": "probe.txt", "path": "probe.txt"}, _PROBE_TEXT.encode(),
-        )
-        if res.status == "failed":
-            return ProbeResult(ok=False, version=base.version, detail=detail, error=f"上传失败：{res.error}")
-        deadline = time.monotonic() + timeout
-        status = res.status
-        while status == "indexing":
-            if time.monotonic() > deadline:
-                return ProbeResult(ok=False, version=base.version, detail=detail, error=f"解析超过 {int(timeout)}s 未完成")
-            await asyncio.sleep(2)
-            st = await engine.doc_status(cfg, ext_kb, res.external_doc_id)
-            status = st.status
-            if status == "failed":
-                return ProbeResult(ok=False, version=base.version, detail=detail, error=f"解析失败：{st.error}")
-        hits = await engine.search(cfg, [ext_kb], _PROBE_QUERY, 5)
-        if not any(_PROBE_QUERY in h.text for h in hits):
-            return ProbeResult(ok=False, version=base.version, detail=detail, error="检索未命中探测文本")
-        # 成功路径上删库也是探测的一部分：key 没有删权限的平台，库的生命周期走不完，不能算通过
-        try:
-            await engine.delete_kb(cfg, ext_kb)
-        except Exception as e:  # noqa: BLE001
-            return ProbeResult(ok=False, version=base.version, detail=detail, error=f"删除临时库失败（key 可能没有删除权限）：{e}")
-        ext_kb = ""
-        return ProbeResult(ok=True, version=base.version, detail=detail)
+        await engine.delete_kb(cfg, ext_kb)
     except Exception as e:  # noqa: BLE001
-        return ProbeResult(ok=False, version=base.version, detail=detail, error=f"探测失败：{e}")
-    finally:
-        if ext_kb:  # 失败路径：尽力删，删不掉只记日志
-            try:
-                await engine.delete_kb(cfg, ext_kb)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("kb: 探测临时库 %s 删除失败：%s", ext_kb, e)
+        return fail(f"删除临时库失败（key 可能没有删除权限）：{e}")
+    state["ext_kb"] = ""
+    return ProbeResult(ok=True, version=base.version, detail=detail)

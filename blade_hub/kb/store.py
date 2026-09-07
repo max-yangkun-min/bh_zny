@@ -897,9 +897,11 @@ class KBStore:
             self._close_read(conn)
 
     def update_platform(
-        self, platform_id: int, *, only_if_config: str | None = None, only_if_unreferenced: bool = False, **fields: Any,
+        self, platform_id: int, *, only_if_config: str | None = None, only_if_created_at: str | None = None,
+        only_if_unreferenced: bool = False, **fields: Any,
     ) -> dict | None:
-        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）。
+        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）；
+        only_if_created_at 一起给，防止探测期间平台被删又新建、INTEGER PRIMARY KEY 复用了同一个 id。
         only_if_unreferenced：只在没有库引用时写（改身份字段用）——检查和写在同一条 UPDATE 里，和建库的
         INSERT 共用同一把写锁，不会有「查完没引用、写之前有人建了库」的缝。没写成返回 None。"""
         allowed = {
@@ -920,6 +922,9 @@ class KBStore:
         if only_if_config is not None:
             where += " AND config_json=?"
             args.append(only_if_config)
+        if only_if_created_at is not None:
+            where += " AND created_at=?"
+            args.append(only_if_created_at)
         if only_if_unreferenced:
             where += " AND NOT EXISTS(SELECT 1 FROM kb_collections c WHERE c.platform_id=kb_platforms.id)"
         with self._lock:

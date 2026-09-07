@@ -410,7 +410,7 @@ async def admin_probe_platform(platform_id: int):
     res = await run_probe(engine, load_config(row["config_json"]))
     # 探测期间配置若被 PATCH 过，结果作废（只在 config_json 没变时落库）
     row = await asyncio.to_thread(
-        get_store().update_platform, platform_id, only_if_config=row["config_json"],
+        get_store().update_platform, platform_id, only_if_config=row["config_json"], only_if_created_at=row["created_at"],
         probe_ok=res.ok, probe_version=res.version, probe_error=res.error, probed_at=_store_now(),
     )
     if row is None:
