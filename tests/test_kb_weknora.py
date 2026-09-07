@@ -26,7 +26,7 @@ def _ok(data, code=200):
 
 def test_registered():
     e = get_engine("weknora")
-    assert isinstance(e, WeKnoraEngine) and e.caps.multi_kb_search and e.caps.doc_filter and not e.caps.hit_page
+    assert isinstance(e, WeKnoraEngine) and not e.caps.multi_kb_search and e.caps.doc_filter and not e.caps.hit_page
 
 
 async def test_probe_checks_key_version_and_embedding(wk):
@@ -36,6 +36,8 @@ async def test_probe_checks_key_version_and_embedding(wk):
     wk.get("/system/capabilities").mock(return_value=httpx.Response(404))
     assert "版本过低" in (await e.probe(CFG)).error
     wk.get("/system/capabilities").mock(return_value=_ok({"edition": "lite", "capabilities": {}}))
+    wk.get("/system/info").mock(return_value=httpx.Response(500))
+    assert "system/info → 500" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.7.9"}))
     assert "0.7.9 过低" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.8.1", "vector_store_engine": "pg"}))
@@ -86,16 +88,17 @@ async def test_create_ingest_status_search_delete(wk):
 
     search = wk.post("/knowledge-bases/kb-1/hybrid-search").mock(return_value=_ok([
         {"id": "c1", "content": "琥珀色鲸落", "knowledge_id": "k-1", "chunk_index": 3, "knowledge_title": "a.md", "start_at": 120, "score": 0.0163},
-        {"id": "c2", "content": "别的", "knowledge_id": "k-2", "chunk_index": 0, "knowledge_base_id": "kb-2", "score": 0.0159},
+        {"id": "c2", "content": "别的", "knowledge_id": "k-2", "chunk_index": 0, "score": 0.0159},
     ]))
-    hits = await e.search(cfg, ["kb-1", "kb-2"], "鲸落", 5, external_doc_ids=["k-1", "k-2"])
+    hits = await e.search(cfg, ["kb-1"], "鲸落", 5, external_doc_ids=["k-1", "k-2"])
     req = json.loads(search.calls.last.request.content)
-    assert req == {"query_text": "鲸落", "match_count": 5, "knowledge_base_ids": ["kb-1", "kb-2"], "knowledge_ids": ["k-1", "k-2"]}
-    assert hits[0].chunk_id == "weknora:k-1:3" and hits[0].position == 120 and hits[0].raw_score == 0.0163 and hits[0].external_kb_id == ""
-    assert hits[1].external_kb_id == "kb-2"
+    assert req == {"query_text": "鲸落", "match_count": 5, "knowledge_ids": ["k-1", "k-2"]}
+    assert hits[0].chunk_id == "weknora:k-1:3" and hits[0].position == 120 and hits[0].raw_score == 0.0163
+    assert [h.external_kb_id for h in hits] == ["kb-1", "kb-1"]
     hits = await e.search(cfg, ["kb-1"], "鲸落", 5)
-    assert "knowledge_base_ids" not in json.loads(search.calls.last.request.content) and hits[0].external_kb_id == "kb-1"
-    assert await e.search(cfg, [], "x", 5) == []
+    assert "knowledge_ids" not in json.loads(search.calls.last.request.content)
+    with pytest.raises(ValueError):  # 多库由上层扇出
+        await e.search(cfg, ["kb-1", "kb-2"], "x", 5)
 
     wk.delete("/knowledge/k-1").mock(return_value=httpx.Response(404))
     await e.delete_doc(cfg, "kb-1", "k-1")  # 404 视为成功

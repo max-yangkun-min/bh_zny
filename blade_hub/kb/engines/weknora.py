@@ -49,7 +49,7 @@ class WeKnoraError(RuntimeError):
 class WeKnoraEngine:
     name = "weknora"
     caps = Capabilities(
-        multi_kb_search=True,  # hybrid-search 的 knowledge_base_ids（各库 embedding 必须相同——bh 的库都由同一平台配置建，天然相同）
+        multi_kb_search=False,  # hybrid-search 虽有 knowledge_base_ids，但命中里不带 knowledge_base_id，归属不了库；逐库扇出
         doc_filter=True,  # knowledge_ids
         hit_page=False,
         download=True,
@@ -96,8 +96,12 @@ class WeKnoraEngine:
             caps = self._data(r)
             detail: dict[str, Any] = {"edition": (caps or {}).get("edition", "")}
             version = ""
-            r = await c.get("/system/info")  # 受限 key 会 403，版本就拿不到，不当失败
-            if r.status_code == 200:
+            r = await c.get("/system/info")  # 受限 key 会 403，版本就拿不到，不当失败；别的错误照常算失败
+            if r.status_code == 403:
+                pass
+            elif r.status_code != 200:
+                return ProbeResult(ok=False, detail=detail, error=f"GET /system/info → {r.status_code}")
+            else:
                 info = self._data(r) or {}
                 version = str(info.get("version", ""))
                 detail["vector_store"] = info.get("vector_store_engine", "")
@@ -170,20 +174,18 @@ class WeKnoraEngine:
         self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int,
         external_doc_ids: list[str] | None = None,
     ) -> list[EngineHit]:
-        if not external_kb_ids:
-            return []
+        if len(external_kb_ids) != 1:
+            raise ValueError("weknora 引擎一次只搜一个库（multi_kb_search=False），多库由上层扇出")
+        ext_kb = external_kb_ids[0]
         body: dict[str, Any] = {"query_text": query, "match_count": top_k}
-        if len(external_kb_ids) > 1:
-            body["knowledge_base_ids"] = external_kb_ids
         if external_doc_ids:
             body["knowledge_ids"] = external_doc_ids
         async with self._client(cfg) as c:
-            rows = self._data(await c.post(f"/knowledge-bases/{external_kb_ids[0]}/hybrid-search", json=body)) or []
+            rows = self._data(await c.post(f"/knowledge-bases/{ext_kb}/hybrid-search", json=body)) or []
         hits = []
         for i, row in enumerate(rows):
-            kb_id = str(row.get("knowledge_base_id") or (external_kb_ids[0] if len(external_kb_ids) == 1 else ""))
             hits.append(EngineHit(
-                external_kb_id=kb_id,
+                external_kb_id=ext_kb,
                 external_doc_id=str(row.get("knowledge_id", "")),
                 chunk_id=f"weknora:{row.get('knowledge_id', '')}:{row.get('chunk_index', i)}",
                 text=str(row.get("content", "")),
