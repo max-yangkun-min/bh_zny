@@ -112,7 +112,10 @@ class WeKnoraEngine:
                 info = self._data(r) or {}
                 version = str(info.get("version", ""))
                 detail["vector_store"] = info.get("vector_store_engine", "")
-                if _vtuple(version) and _vtuple(version) < _vtuple(self.caps.min_version):
+                if not _vtuple(version):
+                    # 能拿到 /system/info 却没有可解析的版本号：不是认识的部署形态，不猜
+                    return ProbeResult(ok=False, version=version, detail=detail, error=f"无法识别 WeKnora 版本号：{version!r}")
+                if _vtuple(version) < _vtuple(self.caps.min_version):
                     return ProbeResult(ok=False, version=version, detail=detail, error=f"WeKnora {version} 过低，最低 {self.caps.min_version}")
             try:
                 detail["embedding_model_id"] = await self._embedding_model(c, cfg)

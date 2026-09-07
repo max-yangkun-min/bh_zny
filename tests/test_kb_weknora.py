@@ -38,6 +38,10 @@ async def test_probe_checks_key_version_and_embedding(wk):
     wk.get("/system/capabilities").mock(return_value=_ok({"edition": "lite", "capabilities": {}}))
     wk.get("/system/info").mock(return_value=httpx.Response(500))
     assert "system/info → 500" in (await e.probe(CFG)).error
+    wk.get("/system/info").mock(return_value=_ok({"edition": "lite"}))
+    assert "无法识别" in (await e.probe(CFG)).error
+    wk.get("/system/info").mock(return_value=_ok({"version": "dev"}))
+    assert "无法识别" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.7.9"}))
     assert "0.7.9 过低" in (await e.probe(CFG)).error
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.8.1", "vector_store_engine": "pg"}))
