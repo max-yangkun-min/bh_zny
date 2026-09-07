@@ -1596,6 +1596,9 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.list_external_indexing() == []
     assert s.set_external_doc_id("rd-1", snapshot=snap, status="indexing", content_hash="h2") is True
     assert s.find_document_by_external_id(kb["id"], "rd-1")["id"] == doc_id
+    s._w.execute("UPDATE kb_documents SET content_hash='' WHERE id=?", (doc_id,))  # 换内容后旧映射不作数
+    assert s.find_document_by_external_id(kb["id"], "rd-1") is None
+    s._w.execute("UPDATE kb_documents SET content_hash='h1' WHERE id=?", (doc_id,))
     assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
     s.delete_collection(kb["id"])
     assert s.delete_platform(p["id"]) is True

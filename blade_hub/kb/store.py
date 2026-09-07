@@ -830,11 +830,13 @@ class KBStore:
             return cur.rowcount > 0
 
     def find_document_by_external_id(self, kb_id: int, external_doc_id: str) -> dict | None:
-        """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。"""
+        """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。
+        只算 (id, hash) 成对的行：换了内容 hash 被清空的行，旧远端 id 已经不代表它了。"""
         conn = self._read()
         try:
             row = conn.execute(
-                "SELECT * FROM kb_documents WHERE kb_id=? AND external_doc_id=? LIMIT 1", (kb_id, external_doc_id)
+                "SELECT * FROM kb_documents WHERE kb_id=? AND external_doc_id=? AND content_hash != '' LIMIT 1",
+                (kb_id, external_doc_id),
             ).fetchone()
             return dict(row) if row else None
         finally:
