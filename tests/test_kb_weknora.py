@@ -124,6 +124,11 @@ async def test_create_ingest_status_search_delete(wk):
         # 一直在删：放弃，failed 交给用户重试
         up.mock(return_value=httpx.Response(409, json={"success": False, "data": {"id": "k-old", "parse_status": "deleting"}}))
         assert (await e.ingest(cfg, kb, {"title": "a.md"}, b"# hi")).status == "failed"
+        # 一直删不掉：报错而不是装成功
+        mp.setattr("blade_hub.kb.engines.weknora._DELETE_WAIT_S", 0.01)
+        st.mock(return_value=_ok({"id": "k-1", "parse_status": "deleting"}))
+        with pytest.raises(WeKnoraError, match="仍存在"):
+            await e.delete_doc(cfg, "kb-1", "k-1")
     wk.delete("/knowledge/k-1").mock(return_value=httpx.Response(404))
     st.mock(return_value=httpx.Response(404))
     await e.delete_doc(cfg, "kb-1", "k-1")  # 404 视为成功

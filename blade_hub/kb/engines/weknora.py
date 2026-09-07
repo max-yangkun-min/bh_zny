@@ -198,7 +198,8 @@ class WeKnoraEngine:
                 if (await c.get(f"/knowledge/{external_doc_id}")).status_code == 404:
                     return
                 await asyncio.sleep(1)
-            logger.warning("kb: weknora 文档 %s 删除 %ss 后仍存在，不再等", external_doc_id, _DELETE_WAIT_S)
+            # 确认不了已删就不能报成功：调用方会立刻重传同内容，正好撞上这份
+            raise WeKnoraError(f"WeKnora 文档 {external_doc_id} 删除 {int(_DELETE_WAIT_S)}s 后仍存在，请稍后重试")
 
     async def search(
         self, cfg: dict[str, Any], external_kb_ids: list[str], query: str, top_k: int,
