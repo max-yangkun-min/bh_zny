@@ -813,8 +813,9 @@ class KBStore:
     ) -> bool:
         """上传到外部平台后回填远端 id + 这份内容的 hash；status 给了就一起改（同一条 UPDATE，崩溃不会留半截）。
 
-        CAS：只在行仍是 claim() 时的那个版本（indexing 且 mtime/size 未变）时写——上传期间文档被删、被同名
-        重传换掉、或 id 被新行复用，这个远端 id 都不该落上去。返回 False 表示没写成，调用方该删远端那份。
+        CAS：只在行仍是 claim() 时的那个版本（indexing 且 mtime/size/updated_at 都未变——updated_at 是 claim 那一刻
+        写的，同一秒同大小重传再被 claim 也会换一个）时写——上传期间文档被删、被同名重传换掉、或 id 被新行复用，
+        这个远端 id 都不该落上去。返回 False 表示没写成，调用方该删远端那份。
         content_hash 和 id 一起写，(id, hash) 成对才算「远端这份就是本地这份」；换内容的路径会把 hash 清空。"""
         sets, args = ["external_doc_id=?", "content_hash=?"], [external_doc_id, content_hash]
         if status is not None:
@@ -823,8 +824,8 @@ class KBStore:
         with self._lock:
             cur = self._w.execute(
                 f"UPDATE kb_documents SET {', '.join(sets)}, updated_at=?"
-                " WHERE id=? AND status='indexing' AND mtime=? AND size=?",
-                (*args, _now(), snapshot["id"], snapshot["mtime"], snapshot["size"]),
+                " WHERE id=? AND status='indexing' AND mtime=? AND size=? AND updated_at=?",
+                (*args, _now(), snapshot["id"], snapshot["mtime"], snapshot["size"], snapshot["updated_at"]),
             )
             return cur.rowcount > 0
 

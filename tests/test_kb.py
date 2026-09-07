@@ -1590,6 +1590,9 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.get_document(doc_id)["content_hash"] == ""
     assert s.set_external_doc_id("rd-late", snapshot=snap, status="indexing", content_hash="h1") is False
     snap = s.claim(doc_id)
+    # 同 mtime/size 的行被重新 claim（updated_at 变了）：旧快照也写不进去
+    stale = dict(snap, updated_at="2000-01-01T00:00:00+00:00")
+    assert s.set_external_doc_id("rd-stale", snapshot=stale, status="indexing", content_hash="hx") is False
     assert s.list_external_indexing() == []
     assert s.set_external_doc_id("rd-1", snapshot=snap, status="indexing", content_hash="h2") is True
     assert s.find_document_by_external_id(kb["id"], "rd-1")["id"] == doc_id
