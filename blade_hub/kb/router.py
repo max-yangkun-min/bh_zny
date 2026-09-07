@@ -228,9 +228,12 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}")
         engine_name = platform["engine"]
         engine, cfg = await asyncio.to_thread(_resolve, store, {"engine": engine_name, "platform_id": platform["id"]})
-        # 先建远端再插行（设计 §5）：远端库名带 bh 标记，便于在平台里认出来
+        # 先建远端再插行（设计 §5）：远端库名带 bh 标记且确定，上一次建了但响应丢了的话这次按名反查认领，不重复建
+        remote_name = f"blade-kb-{user_id or 'anon'}-{body.name}"
         try:
-            external_kb_id = await engine.create_kb(cfg, f"blade-kb-{user_id or 'anon'}-{body.name}", body.description)
+            external_kb_id = await engine.find_kb(cfg, remote_name) or ""
+            if not external_kb_id:
+                external_kb_id = await engine.create_kb(cfg, remote_name, body.description)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"在 {platform['name']} 上建库失败：{exc}") from exc
         # 建远端期间平台还没有库引用、管理员可能改了地址 / 密钥：那这个远端库已经不归新配置管，回滚

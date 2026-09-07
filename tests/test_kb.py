@@ -2035,6 +2035,13 @@ async def test_external_kb_end_to_end(api, fake_platform):
     eng.calls.clear()
     assert (await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])).status_code == 409
     assert "create_kb" not in eng.calls
+    # 上次建远端成功但响应丢了（bh 没插行）：重试按名反查认领，不再 create_kb
+    eng.calls.clear()
+    eng.names["blade-kb-" + api["alice_id"] + "-lost"] = "rk-1"
+    r = await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])
+    assert r.status_code == 201 and eng.calls == ["find_kb"]
+    assert (await c.delete(f"/api/kb/{r.json()['id']}", headers=api["alice"])).status_code == 204
+    eng.kbs.add("rk-1")  # 假引擎两个库共用一个远端 id，删库把它删了；补回去
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
 
     # 上传：worker 传到平台后置 indexing，巡检问到 ready
