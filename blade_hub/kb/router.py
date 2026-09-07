@@ -22,7 +22,7 @@ from .bos_source import BosFiles, BosSourceError, BosStat
 from .engines import engine_names, get_engine
 from .engines.probe import run_probe
 from .parse import SUPPORTED_EXT
-from .platform_config import dump_config, load_config, masked_config, merge_config
+from .platform_config import dump_config, identity_keys, load_config, masked_config, merge_config
 from .pipeline import get_indexer, get_store
 from .schemas import (
     ChunkOut,
@@ -371,6 +371,7 @@ async def admin_create_platform(body: PlatformCreate, user_id: str | None = Depe
 async def admin_update_platform(platform_id: int, body: PlatformUpdate):
     row = await _platform_or_404(platform_id)
     fields: dict = {"name": body.name}
+    identity_changed = False
     if body.config is not None:
         frozen = await asyncio.to_thread(get_store().platform_kb_count, platform_id) > 0
         try:
@@ -379,14 +380,19 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
             code = status.HTTP_409_CONFLICT if "引用" in str(e) else status.HTTP_400_BAD_REQUEST
             raise HTTPException(code, str(e)) from None
         _check_base_url(load_config(merged))
-        if load_config(merged) != load_config(row["config_json"]):
+        old, new = load_config(row["config_json"]), load_config(merged)
+        if new != old:
             # 配置变了（比解密后的值：Fernet 每次密文都不同），之前的探测结果不作数
             fields.update(config_json=merged, probe_ok=False, probe_version="", probe_error="", probed_at="")
+            identity_changed = any(old.get(k) != new.get(k) for k in identity_keys(new) | identity_keys(old))
     try:
-        row = await asyncio.to_thread(get_store().update_platform, platform_id, **fields)
+        # 改身份字段的写和「没有库引用」的检查在同一条 UPDATE 里（和建库同一把锁），没有竞争窗口
+        row = await asyncio.to_thread(get_store().update_platform, platform_id, only_if_unreferenced=identity_changed, **fields)
     except sqlite3.IntegrityError:
         raise HTTPException(status.HTTP_409_CONFLICT, "已有同名平台") from None
-    return _platform_out(row)  # type: ignore[arg-type]
+    if row is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "平台已有知识库引用，不能修改地址或密钥；先删掉引用它的库再改")
+    return _platform_out(row)
 
 
 @router.delete("/admin/platforms/{platform_id}", status_code=204, dependencies=[Depends(require_admin)])
@@ -408,8 +414,8 @@ async def admin_probe_platform(platform_id: int):
         probe_ok=res.ok, probe_version=res.version, probe_error=res.error, probed_at=_store_now(),
     )
     if row is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "平台不存在")
-    out = _platform_out(row)  # type: ignore[arg-type]
+        raise HTTPException(status.HTTP_409_CONFLICT, "探测期间平台配置被修改，本次结果作废，请重新探测")
+    out = _platform_out(row)
     out.config.update({f"probe_{k}": v for k, v in res.detail.items()})
     return out
 

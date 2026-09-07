@@ -1565,6 +1565,7 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     p = s.create_platform(engine="weknora", name="公司WeKnora", config_json=cfg, created_by="admin")
     assert p["id"] and p["probe_ok"] == 0 and p["kb_count"] == 0
     assert s.update_platform(p["id"], probe_ok=True, probe_version="0.8.1")["probe_ok"] == 1
+    assert s.update_platform(p["id"], only_if_unreferenced=True, probe_error="x")["probe_error"] == "x"
     assert s.update_platform(p["id"], name="  改名 ")["name"] == "改名"
     with pytest.raises(ValueError):
         s.update_platform(p["id"], name="   ")
@@ -1575,6 +1576,8 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert kb["engine"] == "weknora" and kb["platform_id"] == p["id"]
     assert s.list_platforms()[0]["kb_count"] == 1 and s.get_platform(p["id"])["kb_count"] == 1
     assert s.platform_kb_count(p["id"]) == 1
+    assert s.update_platform(p["id"], only_if_unreferenced=True, probe_error="y") is None  # 有引用，不写
+    assert s.get_platform(p["id"])["probe_error"] == "x"
     assert s.delete_platform(p["id"]) is False  # 有库引用，拒绝
     doc_id = _mk_doc(s, kb["id"])
     pending_snap = s.get_document(doc_id)
@@ -1886,4 +1889,5 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     # 探测期间配置被改：结果不落库
     stale = store.get_platform(p["id"])["config_json"]
     store.update_platform(p["id"], config_json=stale.replace("http://wk2", "http://wk3"), probe_ok=False)
-    assert store.update_platform(p["id"], only_if_config=stale, probe_ok=True)["probe_ok"] == 0
+    assert store.update_platform(p["id"], only_if_config=stale, probe_ok=True) is None
+    assert store.get_platform(p["id"])["probe_ok"] == 0

@@ -896,8 +896,12 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def update_platform(self, platform_id: int, *, only_if_config: str | None = None, **fields: Any) -> dict | None:
-        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）。"""
+    def update_platform(
+        self, platform_id: int, *, only_if_config: str | None = None, only_if_unreferenced: bool = False, **fields: Any,
+    ) -> dict | None:
+        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）。
+        only_if_unreferenced：只在没有库引用时写（改身份字段用）——检查和写在同一条 UPDATE 里，和建库的
+        INSERT 共用同一把写锁，不会有「查完没引用、写之前有人建了库」的缝。没写成返回 None。"""
         allowed = {
             k: v for k, v in fields.items()
             if k in {"name", "config_json", "probe_ok", "probe_version", "probe_error", "probed_at"} and v is not None
@@ -914,9 +918,14 @@ class KBStore:
         sets = ", ".join(f"{k}=?" for k in allowed)
         where, args = "id=?", [platform_id]
         if only_if_config is not None:
-            where, args = "id=? AND config_json=?", [platform_id, only_if_config]
+            where += " AND config_json=?"
+            args.append(only_if_config)
+        if only_if_unreferenced:
+            where += " AND NOT EXISTS(SELECT 1 FROM kb_collections c WHERE c.platform_id=kb_platforms.id)"
         with self._lock:
-            self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE {where}", (*allowed.values(), *args))
+            cur = self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE {where}", (*allowed.values(), *args))
+            if cur.rowcount == 0:
+                return None
         return self.get_platform(platform_id)
 
     def platform_kb_count(self, platform_id: int) -> int:
