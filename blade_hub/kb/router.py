@@ -354,9 +354,13 @@ async def admin_create_platform(body: PlatformCreate, user_id: str | None = Depe
     _external_engine_or_400(body.engine)
     _check_base_url(body.config)
     try:
+        config_json = dump_config(body.config)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
+    try:
         row = await asyncio.to_thread(
             get_store().create_platform, engine=body.engine, name=body.name,
-            config_json=dump_config(body.config), created_by=user_id or "",
+            config_json=config_json, created_by=user_id or "",
         )
     except sqlite3.IntegrityError:
         raise HTTPException(status.HTTP_409_CONFLICT, "已有同名平台") from None
@@ -372,7 +376,8 @@ async def admin_update_platform(platform_id: int, body: PlatformUpdate):
         try:
             merged = merge_config(row["config_json"], body.config, frozen=frozen)
         except ValueError as e:
-            raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+            code = status.HTTP_409_CONFLICT if "引用" in str(e) else status.HTTP_400_BAD_REQUEST
+            raise HTTPException(code, str(e)) from None
         _check_base_url(load_config(merged))
         if merged != row["config_json"]:
             # 配置变了，之前的探测结果不作数

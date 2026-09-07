@@ -1820,6 +1820,7 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     assert (await c.post("/api/kb/admin/platforms", json={**cfg, "engine": "local"}, headers=api["admin"])).status_code == 400
     assert (await c.post("/api/kb/admin/platforms", json={**cfg, "engine": "nope"}, headers=api["admin"])).status_code == 400
     assert (await c.post("/api/kb/admin/platforms", json={**cfg, "config": {"base_url": "ftp://x"}}, headers=api["admin"])).status_code == 400
+    assert (await c.post("/api/kb/admin/platforms", json={**cfg, "config": {"base_url": "http://x", "headers": {"a": 1}}}, headers=api["admin"])).status_code == 400
     r = await c.post("/api/kb/admin/platforms", json=cfg, headers=api["admin"])
     assert r.status_code == 201, r.text
     p = r.json()
