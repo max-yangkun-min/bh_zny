@@ -7,6 +7,7 @@ fields Hub needs and never proxies the admin-only global configuration view.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urljoin
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from ..auth.db import User
 from ..auth.deps import get_current_user
 from ..auth.setup import get_auth
-from ..endpoints import optional_service_url
+from ..endpoints import optional_service_url, public_service_url
 
 router = APIRouter(prefix="/branding", tags=["branding"])
 
@@ -42,6 +43,13 @@ def _hub_branding(payload: Any) -> dict[str, str | None]:
     logo = _string(payload.get("logo_url")) or _string(payload.get("hub.logo_url"))
     if logo is None:
         logo = _string(payload.get("branding.logo_url"))
+    if logo and logo.startswith("/"):
+        # OAuth may return a relative asset path when PUBLIC_URL_OAUTH is not
+        # configured. Resolve it against the deployment's public OAuth URL so
+        # the browser does not incorrectly request the asset from Hub itself.
+        oauth_public = public_service_url("oauth")
+        if oauth_public:
+            logo = urljoin(f"{oauth_public.rstrip('/')}/", logo.lstrip("/"))
     theme = _string(payload.get("theme")) or _string(payload.get("branding.theme"))
     return {"name": name, "logo_url": logo, "theme": theme}
 
@@ -84,4 +92,3 @@ async def my_branding(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
     payload = await _oauth_json("/api/v1/config/me", token=token.strip())
     return _hub_branding(payload)
-
