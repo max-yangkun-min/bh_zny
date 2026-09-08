@@ -13,19 +13,19 @@ import "./index.css";
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
-      <ThemeProvider>
-        <RuntimeProvider>
-          <AuthProvider>
-            <BrandingProvider>
+      <AuthProvider>
+        <BrandingProvider>
+          <ThemeProvider>
+            <RuntimeProvider>
               <InstallProvider>
                 <BrowserRouter>
                   <App />
                 </BrowserRouter>
               </InstallProvider>
-            </BrandingProvider>
-          </AuthProvider>
-        </RuntimeProvider>
-      </ThemeProvider>
+            </RuntimeProvider>
+          </ThemeProvider>
+        </BrandingProvider>
+      </AuthProvider>
     </ErrorBoundary>
   </StrictMode>
 );

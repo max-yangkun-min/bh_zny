@@ -1,4 +1,5 @@
 import type { BrandingInfo } from "./types";
+import { resolveTheme } from "./theme";
 
 interface BrandingResponse {
   name?: unknown;
@@ -25,7 +26,7 @@ function normalize(data: BrandingResponse): BrandingInfo {
   return {
     name: text(data?.name),
     logoUrl: url(data?.logo_url),
-    theme: text(data?.theme),
+    theme: resolveTheme(data?.theme).id,
   };
 }
 
@@ -40,4 +41,3 @@ export async function readMyBranding(): Promise<BrandingInfo> {
   if (!response.ok) throw new Error(`branding me: HTTP ${response.status}`);
   return normalize(await response.json());
 }
-

@@ -86,7 +86,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const navInactive =
     "text-gray-300 hover:bg-gray-800/60";
   const navActive =
-    "bg-blue-500/10 text-blue-400 font-semibold light:bg-blue-50 light:text-blue-600";
+    "bg-primary/10 text-primary font-semibold light:bg-primary/10 light:text-primary";
 
   return (
     <div className="min-h-screen flex bg-gray-950">

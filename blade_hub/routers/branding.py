@@ -19,6 +19,8 @@ from ..endpoints import optional_service_url, public_service_url
 
 router = APIRouter(prefix="/branding", tags=["branding"])
 
+_ALLOWED_THEMES = frozenset({"blue", "green", "purple", "orange", "dark"})
+
 
 def _oauth_base() -> str:
     auth = get_auth()
@@ -51,6 +53,8 @@ def _hub_branding(payload: Any) -> dict[str, str | None]:
         if oauth_public:
             logo = urljoin(f"{oauth_public.rstrip('/')}/", logo.lstrip("/"))
     theme = _string(payload.get("theme")) or _string(payload.get("branding.theme"))
+    if theme not in _ALLOWED_THEMES:
+        theme = "blue"
     return {"name": name, "logo_url": logo, "theme": theme}
 
 

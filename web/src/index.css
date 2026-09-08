@@ -10,8 +10,9 @@
   --foreground: 250 250 250;
   --muted: 38 38 38;
   --muted-foreground: 163 163 163;
-  --primary: 250 250 250;
-  --primary-foreground: 23 23 23;
+  --primary: 22 119 255;
+  --primary-foreground: 255 255 255;
+  --ring: 22 119 255;
   --border: 38 38 38;
   --sidebar: 23 23 23;
 
@@ -32,8 +33,9 @@
   --foreground: 23 23 23;
   --muted: 245 245 245;
   --muted-foreground: 115 115 115;
-  --primary: 23 23 23;
-  --primary-foreground: 250 250 250;
+  --primary: 22 119 255;
+  --primary-foreground: 255 255 255;
+  --ring: 22 119 255;
   --border: 229 229 229;
   --sidebar: 250 250 250;
 
@@ -49,6 +51,12 @@
   --color-gray-100: 17 24 39;
   --color-gray-50: 3 7 18;
 }
+
+/* Branding accent presets. data-theme remains reserved for light/dark mode. */
+[data-branding-theme="green"] { --primary: 22 163 74; --ring: 22 163 74; }
+[data-branding-theme="purple"] { --primary: 124 58 237; --ring: 124 58 237; }
+[data-branding-theme="orange"] { --primary: 234 88 12; --ring: 234 88 12; }
+[data-branding-theme="dark"] { --primary: 22 119 255; --ring: 22 119 255; }
 
 body {
   margin: 0;
