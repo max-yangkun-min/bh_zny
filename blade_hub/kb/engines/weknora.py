@@ -43,7 +43,7 @@ _STATE: dict[str, DocState] = {
     "deleting": "failed",
 }
 
-_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?$")
+_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 
 
 def _vtuple(v: str) -> tuple[int, ...]:
