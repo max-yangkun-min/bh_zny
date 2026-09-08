@@ -51,9 +51,10 @@ async def test_probe_checks_key_version_and_embedding(wk):
     wk.get("/system/info").mock(return_value=_ok({"version": "v0.8.1", "vector_store_engine": "pg"}))
     wk.get("/models").mock(return_value=httpx.Response(403))
     assert "embedding_model_id" in (await e.probe(CFG)).error
-    wk.get("/models").mock(return_value=_ok([{"id": "m-llm", "type": "KnowledgeQA"}, {"id": "m-emb", "type": "Embedding"}]))
+    wk.get("/models").mock(return_value=_ok([{"id": "m-llm", "type": "KnowledgeQA"}, {"id": "m-llm2", "type": "KnowledgeQA", "is_default": True}, {"id": "m-emb", "type": "Embedding"}]))
     r = await e.probe(CFG)
-    assert r.ok and r.version == "v0.8.1" and r.detail == {"edition": "lite", "vector_store": "pg", "embedding_model_id": "m-emb"}
+    assert r.ok and r.version == "v0.8.1"
+    assert r.detail == {"edition": "lite", "vector_store": "pg", "embedding_model_id": "m-emb", "summary_model_id": "m-llm2"}
     # 受限 key 拿不到 /system/info：版本留空但不算失败
     wk.get("/system/info").mock(return_value=httpx.Response(403))
     r = await e.probe({**CFG, "embedding_model_id": "m-x"})
@@ -68,11 +69,18 @@ async def test_create_ingest_status_search_delete(wk):
     wk.get("/knowledge-bases").mock(return_value=_ok([{"id": "kb-0", "name": "other"}, {"id": "kb-1", "name": "blade-kb-u-n"}]))
     assert await e.find_kb(cfg, "blade-kb-u-n") == "kb-1"
     assert await e.find_kb(cfg, "nope") is None
+    wk.get("/models").mock(return_value=httpx.Response(403))
     create = wk.post("/knowledge-bases").mock(return_value=_ok({"id": "kb-1"}, 201))
     assert await e.create_kb(cfg, "n", "d") == "kb-1"
     import json
 
-    assert json.loads(create.calls.last.request.content)["embedding_model_id"] == "m-emb"
+    body = json.loads(create.calls.last.request.content)
+    assert body["embedding_model_id"] == "m-emb" and "summary_model_id" not in body  # /models 403 → 拿不到就不带
+    wk.get("/models").mock(return_value=_ok([{"id": "m-llm", "type": "KnowledgeQA"}]))
+    await e.create_kb(cfg, "n", "d")
+    assert json.loads(create.calls.last.request.content)["summary_model_id"] == "m-llm"
+    await e.create_kb({**cfg, "summary_model_id": "m-x"}, "n", "d")
+    assert json.loads(create.calls.last.request.content)["summary_model_id"] == "m-x"
 
     up = wk.post("/knowledge-bases/kb-1/knowledge/file").mock(return_value=_ok({"id": "k-1", "parse_status": "pending"}))
     kb = {"external_kb_id": "kb-1"}
@@ -159,6 +167,7 @@ async def test_full_probe_against_fake_server(wk):
     """engines/probe.py 的全链路跑在 WeKnora 假服务器上：建临时库 → 传文本 → 轮询 → 检索 → 删库。"""
     wk.get("/system/capabilities").mock(return_value=_ok({"edition": "lite"}))
     wk.get("/system/info").mock(return_value=_ok({"version": "0.8.0"}))
+    wk.get("/models").mock(return_value=httpx.Response(403))  # 受限 key：对话模型拿不到也不影响探测
     wk.post("/knowledge-bases").mock(return_value=_ok({"id": "kb-tmp"}, 201))
     wk.post("/knowledge-bases/kb-tmp/knowledge/file").mock(return_value=_ok({"id": "k-p", "parse_status": "pending"}))
     wk.get("/knowledge/k-p").mock(side_effect=[_ok({"id": "k-p", "parse_status": "processing"}), _ok({"id": "k-p", "parse_status": "finalizing"})])

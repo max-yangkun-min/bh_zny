@@ -4,6 +4,8 @@
 - base_url          WeKnora 地址，如 http://wk:8080（bh 自己拼 /api/v1）
 - api_key           X-API-Key；full_access，或 manage_kbs + ingest + retrieve 且库白名单留空
 - embedding_model_id 建库必填；留空时 bh 用 GET /models 取第一个 Embedding 模型（这一步要 manage_models 或 full_access）
+- summary_model_id  建库时带上的对话模型（可选）：WeKnora 界面把没配 LLM 的库当「尚未初始化」，点进去只弹设置不显示文档；
+                    留空时取第一个 KnowledgeQA 模型（优先 is_default），拿不到就不带（检索不受影响，只是界面上要手配一次）
 - timeout           单次请求超时秒数，默认 30
 
 要点（见 docs/knowledge-base-external-engines.md §7）：
@@ -125,6 +127,7 @@ class WeKnoraEngine:
                 detail["embedding_model_id"] = await self._embedding_model(c, cfg)
             except WeKnoraError as e:
                 return ProbeResult(ok=False, version=version, detail=detail, error=str(e))
+            detail["summary_model_id"] = await self._summary_model(c, cfg)
         return ProbeResult(ok=True, version=version, detail=detail)
 
     async def _embedding_model(self, c: httpx.AsyncClient, cfg: dict[str, Any]) -> str:
@@ -139,6 +142,17 @@ class WeKnoraEngine:
                 return str(m["id"])
         raise WeKnoraError("WeKnora 里没有配置 Embedding 模型，建库会一直卡在 processing")
 
+    async def _summary_model(self, c: httpx.AsyncClient, cfg: dict[str, Any]) -> str:
+        """对话模型不是建库的硬条件，拿不到（受限 key / 平台没配）就返回空，不报错。"""
+        if cfg.get("summary_model_id"):
+            return str(cfg["summary_model_id"])
+        r = await c.get("/models")
+        if r.status_code != 200:
+            return ""
+        chat = [m for m in (self._data(r) or []) if str(m.get("type", "")) == "KnowledgeQA"]
+        chat.sort(key=lambda m: not m.get("is_default"))
+        return str(chat[0]["id"]) if chat else ""
+
     async def create_kb(self, cfg: dict[str, Any], name: str, description: str) -> str:
         async with self._client(cfg) as c:
             body = {
@@ -147,6 +161,9 @@ class WeKnoraEngine:
                 "embedding_model_id": await self._embedding_model(c, cfg),
                 "chunking_config": {"chunk_size": 512, "chunk_overlap": 64},
             }
+            # 带上对话模型，不然 WeKnora 界面把库当「尚未初始化」，点进去只弹设置
+            if summary := await self._summary_model(c, cfg):
+                body["summary_model_id"] = summary
             data = self._data(await c.post("/knowledge-bases", json=body))
             return str(data["id"])
 
