@@ -63,6 +63,11 @@ def masked_config(config_json: str) -> dict[str, Any]:
 _IDENTITY_KEYS = ("base_url",)
 
 
+def identity_keys(config: dict[str, Any]) -> set[str]:
+    """决定「远端库归属」的字段：地址 + 所有 key 类字段。"""
+    return {k for k in config if k in _IDENTITY_KEYS or is_secret_key(k)}
+
+
 def merge_config(existing_json: str, patch: dict[str, Any], *, frozen: bool = False) -> str:
     """PATCH 语义：patch 里 key 类字段传 ``***`` 或空表示保留原值。
 

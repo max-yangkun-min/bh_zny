@@ -896,7 +896,14 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def update_platform(self, platform_id: int, **fields: Any) -> dict | None:
+    def update_platform(
+        self, platform_id: int, *, only_if_config: str | None = None, only_if_created_at: str | None = None,
+        only_if_unreferenced: bool = False, **fields: Any,
+    ) -> dict | None:
+        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）；
+        only_if_created_at 一起给，防止探测期间平台被删又新建、INTEGER PRIMARY KEY 复用了同一个 id。
+        only_if_unreferenced：只在没有库引用时写（改身份字段用）——检查和写在同一条 UPDATE 里，和建库的
+        INSERT 共用同一把写锁，不会有「查完没引用、写之前有人建了库」的缝。没写成返回 None。"""
         allowed = {
             k: v for k, v in fields.items()
             if k in {"name", "config_json", "probe_ok", "probe_version", "probe_error", "probed_at"} and v is not None
@@ -911,8 +918,19 @@ class KBStore:
             allowed["probe_ok"] = int(bool(allowed["probe_ok"]))
         allowed["updated_at"] = _now()
         sets = ", ".join(f"{k}=?" for k in allowed)
+        where, args = "id=?", [platform_id]
+        if only_if_config is not None:
+            where += " AND config_json=?"
+            args.append(only_if_config)
+        if only_if_created_at is not None:
+            where += " AND created_at=?"
+            args.append(only_if_created_at)
+        if only_if_unreferenced:
+            where += " AND NOT EXISTS(SELECT 1 FROM kb_collections c WHERE c.platform_id=kb_platforms.id)"
         with self._lock:
-            self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE id=?", (*allowed.values(), platform_id))
+            cur = self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE {where}", (*allowed.values(), *args))
+            if cur.rowcount == 0:
+                return None
         return self.get_platform(platform_id)
 
     def platform_kb_count(self, platform_id: int) -> int:
@@ -922,14 +940,18 @@ class KBStore:
         finally:
             self._close_read(conn)
 
-    def delete_platform(self, platform_id: int) -> bool:
-        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。"""
+    def delete_platform(self, platform_id: int, *, expect_created_at: str | None = None) -> bool:
+        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。
+        expect_created_at 给了就只删读到时的那一代（id 可能被删后新建的平台复用）。"""
         with self._lock:
             n = self._w.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"]
             if n:
                 return False
-            self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
-            return True
+            if expect_created_at is not None:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=? AND created_at=?", (platform_id, expect_created_at))
+            else:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
+            return cur.rowcount > 0
 
     def list_bos_documents(self, kb_id: int) -> list[dict]:
         conn = self._read()

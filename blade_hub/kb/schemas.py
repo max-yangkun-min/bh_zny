@@ -158,3 +158,49 @@ class ChunkOut(BaseModel):
     ord: int
     text: str
     meta: dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------- 外部平台（管理员）
+class PlatformCreate(BaseModel):
+    engine: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=100)
+    config: dict[str, Any] = Field(default_factory=dict)  # base_url / api_key / …，各引擎自定；key 类字段落库前加密
+
+    _strip_name = field_validator("name")(_normalized_name)
+
+
+class PlatformUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    config: dict[str, Any] | None = None  # PATCH 语义；key 类字段传 "***" 或空表示不改
+
+    _strip_name = field_validator("name")(_normalized_name)
+
+
+class PlatformOut(BaseModel):
+    id: int
+    engine: str
+    name: str
+    config: dict[str, Any]  # 已脱敏
+    probe_ok: bool
+    probe_version: str = ""
+    probe_error: str = ""
+    probed_at: str | None = None
+    kb_count: int = 0
+    created_by: str = ""
+    created_at: str
+    updated_at: str
+
+
+class PlatformPublicOut(BaseModel):
+    """给建库对话框选平台用：不带配置，只列探测通过的。"""
+
+    id: int
+    engine: str
+    name: str
+
+
+class EngineOut(BaseModel):
+    name: str
+    min_version: str = ""
+    max_file_mb: int
+    supported_ext: list[str]
