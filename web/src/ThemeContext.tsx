@@ -23,7 +23,10 @@ export function useTheme() {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const { branding } = useBranding();
   const preset = resolveTheme(branding.theme);
-  const [modeOverride, setModeOverride] = useState<Theme | null>(null);
+  const [modeOverride, setModeOverride] = useState<Theme | null>(() => {
+    const stored = localStorage.getItem("theme");
+    return stored === "dark" || stored === "light" ? stored : null;
+  });
   const theme = modeOverride ?? preset.mode;
 
   useEffect(() => {

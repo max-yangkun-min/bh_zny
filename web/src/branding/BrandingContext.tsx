@@ -29,31 +29,15 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    void readPublicBranding()
+    const request = user ? readMyBranding() : readPublicBranding();
+    void request
       .then((next) => {
         if (cancelled) return;
         setBranding(next);
         applyBranding(next);
       })
       .catch(() => {
-        // Built-in Hub branding remains active when OAuth is unavailable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    void readMyBranding()
-      .then((next) => {
-        if (cancelled) return;
-        setBranding(next);
-        applyBranding(next);
-      })
-      .catch(() => {
-        // Keep the public branding if the authenticated projection fails.
+        // Keep the current branding when the request fails.
       });
     return () => {
       cancelled = true;
@@ -68,4 +52,3 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 export function useBranding(): BrandingContextValue {
   return useContext(BrandingContext);
 }
-
