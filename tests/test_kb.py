@@ -1599,3 +1599,36 @@ async def test_from_bos_caps_are_reported_not_silent(api, bos, monkeypatch):
     assert len(body2["documents"]) == 4 and body2["errors"] == []
     errs = {e["path"] for e in body["errors"]}
     assert errs == {"d", "e", "solo.md"}  # d 没导完、e 和 solo.md 没处理，全都有说明
+
+
+# ------------------------------------------------------------------ engines
+async def test_local_engine_is_registered_and_maps_hits(tmp_path):
+    from blade_hub.kb.engines import engine_names, get_engine
+
+    assert "local" in engine_names()
+    store = pipeline.configure_store(str(tmp_path / "kb.db"))
+    eng = get_engine("local")
+    kb = store.create_collection(owner_user_id="u", name="k")
+    src = store.add_source(kb["id"])
+    f = tmp_path / "a.md"
+    f.write_text("# 标题\n\n毛利率下降")
+    doc_id, _ = store.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=1, size=1, local_path=str(f))
+    snap = store.claim(doc_id)
+    r = await eng.ingest({"store": store}, kb, snap, f.read_bytes())
+    assert r.status == "ready" and r.written and r.chunks == 1
+    store.mark_ready(doc_id, "h")
+    hits = await eng.search({"store": store}, [str(kb["id"])], "毛利率", 5)
+    assert hits and hits[0].external_doc_id == str(doc_id) and hits[0].heading == "标题" and hits[0].title == "a.md"
+    assert hits[0].chunk_id.isdigit()
+    assert await eng.search({"store": store}, [str(kb["id"])], "毛利率", 5, external_doc_ids=["999"]) == []
+    # 不支持的文件 → failed，不抛
+    snap2 = dict(snap, path="x.bin")
+    r2 = await eng.ingest({"store": store}, kb, snap2, b"\x00\x01")
+    assert r2.status == "failed" and "不支持" in r2.error
+
+
+def test_get_engine_unknown():
+    from blade_hub.kb.engines import get_engine
+
+    with pytest.raises(KeyError):
+        get_engine("nope")
