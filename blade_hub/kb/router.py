@@ -672,14 +672,17 @@ async def upload_files(
 
 async def _upload_locked(kb_id, files, src, store, updir, staged, total, user_id, is_admin):
     quota_left = await _quota_left(user_id, is_admin)
-    allowed_ext = _supported_ext(await asyncio.to_thread(store.get_collection, kb_id) or {})
+    kb_row = await asyncio.to_thread(store.get_collection, kb_id) or {}
+    allowed_ext = _supported_ext(kb_row)
+    # 无扩展名的文件本地解析器按纯文本兜底；外部引擎没有这条退路，必须命中它声明的扩展名
+    ext_optional = kb_row.get("engine", "local") == "local"
     # 配额按**这一批落库之后的净增量**判：同名只留最后一份（upsert 覆盖），替换只算差额。
     final_sizes: dict[str, int] = {}  # name → 这一批里最后一份的大小
     prev_sizes: dict[str, int] = {}  # name → 库里已有的大小（替换时会被删）
     try:
         for f in files:
             name = PurePosixPath(f.filename or "file").name
-            if PurePosixPath(name).suffix.lower() not in allowed_ext and PurePosixPath(name).suffix:
+            if PurePosixPath(name).suffix.lower() not in allowed_ext and (PurePosixPath(name).suffix or not ext_optional):
                 raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"不支持的文件类型: {name}")
             data = await _read_bounded(f, _MAX_UPLOAD_BYTES, name)
             # 总量在**写盘之前**判：单文件已被 _read_bounded 卡在 50MB，所以内存占用有界，

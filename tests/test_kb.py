@@ -2100,8 +2100,9 @@ async def test_external_kb_end_to_end(api, fake_platform):
     d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
     assert d["status"] == "ready", d
     assert eng.docs["rd-1"]["text"] == "毛利率为什么下降"
-    # 扩展名按引擎能力表（fake 没声明 → 退回本地那套）
+    # 扩展名按引擎能力表（fake 没声明 → 退回本地那套）；外部库没有「无扩展名按纯文本」的兜底
     assert (await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("x.exe", b"1", "application/octet-stream"))], headers=api["alice"])).status_code == 415
+    assert (await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("README", b"plain", "text/plain"))], headers=api["alice"])).status_code == 415
 
     # 检索：外部命中映射回 bh 的 doc，chunk_id 是字符串；只搜 ready 的（白名单下推）
     r = await c.post(f"/api/kb/{kb['id']}/search", json={"q": "毛利率"}, headers=api["alice"])
