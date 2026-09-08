@@ -20,6 +20,7 @@ const ENGINE_FIELDS: Record<string, { key: string; label: string; hint?: string;
     { key: "base_url", label: "地址", hint: "例如 http://weknora.internal:8080，Blade 自己拼 /api/v1", required: true },
     { key: "api_key", label: "API Key", hint: "WeKnora 里生成：full_access，或 manage_kbs + ingest + retrieve 且知识库白名单留空", secret: true, required: true },
     { key: "embedding_model_id", label: "Embedding 模型 ID", hint: "建库必填；留空时探测会用 key 去 /models 取第一个 Embedding 模型（受限 key 拿不到就要在这里填）" },
+    { key: "summary_model_id", label: "对话模型 ID", hint: "建库时带上的 LLM；留空取平台默认的对话模型。不带的话 WeKnora 界面会把库当「尚未初始化」，点进去只弹设置" },
   ],
 };
 const GENERIC_FIELDS = [
