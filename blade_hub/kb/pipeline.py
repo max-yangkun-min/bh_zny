@@ -14,6 +14,7 @@ from pathlib import Path
 from ..config import settings
 from .engines import get_engine
 from .engines.local import install as _install_local
+from .engines import weknora as _weknora  # noqa: F401 — import 即注册
 from .store import KBStore
 
 logger = logging.getLogger(__name__)
