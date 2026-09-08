@@ -82,6 +82,10 @@ class PlatformChanged(RuntimeError):
     """建外部库时平台在中途被改 / 被删。"""
 
 
+class RemoteRollingBack(RuntimeError):
+    """要认领的远端库正被另一个请求回滚删除。"""
+
+
 @dataclass
 class Hit:
     chunk_id: int | str  # 本地是 kb_chunks 整数 id；外部是 "<engine>:<external_doc_id>:<chunk>"
@@ -247,6 +251,7 @@ class KBStore:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._lock = threading.RLock()
+        self._rollback_reserved: set[tuple[int | None, str]] = set()  # 正在回滚删除的远端库，见 reserve_remote_rollback
         self._local = threading.local()  # 每线程一条读连接（to_thread 线程池有界）
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -365,6 +370,8 @@ class KBStore:
                 p = self._w.execute("SELECT config_json, created_at FROM kb_platforms WHERE id=?", (platform_id,)).fetchone()
                 if not p or (p["config_json"], p["created_at"]) != tuple(platform_snapshot):
                     raise PlatformChanged("平台配置刚被修改，请重试")
+            if external_kb_id and (platform_id, external_kb_id) in self._rollback_reserved:
+                raise RemoteRollingBack("远端库正在被另一个请求回滚，请重试")
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
                 "engine,platform_id,external_kb_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -484,6 +491,23 @@ class KBStore:
         "(SELECT p.name FROM kb_platforms p WHERE p.id=c.platform_id) AS platform_name "
         "FROM kb_collections c"
     )
+
+    def reserve_remote_rollback(self, platform_id: int, external_kb_id: str) -> bool:
+        """建库插行失败要删刚建的远端库时先预留：和「有没有库引用它」的检查在同一把锁里，预留期间
+        create_collection 不许认领这个远端 id（RemoteRollingBack）。没预留成（已被引用）返回 False。
+        进程内存态就够：回滚和认领都在本进程，进程没了回滚也没了。"""
+        with self._lock:
+            ref = self._w.execute(
+                "SELECT 1 FROM kb_collections WHERE platform_id=? AND external_kb_id=?", (platform_id, external_kb_id)
+            ).fetchone()
+            if ref:
+                return False
+            self._rollback_reserved.add((platform_id, external_kb_id))
+            return True
+
+    def release_remote_rollback(self, platform_id: int, external_kb_id: str) -> None:
+        with self._lock:
+            self._rollback_reserved.discard((platform_id, external_kb_id))
 
     def external_kb_referenced(self, platform_id: int, external_kb_id: str) -> bool:
         conn = self._read()
@@ -680,7 +704,8 @@ class KBStore:
         """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, mtime, size, status, local_path FROM kb_documents WHERE source_id=? AND path=?",
+                "SELECT id, mtime, size, status, local_path, external_doc_id, content_hash FROM kb_documents"
+                " WHERE source_id=? AND path=?",
                 (source_id, path),
             ).fetchone()
             now = _now()
@@ -703,7 +728,7 @@ class KBStore:
                 # 用自己 claim() 时拿到的快照兜底删除，这里不重复删；其余状态没人再引用旧文件，
                 # 不删就永久泄漏磁盘。
                 old_local = row["local_path"]
-                if old_local and old_local != local_path and row["status"] != "indexing":
+                if old_local and old_local != local_path and not _worker_held(row):
                     try:
                         Path(old_local).unlink(missing_ok=True)
                     except OSError:
@@ -727,7 +752,7 @@ class KBStore:
         （旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档（source_path 对不上）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'"
+                "SELECT local_path, status, external_doc_id, content_hash FROM kb_documents WHERE id=? AND source_type='bos'"
                 " AND source_path=? AND ((mtime=? AND size=?) OR mtime < ?)",
                 (doc_id, expect["source_path"], expect["mtime"], expect["size"], mtime),
             ).fetchone()
@@ -739,7 +764,7 @@ class KBStore:
                 " status='pending', error='', updated_at=? WHERE id=?",
                 (title, mtime, size, local_path, _now(), doc_id),
             )
-            if old_local and old_local != local_path and row["status"] != "indexing":
+            if old_local and old_local != local_path and not _worker_held(row):
                 try:
                     Path(old_local).unlink(missing_ok=True)
                 except OSError:
