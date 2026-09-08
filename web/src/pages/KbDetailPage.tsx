@@ -70,11 +70,13 @@ export default function KbDetailPage() {
   const kbId = Number(id);
   const navigate = useNavigate();
   const { authEnabled, user } = useAuth();
-  const { bladeAgentUrl, kbSupportedExt } = useRuntime();
+  const { bladeAgentUrl, kbSupportedExt: runtimeExt } = useRuntime();
   const { confirm, dialog } = useConfirm();
   const { prompt, dialog: promptDialog } = usePrompt();
 
   const [kb, setKb] = useState<KbDetail | null>(null);
+  // 外部库按引擎能力表；本地库退回运行时给的全局列表
+  const kbSupportedExt = kb?.supported_ext?.length ? kb.supported_ext : runtimeExt;
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -348,7 +350,7 @@ export default function KbDetailPage() {
           )}
           <Menu label="" ariaLabel="更多操作" icon={<MoreHorizontal className="h-4 w-4" />} align="right">
             {canEdit && <MenuItem icon={<Settings className="h-4 w-4" />} onClick={() => setEditing(true)}>设置</MenuItem>}
-            {canEdit && kb.visibility === "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
+            {canEdit && kb.visibility === "private" && kb.engine === "local" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => publishKb(kbId))} disabled={visBusy}>申请上架到市场</MenuItem>}
             {canEdit && kb.visibility !== "private" && <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => unpublishKb(kbId))} disabled={visBusy}>{kb.visibility === "pending" ? "撤回上架申请" : "从市场下架"}</MenuItem>}
             {!canEdit && kb.visibility === "public" && authEnabled && (
               <MenuItem icon={<Globe className="h-4 w-4" />} onClick={() => void visAct(() => (kb.installed ? uninstallKb(kbId) : installKb(kbId)))} disabled={visBusy}>{kb.installed ? "卸载" : "安装到我的对话"}</MenuItem>
@@ -377,7 +379,11 @@ export default function KbDetailPage() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-2xl border border-gray-800 bg-gray-900 px-4 py-2.5 text-xs text-gray-400">
         <span className="uppercase tracking-wide text-gray-500">设置</span>
         <span>默认检索 <b className={kb.auto_search ? "text-emerald-300" : "text-gray-300"}>{kb.auto_search ? "开" : "关"}</b></span>
-        <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+        {kb.engine !== "local" ? (
+          <span title={`文档在 ${kb.platform_name ?? kb.engine} 上解析和检索`}>存放 <b className="text-violet-300">{kb.platform_name ?? kb.engine}</b></span>
+        ) : (
+          <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+        )}
         <span title={kb.agent_hint || undefined}>智能助手说明 <b className="text-gray-200">{kb.agent_hint ? "已填" : "未填"}</b></span>
         <span title={kb.user_dict || undefined}>专有名词 <b className="text-gray-200">{(kb.user_dict ?? "").split("\n").filter((w) => w.trim() && !w.trim().startsWith("#")).length} 个</b></span>
         {canEdit && (
@@ -503,10 +509,10 @@ export default function KbDetailPage() {
                           <Link to={`/kb/${kbId}/docs/${d.id}/preview`} className="hover:text-sky-300">{d.path}</Link>
                         </td>
                         <td className="px-4 py-2 text-gray-400">{fmtSize(d.size)}</td>
-                        <td className="px-4 py-2 text-gray-400">{d.chunk_count}</td>
+                        <td className="px-4 py-2 text-gray-400">{kb.engine === "local" ? d.chunk_count : "—"}</td>
                         <td className="px-4 py-2">
                           <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
-                            {STATUS[d.status].label}
+                            {d.status === "indexing" && kb.engine !== "local" ? "平台解析中" : STATUS[d.status].label}
                           </span>
                           {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
                         </td>

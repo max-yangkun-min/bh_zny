@@ -14,9 +14,10 @@ import {
 import { useAuth } from "../AuthContext";
 import { VIS } from "./kbVisibility";
 import KbCreateDialog from "../components/KbCreateDialog";
+import KbPlatformsPanel from "../components/KbPlatformsPanel";
 import { usePrompt } from "../components/usePrompt";
 
-type Tab = "mine" | "market" | "pending";
+type Tab = "mine" | "market" | "pending" | "platforms";
 
 export default function KbListPage() {
   const { authEnabled, user } = useAuth();
@@ -42,6 +43,11 @@ export default function KbListPage() {
     const t = tabRef.current;
     setLoading(true);
     setError(null);
+    if (t === "platforms") {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
     try {
       const rows = t === "pending" ? await adminListPendingKbs() : await listKbs(t === "mine" ? "mine" : "market");
       if (seq !== loadSeqRef.current) return;
@@ -87,7 +93,7 @@ export default function KbListPage() {
       />
 
       <div className="flex gap-1 border-b border-gray-800">
-        {([["mine", "我的库"], ["market", "市场"], ...(isAdmin ? [["pending", "待审"]] : [])] as [Tab, string][]).map(([t, label]) => (
+        {([["mine", "我的库"], ["market", "市场"], ...(isAdmin ? [["pending", "待审"], ["platforms", "外部平台"]] : [])] as [Tab, string][]).map(([t, label]) => (
           <button
             key={t}
             type="button"
@@ -102,6 +108,8 @@ export default function KbListPage() {
       {promptDialog}
       {creating && <KbCreateDialog onClose={() => setCreating(false)} onSaved={(id) => navigate(`/kb/${id}`)} />}
 
+      {tab === "platforms" && <KbPlatformsPanel />}
+
       {error && <div className="rounded-2xl border border-red-800 bg-red-950/40 px-5 py-4 text-sm text-red-200">{error}</div>}
 
       {loading && (
@@ -112,7 +120,7 @@ export default function KbListPage() {
         </div>
       )}
 
-      {!loading && !error && items.length === 0 && (
+      {!loading && !error && tab !== "platforms" && items.length === 0 && (
         <div className="rounded-3xl border border-dashed border-gray-800 bg-gray-900/70 px-6 py-16 text-center">
           <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-gray-800">
             <BookOpen className="h-8 w-8 text-gray-500" />

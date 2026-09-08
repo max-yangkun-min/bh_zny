@@ -90,6 +90,7 @@ class DocumentOut(BaseModel):
 
 class CollectionDetail(CollectionOut):
     status: dict[str, int] = {}
+    supported_ext: list[str] = []  # 这个库能收的扩展名：本地按解析器，外部按引擎能力表（上传器 / 网盘选择器用）
 
 
 class RejectIn(BaseModel):

@@ -48,7 +48,7 @@ from .schemas import (
     SearchIn,
     SearchOut,
 )
-from .store import Hit, PlatformChanged
+from .store import Hit, PlatformChanged, RemoteRollingBack
 from .store import _now as _store_now
 
 logger = logging.getLogger(__name__)
@@ -266,17 +266,20 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             # 建远端期间平台还没有库引用、管理员可能改了地址 / 密钥：插行时在同一把锁里核对快照，变了就回滚远端
             platform_snapshot=(platform["config_json"], platform["created_at"]) if body.platform_id is not None else None,
         )
-    except Exception as exc:  # UNIQUE / PlatformChanged
-        # 只回滚本次新建的远端库，且插行失败后再确认一次没被别的请求认领（并发同名建库：对方按名反查到我建的、先插了行）
+    except Exception as exc:  # UNIQUE / PlatformChanged / RemoteRollingBack
+        # 只回滚本次新建的远端库。「没被别的请求认领」的检查和预留在 store 同一把锁里做（并发同名建库：
+        # 对方按名反查到我建的、抢先插行），预留期间别人的 create_collection 会拒绝认领这个远端 id
         if (
             engine is not None and external_kb_id and created_here
-            and not await asyncio.to_thread(store.external_kb_referenced, platform["id"], external_kb_id)
+            and await asyncio.to_thread(store.reserve_remote_rollback, platform["id"], external_kb_id)
         ):
             try:
                 await engine.delete_kb(cfg, external_kb_id)
             except Exception as e:  # noqa: BLE001
                 logger.warning("kb: 回滚远端库 %s 失败: %s", external_kb_id, e)
-        if isinstance(exc, PlatformChanged):
+            finally:
+                await asyncio.to_thread(store.release_remote_rollback, platform["id"], external_kb_id)
+        if isinstance(exc, (PlatformChanged, RemoteRollingBack)):
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         if "UNIQUE" in str(exc):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}") from exc
@@ -291,6 +294,9 @@ async def publish(kb_id: int, user_id: str | None = Depends(require_write_access
     """主人申请公开：private → pending，等管理员审。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
+    if kb.get("engine", "local") != "local":
+        # 建库时承诺的「其他用户不可见」：外部库第一版不进市场（平台侧公用 key 下的数据不该被安装者拿到）
+        raise HTTPException(status.HTTP_409_CONFLICT, "存放在外部平台的知识库不能上架到市场")
     if not await asyncio.to_thread(get_store().set_visibility, kb_id, "pending", only_from=("private",), reject_reason=""):
         raise HTTPException(status.HTTP_409_CONFLICT, "只有私有库可以申请公开")
     return None
@@ -337,7 +343,14 @@ async def admin_pending(user_id: str | None = Depends(kb_reader)):
 
 @router.post("/admin/{kb_id}/approve", status_code=204, dependencies=[Depends(require_admin)])
 async def admin_approve(kb_id: int, user_id: str | None = Depends(kb_reader)):
-    await _admin_kb_or_404(kb_id)
+    kb = await _admin_kb_or_404(kb_id)
+    if kb.get("engine", "local") != "local":
+        # 外部库不进市场；万一有在加拦截之前提交的待审外部库，审核这里也拒绝，让它退回 private
+        await asyncio.to_thread(
+            get_store().set_visibility, kb_id, "private", only_from=("pending",), reviewed_by=user_id or "",
+            reject_reason="存放在外部平台的知识库不能上架到市场",
+        )
+        raise HTTPException(status.HTTP_409_CONFLICT, "存放在外部平台的知识库不能上架到市场")
     if not await asyncio.to_thread(
         get_store().set_visibility, kb_id, "public", only_from=("pending",), reviewed_by=user_id or "", reject_reason=""
     ):
@@ -526,7 +539,11 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader), a
     store = get_store()
     counts = await asyncio.to_thread(store.status_counts, kb_id)
     view = await asyncio.to_thread(store.collection_view, kb_id, user_id)
-    return CollectionDetail(**view, owner_name=_owner_name(view.get("owner_user_id")), status=counts)  # type: ignore[arg-type]
+    view.pop("user_key", None)
+    view.pop("external_kb_id", None)
+    return CollectionDetail(  # type: ignore[arg-type]
+        **view, owner_name=_owner_name(view.get("owner_user_id")), status=counts, supported_ext=sorted(_supported_ext(view)),
+    )
 
 
 @router.patch("/{kb_id}", response_model=CollectionOut)

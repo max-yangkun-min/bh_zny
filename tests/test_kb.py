@@ -1641,6 +1641,15 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert sorted(r["platform_id"] for r in rows) == sorted([p["id"], p2["id"], p2["id"]])
     s.delete_collection(kb2["id"])
     s.delete_platform(p2["id"])
+    # 回滚预留：预留期间不许认领同一个远端 id；有引用时预留失败
+    from blade_hub.kb.store import RemoteRollingBack
+
+    assert s.reserve_remote_rollback(p["id"], "rk-rb") is True
+    with pytest.raises(RemoteRollingBack):
+        s.create_collection(owner_user_id="u", name="抢认领", engine="weknora", platform_id=p["id"], external_kb_id="rk-rb")
+    s.release_remote_rollback(p["id"], "rk-rb")
+    s.delete_collection(s.create_collection(owner_user_id="u", name="抢认领", engine="weknora", platform_id=p["id"], external_kb_id="rk-rb")["id"])
+    assert s.reserve_remote_rollback(p["id"], kb["external_kb_id"]) is False  # 已被引用
     # 插行时平台快照对不上：拒绝
     from blade_hub.kb.store import PlatformChanged
 
@@ -2092,6 +2101,13 @@ async def test_external_kb_end_to_end(api, fake_platform):
         assert (await c.delete(f"/api/kb/{i}", headers=api["alice"])).status_code == 204
     assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
 
+    # 外部库不进市场（建库时承诺其他用户不可见）；就算之前混进了待审，审核也拒绝并退回私有
+    assert (await c.post(f"/api/kb/{kb['id']}/publish", headers=api["alice"])).status_code == 409
+    store = api["store"]
+    store.set_visibility(kb["id"], "pending", only_from=("private",), reject_reason="")
+    assert (await c.post(f"/api/kb/admin/{kb['id']}/approve", headers=api["admin"])).status_code == 409
+    assert store.get_collection(kb["id"])["visibility"] == "private"
+
     # 上传：worker 传到平台后置 indexing，巡检问到 ready
     r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", "毛利率为什么下降".encode(), "text/markdown"))], headers=api["alice"])
     assert r.status_code == 202, r.text
@@ -2180,6 +2196,15 @@ async def test_external_kb_end_to_end(api, fake_platform):
     assert Path(ppath).exists()
     assert (await c.delete(f"/api/kb/{kb['id']}/documents/{pdoc}", headers=api["alice"])).status_code == 204
     assert not Path(ppath).exists()
+    # 平台侧解析中被同名重传：旧源文件也不能留成孤儿
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("polling2.md", "毛利率 v1".encode(), "text/markdown"))], headers=api["alice"])
+    pdoc = r.json()[0]["id"]
+    store.set_external_doc_id("rd-polling2", snapshot=store.claim(pdoc), status="indexing", content_hash="hp2")
+    old_path = store.get_document(pdoc)["local_path"]
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("polling2.md", "毛利率 v2 换了".encode(), "text/markdown"))], headers=api["alice"])
+    assert r.json()[0]["id"] == pdoc and not Path(old_path).exists()
+    await api["drain"]()
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{pdoc}", headers=api["alice"])).status_code == 204
 
     # 删文档：先删远端；删远端期间行被换成新远端 id → 不删行，409
     orig_delete_doc = eng.delete_doc
