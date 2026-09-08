@@ -15,12 +15,10 @@ const BrandingContext = createContext<BrandingContextValue>({
 function applyBranding(branding: BrandingInfo): void {
   const name = branding.name || "Blade Hub";
   document.title = name;
-  if (branding.logoUrl) {
-    const favicon = document.querySelector<HTMLLinkElement>(
-      'link[rel="icon"][data-branding="true"]',
-    );
-    if (favicon) favicon.href = branding.logoUrl;
-  }
+  const favicon = document.querySelector<HTMLLinkElement>(
+    'link[rel="icon"][data-branding="true"]',
+  );
+  if (favicon) favicon.href = branding.logoUrl || "/favicon.png";
 }
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
