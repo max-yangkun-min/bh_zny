@@ -718,6 +718,10 @@ def api(tmp_path, monkeypatch):
         idx = pipeline.Indexer(store)
         while (doc := store.next_pending()) is not None:
             await idx.process(doc)
+        for _ in range(20):  # 外部引擎：传完还要巡检到 ready / failed
+            if not store.list_external_indexing(1):
+                break
+            await idx.sweep_external()
 
     client = httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
     yield {
@@ -1598,11 +1602,52 @@ def test_platform_crud_and_encrypted_config(tmp_path, monkeypatch):
     assert s.set_external_doc_id("rd-stale", snapshot=stale, status="indexing", content_hash="hx") is False
     assert s.list_external_indexing() == []
     assert s.set_external_doc_id("rd-1", snapshot=snap, status="indexing", content_hash="h2") is True
+    assert s.reset_stuck_indexing() == 0  # 已在平台侧的不算卡住
+    assert [r["id"] for r in s.ready_external_docs([kb["id"]])] == []
+    s.mark_ready(doc_id, "h2")
+    assert [r["external_doc_id"] for r in s.ready_external_docs([kb["id"]])] == ["rd-1"]
+    assert s.ready_external_docs([kb["id"]], path_prefix="zz") == []
+    # 换内容后 hash 清空、旧 id 还在：重启要把它重排（worker 去删旧传新），巡检结果按 (id, hash) CAS
+    s.claim(doc_id)
+    s.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=3, size=3)
+    s.claim(doc_id)
+    assert s.finish_external(doc_id, "ready", "", external_doc_id="rd-1", content_hash="h2") is False
+    assert s.get_document(doc_id)["status"] == "indexing"
+    assert s.reset_stuck_indexing() == 1 and s.get_document(doc_id)["status"] == "pending"
+    snap = s.claim(doc_id)
+    s.set_external_doc_id("rd-9", snapshot=snap, status="indexing", content_hash="h3")
+    assert s.finish_external(doc_id, "ready", "", external_doc_id="rd-9", content_hash="h3") is True
+    assert s.get_document(doc_id)["status"] == "ready"
+    assert s.reset_for_reindex(doc_id, expect=dict(s.get_document(doc_id), mtime=-1)) is False  # 版本对不上
+    assert s.reset_for_reindex(doc_id, expect=dict(s.get_document(doc_id), status="source_missing")) is False  # 状态变了
+    assert s.reset_for_reindex(doc_id, expect=s.get_document(doc_id)) is True
+    d = s.get_document(doc_id)
+    assert d["external_doc_id"] == "" and d["status"] == "pending"
+    snap = s.claim(doc_id)
+    s.set_external_doc_id("rd-1", snapshot=snap, content_hash="h2")
     assert s.find_document_by_external_id(kb["id"], "rd-1")["id"] == doc_id
     s._w.execute("UPDATE kb_documents SET content_hash='' WHERE id=?", (doc_id,))  # 换内容后旧映射不作数
     assert s.find_document_by_external_id(kb["id"], "rd-1") is None
     s._w.execute("UPDATE kb_documents SET content_hash='h1' WHERE id=?", (doc_id,))
     assert [r["id"] for r in s.list_external_indexing()] == [doc_id]
+    # 每个平台各取 limit 份：另一个平台积压再多也挤不掉这一份
+    p2 = s.create_platform(engine="weknora", name="第二个", config_json=cfg, created_by="admin")
+    kb2 = s.create_collection(owner_user_id="u", name="外部库2", engine="weknora", platform_id=p2["id"], external_kb_id="kb-remote-2")
+    src2 = s.get_or_create_source(kb2["id"])
+    for i in range(3):
+        did = s.upsert_document(kb_id=kb2["id"], source_id=src2["id"], path=f"{i}.md", title="x", mtime=1, size=1)[0]
+        s.set_external_doc_id(f"r2-{i}", snapshot=s.claim(did), status="indexing", content_hash="h")
+    rows = s.list_external_indexing(limit=2)
+    assert sorted(r["platform_id"] for r in rows) == sorted([p["id"], p2["id"], p2["id"]])
+    s.delete_collection(kb2["id"])
+    s.delete_platform(p2["id"])
+    # 插行时平台快照对不上：拒绝
+    from blade_hub.kb.store import PlatformChanged
+
+    with pytest.raises(PlatformChanged):
+        s.create_collection(owner_user_id="u", name="晚到", engine="weknora", platform_id=p["id"], external_kb_id="x", platform_snapshot=("{}", "1999"))
+    cur = s.get_platform(p["id"])
+    s.delete_collection(s.create_collection(owner_user_id="u", name="准时", engine="weknora", platform_id=p["id"], external_kb_id="x", platform_snapshot=(cur["config_json"], cur["created_at"]))["id"])
     s.delete_collection(kb["id"])
     assert s.delete_platform(p["id"], expect_created_at="1999") is False  # 不是读到的那一代
     assert s.delete_platform(p["id"], expect_created_at=s.get_platform(p["id"])["created_at"]) is True
@@ -1750,7 +1795,7 @@ class _FakeEngine:
     def __init__(self):
         from blade_hub.kb.engines import Capabilities
 
-        self.caps = Capabilities(min_version="1.0.0")
+        self.caps = Capabilities(min_version="1.0.0", doc_filter=True)
         self.calls: list[str] = []
         self.fail_at: str | None = None
         self.kbs: set[str] = set()
@@ -1769,10 +1814,11 @@ class _FakeEngine:
 
     async def create_kb(self, cfg, name, description):
         self._step("create_kb")
-        self.kbs.add("rk-1")
         self.names = getattr(self, "names", {})
-        self.names[name] = "rk-1"
-        return "rk-1"
+        rid = f"rk-{len(self.names) + 1}"
+        self.kbs.add(rid)
+        self.names[name] = rid
+        return rid
 
     async def find_kb(self, cfg, name):
         self._step("find_kb")
@@ -1787,7 +1833,7 @@ class _FakeEngine:
         from blade_hub.kb.engines import IngestResult
 
         self._step("ingest")
-        assert kb["external_kb_id"] == "rk-1"
+        assert kb["external_kb_id"] in self.kbs
         self.text = data.decode()
         return IngestResult(status="indexing", external_doc_id="rd-1")
 
@@ -1896,7 +1942,8 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
     assert r.json()["probe_ok"] is False and "no delete perm" in r.json()["probe_error"]
     fake_engine.delete_kb = orig_delete
-    await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    r = await c.post(f"/api/kb/admin/platforms/{p['id']}/probe", headers=api["admin"])
+    assert r.json()["probe_ok"] is True, r.json()["probe_error"]
 
     # PATCH：只传 *** / 同值不算改配置，探测结果保留
     r = await c.patch(f"/api/kb/admin/platforms/{p['id']}", json={"config": {"base_url": "http://wk:8080", "api_key": "***"}}, headers=api["admin"])
@@ -1928,3 +1975,280 @@ async def test_admin_platform_crud_probe_and_freeze(api, fake_engine):
     cur = store.get_platform(p["id"])
     assert store.update_platform(p["id"], only_if_config=cur["config_json"], only_if_created_at="1999", probe_ok=True) is None
     assert store.update_platform(p["id"], only_if_config=cur["config_json"], only_if_created_at=cur["created_at"], probe_ok=True)["probe_ok"] == 1
+
+
+class _FakeStore(_FakeEngine):
+    """带状态的假引擎：文档先 indexing，被问过一次状态才 ready；检索命中所有已 ready 的文档。"""
+
+    def __init__(self):
+        super().__init__()
+        self.docs: dict[str, dict] = {}  # ext_id → {"kb", "text", "polls"}
+        self.seq = 0
+        self.dup_of: str | None = None
+
+    async def ingest(self, cfg, kb, doc, data):
+        from blade_hub.kb.engines import IngestResult
+
+        self._step("ingest")
+        if self.dup_of:
+            return IngestResult(status="indexing", external_doc_id=self.dup_of, error="duplicate")
+        self.seq += 1
+        ext = f"rd-{self.seq}"
+        self.docs[ext] = {"kb": kb["external_kb_id"], "text": data.decode(), "polls": 0}
+        return IngestResult(status="indexing", external_doc_id=ext)
+
+    async def doc_status(self, cfg, ext_kb, ext_doc):
+        from blade_hub.kb.engines import DocStatus
+
+        self._step("doc_status")
+        d = self.docs.get(ext_doc)
+        if d is None:
+            return DocStatus(status="failed", error="gone")
+        d["polls"] += 1
+        return DocStatus(status="ready" if d["polls"] >= 1 else "indexing")
+
+    async def delete_doc(self, cfg, ext_kb, ext_doc):
+        self.calls.append("delete_doc")
+        self.docs.pop(ext_doc, None)
+
+    async def delete_kb(self, cfg, ext):
+        await super().delete_kb(cfg, ext)
+        self.docs = {k: v for k, v in self.docs.items() if v["kb"] != ext}
+        self.seq = 0
+
+    async def search(self, cfg, ids, query, top_k, external_doc_ids=None):
+        from blade_hub.kb.engines import EngineHit
+
+        self._step("search")
+        self.last_filter = external_doc_ids
+        return [
+            EngineHit(external_kb_id=d["kb"], external_doc_id=ext, chunk_id=f"fake:{ext}:0", text=d["text"], raw_score=0.01)
+            for ext, d in self.docs.items() if d["kb"] in ids and query in d["text"]
+        ]
+
+
+@pytest.fixture
+def fake_platform(api, fake_engine, monkeypatch):
+    """登记 + 探测通过一个 fake 平台，换成带状态的假引擎。"""
+    from blade_hub.kb import engines
+
+    eng = _FakeStore()
+    monkeypatch.setitem(engines._REGISTRY, "fake", eng)
+    monkeypatch.setattr(settings, "kb_external_sweep_interval", 0.05)
+    return eng
+
+
+async def test_external_kb_end_to_end(api, fake_platform):
+    c, eng = api["c"], fake_platform
+    r = await c.post("/api/kb/admin/platforms", json={"engine": "fake", "name": "WK", "config": {"base_url": "http://wk", "api_key": "sk-1"}}, headers=api["admin"])
+    pid = r.json()["id"]
+    # 没探测通过不能选
+    assert (await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])).status_code == 400
+    assert (await c.post(f"/api/kb/admin/platforms/{pid}/probe", headers=api["admin"])).json()["probe_ok"] is True
+    assert (await c.get("/api/kb/platforms", headers=api["alice"])).json()[0]["id"] == pid
+
+    r = await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])
+    assert r.status_code == 201, r.text
+    kb = r.json()
+    assert kb["engine"] == "fake" and kb["platform_id"] == pid and kb["platform_name"] == "WK"
+    assert "external_kb_id" not in kb and "user_key" not in kb
+    assert len(eng.kbs) == 1  # 探测的临时库已删，只剩这个库的
+    # 同名：不会去远端再建一个
+    eng.calls.clear()
+    assert (await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])).status_code == 409
+    assert "create_kb" not in eng.calls
+    # 上次建远端成功但响应丢了（bh 没插行）：重试按名反查认领，不再 create_kb
+    eng.calls.clear()
+    eng.names["blade-kb-" + api["alice_id"] + "-lost"] = "rk-lost"
+    eng.kbs.add("rk-lost")
+    r = await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])
+    assert r.status_code == 201 and eng.calls == ["find_kb"]
+    lost_id = r.json()["id"]
+    # 反查到的远端库已被本地库引用（rk-lost 现在归 lost）：另建一个同远端名的库不能共用，得重新 create_kb
+    eng.calls.clear()
+    eng.names["blade-kb-" + api["alice_id"] + "-lost2"] = "rk-lost"
+    r2 = await c.post("/api/kb", json={"name": "lost2", "platform_id": pid}, headers=api["alice"])
+    assert r2.status_code == 201 and eng.calls == ["find_kb", "create_kb"]
+    # 同名 UNIQUE 冲突时只回滚本次新建的远端库；认领来的不删
+    eng.calls.clear()
+    assert (await c.post("/api/kb", json={"name": "lost", "platform_id": pid}, headers=api["alice"])).status_code == 409
+    assert "delete_kb" not in eng.calls
+    # 并发同名：我新建的远端库被对方按名反查认领并先插了行 → 我插行失败时不能删它
+    orig_create_kb = eng.create_kb
+
+    async def create_and_let_other_adopt(cfg, name, desc):
+        rid = await orig_create_kb(cfg, name, desc)
+        api["store"].create_collection(owner_user_id=api["alice_id"], name="race", engine="fake", platform_id=pid, external_kb_id=rid)
+        return rid
+
+    eng.create_kb = create_and_let_other_adopt
+    eng.calls.clear()
+    assert (await c.post("/api/kb", json={"name": "race", "platform_id": pid}, headers=api["alice"])).status_code == 409
+    assert "delete_kb" not in eng.calls
+    eng.create_kb = orig_create_kb
+    race_id = [k["id"] for k in api["store"].list_collections(api["alice_id"], scope="mine") if k["name"] == "race"][0]
+    assert (await c.delete(f"/api/kb/{race_id}", headers=api["alice"])).status_code == 204
+    for i in (lost_id, r2.json()["id"]):
+        assert (await c.delete(f"/api/kb/{i}", headers=api["alice"])).status_code == 204
+    assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).json()["platform_name"] == "WK"
+
+    # 上传：worker 传到平台后置 indexing，巡检问到 ready
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", "毛利率为什么下降".encode(), "text/markdown"))], headers=api["alice"])
+    assert r.status_code == 202, r.text
+    doc = r.json()[0]
+    await api["drain"]()
+    d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["status"] == "ready", d
+    assert eng.docs["rd-1"]["text"] == "毛利率为什么下降"
+    # 扩展名按引擎能力表（fake 没声明 → 退回本地那套）；外部库没有「无扩展名按纯文本」的兜底
+    assert (await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("x.exe", b"1", "application/octet-stream"))], headers=api["alice"])).status_code == 415
+    assert (await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("README", b"plain", "text/plain"))], headers=api["alice"])).status_code == 415
+
+    # 检索：外部命中映射回 bh 的 doc，chunk_id 是字符串；只搜 ready 的（白名单下推）
+    r = await c.post(f"/api/kb/{kb['id']}/search", json={"q": "毛利率"}, headers=api["alice"])
+    hits = r.json()["hits"]
+    assert len(hits) == 1 and hits[0]["doc_id"] == doc["id"] and hits[0]["chunk_id"] == "fake:rd-1:0" and hits[0]["meta"]["engine"] == "fake"
+    assert eng.last_filter == ["rd-1"]
+    # 混合检索：本地库 + 外部库按名次交错
+    r = await c.post("/api/kb", json={"name": "loc"}, headers=api["alice"])
+    loc = r.json()
+    await c.post(f"/api/kb/{loc['id']}/upload", files=[("files", ("b.md", "# 本地\n\n本地库的毛利率".encode(), "text/markdown"))], headers=api["alice"])
+    await api["drain"]()
+    r = await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["alice"])
+    assert sorted(h["kb_id"] for h in r.json()["hits"]) == sorted([kb["id"], loc["id"]])
+    # 平台挂了：外部这一路返回空，本地照常
+    eng.fail_at = "search"
+    r = await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["alice"])
+    assert [h["kb_id"] for h in r.json()["hits"]] == [loc["id"]]
+    eng.fail_at = None
+
+    # 全量重建 / 改切片设置只重排本地库的文档，外部库的不动（远端切片和本地规则无关）
+    eng.calls.clear()
+    assert (await c.post("/api/kb/admin/reindex-all", headers=api["admin"])).json()["queued"] == 1
+    await api["drain"]()
+    assert "ingest" not in eng.calls and "delete_doc" not in eng.calls
+    assert (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "ready"
+    assert (await c.patch(f"/api/kb/{kb['id']}", json={"chunk_mode": "fixed"}, headers=api["alice"])).status_code == 200
+    assert (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()["status"] == "ready"
+
+    # 平台解析失败（如密钥解不开）：外部这一路返回空，本地照常，不 500
+    from blade_hub.kb import external as _ext
+
+    def bad_resolve(store, kb):
+        raise RuntimeError("key rotated")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_ext, "resolve", bad_resolve)
+        r = await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["alice"])
+    assert r.status_code == 200 and [h["kb_id"] for h in r.json()["hits"]] == [loc["id"]]
+
+    # 去重：平台说「已有 rd-1」→ 另一行判 failed，不让两行指向同一个远端文档
+    eng.dup_of = "rd-1"
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("copy.md", "毛利率为什么下降".encode(), "text/markdown"))], headers=api["alice"])
+    await api["drain"]()
+    d2 = (await c.get(f"/api/kb/{kb['id']}/documents/{r.json()[0]['id']}", headers=api["alice"])).json()
+    assert d2["status"] == "failed" and "a.md" in d2["error"]
+    eng.dup_of = None
+
+    # 同名重传换了内容：旧远端 id 作废（删旧传新），不会拿旧 id 去等
+    eng.calls.clear()
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", "毛利率换了内容".encode(), "text/markdown"))], headers=api["alice"])
+    assert r.status_code == 202 and r.json()[0]["id"] == doc["id"]
+    await api["drain"]()
+    d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["status"] == "ready" and eng.calls[:2] == ["delete_doc", "ingest"]
+    assert "rd-1" not in eng.docs and eng.docs["rd-2"]["text"] == "毛利率换了内容"
+    # 再传一遍同样内容：mtime/size 没变 → 不重排（原有幂等）；即使排了也因 hash 相同不重传
+    eng.calls.clear()
+    store = api["store"]
+    store.set_document_status(doc["id"], "pending")
+    await api["drain"]()
+    assert "ingest" not in eng.calls and store.get_document(doc["id"])["external_doc_id"] == "rd-2"
+
+    # 重建索引：删远端 + 清 id + 重传
+    eng.calls.clear()
+    assert (await c.post(f"/api/kb/{kb['id']}/documents/{doc['id']}/reindex", headers=api["alice"])).status_code == 202
+    await api["drain"]()
+    d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
+    assert d["status"] == "ready" and eng.calls[0] == "delete_doc" and "rd-2" not in eng.docs and "rd-3" in eng.docs
+
+    # 平台侧还在解析（行 indexing 但已有远端 id）时删文档：源文件不能留成孤儿，网盘刷新也不该被「正在索引」挡住
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("polling.md", "毛利率 polling".encode(), "text/markdown"))], headers=api["alice"])
+    pdoc = r.json()[0]["id"]
+    store.set_external_doc_id("rd-polling", snapshot=store.claim(pdoc), status="indexing", content_hash="hp")
+    ppath = store.get_document(pdoc)["local_path"]
+    assert Path(ppath).exists()
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{pdoc}", headers=api["alice"])).status_code == 204
+    assert not Path(ppath).exists()
+
+    # 删文档：先删远端；删远端期间行被换成新远端 id → 不删行，409
+    orig_delete_doc = eng.delete_doc
+
+    async def swap_then_delete(cfg, ext_kb, ext_doc):
+        await orig_delete_doc(cfg, ext_kb, ext_doc)
+        # 模拟同名重传抢在删行之前换了内容（mtime/size 变、远端 id 还是旧的）
+        store._w.execute("UPDATE kb_documents SET mtime=mtime+1, content_hash='' WHERE id=?", (doc["id"],))
+
+    eng.delete_doc = swap_then_delete
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 409
+    eng.delete_doc = orig_delete_doc
+    assert store.get_document(doc["id"])["external_doc_id"] == "rd-3"
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).status_code == 204
+    assert "rd-3" not in eng.docs
+    orig = eng.delete_kb
+
+    async def boom(cfg, ext):
+        raise RuntimeError("platform down")
+
+    eng.delete_kb = boom
+    r = await c.delete(f"/api/kb/{kb['id']}", headers=api["alice"])
+    assert r.status_code == 502 and "platform down" in r.text
+    assert (await c.get(f"/api/kb/{kb['id']}", headers=api["alice"])).status_code == 200
+    eng.delete_kb = orig
+    assert (await c.delete(f"/api/kb/{kb['id']}", headers=api["alice"])).status_code == 204
+    assert eng.kbs == set()
+    # 平台现在没引用了，可以删
+    assert (await c.delete(f"/api/kb/admin/platforms/{pid}", headers=api["admin"])).status_code == 204
+
+
+async def test_external_sweep_timeout_and_restart(api, fake_platform, monkeypatch):
+    """平台侧一直不 ready：超过 KB_EXTERNAL_INDEX_TIMEOUT 标 failed；重启不会把已上传的打回 pending。"""
+    from blade_hub.kb.pipeline import get_indexer, get_store
+
+    c, eng = api["c"], fake_platform
+    r = await c.post("/api/kb/admin/platforms", json={"engine": "fake", "name": "WK", "config": {"base_url": "http://wk", "api_key": "sk-1"}}, headers=api["admin"])
+    pid = r.json()["id"]
+    await c.post(f"/api/kb/admin/platforms/{pid}/probe", headers=api["admin"])
+    kb = (await c.post("/api/kb", json={"name": "ext", "platform_id": pid}, headers=api["alice"])).json()
+
+    async def never_ready(cfg, ext_kb, ext_doc):
+        from blade_hub.kb.engines import DocStatus
+
+        return DocStatus(status="indexing")
+
+    eng.doc_status = never_ready
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("a.md", b"x", "text/markdown"))], headers=api["alice"])
+    doc_id = r.json()[0]["id"]
+    store = get_store()
+    idx = get_indexer()
+    await idx.process(store.next_pending())
+    d = store.get_document(doc_id)
+    assert d["status"] == "indexing" and d["external_doc_id"] == "rd-1"
+    assert await idx.sweep_external() == 0 and store.get_document(doc_id)["status"] == "indexing"
+    assert store.reset_stuck_indexing() == 0  # 已在平台侧，重启不重排
+    # 重启后 worker 再取到它（reindex-all 之类打回 pending）也不会重传
+    store.set_document_status(doc_id, "pending")
+    eng.calls.clear()
+    await idx.process(store.next_pending())
+    assert "ingest" not in eng.calls and store.get_document(doc_id)["external_doc_id"] == "rd-1"
+    monkeypatch.setattr(settings, "kb_external_index_timeout", -1)
+    # 超时也走 (远端 id, hash) CAS：先把行换成新内容（hash 清空）再巡检，不该被标失败
+    src = store.get_or_create_source(kb["id"])
+    lp = store.get_document(doc_id)["local_path"]
+    store.upsert_document(kb_id=kb["id"], source_id=src["id"], path="a.md", title="a.md", mtime=9, size=9, local_path=lp)
+    store.claim(doc_id)
+    assert await idx.sweep_external() == 0 and store.get_document(doc_id)["status"] == "indexing"
+    store.reset_stuck_indexing()
+    await idx.process(store.next_pending())  # 重传后 (id, hash) 成对
+    assert await idx.sweep_external() == 1
+    assert store.get_document(doc_id)["status"] == "failed"
