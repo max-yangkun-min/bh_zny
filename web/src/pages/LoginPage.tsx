@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { buildAuthorizeUrl } from "../api/authClient";
+import { useBranding } from "../branding/BrandingContext";
 
 const providerLabels: Record<string, string> = {
   casdoor: "登录",
@@ -12,6 +13,8 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { authEnabled, initialized, loading, providers, user } = useAuth();
+  const { branding } = useBranding();
+  const brandName = branding.name || "Blade Hub";
   const autoLoginStarted = useRef(false);
 
   const next = useMemo(() => {
@@ -67,10 +70,10 @@ export default function LoginPage() {
             <span>OAuth Consumer</span>
           </div>
           <h1 className="mt-6 text-4xl font-black tracking-tight text-gray-50">
-            登录 Blade Hub
+            登录 {brandName}
           </h1>
           <p className="mt-4 max-w-xl text-base leading-7 text-gray-400">
-            通过 Casdoor 统一身份进入 Blade Hub，浏览器会跳转到中心认证页完成授权。
+            通过 Casdoor 统一身份进入 {brandName}，浏览器会跳转到中心认证页完成授权。
           </p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2">
             <div className="rounded-2xl border border-gray-800 bg-black/20 p-5">
