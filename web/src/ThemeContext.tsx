@@ -38,8 +38,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("theme", theme);
-  }, [theme]);
+    if (modeOverride) {
+      localStorage.setItem("theme", modeOverride);
+    } else {
+      localStorage.removeItem("theme");
+    }
+  }, [theme, modeOverride]);
 
   const toggle = () => setModeOverride((current) => {
     const active = current ?? preset.mode;
