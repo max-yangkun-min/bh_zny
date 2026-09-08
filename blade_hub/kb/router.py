@@ -198,6 +198,12 @@ async def _external_call(kb: dict, fn, what: str) -> None:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{what}失败：{exc}") from exc
 
 
+def _worker_busy(doc: dict) -> bool:
+    """行是不是正被 worker 拿着：indexing 且还没传到平台。外部引擎传完就走了（行在等平台解析，可能要几小时），
+    这段时间刷新 / 重建 / 删除都该放行——上传期间那几秒才是真的「正在索引」。"""
+    return doc["status"] == "indexing" and not (doc.get("external_doc_id") and doc.get("content_hash"))
+
+
 def _supported_ext(kb: dict) -> frozenset[str]:
     """上传能收哪些扩展名：本地按解析器，外部按引擎能力表。"""
     if kb.get("engine", "local") == "local":
@@ -227,7 +233,10 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
         if await asyncio.to_thread(store.collection_exists, user_id, body.name):
             raise HTTPException(status.HTTP_409_CONFLICT, f"已有同名知识库: {body.name}")
         engine_name = platform["engine"]
-        engine, cfg = await asyncio.to_thread(_resolve, store, {"engine": engine_name, "platform_id": platform["id"]})
+        try:
+            engine, cfg = await asyncio.to_thread(_resolve, store, {"engine": engine_name, "platform_id": platform["id"]})
+        except Exception as exc:  # noqa: BLE001 — 密钥解不开 / 平台刚被删：给个能看懂的错，不 500
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"平台 {platform['name']} 的配置无法使用：{exc}") from exc
         # 先建远端再插行（设计 §5）：远端库名带 bh 标记且确定，上一次建了但响应丢了的话这次按名反查认领，不重复建
         remote_name = f"blade-kb-{user_id or 'anon'}-{body.name}"
         created_here = False
@@ -1071,7 +1080,7 @@ async def refresh_document(kb_id: int, doc_id: int, request: Request, user_id: s
     doc = await _get_doc_or_404(kb_id, doc_id, user_id)
     if doc["source_type"] != "bos":
         raise HTTPException(status.HTTP_409_CONFLICT, "手动上传的文档没有网盘来源，请重新上传")
-    if doc["status"] == "indexing":
+    if _worker_busy(doc):
         raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")
     bos = BosFiles.from_request(request)
     try:
@@ -1097,7 +1106,7 @@ async def refresh_all(kb_id: int, request: Request, user_id: str | None = Depend
     total = 0  # 整批字节上限同 from-bos：很多小文件同时变大不能一次拉几十 GB
     async with bos.client() as client:
         for doc in docs:
-            if doc["status"] == "indexing":
+            if _worker_busy(doc):
                 # 正在索引的这份不动（换文件会让 worker 的 CAS 白跑）；如实报 skipped，
                 # 让用户知道要再刷一次，而不是谎称 unchanged。
                 out.skipped += 1
@@ -1144,7 +1153,7 @@ async def reindex_document(kb_id: int, doc_id: int, user_id: str | None = Depend
         raise HTTPException(status.HTTP_409_CONFLICT, "文档没有源文件，无法重新索引；请重新上传")
     if doc["status"] == "source_missing":
         raise HTTPException(status.HTTP_409_CONFLICT, "网盘里已不存在这份文件，不能重建索引；请从网盘刷新或删除该文档")
-    if doc["status"] == "indexing":
+    if _worker_busy(doc):
         # 正在跑的 worker 拿着 claim() 时的快照；这时候把行改回 pending 会让它随后的 CAS
         # 校验失败、白跑一轮。索引中直接拒绝，等它跑完（很快）再重试。
         raise HTTPException(status.HTTP_409_CONFLICT, "文档正在索引中，请稍后再试")

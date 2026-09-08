@@ -71,6 +71,13 @@ def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
     return " OR ".join(f'"{t}"' for t in dict.fromkeys(t for t in toks if t))
 
 
+def _worker_held(row: Any) -> bool:
+    """这一行的源文件是不是正被 worker 拿着（claim 后还没跑完）：indexing 且没在平台侧。
+    外部引擎的行传到平台后 worker 就走了，行还是 indexing 但只是在等巡检——(远端 id, hash) 成对就是这种，
+    源文件没人再读，删行时要一起删。"""
+    return row["status"] == "indexing" and not (row["external_doc_id"] and row["content_hash"])
+
+
 class PlatformChanged(RuntimeError):
     """建外部库时平台在中途被改 / 被删。"""
 
@@ -423,7 +430,8 @@ class KBStore:
         """级联删文档、切片、源文件（indexing 态的文件留给 worker 收尾）。"""
         with self._lock:
             pending_uploads = self._w.execute(
-                "SELECT local_path, status FROM kb_documents WHERE kb_id=? AND local_path != ''", (kb_id,)
+                "SELECT local_path, status, external_doc_id, content_hash FROM kb_documents WHERE kb_id=? AND local_path != ''",
+                (kb_id,),
             ).fetchall()
             self._w.execute("BEGIN")
             try:
@@ -756,7 +764,8 @@ class KBStore:
         中间行可能被同名重传换成了新内容——远端 id 可能还没换；同一秒内同大小重传 mtime/size 也不变，local_path 每次上传都是新的）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, local_path, status, external_doc_id, mtime, size FROM kb_documents WHERE id=?", (doc_id,)
+                "SELECT id, local_path, status, external_doc_id, content_hash, mtime, size FROM kb_documents WHERE id=?",
+                (doc_id,),
             ).fetchone()
             if not row:
                 return False
@@ -785,7 +794,7 @@ class KBStore:
         """
         for r in rows:
             local_path = r["local_path"]
-            if local_path and (force or r["status"] != "indexing"):
+            if local_path and (force or not _worker_held(r)):
                 try:
                     Path(local_path).unlink(missing_ok=True)
                 except OSError:

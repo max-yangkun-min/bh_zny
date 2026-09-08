@@ -2172,6 +2172,15 @@ async def test_external_kb_end_to_end(api, fake_platform):
     d = (await c.get(f"/api/kb/{kb['id']}/documents/{doc['id']}", headers=api["alice"])).json()
     assert d["status"] == "ready" and eng.calls[0] == "delete_doc" and "rd-2" not in eng.docs and "rd-3" in eng.docs
 
+    # 平台侧还在解析（行 indexing 但已有远端 id）时删文档：源文件不能留成孤儿，网盘刷新也不该被「正在索引」挡住
+    r = await c.post(f"/api/kb/{kb['id']}/upload", files=[("files", ("polling.md", "毛利率 polling".encode(), "text/markdown"))], headers=api["alice"])
+    pdoc = r.json()[0]["id"]
+    store.set_external_doc_id("rd-polling", snapshot=store.claim(pdoc), status="indexing", content_hash="hp")
+    ppath = store.get_document(pdoc)["local_path"]
+    assert Path(ppath).exists()
+    assert (await c.delete(f"/api/kb/{kb['id']}/documents/{pdoc}", headers=api["alice"])).status_code == 204
+    assert not Path(ppath).exists()
+
     # 删文档：先删远端；删远端期间行被换成新远端 id → 不删行，409
     orig_delete_doc = eng.delete_doc
 
