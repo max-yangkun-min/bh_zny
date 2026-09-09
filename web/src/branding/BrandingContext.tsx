@@ -18,18 +18,21 @@ function applyBranding(branding: BrandingInfo, updateFavicon: boolean): void {
   // 用户级 favicon 可能包含租户/用户信息。匿名请求只用于渲染公开
   // branding，不应把它写入标签页；只有 /me（已登录）成功后才更新。
   if (updateFavicon) {
-    const favicon = document.querySelector<HTMLLinkElement>(
-      'link[rel="icon"][data-branding="true"]',
-    );
-    if (favicon) favicon.href = branding.logoUrl || "/favicon.png";
+    const href = branding.logoUrl || "/favicon.png";
+    document
+      .querySelectorAll<HTMLLinkElement>('link[rel~="icon"][data-branding="true"]')
+      .forEach((favicon) => {
+        favicon.href = href;
+      });
   }
 }
 
 function resetFavicon(): void {
-  const favicon = document.querySelector<HTMLLinkElement>(
-    'link[rel="icon"][data-branding="true"]',
-  );
-  if (favicon) favicon.href = "/favicon.png";
+  document
+    .querySelectorAll<HTMLLinkElement>('link[rel~="icon"][data-branding="true"]')
+    .forEach((favicon) => {
+      favicon.href = "/favicon.png";
+    });
 }
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
