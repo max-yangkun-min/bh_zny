@@ -12,13 +12,24 @@ const BrandingContext = createContext<BrandingContextValue>({
   branding: DEFAULT_BRANDING,
 });
 
-function applyBranding(branding: BrandingInfo): void {
+function applyBranding(branding: BrandingInfo, updateFavicon: boolean): void {
   const name = branding.name || "Blade Hub";
   document.title = name;
+  // 用户级 favicon 可能包含租户/用户信息。匿名请求只用于渲染公开
+  // branding，不应把它写入标签页；只有 /me（已登录）成功后才更新。
+  if (updateFavicon) {
+    const favicon = document.querySelector<HTMLLinkElement>(
+      'link[rel="icon"][data-branding="true"]',
+    );
+    if (favicon) favicon.href = branding.logoUrl || "/favicon.png";
+  }
+}
+
+function resetFavicon(): void {
   const favicon = document.querySelector<HTMLLinkElement>(
     'link[rel="icon"][data-branding="true"]',
   );
-  if (favicon) favicon.href = branding.logoUrl || "/favicon.png";
+  if (favicon) favicon.href = "/favicon.png";
 }
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
@@ -27,12 +38,13 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    if (!user) resetFavicon();
     const request = user ? readMyBranding() : readPublicBranding();
     void request
       .then((next) => {
         if (cancelled) return;
         setBranding(next);
-        applyBranding(next);
+        applyBranding(next, Boolean(user));
       })
       .catch(() => {
         // Keep the current branding when the request fails.
