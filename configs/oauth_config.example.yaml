@@ -75,3 +75,11 @@ cookie:
 
 jwks_cache_ttl_seconds: 300
 callback_base_url: null   # 一般不用，仅在 request 完全没 Host 时才兜底
+
+# 在线吊销校验（blade-auth-client 0.4.18+；默认开启）。
+# 每次 token 本地验签后，SDK 会向 blade-oauth /oauth/introspect 查询该会话是否仍有效；
+# 其他服务登出后，本服务最迟在缓存 TTL 内返回 401，前端随后回到 OAuth 登录页。
+# OAuth 暂时不可达时 SDK 会 fail-open（放行并记录告警），避免 SSO 短暂故障导致全站掉线。
+# verify:
+#   revocation_check: online
+#   revocation_cache_ttl_seconds: 5
