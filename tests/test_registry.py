@@ -129,9 +129,45 @@ def test_plugin_app_badge_ignores_plain_docs_html():
     assert validate_artifact(PLUGIN, {**OK_PLUGIN, "ui/app.html": b"<html>"}).extras["has_app"] is True
 
 
-def test_plugin_rejects_namespace_dir_that_is_not_reverse_dns():
+def test_plugin_allows_author_organized_code_dirs():
+    """插件作者可以自组织代码目录（server/、lib/、py/…），不用把 .py 全平铺在包根。"""
+    for path in (
+        "server/mcp_server.py",
+        "server/client.py",
+        "server/run.sh",
+        "lib/util.py",
+        "py/entry.py",
+        "server/pkg/mod.py",
+        "cn.com.bladeai.agent/config.schema.json",
+    ):
+        body = b"x = 1" if path.endswith(".py") else b"x"
+        validate_artifact(PLUGIN, {**OK_PLUGIN, path: body})
+
+
+@pytest.mark.parametrize(
+    "path,fragment",
+    [
+        # 目录名放行 ≠ 文件类型放行：后缀白名单仍然是内容门槛
+        ("secrets/token.exe", "不允许的文件"),
+        ("lib/native.so", "不允许的文件"),
+        # 只会增重的目录不放进包里
+        ("node_modules/pkg.json", "不允许的文件"),
+        ("dist/plugin.json", "不允许的文件"),
+        # 目录名本身要合规（不以 . 或 _ 开头、不含空格）
+        ("__pycache__/x.json", "非法路径"),
+        (".venv/pyvenv.json", "非法路径"),
+        ("a b/x.md", "非法路径"),
+    ],
+)
+def test_plugin_free_dirs_still_enforce_rules(path, fragment):
+    with pytest.raises(ArtifactError, match=fragment):
+        validate_artifact(PLUGIN, {**OK_PLUGIN, path: b"x"})
+
+
+def test_workflow_dirs_stay_locked():
+    """放宽只针对插件包：workflow/hook 仍然只认自己的目录白名单。"""
     with pytest.raises(ArtifactError, match="不允许的文件"):
-        validate_artifact(PLUGIN, {**OK_PLUGIN, "secrets/token.json": _j({})})
+        validate_artifact(WORKFLOW, {**OK_CODE, "server/main.py": b"x"})
 
 
 def test_workflow_derives_main_py_for_dsl_only():

@@ -299,7 +299,7 @@ def _hook_extra(files: dict[str, bytes], manifest: dict) -> dict:
 PLUGIN = RegistryKind(
     slug="plugins", label="插件", manifest="plugin.json",
     allowed_dirs=("skills", "assets", "docs", "ui"), validate_extra=_plugin_extra,
-    allowed_suffixes=PLUGIN_SUFFIXES, allowed_dir_re=NAMESPACE_DIR_RE,
+    allowed_suffixes=PLUGIN_SUFFIXES, allowed_dir_re=NAMESPACE_DIR_RE, free_dirs=True,
 )
 WORKFLOW = RegistryKind(
     slug="workflows", label="工作流", manifest="workflow.json",
