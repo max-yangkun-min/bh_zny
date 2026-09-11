@@ -9,9 +9,20 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 from .flow import FlowError, compile_flow, parse_flow
-from .kinds import HOOK_EVENTS, NAME_RE, RegistryKind, path_allowed
+from .kinds import (
+    HOOK_EVENTS,
+    NAME_RE,
+    NAMESPACE_DIR_RE,
+    PLUGIN_SUFFIXES,
+    RegistryKind,
+    path_allowed,
+)
 from .limits import LIMITS
 
 
@@ -115,6 +126,10 @@ def validate_artifact(kind: RegistryKind, files: dict[str, bytes], *, name: str 
         raise ArtifactError(f"version 超过 {LIMITS.version_chars} 字符")
 
     extras = kind.validate_extra(files, manifest)
+    # 插件的显示名在 extensions 命名空间里,不在顶层——由 kind 校验器取出后覆盖
+    kind_display = extras.pop("display_name", "")
+    if isinstance(kind_display, str) and kind_display.strip():
+        display_name = kind_display.strip()[: LIMITS.display_name_chars]
     if len(json.dumps(extras, ensure_ascii=False).encode("utf-8")) > LIMITS.extras_bytes:
         # 目前只有 hook 的 rules 可能撑大 extras:超限时丢掉重字段保底,
         # 详情页时间线降级,列表/同步的行大小从此有硬上限
@@ -144,13 +159,71 @@ def _check_path(kind: RegistryKind, path: str) -> None:
 # -------------------------------------------------------- kind 专属校验 ----
 
 
+#: 平台自己解释的扩展命名空间——显示元数据、配置声明、MCP 认证都放这里,
+#: 与 ba 的 ``plugin_display`` / ``plugin_config`` / ``plugin_mcp`` 同一个约定。
+BLADE_NAMESPACE = "cn.com.bladeai.agent"
+
+
+@lru_cache(maxsize=None)
+def _schema(name: str) -> dict:
+    return json.loads((Path(__file__).parent / name).read_text("utf-8"))
+
+
+def _schema_error(schema: dict, payload: object, what: str) -> None:
+    err = next(Draft202012Validator(schema).iter_errors(payload), None)
+    if err is None:
+        return
+    where = ".".join(str(part) for part in err.path) or "根对象"
+    raise ArtifactError(f"{what} 不符合 Agent Plugins 1.0.0({where}): {err.message}")
+
+
 def _plugin_extra(files: dict[str, bytes], manifest: dict) -> dict:
+    """按官方 Agent Plugins 1.0.0 schema 卡住插件包。
+
+    与 ba 的 ``validate_plugin_manifest_bytes`` 同一份 schema、同一套归一:未知顶层
+    字段丢弃、``extensions`` 内容不参与核心校验(规范 §8.1 把命名空间内容留给各实现方)。
+    准入必须与运行时同口径——BH 放行而 ba 装不上的包,用户只会看到装不上却查不出原因。
+    """
+    schema = _schema("plugin.schema.json")
+    payload = {k: v for k, v in manifest.items() if k in schema["properties"] and k != "extensions"}
+    # JSON Schema 的 pattern 是 search 语义(``$`` 还放过结尾换行),但通用 NAME_RE 已经
+    # fullmatch 过同一个 name,不必在这里重复兜底
+    _schema_error(schema, payload, "plugin.json")
+
+    if (raw := files.get("mcp.json")) is not None:
+        try:
+            mcp = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ArtifactError(f"mcp.json 不是合法 UTF-8 JSON: {exc}") from exc
+        # 这里必须拒而不是降级:ba 遇到不合规的 mcp.json 只是跳过投影,插件照样装得上,
+        # 但一个工具都没有——作者看不到任何错误,用户看到的是"装了却不能用"
+        _schema_error(_schema("mcp.schema.json"), mcp, "mcp.json")
+        servers = sorted(mcp.get("mcpServers") or {})
+    else:
+        servers = []
+
     skills = sorted(
         p.split("/")[1]
         for p in files
         if p.count("/") == 2 and p.startswith("skills/") and p.endswith("/SKILL.md")
     )
-    return {"skills": skills, "has_mcp": "mcp.json" in files}
+    blade = manifest.get("extensions", {}).get(BLADE_NAMESPACE, {})
+    if not isinstance(blade, dict):
+        blade = {}
+    return {
+        "skills": skills,
+        "has_mcp": "mcp.json" in files,
+        "mcp_servers": servers,
+        "has_config": f"{BLADE_NAMESPACE}/config.schema.json" in files,
+        # 界面资源只认包根与 ui/ 下的 html:docs/ 里的说明文档也是 .html,
+        # 拿它点亮"交互卡片"等于在详情页承诺一个并不存在的能力
+        "has_app": any(
+            p.lower().endswith(".html") and ("/" not in p or p.startswith("ui/")) for p in files
+        ),
+        # 顶层 display_name 在 1.0.0 里是非法字段(ba 直接丢弃),显示名只认命名空间;
+        # 这里连回退值一起给出,避免 BH 列表显示的名字与会话里看到的不是同一个
+        "display_name": name if isinstance(name := blade.get("display_name"), str) and name.strip() else manifest["name"],
+    }
 
 
 def _workflow_extra(files: dict[str, bytes], manifest: dict) -> dict:
@@ -225,7 +298,8 @@ def _hook_extra(files: dict[str, bytes], manifest: dict) -> dict:
 
 PLUGIN = RegistryKind(
     slug="plugins", label="插件", manifest="plugin.json",
-    allowed_dirs=("skills", "assets", "docs"), validate_extra=_plugin_extra,
+    allowed_dirs=("skills", "assets", "docs", "ui"), validate_extra=_plugin_extra,
+    allowed_suffixes=PLUGIN_SUFFIXES, allowed_dir_re=NAMESPACE_DIR_RE,
 )
 WORKFLOW = RegistryKind(
     slug="workflows", label="工作流", manifest="workflow.json",

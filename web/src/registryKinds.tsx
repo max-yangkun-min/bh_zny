@@ -65,7 +65,7 @@ export const PLUGIN_KIND: RegistryKindUI = {
     button: "bg-teal-600 hover:bg-teal-500",
   },
   subtitle: "技能包 + MCP 工具组。安装后新会话自动可用,/ 菜单可选到插件里的技能。",
-  uploadHint: "zip 根目录须有 plugin.json;技能放 skills/<名>/SKILL.md;MCP 放 mcp.json",
+  uploadHint: "zip 根目录须有 plugin.json(Agent Plugins 1.0.0:带 $schema 与 name);技能放 skills/<名>/SKILL.md;MCP 放 mcp.json(server 须带 type)",
   installConfirm: () => null,
   renderInfo: (d) => {
     const skills = (d.extras.skills as string[] | undefined) ?? [];
@@ -74,7 +74,19 @@ export const PLUGIN_KIND: RegistryKindUI = {
         <Row label="技能">
           {skills.length === 0 ? <span className="text-gray-600">无</span> : skills.map((s) => <Badge key={s} tone="teal">{s}</Badge>)}
         </Row>
-        <Row label="MCP 工具组">{d.extras.has_mcp ? <Badge>mcp.json</Badge> : <span className="text-gray-600">无</span>}</Row>
+        <Row label="MCP 工具组">
+          {(() => {
+            const servers = (d.extras.mcp_servers as string[] | undefined) ?? [];
+            if (servers.length > 0) return servers.map((s) => <Badge key={s}>{s}</Badge>);
+            return d.extras.has_mcp ? <Badge>mcp.json</Badge> : <span className="text-gray-600">无</span>;
+          })()}
+        </Row>
+        {(d.extras.has_config as boolean | undefined) ? (
+          <Row label="配置"><Badge tone="teal">安装后需填写</Badge></Row>
+        ) : null}
+        {(d.extras.has_app as boolean | undefined) ? (
+          <Row label="交互卡片"><Badge tone="teal">MCP Apps</Badge></Row>
+        ) : null}
       </div>
     );
   },

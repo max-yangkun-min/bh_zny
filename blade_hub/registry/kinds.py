@@ -18,6 +18,12 @@ HOOK_EVENTS = ("ChatStart", "SkillStart", "PreToolUse", "PostToolUse", "SkillEnd
 # 文件白名单:后缀 + 允许出现的顶层目录。不维护敏感文件黑名单(设计 §2.3 第 2 条)。
 _TEXT_SUFFIXES = (".md", ".json", ".py", ".sh", ".txt", ".yaml", ".yml", ".toml", ".csv")
 _ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+# MCP Apps 的界面资源随包交付(ui:// 由 Host 取回后落成 resourceHTML),插件必须能带 .html。
+PLUGIN_SUFFIXES = _TEXT_SUFFIXES + _ASSET_SUFFIXES + (".html",)
+
+# Agent Plugins 1.0.0 的扩展命名空间目录:反向域名,内容归各实现方解释
+# (本平台读 ``cn.com.bladeai.agent/``)。分发方原样承载,不替别的实现方做删减。
+NAMESPACE_DIR_RE = re.compile(r"^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+){2,}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,12 +38,15 @@ class RegistryKind:
     # 分发时注入的派生文件(DSL workflow 的 main.py);None = 无
     derive_files: Callable[[dict[str, bytes], dict], dict[str, bytes]] | None = None
     allowed_suffixes: tuple[str, ...] = field(default=_TEXT_SUFFIXES + _ASSET_SUFFIXES)
+    # 额外放行的顶层目录形状(插件用它承载扩展命名空间);None = 只认 allowed_dirs
+    allowed_dir_re: re.Pattern[str] | None = None
 
 
 def path_allowed(kind: RegistryKind, path: str) -> bool:
     parts = path.split("/")
     if len(parts) > 1 and parts[0] not in kind.allowed_dirs:
-        return False
+        if kind.allowed_dir_re is None or not kind.allowed_dir_re.fullmatch(parts[0]):
+            return False
     name = parts[-1]
     if name == kind.manifest or name in ("SKILL.md", "mcp.json"):
         return True

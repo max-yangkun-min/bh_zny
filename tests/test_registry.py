@@ -27,7 +27,15 @@ def _flow(steps, **extra) -> dict:
 
 # ------------------------------------------------------------ 准入门 ----
 
-OK_PLUGIN = {"plugin.json": _j({"name": "p1"}), "skills/greet/SKILL.md": b"# greet"}
+PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+
+
+def _manifest(**extra) -> bytes:
+    return _j({"$schema": PLUGIN_SCHEMA, "name": "p1", **extra})
+
+
+OK_PLUGIN = {"plugin.json": _manifest(), "skills/greet/SKILL.md": b"# greet"}
 OK_HOOK = {"hook.json": _j({"name": "h1", "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}})}
 OK_DSL = {
     "workflow.json": _j({"name": "w1", "kind": "dsl"}),
@@ -44,13 +52,21 @@ OK_CODE = {"workflow.json": _j({"name": "w1"}), "main.py": b"print(1)"}
         (PLUGIN, {"plugin.json": b"{"}, "JSON"),
         (PLUGIN, {"plugin.json": _j([])}, "顶层"),
         (PLUGIN, {"plugin.json": _j({"name": "Bad Name"})}, "name"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1", "description": {}})}, "字符串"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1", "keywords": "x"})}, "keywords"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), "../x.md": b""}, "非法路径"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), ".env": b"k=v"}, "非法路径"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), "secrets.env": b"k=v"}, "不允许的文件"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), "bin/tool": b"\0"}, "不允许的文件"),
-        (PLUGIN, {"plugin.json": _j({"name": "p1"}), "x.md": b"a" * (3 * 1024 * 1024 + 1)}, "单文件上限"),
+        (PLUGIN, {"plugin.json": _manifest(description={})}, "字符串"),
+        (PLUGIN, {"plugin.json": _manifest(keywords="x")}, "keywords"),
+        (PLUGIN, {"plugin.json": _manifest(), "../x.md": b""}, "非法路径"),
+        (PLUGIN, {"plugin.json": _manifest(), ".env": b"k=v"}, "非法路径"),
+        (PLUGIN, {"plugin.json": _manifest(), "secrets.env": b"k=v"}, "不允许的文件"),
+        (PLUGIN, {"plugin.json": _manifest(), "bin/tool": b"\0"}, "不允许的文件"),
+        (PLUGIN, {"plugin.json": _manifest(), "x.md": b"a" * (3 * 1024 * 1024 + 1)}, "单文件上限"),
+        # Agent Plugins 1.0.0:BH 放行而 ba 装不上的包,用户只会看到"装不上却查不出原因"
+        (PLUGIN, {"plugin.json": _j({"name": "p1"})}, "\$schema"),
+        (PLUGIN, {"plugin.json": _j({"$schema": PLUGIN_SCHEMA, "name": "bad_name"})}, "Agent Plugins"),
+        # 下划线在通用 NAME_RE 里合法,但官方 name 字符集不收——放行就是 ba 装不上
+        (PLUGIN, {"plugin.json": _j({"$schema": PLUGIN_SCHEMA, "name": "under_score"})}, "Agent Plugins"),
+        (PLUGIN, {**OK_PLUGIN, "mcp.json": _j({"mcpServers": {"t": {"command": "uvx"}}})}, "mcp.json"),
+        (PLUGIN, {**OK_PLUGIN, "mcp.json": _j({"$schema": MCP_SCHEMA, "mcpServers": {"t": {"command": "uvx"}}})}, "mcp.json"),
+        (PLUGIN, {**OK_PLUGIN, "mcp.json": b"{"}, "mcp.json"),
         (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "x"})}, "kind"),
         (WORKFLOW, {"workflow.json": _j({"name": "w1"})}, "main.py"),
         (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "dsl"})}, "flow.json"),
@@ -71,16 +87,51 @@ def test_validate_rejects(kind, files, msg):
 
 
 def test_validate_accepts_and_extracts_extras():
-    assert validate_artifact(PLUGIN, OK_PLUGIN).extras == {"skills": ["greet"], "has_mcp": False}
+    assert validate_artifact(PLUGIN, OK_PLUGIN).extras == {
+        "skills": ["greet"], "has_mcp": False, "mcp_servers": [], "has_config": False, "has_app": False,
+    }
     assert validate_artifact(PLUGIN, {**OK_PLUGIN, "skills/x/docs/SKILL.md": b""}).extras["skills"] == ["greet"]
     assert validate_artifact(WORKFLOW, OK_DSL).extras == {"kind": "dsl", "has_flow": True}
     assert validate_artifact(WORKFLOW, OK_CODE).extras == {"kind": "code", "has_flow": False}
     hook = validate_artifact(HOOK, OK_HOOK)
     assert hook.extras["events"] == ["Stop"] and hook.extras["can_deny"] is False
     assert hook.extras["rules"]["Stop"][0]["commands"][0]["timeout"] == 60
-    assert validate_artifact(PLUGIN, {"plugin.json": _j({"name": "p1"})}).display_name == "p1"
+    assert validate_artifact(PLUGIN, {"plugin.json": _manifest()}).display_name == "p1"
     with pytest.raises(ArtifactError, match="一致"):
         validate_artifact(PLUGIN, OK_PLUGIN, name="other")
+
+
+def test_plugin_carries_full_agent_plugins_package():
+    """1.0.0 包的完整形态:扩展命名空间目录、MCP Apps 界面资源、命名空间里的显示名。"""
+    files = {
+        "plugin.json": _manifest(
+            version="1.0.0",
+            extensions={"cn.com.bladeai.agent": {"display_name": "业务数据"}, "com.example.other": {"x": 1}},
+        ),
+        "mcp.json": _j({"$schema": MCP_SCHEMA, "mcpServers": {"data": {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}}}),
+        "server.py": b"print(1)",
+        "app.html": b"<html></html>",
+        "cn.com.bladeai.agent/config.schema.json": _j({"type": "object"}),
+        "com.example.other/thing.json": _j({}),
+        "skills/query/SKILL.md": b"# query",
+    }
+    manifest = validate_artifact(PLUGIN, files, name="p1")
+    # 显示名在 extensions 命名空间里,不在顶层——顶层写 display_name 反而是非法字段
+    assert manifest.display_name == "业务数据"
+    assert manifest.extras == {
+        "skills": ["query"], "has_mcp": True, "mcp_servers": ["data"], "has_config": True, "has_app": True,
+    }
+
+
+def test_plugin_app_badge_ignores_plain_docs_html():
+    """docs/ 里的说明文档也是 .html,不能拿它在详情页承诺"带交互卡片"。"""
+    assert validate_artifact(PLUGIN, {**OK_PLUGIN, "docs/readme.html": b"<html>"}).extras["has_app"] is False
+    assert validate_artifact(PLUGIN, {**OK_PLUGIN, "ui/app.html": b"<html>"}).extras["has_app"] is True
+
+
+def test_plugin_rejects_namespace_dir_that_is_not_reverse_dns():
+    with pytest.raises(ArtifactError, match="不允许的文件"):
+        validate_artifact(PLUGIN, {**OK_PLUGIN, "secrets/token.json": _j({})})
 
 
 def test_workflow_derives_main_py_for_dsl_only():
@@ -499,9 +550,9 @@ def test_zip_upload_and_plugin_skills(client):
     assert {"plugin": "p1", "name": "greet"} in skills and {"plugin": "plugin-demo", "name": "demo-greet"} in skills
     # 个人资源不得与 builtin 同名——安装/下载/installed 永远指向同一资源
     r = c.post("/api/plugins/upload?name=plugin-demo",
-               files={"file": ("p.zip", _zip({"plugin.json": _j({"name": "plugin-demo"})}), "application/zip")}, headers=alice)
+               files={"file": ("p.zip", _zip({"plugin.json": _j({"$schema": PLUGIN_SCHEMA, "name": "plugin-demo"})}), "application/zip")}, headers=alice)
     assert r.status_code == 409 and "内置" in r.json()["detail"]
-    assert c.post("/api/plugins/create?name=installed", json={"files": {"plugin.json": '{"name":"installed"}'}}, headers=alice).status_code == 422
+    assert c.post("/api/plugins/create?name=installed", json={"files": {"plugin.json": json.dumps({"$schema": PLUGIN_SCHEMA, "name": "installed"})}}, headers=alice).status_code == 422
 
 
 def test_unchanged_republish_keeps_updated_at(client):
