@@ -142,7 +142,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               >
                 <PieChart className="w-[17px] h-[17px] shrink-0" />
                 <span className="flex-1">全局看板</span>
-                <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary light:text-primary-strong">
                   管理员
                 </span>
               </NavLink>

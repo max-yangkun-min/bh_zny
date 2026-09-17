@@ -36,6 +36,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute("data-branding-theme", preset.id);
     document.documentElement.style.setProperty("--primary", preset.primaryRgb);
+    document.documentElement.style.setProperty("--primary-strong", preset.primaryStrongRgb);
     document.documentElement.style.setProperty("--ring", preset.primaryRgb);
     document.documentElement.style.setProperty("--color-primary", preset.primary);
   }, [preset]);

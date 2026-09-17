@@ -11,6 +11,7 @@
   --muted: 38 38 38;
   --muted-foreground: 163 163 163;
   --primary: 22 119 255;
+  --primary-strong: 0 80 179;
   --primary-foreground: 255 255 255;
   --ring: 22 119 255;
   --border: 38 38 38;
@@ -34,6 +35,7 @@
   --muted: 245 245 245;
   --muted-foreground: 115 115 115;
   --primary: 22 119 255;
+  --primary-strong: 0 80 179;
   --primary-foreground: 255 255 255;
   --ring: 22 119 255;
   --border: 229 229 229;
@@ -53,10 +55,10 @@
 }
 
 /* Branding accent presets. data-theme remains reserved for light/dark mode. */
-[data-branding-theme="green"] { --primary: 22 163 74; --ring: 22 163 74; }
-[data-branding-theme="purple"] { --primary: 124 58 237; --ring: 124 58 237; }
-[data-branding-theme="orange"] { --primary: 234 88 12; --ring: 234 88 12; }
-[data-branding-theme="dark"] { --primary: 22 119 255; --ring: 22 119 255; }
+[data-branding-theme="green"] { --primary: 22 163 74; --primary-strong: 22 101 52; --ring: 22 163 74; }
+[data-branding-theme="purple"] { --primary: 124 58 237; --primary-strong: 109 40 217; --ring: 124 58 237; }
+[data-branding-theme="orange"] { --primary: 234 88 12; --primary-strong: 154 52 18; --ring: 234 88 12; }
+[data-branding-theme="dark"] { --primary: 22 119 255; --primary-strong: 0 80 179; --ring: 22 119 255; }
 
 body {
   margin: 0;
