@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { legacyPolyfills } from './vite-plugins/legacy-polyfills'
 
 // 仅 dev proxy 使用,pnpm build 不读这段,所以不会进生产 bundle。
 // 默认端口跟 blade_hub/.env 里 BLADE_HUB_PORT 和 config.py 默认值
@@ -8,11 +9,17 @@ const apiTarget =
   process.env.VITE_API_TARGET ??
   `http://localhost:${process.env.BLADE_HUB_PORT ?? '8010'}`
 
+// 低版本浏览器构建：VITE_LEGACY_BROWSERS=1 pnpm build。
+// 面向只能用旧内核的终端（实测 Chromium 90 / Firefox 78 ESR）：语法按这两个目标降级，
+// 并注入 legacy-polyfills.js。默认构建不受影响，基线仍是 chrome103。见 docs/legacy-browser-build.md。
+const legacyBrowsers = process.env.VITE_LEGACY_BROWSERS === '1'
+const buildTargets = legacyBrowsers ? ['chrome90', 'firefox78'] : ['chrome103']
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), ...(legacyBrowsers ? [legacyPolyfills(buildTargets)] : [])],
   build: {
-    target: 'chrome103',
-    cssTarget: 'chrome103',
+    target: buildTargets,
+    cssTarget: buildTargets,
   },
   server: {
     port: 6173,
