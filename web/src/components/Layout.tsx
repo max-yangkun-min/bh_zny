@@ -54,6 +54,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
   const brandName = branding.name || "Blade Hub";
+  const brandSubtitle = branding.subtitle || "能力中心";
   const logoUrl = branding.logoUrl || (theme === "dark" ? "/logo-dark.png" : "/logo-light.png");
 
   useEffect(() => {
@@ -99,13 +100,14 @@ export default function Layout({ children }: { children: ReactNode }) {
             className="h-9 w-9 object-contain"
             alt={brandName}
             onError={(event) => {
+              event.currentTarget.onerror = null;
               event.currentTarget.src = theme === "dark" ? "/logo-dark.png" : "/logo-light.png";
             }}
           />
           <div className="flex flex-col gap-px leading-tight">
             <span className="text-[10px] font-semibold text-blue-500">{brandName}</span>
             <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-bold text-gray-50">能力中心</span>
+              <span className="text-[13px] font-bold text-gray-50">{brandSubtitle}</span>
               {appVersion && (
                 <span className="font-mono text-[10px] text-gray-500">v{appVersion}</span>
               )}
@@ -250,10 +252,11 @@ export default function Layout({ children }: { children: ReactNode }) {
               className="h-7"
               alt={brandName}
               onError={(event) => {
+                event.currentTarget.onerror = null;
                 event.currentTarget.src = theme === "dark" ? "/logo-dark.png" : "/logo-light.png";
               }}
             />
-            <span className="text-sm font-bold text-gray-50">能力中心</span>
+            <span className="text-sm font-bold text-gray-50">{brandSubtitle}</span>
           </div>
           <div className="flex items-center gap-1">
             <button onClick={toggle} className="p-2 rounded-lg text-gray-400 hover:bg-gray-800" title="切换主题">

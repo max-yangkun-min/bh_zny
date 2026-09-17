@@ -15,6 +15,7 @@ export default function LoginPage() {
   const { authEnabled, initialized, loading, providers, user } = useAuth();
   const { branding } = useBranding();
   const brandName = branding.name || "Blade Hub";
+  const logoUrl = branding.logoUrl || "/logo-light.png";
   const autoLoginStarted = useRef(false);
 
   const next = useMemo(() => {
@@ -65,7 +66,16 @@ export default function LoginPage() {
     <div className="min-h-screen bg-gray-950 px-6 py-12">
       <div className="mx-auto flex max-w-5xl flex-col gap-8 lg:flex-row">
         <section className="flex-1 rounded-[2rem] border border-gray-800 bg-gradient-to-br from-gray-950 via-gray-900 to-primary/10 p-10">
-          <div className="inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-sm text-primary">
+          <img
+            src={logoUrl}
+            className="h-14 w-14 object-contain"
+            alt={brandName}
+            onError={(event) => {
+              event.currentTarget.onerror = null;
+              event.currentTarget.src = "/logo-light.png";
+            }}
+          />
+          <div className="mt-6 inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-sm text-primary">
             <ShieldCheck className="h-4 w-4" />
             <span>OAuth Consumer</span>
           </div>

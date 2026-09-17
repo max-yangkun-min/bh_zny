@@ -12,50 +12,53 @@ const BrandingContext = createContext<BrandingContextValue>({
   branding: DEFAULT_BRANDING,
 });
 
-function applyBranding(branding: BrandingInfo, updateFavicon: boolean): void {
+function applyBranding(branding: BrandingInfo): void {
   const name = branding.name || "Blade Hub";
   document.title = name;
-  // 用户级 favicon 可能包含租户/用户信息。匿名请求只用于渲染公开
-  // branding，不应把它写入标签页；只有 /me（已登录）成功后才更新。
-  if (updateFavicon) {
-    const href = branding.logoUrl || "/favicon.png";
-    document
-      .querySelectorAll<HTMLLinkElement>('link[rel~="icon"][data-branding="true"]')
-      .forEach((favicon) => {
-        favicon.href = href;
-      });
-  }
-}
-
-function resetFavicon(): void {
+  const faviconUrl = new URL(branding.faviconUrl || "/favicon.png", window.location.origin);
+  faviconUrl.searchParams.set("branding", Date.now().toString());
+  const fallbackUrl = new URL("/favicon.png", window.location.origin);
+  fallbackUrl.searchParams.set("branding", Date.now().toString());
   document
     .querySelectorAll<HTMLLinkElement>('link[rel~="icon"][data-branding="true"]')
     .forEach((favicon) => {
-      favicon.href = "/favicon.png";
+      favicon.removeAttribute("type");
+      favicon.onerror = branding.faviconUrl
+        ? () => {
+            favicon.onerror = null;
+            favicon.href = fallbackUrl.href;
+          }
+        : null;
+      favicon.href = faviconUrl.href;
     });
 }
 
 export function BrandingProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  const [branding, setBranding] = useState<BrandingInfo>(DEFAULT_BRANDING);
+  const scope = user?.id || "public";
+  const [loaded, setLoaded] = useState<{ scope: string; branding: BrandingInfo }>({
+    scope: "public",
+    branding: DEFAULT_BRANDING,
+  });
+  const branding = loaded.scope === scope ? loaded.branding : DEFAULT_BRANDING;
 
   useEffect(() => {
     let cancelled = false;
-    if (!user) resetFavicon();
+    applyBranding(DEFAULT_BRANDING);
     const request = user ? readMyBranding() : readPublicBranding();
     void request
       .then((next) => {
         if (cancelled) return;
-        setBranding(next);
-        applyBranding(next, Boolean(user));
+        setLoaded({ scope, branding: next });
+        applyBranding(next);
       })
       .catch(() => {
-        // Keep the current branding when the request fails.
+        // The built-in branding applied above is the failure fallback.
       });
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [scope, user]);
 
   const value = useMemo(() => ({ branding }), [branding]);
   return <BrandingContext.Provider value={value}>{children}</BrandingContext.Provider>;

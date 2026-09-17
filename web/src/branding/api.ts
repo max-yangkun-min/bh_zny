@@ -3,7 +3,9 @@ import { resolveTheme } from "./theme";
 
 interface BrandingResponse {
   name?: unknown;
+  subtitle?: unknown;
   logo_url?: unknown;
+  favicon_url?: unknown;
   theme?: unknown;
 }
 
@@ -25,7 +27,9 @@ function text(value: unknown): string | null {
 function normalize(data: BrandingResponse): BrandingInfo {
   return {
     name: text(data?.name),
+    subtitle: text(data?.subtitle),
     logoUrl: url(data?.logo_url),
+    faviconUrl: url(data?.favicon_url),
     theme: resolveTheme(data?.theme).id,
   };
 }
