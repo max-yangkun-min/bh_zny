@@ -142,7 +142,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               >
                 <PieChart className="w-[17px] h-[17px] shrink-0" />
                 <span className="flex-1">全局看板</span>
-                <span className="rounded bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-medium text-purple-500 light:bg-purple-100 light:text-purple-700">
+                <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                   管理员
                 </span>
               </NavLink>
@@ -174,7 +174,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                   {user.avatar_url ? (
                     <img src={user.avatar_url} alt={displayName} className="h-8 w-8 rounded-full object-cover" />
                   ) : (
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-500/20 text-sm font-semibold text-blue-400 light:text-blue-600">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/20 text-sm font-semibold text-primary">
                       {displayName.slice(0, 1).toUpperCase()}
                     </div>
                   )}
