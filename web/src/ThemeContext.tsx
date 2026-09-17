@@ -5,6 +5,9 @@ import { resolveTheme } from "./branding/theme";
 
 type Theme = "dark" | "light";
 
+const THEME_OVERRIDE_KEY = "blade-hub.theme-mode-override.v1";
+const LEGACY_THEME_KEY = "theme";
+
 interface ThemeContextValue {
   theme: Theme;
   toggle: () => void;
@@ -24,7 +27,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const { branding } = useConfig();
   const preset = resolveTheme(branding.theme);
   const [modeOverride, setModeOverride] = useState<Theme | null>(() => {
-    const stored = localStorage.getItem("theme");
+    const stored = localStorage.getItem(THEME_OVERRIDE_KEY);
+    localStorage.removeItem(LEGACY_THEME_KEY);
     return stored === "dark" || stored === "light" ? stored : null;
   });
   const theme = modeOverride ?? preset.mode;
@@ -39,9 +43,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     if (modeOverride) {
-      localStorage.setItem("theme", modeOverride);
+      localStorage.setItem(THEME_OVERRIDE_KEY, modeOverride);
     } else {
-      localStorage.removeItem("theme");
+      localStorage.removeItem(THEME_OVERRIDE_KEY);
     }
   }, [theme, modeOverride]);
 
