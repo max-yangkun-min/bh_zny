@@ -124,7 +124,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.18"
+version = "0.4.22"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -134,9 +134,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/82/6d/bf15f8eedb7e95f16363e7e4f72d337db5ec4daedef37da02b040f233a39/blade_auth_client-0.4.18.tar.gz", hash = "sha256:678d7a742a096216adfe0d65171608962883bbb2db94e880731f53df7c4a7d53", size = 157462, upload-time = "2026-09-03T07:57:08.016Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/7a/ecdd153d777a35f7b4743c9c92712858969a9044b7ed51ff3cc4fa453eb8/blade_auth_client-0.4.22.tar.gz", hash = "sha256:9a43e0c9ed37159a409fceab63eac93e0cfbffa5121ddb018e49c4e4e0aca115", size = 169540, upload-time = "2026-09-16T09:26:51.812Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f2/b7/2bc674e99ff7e509aa4c5824e4513de6255ecd218c40f0c6faf4e1e05f70/blade_auth_client-0.4.18-py3-none-any.whl", hash = "sha256:340b763c49c4ce790bc8bf5974b77038176b50aacce2e4ac5b7a991ebe18ff2e", size = 66228, upload-time = "2026-09-03T07:57:06.687Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/83/8556b7093352594a765b210d78d05ce1b37ab051e88b671d72d93593cd42/blade_auth_client-0.4.22-py3-none-any.whl", hash = "sha256:4f5e97d329a03b1cd0876d1f36fc8b87d0760ca916b7d1b5cac6e969b52d10bf", size = 72766, upload-time = "2026-09-16T09:26:50.365Z" },
 ]
 
 [package.optional-dependencies]
@@ -193,7 +193,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "asyncpg", specifier = ">=0.29" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.18" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.22" },
     { name = "cryptography", specifier = ">=42.0" },
     { name = "ecdsa", specifier = ">=0.19.1" },
     { name = "fastapi", specifier = ">=0.104" },

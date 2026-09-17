@@ -102,7 +102,8 @@ class Settings(BaseSettings):
         return bool(optional_service_url("oauth") and self.bo_internal_secret.strip())
 
     # ---- 整机 license 校验门 ----
-    # 每个已认证请求校验 bo 的证书状态（invalid → 403）。地址取内部投影的 oauth；
+    # 每个已认证请求校验 bo 的证书状态（invalid → 403），同时用于读取 OAuth 托管的
+    # Hub Logo（OAuth 侧需为同一把 key 配 license:read + asset:read）。地址取内部投影的 oauth；
     # 地址与 token 任一为空 → 门不启用（fail-open，local/dev 一致）。
     license_service_token: str = ""
 

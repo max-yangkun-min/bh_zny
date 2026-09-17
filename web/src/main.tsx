@@ -7,22 +7,25 @@ import { BrowserRouter } from "react-router-dom";
 import { ThemeProvider } from "./ThemeContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import App from "./App";
+import { ConfigProvider } from "./config/ConfigContext";
 import "./index.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
-      <ThemeProvider>
-        <RuntimeProvider>
-          <AuthProvider>
-            <InstallProvider>
-              <BrowserRouter>
-                <App />
-              </BrowserRouter>
-            </InstallProvider>
-          </AuthProvider>
-        </RuntimeProvider>
-      </ThemeProvider>
+      <RuntimeProvider>
+        <AuthProvider>
+          <ConfigProvider>
+            <ThemeProvider>
+              <InstallProvider>
+                <BrowserRouter>
+                  <App />
+                </BrowserRouter>
+              </InstallProvider>
+            </ThemeProvider>
+          </ConfigProvider>
+        </AuthProvider>
+      </RuntimeProvider>
     </ErrorBoundary>
   </StrictMode>
 );

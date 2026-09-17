@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { buildAuthorizeUrl } from "../api/authClient";
+import { useConfig } from "../config/ConfigContext";
 
 const providerLabels: Record<string, string> = {
   casdoor: "登录",
@@ -12,6 +13,9 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { authEnabled, initialized, loading, providers, user } = useAuth();
+  const { branding } = useConfig();
+  const brandName = branding.name || "Blade Hub";
+  const logoUrl = branding.logoUrl || "/logo-light.png";
   const autoLoginStarted = useRef(false);
 
   const next = useMemo(() => {
@@ -61,16 +65,25 @@ export default function LoginPage() {
   return (
     <div className="min-h-screen bg-gray-950 px-6 py-12">
       <div className="mx-auto flex max-w-5xl flex-col gap-8 lg:flex-row">
-        <section className="flex-1 rounded-[2rem] border border-gray-800 bg-gradient-to-br from-gray-950 via-gray-900 to-blue-950/40 p-10">
-          <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-sm text-blue-300">
+        <section className="flex-1 rounded-[2rem] border border-gray-800 bg-gradient-to-br from-gray-950 via-gray-900 to-primary/10 p-10">
+          <img
+            src={logoUrl}
+            className="h-14 w-14 object-contain"
+            alt={brandName}
+            onError={(event) => {
+              event.currentTarget.onerror = null;
+              event.currentTarget.src = "/logo-light.png";
+            }}
+          />
+          <div className="mt-6 inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-sm text-primary">
             <ShieldCheck className="h-4 w-4" />
             <span>OAuth Consumer</span>
           </div>
           <h1 className="mt-6 text-4xl font-black tracking-tight text-gray-50">
-            登录 Blade Hub
+            登录 {brandName}
           </h1>
           <p className="mt-4 max-w-xl text-base leading-7 text-gray-400">
-            通过 Casdoor 统一身份进入 Blade Hub，浏览器会跳转到中心认证页完成授权。
+            通过 Casdoor 统一身份进入 {brandName}，浏览器会跳转到中心认证页完成授权。
           </p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2">
             <div className="rounded-2xl border border-gray-800 bg-black/20 p-5">
@@ -90,7 +103,7 @@ export default function LoginPage() {
 
         <section className="w-full max-w-xl rounded-[2rem] border border-gray-800 bg-gray-900 p-8">
           <div className="flex items-center gap-3">
-            <div className="rounded-2xl border border-gray-800 bg-gray-950 p-3 text-blue-300">
+            <div className="rounded-2xl border border-gray-800 bg-gray-950 p-3 text-primary">
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
@@ -105,7 +118,7 @@ export default function LoginPage() {
                 key={provider}
                 type="button"
                 onClick={() => handleLogin(provider)}
-                className="flex w-full items-center justify-between rounded-2xl border border-gray-800 bg-gray-950 px-5 py-4 text-left transition-colors hover:border-blue-500 hover:bg-gray-900"
+                className="flex w-full items-center justify-between rounded-2xl border border-gray-800 bg-gray-950 px-5 py-4 text-left transition-colors hover:border-primary hover:bg-gray-900"
               >
                 <div>
                   <p className="text-base font-medium text-gray-100">

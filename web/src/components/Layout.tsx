@@ -7,6 +7,7 @@ import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
+import { useConfig } from "../config/ConfigContext";
 
 const NAV: {
   to: string;
@@ -37,6 +38,7 @@ const BetaBadge = () => (
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
+  const { branding } = useConfig();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
   const { isLocal, legacyMigrationEnabled, appVersion } = useRuntime();
@@ -51,6 +53,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
+  const brandName = branding.name || "Blade Hub";
+  const brandSubtitle = branding.subtitle || "能力中心";
+  const logoUrl = branding.logoUrl || (theme === "dark" ? "/logo-dark.png" : "/logo-light.png");
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -82,7 +87,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   const navInactive =
     "text-gray-300 hover:bg-gray-800/60";
   const navActive =
-    "bg-blue-500/10 text-blue-400 font-semibold light:bg-blue-50 light:text-blue-600";
+    "bg-primary/10 text-primary font-semibold light:bg-primary/10 light:text-primary";
 
   return (
     <div className="min-h-screen flex bg-gray-950">
@@ -91,14 +96,18 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* Logo */}
         <div className="flex items-center gap-2.5 px-[18px] py-4">
           <img
-            src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"}
+            src={logoUrl}
             className="h-9 w-9 object-contain"
-            alt="Blade Hub"
+            alt={brandName}
+            onError={(event) => {
+              event.currentTarget.onerror = null;
+              event.currentTarget.src = theme === "dark" ? "/logo-dark.png" : "/logo-light.png";
+            }}
           />
           <div className="flex flex-col gap-px leading-tight">
-            <span className="text-[10px] font-semibold text-blue-500">Blade Hub</span>
+            <span className="text-[10px] font-semibold text-blue-500">{brandName}</span>
             <div className="flex items-center gap-1.5">
-              <span className="text-[13px] font-bold text-gray-50">能力中心</span>
+              <span className="text-[13px] font-bold text-gray-50">{brandSubtitle}</span>
               {appVersion && (
                 <span className="font-mono text-[10px] text-gray-500">v{appVersion}</span>
               )}
@@ -238,8 +247,16 @@ export default function Layout({ children }: { children: ReactNode }) {
         {/* 移动端顶栏 + 抽屉（侧边栏在 <640px 隐藏，靠这个保留导航/主题/退出） */}
         <div className="sm:hidden sticky top-0 z-40 flex items-center justify-between h-14 px-4 border-b border-gray-800 bg-gray-900 light:bg-white">
           <div className="flex items-center gap-2">
-            <img src={theme === "dark" ? "/logo-dark.png" : "/logo-light.png"} className="h-7" alt="Blade Hub" />
-            <span className="text-sm font-bold text-gray-50">能力中心</span>
+            <img
+              src={logoUrl}
+              className="h-7"
+              alt={brandName}
+              onError={(event) => {
+                event.currentTarget.onerror = null;
+                event.currentTarget.src = theme === "dark" ? "/logo-dark.png" : "/logo-light.png";
+              }}
+            />
+            <span className="text-sm font-bold text-gray-50">{brandSubtitle}</span>
           </div>
           <div className="flex items-center gap-1">
             <button onClick={toggle} className="p-2 rounded-lg text-gray-400 hover:bg-gray-800" title="切换主题">

@@ -133,7 +133,10 @@ def get_auth() -> BladeAuth[User] | None:
 
 
 async def close_auth_runtime() -> None:
-    """兼容旧 lifespan 调用点。BladeAuth 没有需要显式释放的 HTTP 资源。"""
+    """释放 SDK 持有的校验器和共享 HTTP 连接池。"""
     global _auth, _yaml_path_signature
+    auth = _auth
     _auth = None
     _yaml_path_signature = None
+    if auth is not None:
+        await auth.aclose()
