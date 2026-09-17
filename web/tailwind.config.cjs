@@ -21,6 +21,7 @@ module.exports = {
         "muted-foreground": "rgb(var(--muted-foreground) / <alpha-value>)",
         primary: "rgb(var(--primary) / <alpha-value>)",
         "primary-strong": "rgb(var(--primary-strong) / <alpha-value>)",
+        "primary-soft": "rgb(var(--primary-soft) / <alpha-value>)",
         "primary-foreground": "rgb(var(--primary-foreground) / <alpha-value>)",
         border: "rgb(var(--border) / <alpha-value>)",
         sidebar: "rgb(var(--sidebar) / <alpha-value>)",
