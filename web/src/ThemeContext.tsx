@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { useBranding } from "./branding/BrandingContext";
+import { useConfig } from "./config/ConfigContext";
 import { resolveTheme } from "./branding/theme";
 
 type Theme = "dark" | "light";
@@ -21,7 +21,7 @@ export function useTheme() {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const { branding } = useBranding();
+  const { branding } = useConfig();
   const preset = resolveTheme(branding.theme);
   const [modeOverride, setModeOverride] = useState<Theme | null>(() => {
     const stored = localStorage.getItem("theme");

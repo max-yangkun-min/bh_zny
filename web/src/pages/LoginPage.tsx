@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { buildAuthorizeUrl } from "../api/authClient";
-import { useBranding } from "../branding/BrandingContext";
+import { useConfig } from "../config/ConfigContext";
 
 const providerLabels: Record<string, string> = {
   casdoor: "登录",
@@ -13,7 +13,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { authEnabled, initialized, loading, providers, user } = useAuth();
-  const { branding } = useBranding();
+  const { branding } = useConfig();
   const brandName = branding.name || "Blade Hub";
   const logoUrl = branding.logoUrl || "/logo-light.png";
   const autoLoginStarted = useRef(false);

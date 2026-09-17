@@ -7,7 +7,7 @@ import { useRuntime } from "../RuntimeContext";
 import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
-import { useBranding } from "../branding/BrandingContext";
+import { useConfig } from "../config/ConfigContext";
 
 const NAV: {
   to: string;
@@ -38,7 +38,7 @@ const BetaBadge = () => (
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
-  const { branding } = useBranding();
+  const { branding } = useConfig();
   const navigate = useNavigate();
   const { authEnabled, user, logout } = useAuth();
   const { isLocal, legacyMigrationEnabled, appVersion } = useRuntime();

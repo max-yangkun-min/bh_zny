@@ -7,7 +7,7 @@ import { BrowserRouter } from "react-router-dom";
 import { ThemeProvider } from "./ThemeContext";
 import ErrorBoundary from "./components/ErrorBoundary";
 import App from "./App";
-import { BrandingProvider } from "./branding/BrandingContext";
+import { ConfigProvider } from "./config/ConfigContext";
 import "./index.css";
 
 createRoot(document.getElementById("root")!).render(
@@ -15,7 +15,7 @@ createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <RuntimeProvider>
         <AuthProvider>
-          <BrandingProvider>
+          <ConfigProvider>
             <ThemeProvider>
               <InstallProvider>
                 <BrowserRouter>
@@ -23,7 +23,7 @@ createRoot(document.getElementById("root")!).render(
                 </BrowserRouter>
               </InstallProvider>
             </ThemeProvider>
-          </BrandingProvider>
+          </ConfigProvider>
         </AuthProvider>
       </RuntimeProvider>
     </ErrorBoundary>

@@ -98,7 +98,7 @@ data/
 | 变量 / 文件 | 投影 | 说明 |
 |------|------|------|
 | `BLADE_SERVICE_GITEA_URL` | 内部 | Gitea 地址；配了=gitea 模式，留空=本地文件夹模式 |
-| `BLADE_SERVICE_OAUTH_URL` | 内部 | blade-oauth 内网地址：委托取 PAT、license 门与 Hub Logo |
+| `BLADE_SERVICE_OAUTH_URL` | 内部 | blade-oauth 内网地址：委托取 PAT、license 门、公开配置与托管资源 |
 | `BLADE_SERVICE_OS_URL` | 内部 | blade-os 内网地址 + 部署能力总开关；空=solution 部署端点 503 |
 | `BLADE_SERVICE_HUB_URL` | 内部 | 本服务的内网地址，blade-os 据此回拉方案归档；部署时缺则 503 |
 | `BLADE_ENDPOINTS_FILE` | 公开 | 公开服务表路径，默认 `/etc/blade/endpoints.json`；经 `GET /config.json` 下发给浏览器（`no-store`）。模板见 `configs/endpoints.example.json` |

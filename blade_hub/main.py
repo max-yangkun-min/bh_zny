@@ -29,7 +29,7 @@ from .kb.router import router as kb_router
 from .local.routers.skills import router as local_skills_router
 from .local.routers.solutions import router as local_solutions_router
 from .routers.me import router as me_router
-from .routers.branding import router as branding_router
+from .routers.config import router as config_router
 from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
 from .routers.skill_stats_router import router as skill_stats_router
@@ -184,7 +184,7 @@ else:
 
 # Resource 路由在两种 mode 下都暴露——存储独立、不依赖 Gitea。
 app.include_router(resources_router, prefix="/api")
-app.include_router(branding_router, prefix="/api")
+app.include_router(config_router, prefix="/api")
 # 插件 / 工作流 / Hook 注册表:纯私人,PG/SQLite + 数据目录,同样两种 mode 都暴露。
 for _registry_router in build_registry_routers():
     app.include_router(_registry_router, prefix="/api")
