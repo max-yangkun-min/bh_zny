@@ -5,7 +5,9 @@ import { installedPluginSkills } from "../api/registryClient";
 import { useScopedQuery } from "../hooks/useScopedQuery";
 
 // 工作流步骤的「绑定技能」选择器:已装插件里的技能(值 plugin/skill)+ 技能商店里
-// 已安装的技能(值 = 技能名)。可搜索;允许自由文本(按名引用是用户的事)。
+// 已安装的技能(值 = 技能 id,即 org/slug)。可搜索;允许自由文本(按名引用是用户的事)。
+// 商店技能必须存 org/slug:blade-agent 安装后按 <org>/<slug> 建目录并只认这个 id
+// (或 SKILL.md 里的 name),裸 slug 运行时会报 "skill is not available"(#273)。
 
 interface SkillOption {
   value: string;
@@ -25,7 +27,7 @@ async function loadOptions(): Promise<SkillOption[]> {
   if (skills.status === "fulfilled") {
     for (const s of skills.value.skills) {
       if (!(s.is_installed || s.preinstalled)) continue;
-      out.push({ value: s.name, label: s.display_name || s.name, sub: s.id.split("/")[0], plugin: false });
+      out.push({ value: s.id, label: s.display_name || s.name, sub: s.id.split("/")[0], plugin: false });
     }
   }
   if (plugins.status === "rejected" && skills.status === "rejected") throw new Error("技能列表加载失败");

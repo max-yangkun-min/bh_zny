@@ -41,6 +41,7 @@ dependencies = [
     "jinja2>=3.1.6",
     # 知识库：pypdf 解析 pdf（docx/pptx/xlsx 走 stdlib zip+xml）
     "pypdf>=4.0",
+    "jsonschema>=4.26.0",
 ]
 
 [dependency-groups]

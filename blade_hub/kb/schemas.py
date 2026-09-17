@@ -33,6 +33,7 @@ class CollectionCreate(BaseModel):
     agent_hint: str = Field(default="", max_length=2000)  # 给智能助手的使用说明
     chunk_mode: ChunkMode = "section"
     user_dict: str = Field(default="", max_length=20000)  # 专有名词，一行一个
+    platform_id: int | None = None  # 给了就是外部库：bh 用平台公用 key 替用户在平台上建库
 
     _strip_name = field_validator("name")(_normalized_name)
 
@@ -62,6 +63,9 @@ class CollectionOut(BaseModel):
     agent_hint: str = ""
     chunk_mode: ChunkMode = "section"
     user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
+    engine: str = "local"
+    platform_id: int | None = None
+    platform_name: str | None = None
     doc_count: int = 0
     ready_count: int = 0
     created_at: str
@@ -86,6 +90,7 @@ class DocumentOut(BaseModel):
 
 class CollectionDetail(CollectionOut):
     status: dict[str, int] = {}
+    supported_ext: list[str] = []  # 这个库能收的扩展名：本地按解析器，外部按引擎能力表（上传器 / 网盘选择器用）
 
 
 class RejectIn(BaseModel):
@@ -135,7 +140,7 @@ class SearchIn(BaseModel):
 
 
 class HitOut(BaseModel):
-    chunk_id: int
+    chunk_id: int | str  # 外部引擎是 "<engine>:<external_doc_id>:<chunk>"
     kb_id: int
     kb_name: str
     doc_id: int
@@ -158,3 +163,49 @@ class ChunkOut(BaseModel):
     ord: int
     text: str
     meta: dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------- 外部平台（管理员）
+class PlatformCreate(BaseModel):
+    engine: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=100)
+    config: dict[str, Any] = Field(default_factory=dict)  # base_url / api_key / …，各引擎自定；key 类字段落库前加密
+
+    _strip_name = field_validator("name")(_normalized_name)
+
+
+class PlatformUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    config: dict[str, Any] | None = None  # PATCH 语义；key 类字段传 "***" 或空表示不改
+
+    _strip_name = field_validator("name")(_normalized_name)
+
+
+class PlatformOut(BaseModel):
+    id: int
+    engine: str
+    name: str
+    config: dict[str, Any]  # 已脱敏
+    probe_ok: bool
+    probe_version: str = ""
+    probe_error: str = ""
+    probed_at: str | None = None
+    kb_count: int = 0
+    created_by: str = ""
+    created_at: str
+    updated_at: str
+
+
+class PlatformPublicOut(BaseModel):
+    """给建库对话框选平台用：不带配置，只列探测通过的。"""
+
+    id: int
+    engine: str
+    name: str
+
+
+class EngineOut(BaseModel):
+    name: str
+    min_version: str = ""
+    max_file_mb: int
+    supported_ext: list[str]

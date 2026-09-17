@@ -8,7 +8,7 @@ Schema::
     {
       "version": 1,
       "steps": [
-        {"id": "s1", "type": "agent",   "description": "调研", "prompt": "...", "skill": ""},
+        {"id": "s1", "type": "agent",   "description": "调研", "prompt": "...", "skill": "org/slug"},
         {"id": "s2", "type": "command", "description": "列文件", "command": "ls {{s1}}"},
         {"id": "p1", "type": "parallel", "branches": [[{...}], [{...}]]},
         {"id": "c1", "type": "choice", "command": "test -f x" | "prompt": "是非题",

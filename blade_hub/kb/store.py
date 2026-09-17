@@ -71,9 +71,24 @@ def fts_query(text: str, words: tuple[str, ...] = ()) -> str:
     return " OR ".join(f'"{t}"' for t in dict.fromkeys(t for t in toks if t))
 
 
+def _worker_held(row: Any) -> bool:
+    """这一行的源文件是不是正被 worker 拿着（claim 后还没跑完）：indexing 且没在平台侧。
+    外部引擎的行传到平台后 worker 就走了，行还是 indexing 但只是在等巡检——(远端 id, hash) 成对就是这种，
+    源文件没人再读，删行时要一起删。"""
+    return row["status"] == "indexing" and not (row["external_doc_id"] and row["content_hash"])
+
+
+class PlatformChanged(RuntimeError):
+    """建外部库时平台在中途被改 / 被删。"""
+
+
+class RemoteRollingBack(RuntimeError):
+    """要认领的远端库正被另一个请求回滚删除。"""
+
+
 @dataclass
 class Hit:
-    chunk_id: int
+    chunk_id: int | str  # 本地是 kb_chunks 整数 id；外部是 "<engine>:<external_doc_id>:<chunk>"
     kb_id: int
     kb_name: str
     doc_id: int
@@ -94,6 +109,20 @@ class ChunkIn:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kb_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- 外部平台登记（v7，管理员）：config_json 里的 key 类字段加密存（见 platform_config 读写）
+CREATE TABLE IF NOT EXISTS kb_platforms(
+  id INTEGER PRIMARY KEY,
+  engine TEXT NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  probe_ok INTEGER NOT NULL DEFAULT 0,
+  probe_version TEXT NOT NULL DEFAULT '',
+  probe_error TEXT NOT NULL DEFAULT '',
+  probed_at TEXT,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kb_collections(
   id INTEGER PRIMARY KEY,
   owner_user_id TEXT,
@@ -110,6 +139,12 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   agent_hint TEXT NOT NULL DEFAULT '',
   chunk_mode TEXT NOT NULL DEFAULT 'section',
   user_dict TEXT NOT NULL DEFAULT '',
+  -- 引擎（v7）：local = 内嵌 FTS5；其余是外部平台（weknora…），external_kb_id 是平台侧的库 id，
+  -- platform_id 指向 kb_platforms。user_key 是库级用户自己的 key（加密，第一版不暴露入口）。
+  engine TEXT NOT NULL DEFAULT 'local',
+  platform_id INTEGER REFERENCES kb_platforms(id),
+  external_kb_id TEXT NOT NULL DEFAULT '',
+  user_key TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -149,6 +184,8 @@ CREATE TABLE IF NOT EXISTS kb_documents(
   -- （刷新时按 mtime+size 判断有没有变）。status 多一个 source_missing：刷新时网盘里已不存在。
   source_type TEXT NOT NULL DEFAULT 'upload',
   source_path TEXT NOT NULL DEFAULT '',
+  -- 外部引擎侧的文档 id（v7）；本地引擎为空
+  external_doc_id TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   UNIQUE(source_id, path)
 );
@@ -180,9 +217,21 @@ END;
 """
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    6: [
+        "CREATE TABLE IF NOT EXISTS kb_platforms("
+        " id INTEGER PRIMARY KEY, engine TEXT NOT NULL, name TEXT NOT NULL UNIQUE,"
+        " config_json TEXT NOT NULL DEFAULT '{}', probe_ok INTEGER NOT NULL DEFAULT 0,"
+        " probe_version TEXT NOT NULL DEFAULT '', probe_error TEXT NOT NULL DEFAULT '', probed_at TEXT,"
+        " created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "ALTER TABLE kb_collections ADD COLUMN engine TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE kb_collections ADD COLUMN platform_id INTEGER REFERENCES kb_platforms(id)",
+        "ALTER TABLE kb_collections ADD COLUMN external_kb_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_collections ADD COLUMN user_key TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_documents ADD COLUMN external_doc_id TEXT NOT NULL DEFAULT ''",
+    ],
     5: [
         "ALTER TABLE kb_collections ADD COLUMN auto_search INTEGER NOT NULL DEFAULT 1",
         "ALTER TABLE kb_collections ADD COLUMN agent_hint TEXT NOT NULL DEFAULT ''",
@@ -193,7 +242,7 @@ _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
 # v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
 # v4 → v5：文档加网盘来源字段（source_type / source_path）。
 # 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
-_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_meta")
+_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_platforms", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
 
@@ -202,6 +251,7 @@ class KBStore:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._lock = threading.RLock()
+        self._rollback_reserved: set[tuple[int | None, str]] = set()  # 正在回滚删除的远端库，见 reserve_remote_rollback
         self._local = threading.local()  # 每线程一条读连接（to_thread 线程池有界）
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -309,20 +359,37 @@ class KBStore:
     def create_collection(
         self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
         agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "",
+        engine: str = "local", platform_id: int | None = None, external_kb_id: str = "",
+        platform_snapshot: tuple[str, str] | None = None,
     ) -> dict:
+        """platform_snapshot=(config_json, created_at) 给了就在同一把写锁里核对平台还是那一个、配置没变，
+        否则抛 PlatformChanged（远端库是在旧配置下建的，插了行也够不着）。"""
         now = _now()
         with self._lock:
+            if platform_snapshot is not None:
+                p = self._w.execute("SELECT config_json, created_at FROM kb_platforms WHERE id=?", (platform_id,)).fetchone()
+                if not p or (p["config_json"], p["created_at"]) != tuple(platform_snapshot):
+                    raise PlatformChanged("平台配置刚被修改，请重试")
+            if external_kb_id and (platform_id, external_kb_id) in self._rollback_reserved:
+                raise RemoteRollingBack("远端库正在被另一个请求回滚，请重试")
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict, now, now),
+                "engine,platform_id,external_kb_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict,
+                    engine, platform_id, external_kb_id, now, now,
+                ),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
 
     def get_collection(self, kb_id: int) -> dict | None:
         conn = self._read()
         try:
-            row = conn.execute("SELECT * FROM kb_collections WHERE id=?", (kb_id,)).fetchone()
+            row = conn.execute(
+                "SELECT c.*, (SELECT p.name FROM kb_platforms p WHERE p.id=c.platform_id) AS platform_name"
+                " FROM kb_collections c WHERE c.id=?",
+                (kb_id,),
+            ).fetchone()
             return dict(row) if row else None
         finally:
             self._close_read(conn)
@@ -332,7 +399,8 @@ class KBStore:
         打回（中途断掉）会让旧切片永久留下，且重试同样的 PATCH 因为「值没变」不会再触发重建。"""
         allowed = {
             k: v for k, v in fields.items()
-            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict"} and v is not None
+            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict", "external_kb_id"}
+            and v is not None
         }
         if "auto_search" in allowed:
             allowed["auto_search"] = int(bool(allowed["auto_search"]))
@@ -352,10 +420,12 @@ class KBStore:
             try:
                 self._w.execute(f"UPDATE kb_collections SET {sets} WHERE id=?", (*allowed.values(), kb_id))
                 if reindex:
+                    # 外部引擎的库：切片 / 词典是本地的事，改了也不重排（远端不会因此变）
                     self._w.execute(
                         "UPDATE kb_documents SET status='pending', error='', updated_at=?"
-                        " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'",
-                        (_now(), kb_id),
+                        " WHERE kb_id=? AND local_path != '' AND status != 'source_missing'"
+                        " AND (SELECT engine FROM kb_collections WHERE id=?) = 'local'",
+                        (_now(), kb_id, kb_id),
                     )
                 self._w.execute("COMMIT")
             except Exception:
@@ -367,7 +437,8 @@ class KBStore:
         """级联删文档、切片、源文件（indexing 态的文件留给 worker 收尾）。"""
         with self._lock:
             pending_uploads = self._w.execute(
-                "SELECT local_path, status FROM kb_documents WHERE kb_id=? AND local_path != ''", (kb_id,)
+                "SELECT local_path, status, external_doc_id, content_hash FROM kb_documents WHERE kb_id=? AND local_path != ''",
+                (kb_id,),
             ).fetchall()
             self._w.execute("BEGIN")
             try:
@@ -416,9 +487,55 @@ class KBStore:
         "SELECT c.*, "
         "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id) AS doc_count, "
         "(SELECT COUNT(*) FROM kb_documents d WHERE d.kb_id=c.id AND d.status='ready') AS ready_count, "
-        "EXISTS(SELECT 1 FROM kb_installs i WHERE i.kb_id=c.id AND i.user_id=?) AS installed "
+        "EXISTS(SELECT 1 FROM kb_installs i WHERE i.kb_id=c.id AND i.user_id=?) AS installed, "
+        "(SELECT p.name FROM kb_platforms p WHERE p.id=c.platform_id) AS platform_name "
         "FROM kb_collections c"
     )
+
+    def reserve_remote_rollback(self, platform_id: int, external_kb_id: str) -> bool:
+        """建库插行失败要删刚建的远端库时先预留：和「有没有库引用它」的检查在同一把锁里，预留期间
+        create_collection 不许认领这个远端 id（RemoteRollingBack）。没预留成（已被引用）返回 False。
+        进程内存态就够：回滚和认领都在本进程，进程没了回滚也没了。"""
+        with self._lock:
+            ref = self._w.execute(
+                "SELECT 1 FROM kb_collections WHERE platform_id=? AND external_kb_id=?", (platform_id, external_kb_id)
+            ).fetchone()
+            if ref:
+                return False
+            self._rollback_reserved.add((platform_id, external_kb_id))
+            return True
+
+    def release_remote_rollback(self, platform_id: int, external_kb_id: str) -> None:
+        with self._lock:
+            self._rollback_reserved.discard((platform_id, external_kb_id))
+
+    def external_kb_referenced(self, platform_id: int, external_kb_id: str) -> bool:
+        conn = self._read()
+        try:
+            return conn.execute(
+                "SELECT 1 FROM kb_collections WHERE platform_id=? AND external_kb_id=?", (platform_id, external_kb_id)
+            ).fetchone() is not None
+        finally:
+            self._close_read(conn)
+
+    def collection_exists(self, owner_user_id: str | None, name: str) -> bool:
+        conn = self._read()
+        try:
+            return conn.execute(
+                "SELECT 1 FROM kb_collections WHERE COALESCE(owner_user_id,'')=? AND name=?", (owner_user_id or "", name.strip())
+            ).fetchone() is not None
+        finally:
+            self._close_read(conn)
+
+    def get_collections(self, kb_ids: Sequence[int]) -> list[dict]:
+        if not kb_ids:
+            return []
+        conn = self._read()
+        try:
+            q = ",".join("?" * len(kb_ids))
+            return [dict(r) for r in conn.execute(f"SELECT * FROM kb_collections WHERE id IN ({q})", list(kb_ids))]
+        finally:
+            self._close_read(conn)
 
     def list_collections(self, user_id: str | None, *, scope: str = "default") -> list[dict]:
         """scope：default=自己的+已安装（ba @ 联想用）；mine=自己的；installed；market=已上架；
@@ -527,12 +644,14 @@ class KBStore:
             self._close_read(conn)
 
     def reindex_all(self) -> int:
-        """换分词或切片规则后全量重建：有源文件的文档全部打回 pending（网盘里已不存在的除外，
-        重建会让已删内容重新可搜）。"""
+        """换分词或切片规则后全量重建：有源文件的**本地引擎**文档全部打回 pending（网盘里已不存在的除外，
+        重建会让已删内容重新可搜）。外部引擎的切片在平台侧，本地分词 / 切片规则和它无关，不动；
+        单份外部文档要重建走 reindex 接口（删远端再传）。"""
         with self._lock:
             cur = self._w.execute(
                 "UPDATE kb_documents SET status='pending', error='', updated_at=?"
-                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')",
+                " WHERE local_path != '' AND status NOT IN ('indexing', 'source_missing')"
+                " AND kb_id IN (SELECT id FROM kb_collections WHERE engine='local')",
                 (_now(),),
             )
             return cur.rowcount
@@ -585,7 +704,8 @@ class KBStore:
         """幂等：同 (source,path) 且 mtime+size 未变 → 不重排（返回 changed=False）；force 忽略此判定。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, mtime, size, status, local_path FROM kb_documents WHERE source_id=? AND path=?",
+                "SELECT id, mtime, size, status, local_path, external_doc_id, content_hash FROM kb_documents"
+                " WHERE source_id=? AND path=?",
                 (source_id, path),
             ).fetchone()
             now = _now()
@@ -608,7 +728,7 @@ class KBStore:
                 # 用自己 claim() 时拿到的快照兜底删除，这里不重复删；其余状态没人再引用旧文件，
                 # 不删就永久泄漏磁盘。
                 old_local = row["local_path"]
-                if old_local and old_local != local_path and row["status"] != "indexing":
+                if old_local and old_local != local_path and not _worker_held(row):
                     try:
                         Path(old_local).unlink(missing_ok=True)
                     except OSError:
@@ -632,7 +752,7 @@ class KBStore:
         （旧字节不能盖新的）；id 被 SQLite 复用给了新导入的文档（source_path 对不上）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT local_path, status FROM kb_documents WHERE id=? AND source_type='bos'"
+                "SELECT local_path, status, external_doc_id, content_hash FROM kb_documents WHERE id=? AND source_type='bos'"
                 " AND source_path=? AND ((mtime=? AND size=?) OR mtime < ?)",
                 (doc_id, expect["source_path"], expect["mtime"], expect["size"], mtime),
             ).fetchone()
@@ -644,7 +764,7 @@ class KBStore:
                 " status='pending', error='', updated_at=? WHERE id=?",
                 (title, mtime, size, local_path, _now(), doc_id),
             )
-            if old_local and old_local != local_path and row["status"] != "indexing":
+            if old_local and old_local != local_path and not _worker_held(row):
                 try:
                     Path(old_local).unlink(missing_ok=True)
                 except OSError:
@@ -664,12 +784,19 @@ class KBStore:
             )
             return cur.rowcount > 0
 
-    def delete_document(self, doc_id: int) -> bool:
+    def delete_document(self, doc_id: int, *, expect: dict | None = None) -> bool:
+        """expect 给了就做 CAS：行上的远端 id / mtime / size / local_path 还和读到时一样才删（外部库：先删远端再删行，
+        中间行可能被同名重传换成了新内容——远端 id 可能还没换；同一秒内同大小重传 mtime/size 也不变，local_path 每次上传都是新的）。"""
         with self._lock:
             row = self._w.execute(
-                "SELECT id, local_path, status FROM kb_documents WHERE id=?", (doc_id,)
+                "SELECT id, local_path, status, external_doc_id, content_hash, mtime, size FROM kb_documents WHERE id=?",
+                (doc_id,),
             ).fetchone()
             if not row:
+                return False
+            if expect is not None and (row["external_doc_id"], row["mtime"], row["size"], row["local_path"]) != (
+                expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or ""
+            ):
                 return False
             self._w.execute("BEGIN")
             try:
@@ -692,7 +819,7 @@ class KBStore:
         """
         for r in rows:
             local_path = r["local_path"]
-            if local_path and (force or r["status"] != "indexing"):
+            if local_path and (force or not _worker_held(r)):
                 try:
                     Path(local_path).unlink(missing_ok=True)
                 except OSError:
@@ -769,6 +896,205 @@ class KBStore:
         finally:
             self._close_read(conn)
 
+    def set_external_doc_id(
+        self, external_doc_id: str, *, snapshot: dict, status: str | None = None, content_hash: str = "",
+    ) -> bool:
+        """上传到外部平台后回填远端 id + 这份内容的 hash；status 给了就一起改（同一条 UPDATE，崩溃不会留半截）。
+
+        CAS：只在行仍是 claim() 时的那个版本（indexing 且 mtime/size/updated_at 都未变——updated_at 是 claim 那一刻
+        写的，同一秒同大小重传再被 claim 也会换一个）时写——上传期间文档被删、被同名重传换掉、或 id 被新行复用，
+        这个远端 id 都不该落上去。返回 False 表示没写成，调用方该删远端那份。
+        content_hash 和 id 一起写，(id, hash) 成对才算「远端这份就是本地这份」；换内容的路径会把 hash 清空。"""
+        sets, args = ["external_doc_id=?", "content_hash=?"], [external_doc_id, content_hash]
+        if status is not None:
+            sets += ["status=?", "error=''"]
+            args.append(status)
+        with self._lock:
+            cur = self._w.execute(
+                f"UPDATE kb_documents SET {', '.join(sets)}, updated_at=?"
+                " WHERE id=? AND status='indexing' AND mtime=? AND size=? AND updated_at=?",
+                (*args, _now(), snapshot["id"], snapshot["mtime"], snapshot["size"], snapshot["updated_at"]),
+            )
+            return cur.rowcount > 0
+
+    def finish_external(self, doc_id: int, status: str, error: str, *, external_doc_id: str, content_hash: str) -> bool:
+        """巡检拿到平台侧终态后落状态；CAS：行上的远端 id 和 hash 还是问的那一份才写（问的期间可能已换内容重传）。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status=?, error=?, updated_at=?"
+                " WHERE id=? AND status='indexing' AND external_doc_id=? AND content_hash=?",
+                (status, error[:2000], _now(), doc_id, external_doc_id, content_hash),
+            )
+            return cur.rowcount > 0
+
+    def reset_for_reindex(self, doc_id: int, *, expect: dict | None = None) -> bool:
+        """外部引擎重建索引：清远端 id + 打回 pending，同一条 UPDATE。expect 给了做 CAS（同 delete_document）：
+        删远端期间行被同名重传换了内容 / 远端 id，就别把新的清掉重排一遍。"""
+        where, args = "id=?", [doc_id]
+        if expect is not None:
+            # 连 status / updated_at 一起比：删远端期间网盘刷新发现源没了会标 source_missing，那就不能再把它排回去
+            where += " AND external_doc_id=? AND mtime=? AND size=? AND local_path=? AND status=? AND updated_at=?"
+            args += [
+                expect.get("external_doc_id") or "", expect["mtime"], expect["size"], expect.get("local_path") or "",
+                expect["status"], expect["updated_at"],
+            ]
+        with self._lock:
+            cur = self._w.execute(
+                f"UPDATE kb_documents SET external_doc_id='', status='pending', error='', updated_at=? WHERE {where}",
+                (_now(), *args),
+            )
+            return cur.rowcount > 0
+
+    def ready_external_docs(self, kb_ids: Sequence[int], *, doc_ids: Sequence[int] | None = None, path_prefix: str = "") -> list[dict]:
+        """外部检索的白名单：这些库里 ready 且已有远端 id 的文档行（id, kb_id, title, path, external_doc_id, kb_name）。"""
+        if not kb_ids:
+            return []
+        q = ",".join("?" * len(kb_ids))
+        sql = (
+            "SELECT d.id, d.kb_id, d.title, d.path, d.external_doc_id, c.name AS kb_name, c.external_kb_id"
+            f" FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id WHERE d.kb_id IN ({q})"
+            " AND d.status='ready' AND d.external_doc_id != ''"
+        )
+        args: list[Any] = list(kb_ids)
+        if doc_ids:
+            sql += f" AND d.id IN ({','.join('?' * len(doc_ids))})"
+            args += list(doc_ids)
+        if path_prefix:
+            sql += " AND substr(d.path, 1, ?) = ?"  # 和本地检索同一写法，不走 LIKE 转义
+            args += [len(path_prefix), path_prefix]
+        conn = self._read()
+        try:
+            return [dict(r) for r in conn.execute(sql, args)]
+        finally:
+            self._close_read(conn)
+
+    def find_document_by_external_id(self, kb_id: int, external_doc_id: str) -> dict | None:
+        """幂等规则用：平台按 MD5 去重返回已有远端 id 时，看同库有没有别的行已经映射到它。
+        只算 (id, hash) 成对的行：换了内容 hash 被清空的行，旧远端 id 已经不代表它了。"""
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT * FROM kb_documents WHERE kb_id=? AND external_doc_id=? AND content_hash != '' LIMIT 1",
+                (kb_id, external_doc_id),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_external_indexing(self, limit: int = 200) -> list[dict]:
+        """状态巡检用：外部引擎、已传到平台、还在 indexing 的文档（带库的引擎和平台 id）。
+        「已传到平台」= external_doc_id 和 content_hash 都非空（回填时成对写）；同名重传 / 网盘刷新会把
+        content_hash 清空，那时旧远端 id 就不再代表本地这份内容，worker 重传前不归巡检管。
+        limit 是**每个平台（+库级 key）各取**最老的 limit 份：一个平台积压几百份不该把别的平台挤出这一轮。"""
+        conn = self._read()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM ("
+                " SELECT d.*, c.engine, c.platform_id, c.external_kb_id, c.user_key,"
+                "  ROW_NUMBER() OVER (PARTITION BY c.platform_id, c.user_key ORDER BY d.updated_at) AS rn"
+                " FROM kb_documents d JOIN kb_collections c ON c.id=d.kb_id"
+                " WHERE c.engine != 'local' AND d.status='indexing' AND d.external_doc_id != '' AND d.content_hash != ''"
+                ") WHERE rn <= ? ORDER BY updated_at",
+                (limit,),
+            ).fetchall()
+            return [{k: v for k, v in dict(r).items() if k != "rn"} for r in rows]
+        finally:
+            self._close_read(conn)
+
+    # ---------------------------------------------------------------- platforms
+    def create_platform(self, *, engine: str, name: str, config_json: str, created_by: str) -> dict:
+        name = name.strip()
+        if not name:
+            raise ValueError("平台名不能为空")
+        now = _now()
+        with self._lock:
+            cur = self._w.execute(
+                "INSERT INTO kb_platforms(engine,name,config_json,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (engine, name, config_json, created_by, now, now),
+            )
+        return self.get_platform(int(cur.lastrowid))  # type: ignore[arg-type,return-value]
+
+    def get_platform(self, platform_id: int) -> dict | None:
+        conn = self._read()
+        try:
+            row = conn.execute(
+                "SELECT p.*, (SELECT COUNT(*) FROM kb_collections c WHERE c.platform_id=p.id) AS kb_count"
+                " FROM kb_platforms p WHERE p.id=?",
+                (platform_id,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            self._close_read(conn)
+
+    def list_platforms(self) -> list[dict]:
+        conn = self._read()
+        try:
+            return [
+                dict(r) for r in conn.execute(
+                    "SELECT p.*, (SELECT COUNT(*) FROM kb_collections c WHERE c.platform_id=p.id) AS kb_count"
+                    " FROM kb_platforms p ORDER BY p.id"
+                )
+            ]
+        finally:
+            self._close_read(conn)
+
+    def update_platform(
+        self, platform_id: int, *, only_if_config: str | None = None, only_if_created_at: str | None = None,
+        only_if_unreferenced: bool = False, **fields: Any,
+    ) -> dict | None:
+        """only_if_config 给了就只在 config_json 仍等于它时写（探测跑了几十秒，期间配置可能被改）；
+        only_if_created_at 一起给，防止探测期间平台被删又新建、INTEGER PRIMARY KEY 复用了同一个 id。
+        only_if_unreferenced：只在没有库引用时写（改身份字段用）——检查和写在同一条 UPDATE 里，和建库的
+        INSERT 共用同一把写锁，不会有「查完没引用、写之前有人建了库」的缝。没写成返回 None。"""
+        allowed = {
+            k: v for k, v in fields.items()
+            if k in {"name", "config_json", "probe_ok", "probe_version", "probe_error", "probed_at"} and v is not None
+        }
+        if not allowed:
+            return self.get_platform(platform_id)
+        if "name" in allowed:
+            allowed["name"] = str(allowed["name"]).strip()
+            if not allowed["name"]:
+                raise ValueError("平台名不能为空")
+        if "probe_ok" in allowed:
+            allowed["probe_ok"] = int(bool(allowed["probe_ok"]))
+        allowed["updated_at"] = _now()
+        sets = ", ".join(f"{k}=?" for k in allowed)
+        where, args = "id=?", [platform_id]
+        if only_if_config is not None:
+            where += " AND config_json=?"
+            args.append(only_if_config)
+        if only_if_created_at is not None:
+            where += " AND created_at=?"
+            args.append(only_if_created_at)
+        if only_if_unreferenced:
+            where += " AND NOT EXISTS(SELECT 1 FROM kb_collections c WHERE c.platform_id=kb_platforms.id)"
+        with self._lock:
+            cur = self._w.execute(f"UPDATE kb_platforms SET {sets} WHERE {where}", (*allowed.values(), *args))
+            if cur.rowcount == 0:
+                return None
+        return self.get_platform(platform_id)
+
+    def platform_kb_count(self, platform_id: int) -> int:
+        conn = self._read()
+        try:
+            return int(conn.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"])
+        finally:
+            self._close_read(conn)
+
+    def delete_platform(self, platform_id: int, *, expect_created_at: str | None = None) -> bool:
+        """有库引用时拒绝（返回 False），不做级联：外部库的远端数据不能被删平台顺手带走。
+        expect_created_at 给了就只删读到时的那一代（id 可能被删后新建的平台复用）。"""
+        with self._lock:
+            n = self._w.execute("SELECT COUNT(*) AS n FROM kb_collections WHERE platform_id=?", (platform_id,)).fetchone()["n"]
+            if n:
+                return False
+            if expect_created_at is not None:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=? AND created_at=?", (platform_id, expect_created_at))
+            else:
+                cur = self._w.execute("DELETE FROM kb_platforms WHERE id=?", (platform_id,))
+            return cur.rowcount > 0
+
     def list_bos_documents(self, kb_id: int) -> list[dict]:
         conn = self._read()
         try:
@@ -843,7 +1169,12 @@ class KBStore:
     def reset_stuck_indexing(self) -> int:
         """进程重启后把上次没做完的 indexing 打回 pending。"""
         with self._lock:
-            cur = self._w.execute("UPDATE kb_documents SET status='pending' WHERE status='indexing'")
+            # 已经传到外部平台的（远端 id 和 content_hash 成对）不算卡住：平台那边还在解析，交给状态巡检。
+            # 只有 id 没有 hash 的是「换了内容、旧 id 还没作废」，worker 得重新拿到它去删旧传新。
+            cur = self._w.execute(
+                "UPDATE kb_documents SET status='pending' WHERE status='indexing'"
+                " AND (external_doc_id='' OR content_hash='')"
+            )
             return cur.rowcount
 
     # ----------------------------------------------------------------- chunks
