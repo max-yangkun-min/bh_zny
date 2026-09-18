@@ -36,6 +36,7 @@ presets/
 # Frontend
 node_modules/
 web/dist/
+web/dist-legacy/
 web/node_modules/
 
 # Casdoor offline static assets (downloaded by CI)

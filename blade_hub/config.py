@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     port: int = 8010
     host: str = "0.0.0.0"
 
+    # ---- 前端静态目录 ----
+    # 留空 = 仓库里的 web/dist。镜像同时带默认前端 web/dist 与低版本浏览器前端 web/dist-legacy
+    # （VITE_LEGACY_BROWSERS=1 构建，见 docs/legacy-browser-build.md），部署时设
+    # BLADE_HUB_WEB_DIST_DIR=/app/web/dist-legacy 即切换，不另出镜像。
+    web_dist_dir: str = ""
+
     # ---- 前端 CORS ----
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",

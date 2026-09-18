@@ -5,6 +5,9 @@ COPY web/package.json web/package-lock.json* ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
+# 低版本浏览器前端（docs/legacy-browser-build.md）：同一镜像多带一份，部署时用
+# BLADE_HUB_WEB_DIST_DIR=/app/web/dist-legacy 切换，不另出镜像 tag。
+RUN VITE_LEGACY_BROWSERS=1 npm run build -- --outDir dist-legacy
 
 # Stage 2: Python runtime
 FROM python:3.12-slim AS runtime
@@ -41,6 +44,7 @@ RUN python -c "import blade_hub.auth.license" && \
 
 # Copy frontend build output
 COPY --from=frontend-build /app/web/dist ./web/dist
+COPY --from=frontend-build /app/web/dist-legacy ./web/dist-legacy
 
 # Create default skills data directory
 RUN mkdir -p /app/data/skills

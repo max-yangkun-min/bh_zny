@@ -356,7 +356,7 @@ async def ready(response: Response):
 
 
 # 静态前端必须最后挂
-_web_dist = Path(__file__).parent.parent / "web" / "dist"
+_web_dist = Path(settings.web_dist_dir) if settings.web_dist_dir else Path(__file__).parent.parent / "web" / "dist"
 
 
 class _SPAStaticFiles(StaticFiles):
@@ -382,6 +382,7 @@ class _SPAStaticFiles(StaticFiles):
 
 
 if _web_dist.is_dir():
+    logger.info("前端静态目录：%s", _web_dist)
     app.mount("/", _SPAStaticFiles(directory=str(_web_dist), html=True), name="frontend")
 
 
