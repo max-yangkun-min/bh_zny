@@ -60,4 +60,23 @@ class OAuthAccount(AuthBase):
     gitea_username = sa.Column(sa.Text(), nullable=True)
     gitea_pat_encrypted = sa.Column(sa.Text(), nullable=True)
     gitea_pat_scope_version = sa.Column(sa.Integer(), nullable=True)
+    # 旧「每人一次」预装标志。新逻辑按 skill 记（PresetInstall）；此列只在切换时读：
+    # 有值且 preset_installs 里还没有哨兵行 = 老用户，把当时的精选登记为已处理、不补装。
+    # 切换完成**不清**此列——滚动升级期间旧副本见它为空会把所有预装重 star 一遍。
     presets_installed_at = sa.Column(sa.Text(), nullable=True)
+
+
+LEGACY_CUTOVER_DONE = "*"  # 不可能与真实 "org/skill--xxx" 撞
+
+
+class PresetInstall(AuthBase):
+    """预装已处理记录：(用户, 精选 repo) 一行。有行 = 这个 skill 已替该用户装过（或
+    登记为不再碰）——用户事后卸载不重装；之后新标为预装的 skill 没行，下次登录补装。"""
+
+    __tablename__ = "preset_installs"
+
+    user_id = sa.Column(sa.Text(), primary_key=True)
+    # Gitea repo id（字符串）——同名重建的仓是新 id 自然失配，改名/转移 id 不变；
+    # LEGACY_CUTOVER_DONE 哨兵 = 老用户切换已完成
+    repo = sa.Column(sa.Text(), primary_key=True)
+    created_at = sa.Column(sa.Text(), nullable=False)

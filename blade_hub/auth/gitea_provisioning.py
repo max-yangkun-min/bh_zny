@@ -21,6 +21,7 @@ import asyncio
 import logging
 import re
 import secrets
+import time
 
 import httpx
 from blade_auth_client import CasdoorClaims
@@ -31,6 +32,7 @@ from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
 from ..gitea.errors import GiteaError
 from ..gitea.runtime import get_gitea_client
 from .db import User, UserDB
+from .models import LEGACY_CUTOVER_DONE
 
 logger = logging.getLogger(__name__)
 
@@ -360,15 +362,31 @@ async def ensure_gitea_user(
     await _maybe_install_presets(user, udb=udb)
 
 
-async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
-    """首次 PAT 就位后，用「用户自己的 PAT」把 preset org 下带 ``preset`` topic 的
-    skill star 一遍。精选 org 里不带该 topic 的 = 只上架不预装（管理员可在 bh 里开关）。
+# 每用户最近一次预装同步的单调时间。ensure_gitea_user 每个鉴权请求都跑，不节流的话
+# 每个请求都去 Gitea 列一次精选 org。
+# ponytail: 进程内字典，多实例各自节流（顶多各扫一次）；进程重启清零也无妨。
+_PRESET_SYNC_INTERVAL = 600.0
+_preset_sync_at: dict[str, float] = {}
 
-    - 标志位守卫：每个用户只装一次；用户事后卸载不会被重装。
-    - 失败不抛：log warning，标志位不置位 → 下次 provisioning 自动重试。
+
+async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
+    """用「用户自己的 PAT」把 preset org 下带 ``preset`` topic、且还没替这个用户处理过的
+    skill star 上（star = 已安装）。精选 org 里不带该 topic 的 = 只上架不预装。
+
+    - 按 (用户, skill) 记账（preset_installs 表）：装过一次就登记，用户事后卸载不重装；
+      管理员**之后**新标为预装的 skill 没有记录，用户下次登录补装。
+    - 老用户切换：旧「每人一次」标志位在、且没有 LEGACY_CUTOVER_DONE 哨兵行 → 把当时
+      的精选整批登记为已处理、不补装（否则老用户主动卸载过的会被重装回来），再写哨兵
+      ——一次性状态转换，之后和新用户一样按记录补装。
+    - 与旧副本共存（滚动升级）：旧标志位**保留**，新用户第一次记账时也把旧标志位和
+      哨兵一起写上——旧副本见标志位为空会把所有预装重 star 一遍，之后新代码又会把
+      这个用户误判成老用户。
+    - 失败不抛：非切换时装成功的逐个登记、失败的下次重试；切换必须整批成功才落库
+      （登记一半就清标志位，下个周期会把没登记的那半 star 回来）。不阻断登录。
     - 用用户 PAT（非 admin token）列 + star，所以委托 bo 模式下 bh 没 admin token 也能跑。
     """
-    if udb.has_installed_presets(user.id):
+    now = time.monotonic()
+    if now - _preset_sync_at.get(user.id, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
         return
     creds = udb.get_gitea_credentials(user.id)
     if creds is None:
@@ -376,15 +394,21 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
     client = get_gitea_client()
     if client is None:
         return
+    # 顺手清掉过期项，字典大小 ≤ 十分钟内活跃用户数
+    for uid in [u for u, t in _preset_sync_at.items() if now - t >= _PRESET_SYNC_INTERVAL]:
+        del _preset_sync_at[uid]
+    _preset_sync_at[user.id] = now
 
-    from ..gitea.service import (
-        SKILL_REPO_PREFIX,
-        TOPIC_PRESET,
-        is_skill_repo,
-        preset_org_names,
-    )
+    from ..gitea.service import SKILL_REPO_PREFIX, TOPIC_PRESET, is_skill_repo, preset_org_names
 
+    handled: list[str] = []
+    failed = 0
+    legacy_cutover = False
+    seen: set[str] | None = None  # None = 还没读到记录，此时什么都不能写
     try:
+        seen = udb.preset_installs_seen(user.id)
+        # 老用户首次走新逻辑：只登记不 star
+        legacy_cutover = LEGACY_CUTOVER_DONE not in seen and udb.has_installed_presets(user.id)
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
         # 只扫 skill 的预置 org——模板 org 里一个 skill 都没有
         for org in preset_org_names(SKILL_REPO_PREFIX):
@@ -399,20 +423,53 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
                     # template--（万一混进 skill org）。
                     if not is_skill_repo(repo.name):
                         continue
+                    # 只按 Gitea repo id 记账：同名删了重建（delete_skill / 删仓后 bootstrap
+                    # 重灌）是新 id，老登记自然失配、照常补装；改名/转移 org 时 id 不变，
+                    # 用户卸载过的不会因为路径变了被重装。
+                    key = str(repo.id)
+                    if key in seen:
+                        continue
                     # 列表端点通常自带 topics；没带才回捞。回捞失败要抛（不能像展示路径
-                    # 那样吞成 []）——否则标志位照置，这个用户就永久漏装了。
+                    # 那样吞成 []）——否则会当成"不预装"跳过，等于漏装。
                     topics = repo.topics
                     if topics is None:
                         topics = await client.get_repo_topics(org, repo.name, token=token)
                     if TOPIC_PRESET not in {t.lower() for t in topics}:
                         continue
-                    await client.star_repo(org, repo.name, token=token)
+                    if not legacy_cutover:
+                        try:
+                            await client.star_repo(org, repo.name, token=token)
+                        except GiteaError:
+                            failed += 1
+                            logger.warning(
+                                "预装 star 失败 user=%s repo=%s/%s", user.id, org, repo.name
+                            )
+                            continue
+                    handled.append(key)
                 if len(repos) < 50:
                     break
                 page += 1
-        udb.mark_presets_installed(user.id)
-        logger.info("Preset 预装完成 user=%s", user.id)
     except Exception:
+        # 下个节流周期重试（不立刻重试：PAT 失效之类的持续失败会把每个请求都变成
+        # 一次 Gitea 列表调用）
         logger.warning(
-            "Preset 预装失败 user=%s（不阻断登录，下次请求重试）", user.id, exc_info=True
+            "Preset 预装同步失败 user=%s（不阻断登录，下次请求重试）", user.id, exc_info=True
+        )
+        if legacy_cutover or seen is None:
+            return  # 切换整批作废，下次从头来；记录都没读到就更不能写
+    # 非切换：已 star 的即使中途异常也先登记，别每个周期重 star 一遍。
+    # star 失败的不登记 → 下个周期重试。记账失败同样不能炸掉这次请求。
+    try:
+        first_time = LEGACY_CUTOVER_DONE not in seen
+        if first_time:
+            handled.append(LEGACY_CUTOVER_DONE)
+        # 哨兵 + 旧标志位（让旧副本别再碰这个用户）+ 登记行：同一事务
+        udb.mark_preset_installs(user.id, handled, set_legacy_flag=first_time)
+    except Exception:
+        logger.warning("Preset 预装记账失败 user=%s（下次重试）", user.id, exc_info=True)
+        return
+    if handled or failed:
+        logger.info(
+            "Preset 预装同步 user=%s 新登记=%d 失败=%d%s",
+            user.id, len(handled), failed, "（老用户切换，仅登记）" if legacy_cutover else "",
         )

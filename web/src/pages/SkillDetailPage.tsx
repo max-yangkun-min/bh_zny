@@ -505,8 +505,8 @@ export default function SkillDetailPage() {
                 onClick={handleTogglePreinstalled}
                 title={
                   skill.preinstalled
-                    ? "已设为预装（新用户首次登录自动安装）——点击取消"
-                    : "设为预装（新用户首次登录自动安装，不影响已有用户）"
+                    ? "已设为预装（所有用户下次访问自动安装）——点击取消"
+                    : "设为预装（所有用户下次访问自动安装；用户之后自行卸载不会被重装）"
                 }
                 aria-label="预装"
                 aria-pressed={skill.preinstalled ?? false}

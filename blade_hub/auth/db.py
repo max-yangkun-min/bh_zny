@@ -12,6 +12,7 @@ IntegrityError 重试）保持不变。schema 迁移不再手写 ALTER——SQLi
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import uuid
@@ -26,7 +27,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import settings
-from .models import AuthBase, AuthUser, OAuthAccount
+from .models import AuthBase, AuthUser, OAuthAccount, PresetInstall
+
+
+logger = logging.getLogger(__name__)
 
 
 class User(BaseModel):
@@ -493,15 +497,55 @@ class UserDB:
             )
         return row is not None
 
-    def mark_presets_installed(self, user_id: str) -> None:
-        """标记该用户已预装 preset（时间戳写到其所有 oauth 行）。"""
+    def preset_installs_seen(self, user_id: str) -> set[str]:
+        """该用户已处理过的精选 repo 集合（"org/skill--xxx"，casefold）。"""
         with self._session() as s:
-            s.execute(
-                update(OAuthAccount)
-                .where(OAuthAccount.user_id == user_id)
-                .values(presets_installed_at=_now_iso())
-            )
-            s.commit()
+            rows = s.scalars(
+                select(PresetInstall.repo).where(PresetInstall.user_id == user_id)
+            ).all()
+        return set(rows)
+
+    def mark_preset_installs(
+        self, user_id: str, repos: list[str], *, set_legacy_flag: bool = False
+    ) -> None:
+        """登记这些精选 repo 已替该用户处理。幂等：已有的行跳过。
+
+        ``set_legacy_flag``：同一事务里把旧「每人一次」标志位也置上（滚动升级期间旧副本
+        见它为空会把所有预装重 star 一遍）。必须和哨兵行同一事务——分开提交、中间失败
+        会留下「有标志位、无哨兵」，下次被当成老用户只登记不装。
+        """
+        if not repos and not set_legacy_flag:
+            return
+        now = _now_iso()
+        with self._session() as s:
+            # 并发同用户两路同时登记：撞主键 → 整批回滚，重读一次再补差集。两路扫到的
+            # 集合可能不同（目录变了/一路只扫了一半），直接当成功会把输家独有的行丢掉，
+            # 下周期又把用户已卸载的重装回来。
+            for attempt in range(2):
+                seen = set(
+                    s.scalars(
+                        select(PresetInstall.repo).where(PresetInstall.user_id == user_id)
+                    ).all()
+                )
+                # add / execute（会 autoflush 待插入行）/ commit 都可能撞主键，整段兜住
+                try:
+                    for repo in repos:
+                        if repo not in seen:
+                            s.add(PresetInstall(user_id=user_id, repo=repo, created_at=now))
+                    if set_legacy_flag:
+                        s.execute(
+                            update(OAuthAccount)
+                            .where(
+                                OAuthAccount.user_id == user_id,
+                                OAuthAccount.presets_installed_at.is_(None),
+                            )
+                            .values(presets_installed_at=now)
+                        )
+                    s.commit()
+                    return
+                except IntegrityError:
+                    s.rollback()
+            logger.warning("preset_installs 登记两次撞主键 user=%s，放弃（下周期重试）", user_id)
 
     def reserve_gitea_username(self, user_id: str, gitea_username: str) -> bool:
         """把 gitea_username 预占给这个 user_id（PAT 仍空）。

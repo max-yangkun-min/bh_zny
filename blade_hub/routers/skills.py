@@ -1016,6 +1016,7 @@ async def delete_skill(
         logger.exception("删除 repo 失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
 
+    # 预装登记（preset_installs）不用清：按 Gitea repo id 记，同名重建是新 id。
     # 连带清掉该 skill 的分享记录——否则同名 repo 重建会继承旧分享 + 错误徽标。
     rows = (
         await session.exec(
@@ -1089,8 +1090,8 @@ async def set_preinstalled(
 ):
     """平台管理员开/关精选 skill 的「预装」= 增删 repo 的 ``preset`` topic。
 
-    只影响**之后首次登录**的用户（首登预装按此 topic 过滤，见 _maybe_install_presets）；
-    已预装过的老用户不补装也不回收——每人只装一次的标志位语义不变。
+    开 = 所有用户下次访问时自动安装（每人每 skill 只装一次，用户之后卸载不重装，
+    见 _maybe_install_presets）；关 = 之后不再替任何人装，已装的不回收。
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")

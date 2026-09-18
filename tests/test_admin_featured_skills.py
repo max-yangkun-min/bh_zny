@@ -46,7 +46,8 @@ class _FakeClient:
     async def list_repos_in_org(self, org, *, token, page, limit):
         if page > 1:
             return []
-        return [SimpleNamespace(name=n, topics=t) for n, t in self.topics.items()]
+        # id 稳定取自名字，测试里同名 = 同仓
+        return [SimpleNamespace(id=sum(map(ord, n)), name=n, topics=t) for n, t in self.topics.items()]
 
     async def star_repo(self, org, name, *, token):
         self.starred.append(name)
@@ -102,51 +103,206 @@ async def test_set_preinstalled_rejects():
     assert c.calls == []
 
 
-@pytest.mark.asyncio
-async def test_first_login_installs_only_preset_topic(monkeypatch):
-    c = _FakeClient({"skill--pre": ["preset"], "skill--shelf": [], "solution--x": ["preset"]})
-    marked: list[str] = []
-    udb = SimpleNamespace(
-        has_installed_presets=lambda uid: False,
-        get_gitea_credentials=lambda uid: ("alice", "enc"),
-        mark_presets_installed=marked.append,
-    )
-    monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+class _FakeUdb:
+    """preset_installs 表 + 旧标志位的内存版。"""
+
+    def __init__(self, *, legacy_done: bool = False):
+        self.seen: set[str] = set()
+        self.legacy_done = legacy_done
+
+    def has_installed_presets(self, uid):
+        return self.legacy_done
+
+    def get_gitea_credentials(self, uid):
+        return ("alice", "enc")
+
+    def preset_installs_seen(self, uid):
+        return set(self.seen)
+
+    def mark_preset_installs(self, uid, repos, *, set_legacy_flag=False):
+        self.seen.update(repos)
+        if set_legacy_flag:
+            self.legacy_done = True
+
+
+@pytest.fixture
+def _preset_env(monkeypatch):
     monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
-    monkeypatch.setattr(
-        "blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"]
-    )
-    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=udb)
-    assert c.starred == ["skill--pre"]
-    assert marked == ["u1"]
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+    gitea_provisioning._preset_sync_at.clear()
+    return monkeypatch
+
+
+def _k(name: str, id_=None) -> str:
+    return str(sum(map(ord, name)) if id_ is None else id_)
+
+
+async def _sync(c, udb, uid="u1"):
+    gitea_provisioning._preset_sync_at.clear()  # 测试里跳过节流
+    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id=uid), udb=udb)
 
 
 @pytest.mark.asyncio
-async def test_first_login_topic_fetch_failure_does_not_mark(monkeypatch):
-    """列表没带 topics（None）→ 回捞；回捞失败必须不置标志位，下次登录重试。"""
+async def test_preset_sync_installs_only_preset_topic_and_catches_up(_preset_env):
+    c = _FakeClient({"skill--pre": ["preset"], "skill--shelf": [], "solution--x": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
+    await _sync(c, udb)
+    assert (c.starred, c.star_tokens) == (["skill--pre"], ["USERPAT"])
+    # 新用户第一次记账：哨兵 + 旧标志位一起写上，滚动升级时旧副本不会再给他重装
+    assert udb.seen == {_k("skill--pre"), "*"}
+    assert udb.legacy_done is True
+
+    # 用户卸载后再同步：已登记，不重装
+    await _sync(c, udb)
+    assert c.starred == ["skill--pre"]
+
+    # 管理员之后新增/新标一个预装 → 老用户下次同步补装
+    c.topics["skill--new"] = ["Preset"]  # 大小写不敏感
+    await _sync(c, udb)
+    assert c.starred == ["skill--pre", "skill--new"]
+    assert udb.seen == {_k("skill--pre"), _k("skill--new"), "*"}
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_legacy_user_cutover_registers_without_star(_preset_env):
+    c = _FakeClient({"skill--pre": ["preset"], "skill--shelf": []})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb(legacy_done=True)
+    await _sync(c, udb)
+    assert c.starred == []  # 老用户可能主动卸载过，不重装
+    assert udb.seen == {_k("skill--pre"), "*"}  # 哨兵 = 切换完成；旧标志位保留
+    assert udb.legacy_done is True
+    # 切换之后新出现的预装照常补装
+    c.topics["skill--new"] = ["preset"]
+    await _sync(c, udb)
+    assert c.starred == ["skill--new"]
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_legacy_cutover_with_no_presets_still_transitions(_preset_env):
+    """切换时精选 org 里一个开预装的都没有 → 标志位也得清，之后新标的才会补装。"""
+    c = _FakeClient({"skill--shelf": []})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb(legacy_done=True)
+    await _sync(c, udb)
+    assert udb.seen == {"*"}
+    c.topics["skill--new"] = ["preset"]
+    await _sync(c, udb)
+    assert c.starred == ["skill--new"]
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_legacy_cutover_all_or_nothing(_preset_env):
+    """切换中途 Gitea 出错：不登记、不清标志位，下次整批重来。"""
     c = _FakeClient({"skill--pre": ["preset"]})
 
     async def _list(org, *, token, page, limit):
-        return [SimpleNamespace(name="skill--pre", topics=None)] if page == 1 else []
+        return [SimpleNamespace(id=1, name="skill--pre", topics=None)] if page == 1 else []
 
     c.list_repos_in_org = _list
-    marked: list[str] = []
-    udb = SimpleNamespace(
-        has_installed_presets=lambda uid: False,
-        get_gitea_credentials=lambda uid: ("alice", "enc"),
-        mark_presets_installed=marked.append,
-    )
-    monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
-    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
-    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
-
     c.fail_topics = True
-    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=udb)
-    assert (c.starred, marked) == ([], [])
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb(legacy_done=True)
+    await _sync(c, udb)
+    assert udb.seen == set()  # 连哨兵都不写
 
-    c.fail_topics = False  # 回捞成功 → 走 None 分支也能装上，且用的是用户自己的 PAT
+
+@pytest.mark.asyncio
+async def test_preset_sync_throttled_per_user(_preset_env):
+    c = _FakeClient({"skill--pre": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
     await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=udb)
-    assert (c.starred, c.star_tokens, marked) == (["skill--pre"], ["USERPAT"], ["u1"])
+    c.topics["skill--new"] = ["preset"]
+    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=udb)
+    assert c.starred == ["skill--pre"]  # 节流窗口内不再扫
+    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u2"), udb=_FakeUdb())
+    assert c.starred == ["skill--pre", "skill--pre", "skill--new"]  # 另一个用户不受影响
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_topic_fetch_failure_does_not_register(_preset_env):
+    """列表没带 topics（None）→ 回捞；回捞失败必须不登记，下次重试。"""
+    c = _FakeClient({"skill--pre": ["preset"]})
+
+    async def _list(org, *, token, page, limit):
+        return [SimpleNamespace(id=1, name="skill--pre", topics=None)] if page == 1 else []
+
+    c.list_repos_in_org = _list
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
+    c.fail_topics = True
+    await _sync(c, udb)
+    assert (c.starred, udb.seen) == ([], {"*"})  # 扫了但没装上：只落哨兵
+    c.fail_topics = False
+    await _sync(c, udb)
+    assert (c.starred, udb.seen) == (["skill--pre"], {_k("skill--pre", 1), "*"})
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_partial_pass_registers_starred(_preset_env):
+    """非切换：第二个 repo 回捞 topics 抛错，第一个已 star 的照样登记，不会每周期重 star。"""
+    c = _FakeClient({"skill--a": ["preset"], "skill--b": ["preset"]})
+
+    async def _list(org, *, token, page, limit):
+        if page > 1:
+            return []
+        return [SimpleNamespace(id=1, name="skill--a", topics=["preset"]), SimpleNamespace(id=2, name="skill--b", topics=None)]
+
+    c.list_repos_in_org = _list
+    c.fail_topics = True
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
+    await _sync(c, udb)
+    assert (c.starred, udb.seen) == (["skill--a"], {_k("skill--a", 1), "*"})
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_bookkeeping_failure_does_not_raise(_preset_env):
+    c = _FakeClient({"skill--a": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
+
+    def _boom(uid, repos, **kw):
+        raise RuntimeError("db down")
+
+    udb.mark_preset_installs = _boom
+    await _sync(c, udb)  # 不抛
+    assert c.starred == ["skill--a"]
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_read_failure_writes_nothing(_preset_env):
+    """记录都没读到（可能是老用户）→ 不能写哨兵，否则下次把他当新用户全装。"""
+    c = _FakeClient({"skill--a": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb(legacy_done=True)
+    writes: list = []
+    udb.preset_installs_seen = lambda uid: (_ for _ in ()).throw(RuntimeError("db down"))
+    udb.mark_preset_installs = lambda uid, repos, **kw: writes.append(repos)
+    await _sync(c, udb)
+    assert (c.starred, writes) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_star_failure_retries_only_that_skill(_preset_env):
+    c = _FakeClient({"skill--a": ["preset"], "skill--b": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    real_star = c.star_repo
+
+    async def _star(org, name, *, token):
+        if name == "skill--b":
+            raise GiteaError(500, "boom")
+        await real_star(org, name, token=token)
+
+    c.star_repo = _star
+    udb = _FakeUdb()
+    await _sync(c, udb)
+    assert udb.seen == {_k("skill--a"), "*"}  # b 没登记
+    c.star_repo = real_star
+    await _sync(c, udb)
+    assert c.starred == ["skill--a", "skill--b"]
 
 
 @pytest.mark.asyncio
@@ -205,3 +361,70 @@ async def test_delete_seeded_featured_skill_refused(monkeypatch):
         await skills.delete_skill("Featured", "Seeded", _access(c, is_admin=True), session=None)
     assert exc.value.status_code == 409
     assert c.calls == []
+def test_userdb_preset_installs_roundtrip(tmp_path, monkeypatch):
+    """真 sqlite：新表由 create_all 建出来；登记幂等、按用户隔离。"""
+    monkeypatch.setattr(settings, "database_url", "", raising=False)
+    from blade_hub.auth.db import UserDB
+
+    udb = UserDB(tmp_path / "auth.db")
+    assert udb.preset_installs_seen("u1") == set()
+    udb.mark_preset_installs("u1", ["featured/skill--a", "featured/skill--b"])
+    udb.mark_preset_installs("u1", ["featured/skill--b", "featured/skill--c"])  # 重复不炸
+    assert udb.preset_installs_seen("u1") == {"featured/skill--a", "featured/skill--b", "featured/skill--c"}
+    assert udb.preset_installs_seen("u2") == set()
+    # set_legacy_flag 与登记同一事务落库
+    real = udb.ensure_casdoor_user("sub-x", "alice", None)
+    assert udb.has_installed_presets(real.id) is False
+    udb.mark_preset_installs(real.id, ["*"], set_legacy_flag=True)
+    assert udb.has_installed_presets(real.id) is True
+    assert udb.preset_installs_seen(real.id) == {"*"}
+
+
+def test_userdb_preset_installs_survives_concurrent_insert(tmp_path, monkeypatch):
+    """另一路先写了重叠的行 → 本路回滚后补差集，独有的行不能丢。"""
+    monkeypatch.setattr(settings, "database_url", "", raising=False)
+    from blade_hub.auth import db as dbmod
+
+    udb = dbmod.UserDB(tmp_path / "auth.db")
+    orig_add = dbmod.Session.add
+    raced = {"done": False}
+
+    def racing_add(self, obj, *a, **kw):
+        # 第一次 add 时模拟另一路已插入同一行：用独立连接写入，让本路 commit 撞主键
+        if not raced["done"] and isinstance(obj, dbmod.PresetInstall):
+            raced["done"] = True
+            dbmod.UserDB(tmp_path / "auth.db").mark_preset_installs(obj.user_id, ["featured/skill--a"])
+        return orig_add(self, obj, *a, **kw)
+
+    monkeypatch.setattr(dbmod.Session, "add", racing_add)
+    # set_legacy_flag=True 走 execute 的 autoflush 路径，撞主键点在 commit 之前
+    real = udb.ensure_casdoor_user("sub-race", "bob", None)
+    udb.mark_preset_installs(real.id, ["featured/skill--a", "featured/skill--b"], set_legacy_flag=True)
+    assert udb.preset_installs_seen(real.id) == {"featured/skill--a", "featured/skill--b"}
+    assert udb.has_installed_presets(real.id) is True
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_throttle_evicts_expired(_preset_env):
+    c = _FakeClient({})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    gitea_provisioning._preset_sync_at["stale"] = -1e9
+    await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=_FakeUdb())
+    assert set(gitea_provisioning._preset_sync_at) == {"u1"}
+
+
+@pytest.mark.asyncio
+async def test_preset_sync_recreated_repo_gets_installed_again(_preset_env):
+    """同名删了重建（delete_skill / 删仓后 bootstrap 重灌）= 新 repo id → 老登记失配，照常补装。"""
+    c = _FakeClient({"skill--a": ["preset"]})
+    _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    udb = _FakeUdb()
+    await _sync(c, udb)
+    assert c.starred == ["skill--a"]
+
+    async def _list(org, *, token, page, limit):
+        return [SimpleNamespace(id=999, name="skill--a", topics=["preset"])] if page == 1 else []
+
+    c.list_repos_in_org = _list
+    await _sync(c, udb)
+    assert c.starred == ["skill--a", "skill--a"]
