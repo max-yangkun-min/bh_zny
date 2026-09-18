@@ -10,7 +10,7 @@ VITE_LEGACY_BROWSERS=1 pnpm build      # 或 npm run build
 与默认构建的差别只有两处，都由 `web/vite.config.ts` 里的 `VITE_LEGACY_BROWSERS` 控制：
 
 1. **语法目标**：`build.target` / `cssTarget` 从 `chrome103` 降到 `['chrome90', 'firefox78']`，esbuild 把 class static block、私有字段、`??=` 等降级。
-2. **运行时 API**：产物根目录多一个 `legacy-polyfills.js`，`index.html` 里用普通 `<script>` 在所有 module script 之前引入。内容见 `web/legacy/polyfills.ts`：`Array.prototype.at`、`Object.hasOwn`、`structuredClone`、`findLast`、`toSorted`、`AggregateError`、`Promise.any/withResolvers`、`Intl.Segmenter`、`crypto.randomUUID`（Chrome 92+ 且只在安全上下文暴露，内网 http 部署拿不到）、`WeakRef`/`FinalizationRegistry`（强引用顶替）。
+2. **运行时 API**：产物多一个 `assets/legacy-polyfills-<hash>.js`（内容哈希命名，避免固定文件名被静态服务缓存），`index.html` 里用普通 `<script>` 在所有 module script 之前引入。内容见 `web/legacy/polyfills.ts`：`Array.prototype.at`、`Object.hasOwn`、`structuredClone`、`findLast`、`toSorted`、`AggregateError`、`Promise.any/withResolvers`、`Intl.Segmenter`、`crypto.randomUUID`（Chrome 92+ 且只在安全上下文暴露，内网 http 部署拿不到）、`WeakRef`/`FinalizationRegistry`（强引用顶替）。
 
 ## 为什么 polyfill 不由入口 import
 
