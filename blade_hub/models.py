@@ -29,6 +29,7 @@ class SkillDetail(BaseModel):
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     can_manage: bool = False  # 当前用户能否管理此 skill（改分类/发版等），按 Gitea 权限判
     can_share: bool = False  # 当前用户能否点对点分享此 skill（需 repo admin：个人 owner / org owner）
+    can_set_preinstalled: bool = False  # 平台管理员 + 精选 org：可开关「预装」
     updated_at: str | None = None  # Gitea repo 最后更新时间（详情页「更新 X 天前」用）
     install_count: int = 0  # = Gitea stars_count（star==安装），图里「安装数」读这个
     call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填

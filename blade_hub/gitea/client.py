@@ -462,7 +462,7 @@ class GiteaClient:
         *,
         token: str,
     ) -> None:
-        """bootstrap 给预置 repo 打 topics 用。普通用户路径不调。"""
+        """整份替换 topics。只走 admin token：bootstrap 铺预置 repo、管理员开关预装。"""
         await self._request(
             "PUT",
             f"/repos/{_q(owner)}/{_q(name)}/topics",

@@ -194,6 +194,25 @@ export function fetchCategories(): Promise<{ categories: string[] }> {
   return fetchJSON(`${BASE}/skills/categories`, true);
 }
 
+/** 平台管理员开/关精选 skill 的「预装」（只影响之后首次登录的用户）。 */
+export async function setPreinstalled(org: string, name: string, preinstalled: boolean): Promise<void> {
+  const res = await fetch(
+    buildApiUrl(`${BASE}/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}/preinstalled`),
+    {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preinstalled }),
+    },
+  );
+  if (!res.ok) {
+    notifyUnauthorized(res.status);
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `设置预装失败: ${res.status}`);
+  }
+  cache.clear();
+}
+
 /** owner 设/改 skill 分类（传空串清除）。 */
 export async function setCategory(org: string, name: string, category: string): Promise<void> {
   const res = await fetch(

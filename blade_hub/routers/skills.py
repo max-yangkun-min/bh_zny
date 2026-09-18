@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
@@ -278,6 +279,42 @@ def _skill_presets() -> list[str]:
     return gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)
 
 
+def _is_skill_preset_org(org: str) -> bool:
+    # casefold：Gitea 解析 org 名不分大小写（同 is_reserved_org 的理由）
+    return org.casefold() in {p.casefold() for p in _skill_presets()}
+
+
+def _can_admin_presets(access: SkillsAccess) -> bool:
+    """平台管理员能否经 bh 管理精选 skill：真登录 + bo is_admin + bh 持有 admin token。"""
+    return access.is_admin and access.can_write and bool(settings.gitea_admin_token)
+
+
+def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
+    """平台管理员写**精选（skill 预置）org** 时，把 token 换成 admin token。
+
+    管理员的个人 PAT 在预置 org 里没有写权限（org 由 bootstrap 用 admin token 铺设），
+    不提权就只能绕去 Gitea 用超管账号改、或重灌 skill-seed。提权范围刻意收窄：只限
+    skill 的预置 org（模板 org 不算），repo 名又恒带 skill-- 前缀——admin token 碰不到
+    别的东西。其余 org 原样返回，仍由 Gitea 按用户 PAT 判权。
+
+    ⚠️ 提权后的 access 只能用于**写 repo**；star/unstar 这类按人记的操作必须用原 access。
+    """
+    if _can_admin_presets(access) and _is_skill_preset_org(org):
+        logger.info(
+            "管理员提权写精选 org=%s user=%s", org, access.user.id if access.user else "?"
+        )
+        return replace(access, token=settings.gitea_admin_token)
+    return access
+
+
+def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org: str) -> SkillDetail:
+    """精选 skill 对平台管理员亮出管理入口（can_manage）——Gitea 按其个人 PAT 报的是
+    无写权限，但写路径会提权，两边口径必须一致。can_share 不动：精选本就公开。"""
+    if _can_admin_presets(access) and _is_skill_preset_org(org):
+        return detail.model_copy(update={"can_manage": True, "can_set_preinstalled": True})
+    return detail
+
+
 @router.get("/orgs")
 async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     """可见 org + 渲染元数据。
@@ -323,6 +360,7 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
         orgs.append(access.gitea_username)
 
     joined = set(user_orgs_names)
+    admin_presets = _can_admin_presets(access)
     options = []
     for org in orgs:
         is_personal = org == access.gitea_username
@@ -335,6 +373,10 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
                 # can_author = 能在此空间新建 skill：个人空间，或用户已加入的非 preset
                 # org（preset 由运维铺设）。前端新建归属选择器据此过滤。
                 "can_author": is_personal or org in joined,
+                # 平台管理员可往精选 org 里**新建 skill**（写时提权，见 _elevate_for_preset）。
+                # 刻意不并进 can_author：fork 对话框、模板上传也拿 can_author 当选项，
+                # 那两条路不提权，并进去就成了「选得到、点了 403」。
+                "can_author_preset_skill": admin_presets and org in preset,
             }
         )
     return {"orgs": orgs, "org_options": options}
@@ -488,9 +530,12 @@ async def create_skill(
         _validate_path_component(target_org, "org")
         # preset org 由运维铺设，不让普通用户往里建
         # 写侧用「平台保留」这个与资源类型无关的判据：模板的预置 org 同样不许
-        # 用户往里建 skill。
-        if is_reserved_org(target_org):
+        # 用户往里建 skill。例外：平台管理员可往 skill 的精选 org 里建（提权写）。
+        writer = _elevate_for_preset(access, target_org)
+        if is_reserved_org(target_org) and writer is access:
             raise HTTPException(status_code=403, detail="不能在预置组织下新建 skill")
+    else:
+        writer = access
     owner = target_org if in_org else access.gitea_username
 
     zip_bytes = await file.read()
@@ -524,7 +569,7 @@ async def create_skill(
     try:
         if in_org:
             await access.client.create_repo_in_org(
-                target_org, repo_name, token=access.token,
+                target_org, repo_name, token=writer.token,
                 description=repo_description, auto_init=True,
             )
         else:
@@ -548,16 +593,16 @@ async def create_skill(
     try:
         if version is not None:
             await _upload_version(
-                access, org=owner, repo_name=repo_name,
+                writer, org=owner, repo_name=repo_name,
                 version=version, zip_bytes=zip_bytes, branch="main",
             )
         else:
             await _sync_skill_to_branch(
-                access, org=owner, repo_name=repo_name,
+                writer, org=owner, repo_name=repo_name,
                 zip_bytes=zip_bytes, branch="main",
             )
     except Exception:
-        await _rollback_repo(access, owner, repo_name)
+        await _rollback_repo(writer, owner, repo_name)
         raise
     # 新建即自动 star——/api/me/skills 只看 star，否则用户传完自己看不到（Codex P2 反馈）。
     try:
@@ -721,6 +766,7 @@ async def get_skill(
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
     )
+    detail = _mark_admin_manageable(detail, access, org)
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
     serving_placeholder = (
@@ -794,6 +840,7 @@ async def upload_version(
     """上传新版本：zip 同步进 main + 打版本 tag。写权限由 Gitea 判。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    access = _elevate_for_preset(access, org)
     _validate_version(version)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
@@ -827,6 +874,7 @@ async def sync_skill_content(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    access = _elevate_for_preset(access, org)
     repo_name = gitea_service.to_gitea_repo(skill_name)
     repo = await gitea_service.resolve_owner_name(
         access.client, org, repo_name, token=access.token
@@ -926,12 +974,13 @@ async def get_skill_version(
         )
 
     starred_ids = await _maybe_starred_ids(access)
-    return gitea_service.view_to_detail(
+    detail = gitea_service.view_to_detail(
         view,
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
         version=version,
     )
+    return _mark_admin_manageable(detail, access, org)
 
 
 @router.delete("/{org}/{skill_name}", status_code=204)
@@ -941,11 +990,22 @@ async def delete_skill(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
 ):
-    """删除 skill 等于 Gitea 删 repo——权限由 Gitea 判（admin token 不可用于此路径）。"""
+    """删除 skill 等于 Gitea 删 repo——权限由 Gitea 判；平台管理员删精选 skill 时提权。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    access = _elevate_for_preset(access, org)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
+    # presets.yaml 里声明的种子删了不算数：bootstrap 见 repo 不在就照种子重建（带回
+    # preset topic、丢掉管理员改过的内容）。宁可明说，也不给一个「删了又复活」的假删除。
+    # org 和 repo 名 Gitea 都按大小写不敏感解析，两边都 casefold
+    seeded = {(o.casefold(), r.casefold()) for o, r in gitea_service.preset_skill_rank()}
+    if (org.casefold(), repo_name.casefold()) in seeded:
+        raise HTTPException(
+            status_code=409,
+            detail="该 skill 在 presets.yaml 种子清单里，删除后下次启动/重灌会被重建；"
+            "请先从清单移除，或改为关闭「预装」",
+        )
     try:
         await access.client.delete_repo(org, repo_name, token=access.token)
     except GiteaNotFound:
@@ -989,6 +1049,7 @@ async def set_category(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    access = _elevate_for_preset(access, org)
 
     try:
         website_value = gitea_service.normalize_category_input(body.category)
@@ -1015,6 +1076,59 @@ async def set_category(
     )
 
 
+class PreinstalledRequest(BaseModel):
+    preinstalled: bool
+
+
+@router.put("/{org}/{skill_name}/preinstalled", status_code=204)
+async def set_preinstalled(
+    org: str,
+    skill_name: str,
+    body: PreinstalledRequest,
+    access: SkillsAccess = Depends(require_skills_write),
+):
+    """平台管理员开/关精选 skill 的「预装」= 增删 repo 的 ``preset`` topic。
+
+    只影响**之后首次登录**的用户（首登预装按此 topic 过滤，见 _maybe_install_presets）；
+    已预装过的老用户不补装也不回收——每人只装一次的标志位语义不变。
+    """
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    if not _is_skill_preset_org(org):
+        raise HTTPException(status_code=400, detail="只有精选组织下的 skill 才能设置预装")
+    writer = _elevate_for_preset(access, org)
+    if writer is access:
+        raise HTTPException(status_code=403, detail="仅平台管理员可设置预装")
+
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    # ponytail: 读-改-写整份 topics，两个管理员同时改同一 skill 会互相覆盖；
+    # 真撞上了再换 Gitea 的单 topic PUT/DELETE 端点。
+    try:
+        # get_repo_topics 把 404 吞成 []，存在性得单独问——否则对不存在的 skill「关预装」会静默 204
+        if await access.client.get_repo(org, repo_name, token=writer.token) is None:
+            raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+        topics = await access.client.get_repo_topics(org, repo_name, token=writer.token)
+        # locked = 前端恒显「已安装」且禁卸载；不预装的话新用户实际没 star，
+        # 就成了「显示已装、其实没装、还装不了」。
+        if not body.preinstalled and gitea_service.TOPIC_LOCKED in {t.lower() for t in topics}:
+            raise HTTPException(status_code=400, detail="锁定（禁止卸载）的 skill 必须保持预装")
+        kept = [t for t in topics if t.lower() != gitea_service.TOPIC_PRESET]
+        new_topics = kept + [gitea_service.TOPIC_PRESET] if body.preinstalled else kept
+        if new_topics != topics:
+            await access.client.replace_repo_topics(
+                org, repo_name, new_topics, token=writer.token
+            )
+    except GiteaNotFound:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    except GiteaError:
+        logger.exception("设预装失败 %s/%s", org, skill_name)
+        raise HTTPException(status_code=500, detail="后端调用失败")
+    logger.info(
+        "Set preinstalled: %s/%s -> %s by %s",
+        org, skill_name, body.preinstalled, access.user.id if access.user else "?",
+    )
+
+
 class ReleaseRequest(BaseModel):
     version: str  # 要设为正式版的 tag
 
@@ -1032,6 +1146,7 @@ async def set_release(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    access = _elevate_for_preset(access, org)
     _validate_version(body.version)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)

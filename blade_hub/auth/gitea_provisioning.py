@@ -361,7 +361,8 @@ async def ensure_gitea_user(
 
 
 async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
-    """首次 PAT 就位后，用「用户自己的 PAT」把 preset org 下的 repo 全 star 一遍。
+    """首次 PAT 就位后，用「用户自己的 PAT」把 preset org 下带 ``preset`` topic 的
+    skill star 一遍。精选 org 里不带该 topic 的 = 只上架不预装（管理员可在 bh 里开关）。
 
     - 标志位守卫：每个用户只装一次；用户事后卸载不会被重装。
     - 失败不抛：log warning，标志位不置位 → 下次 provisioning 自动重试。
@@ -376,7 +377,12 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
     if client is None:
         return
 
-    from ..gitea.service import SKILL_REPO_PREFIX, is_skill_repo, preset_org_names
+    from ..gitea.service import (
+        SKILL_REPO_PREFIX,
+        TOPIC_PRESET,
+        is_skill_repo,
+        preset_org_names,
+    )
 
     try:
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
@@ -392,6 +398,13 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
                     # 用户自己显式安装，否则新用户一上来一堆"已安装"方案）和
                     # template--（万一混进 skill org）。
                     if not is_skill_repo(repo.name):
+                        continue
+                    # 列表端点通常自带 topics；没带才回捞。回捞失败要抛（不能像展示路径
+                    # 那样吞成 []）——否则标志位照置，这个用户就永久漏装了。
+                    topics = repo.topics
+                    if topics is None:
+                        topics = await client.get_repo_topics(org, repo.name, token=token)
+                    if TOPIC_PRESET not in {t.lower() for t in topics}:
                         continue
                     await client.star_repo(org, repo.name, token=token)
                 if len(repos) < 50:

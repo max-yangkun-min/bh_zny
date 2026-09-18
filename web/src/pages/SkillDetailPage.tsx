@@ -11,6 +11,7 @@ import {
   GitCompare,
   GitFork,
   Loader2,
+  PackageCheck,
   PackageOpen,
   Pencil,
   Share2,
@@ -27,6 +28,7 @@ import {
   fetchSkillVersion,
   fetchVersions,
   setCategory,
+  setPreinstalled,
   setRelease,
   uploadVersion,
 } from "../api/client";
@@ -164,6 +166,18 @@ export default function SkillDetailPage() {
       setDiffResult(null);
     } finally {
       setDiffBusy(false);
+    }
+  }
+
+  async function handleTogglePreinstalled() {
+    if (!org || !name || !skill) return;
+    const next = !(skill.preinstalled ?? false);
+    setError(null);
+    try {
+      await setPreinstalled(org, name, next);
+      setSkill((prev) => (prev ? { ...prev, preinstalled: next } : prev));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "设置预装失败");
     }
   }
 
@@ -486,6 +500,26 @@ export default function SkillDetailPage() {
                   <Tag className="w-4 h-4" />
                 </button>
               )}
+            {!isLocal && skill.can_set_preinstalled === true && (
+              <button
+                onClick={handleTogglePreinstalled}
+                title={
+                  skill.preinstalled
+                    ? "已设为预装（新用户首次登录自动安装）——点击取消"
+                    : "设为预装（新用户首次登录自动安装，不影响已有用户）"
+                }
+                aria-label="预装"
+                aria-pressed={skill.preinstalled ?? false}
+                className={
+                  "flex items-center justify-center w-9 h-9 rounded-lg transition-colors border " +
+                  (skill.preinstalled
+                    ? "bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border-amber-700/50"
+                    : "bg-gray-800 hover:bg-gray-700 text-gray-400 border-gray-700")
+                }
+              >
+                <PackageCheck className="w-4 h-4" />
+              </button>
+            )}
             {!isLocal && skill.can_manage === true && (
               <button
                 onClick={() => setShowUpload(true)}
@@ -512,7 +546,8 @@ export default function SkillDetailPage() {
                 <GitCompare className="w-4 h-4" />
               </button>
             )}
-            {user && !isLocal && !skill.can_manage && (
+            {/* 管理员对精选 skill 的 can_manage 来自提权而非属主——仍应能 fork 一份自用 */}
+            {user && !isLocal && (!skill.can_manage || skill.can_set_preinstalled === true) && (
               <button
                 onClick={() => setShowForkDialog(true)}
                 title="Fork 到我的空间或所在组织"

@@ -50,6 +50,7 @@ export interface OrgOption {
   kind: "personal" | "org";
   is_mine: boolean;
   can_author?: boolean;
+  can_author_preset_skill?: boolean; // 平台管理员可往该精选 org 新建 skill（仅 skill 上传页用）
 }
 
 export interface OrgListResponse {
@@ -119,6 +120,7 @@ export interface SkillDetail {
   category?: string | null;
   can_manage?: boolean;
   can_share?: boolean; // 能否点对点分享（需 repo admin：个人 owner / org owner）
+  can_set_preinstalled?: boolean; // 平台管理员 + 精选 org：可开关「预装」
   updated_at?: string | null; // Gitea repo 最后更新时间
   install_count?: number; // = Gitea stars（star==安装），「安装数」
   call_count?: number; // 累计调用量（getcontent 命中数）

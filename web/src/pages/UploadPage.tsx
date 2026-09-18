@@ -25,7 +25,9 @@ export default function UploadPage() {
     const load = () => {
       fetchOrgs()
         .then((res) => {
-          setAuthorOrgs(orgOptionsFromResponse(res).filter((o) => o.can_author));
+          setAuthorOrgs(
+            orgOptionsFromResponse(res).filter((o) => o.can_author || o.can_author_preset_skill),
+          );
         })
         .catch(() => setAuthorOrgs([]));
     };
