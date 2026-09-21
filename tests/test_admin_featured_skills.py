@@ -410,7 +410,7 @@ async def test_preset_sync_throttle_evicts_expired(_preset_env):
     _preset_env.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
     gitea_provisioning._preset_sync_at["stale"] = -1e9
     await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=_FakeUdb())
-    assert set(gitea_provisioning._preset_sync_at) == {"u1"}
+    assert set(gitea_provisioning._preset_sync_at) == {"u1:"}  # 键 = 用户:渠道，无渠道时渠道段为空
 
 
 @pytest.mark.asyncio

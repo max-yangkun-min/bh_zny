@@ -188,9 +188,11 @@ class GiteaSession:
     user: User
     username: str  # Gitea 上的用户名
     token: str  # 明文 PAT——内存里短暂存在，不落任何日志
+    pool_id: str | None = None  # 本次令牌里的渠道；老令牌没带就是 None（不读用户表里存的）
 
 
 async def require_gitea_session(
+    request: Request,
     user: User = Depends(get_current_user),
 ) -> GiteaSession:
     """组合 dep：登录用户 → 取 GiteaClient + 解密 PAT 后构造 session。
@@ -200,6 +202,8 @@ async def require_gitea_session(
         - 用户尚未拿到 PAT → 503（首登并发或 Gitea 不可达，下次重试会修）
         - 解密失败 → 500（PAT_ENCRYPTION_KEY 被替换或密文损坏）
     """
+    claims = getattr(request.state, "blade_auth_claims", None)
+    pool_id = getattr(claims, "pool_id", None)
     client = get_gitea_client()
     if client is None:
         raise HTTPException(
@@ -217,7 +221,7 @@ async def require_gitea_session(
 
         try:
             username, token = await fetch_gitea_pat_from_bo(sub)
-            return GiteaSession(client=client, user=user, username=username, token=token)
+            return GiteaSession(client=client, user=user, username=username, token=token, pool_id=pool_id)
         except GiteaAccessRevoked as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -249,7 +253,7 @@ async def require_gitea_session(
             detail="凭证解密失败——加密密钥可能被替换",
         ) from exc
 
-    return GiteaSession(client=client, user=user, username=username, token=token)
+    return GiteaSession(client=client, user=user, username=username, token=token, pool_id=pool_id)
 
 
 async def optional_user_id(request: Request) -> str | None:

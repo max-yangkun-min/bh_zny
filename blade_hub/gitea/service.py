@@ -8,10 +8,14 @@ router 不直接调 client，而是过这一层；这里集中处理:
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import base64
+import hashlib
 import io
 import logging
 import re
+import time
 import zipfile
 from dataclasses import dataclass
 from functools import lru_cache
@@ -70,6 +74,55 @@ def company_org_slug(org_id: str) -> str:
 
 def is_company_org(login: str) -> bool:
     return login.casefold().startswith(COMPANY_ORG_PREFIX)
+
+
+# 渠道（bo UserPool）在 Gitea 里的 org，同样由 bo 投影。里面放的是本渠道的精选 skill：
+# 渠道全员在 members 团队（read，含全部仓库），渠道管理员在 curators 团队（write）。
+POOL_ORG_PREFIX = "pool-"
+
+
+def pool_org_slug(pool_id: str) -> str:
+    return POOL_ORG_PREFIX + pool_id
+
+
+def is_pool_org(login: str) -> bool:
+    return login.casefold().startswith(POOL_ORG_PREFIX)
+
+
+# 渠道 org 是否已由 bo 投影到 Gitea：按 pool 缓存一分钟，别每个请求都 GET 一次。
+# key = (pool_id, 调用者 token 摘要)：get_org 用的是用户 PAT，私有 org 是否可见取决于
+# 他自己有没有被投影进去，结果不能跨用户共享（投影滞后期会互相污染）。
+_pool_org_seen: dict[tuple[str, str], tuple[bool, float]] = {}
+_POOL_ORG_TTL = 60.0
+
+
+async def resolve_pool_org(client, token: str, pool_id: str | None) -> str | None:
+    """bo 投影的渠道 org slug；没有 / 未投影 / 查询失败 → None。
+
+    只认 **private** 的同名 org：bo 投影的一律 private，升级前用户自建的同名 org 默认
+    public——不能把后者当渠道精选，否则它的主人就能往"官方精选"里塞东西、还会被预装。
+    列表、搜索、详情、已安装、预装都必须经这一个判据。
+    """
+    if not pool_id:
+        return None
+    slug = pool_org_slug(pool_id)
+    now = time.monotonic()
+    key = (pool_id, hashlib.sha256(token.encode()).hexdigest()[:16])
+    cached = _pool_org_seen.get(key)
+    if cached is not None and now - cached[1] < _POOL_ORG_TTL:
+        return slug if cached[0] else None
+    try:
+        org_info = await client.get_org(slug, token=token)
+    except GiteaError:
+        logger.warning("查渠道 org %s 失败，本次按未投影处理", slug, exc_info=True)
+        return None
+    exists = org_info is not None and org_info.visibility == "private"
+    if org_info is not None and not exists:
+        logger.warning("Gitea org %s 不是 bo 投影的（visibility=%s），忽略", slug, org_info.visibility)
+    if len(_pool_org_seen) >= 1000:
+        _pool_org_seen.clear()
+    _pool_org_seen[key] = (exists, now)
+    return slug if exists else None
 
 
 def _is_owner(repo: GiteaRepo, gitea_username: str | None) -> bool | None:
@@ -542,6 +595,7 @@ def repo_to_summary(
     topics: list[str],
     gitea_username: str | None,
     starred_repo_ids: set[int] | None,
+    pool_orgs: Collection[str] = (),
 ) -> SkillSummary:
     owner_login = repo.owner_login
     # 对外名 = 剥掉 skill-- 前缀；非 skill repo 不该走到这（调用方已过滤），
@@ -554,7 +608,11 @@ def repo_to_summary(
     if starred_repo_ids is not None:
         is_installed = repo.id in starred_repo_ids
 
-    is_user_owned_org = not is_any_preset_org(owner_login)
+    # 渠道精选 = 调用方解析出来的那个 pool org（pool_orgs），不按 "pool-" 前缀猜——存量里
+    # 可能有恰好叫 pool-x 的个人账号，他分享出去的仓库不能被当成精选；自己名下的一定是我的。
+    is_user_owned_org = owner_login == gitea_username or not (
+        is_any_preset_org(owner_login) or owner_login.casefold() in {p.casefold() for p in pool_orgs}
+    )
     org_is_mine = is_user_namespace(owner_login, gitea_username)
 
     # 约定：repo.description = "中文名" 或 "中文名\n一句话简介"。首行作列表标题
@@ -657,6 +715,7 @@ def view_to_detail(
     gitea_username: str | None,
     starred_repo_ids: set[int] | None,
     version: str | None = None,
+    pool_orgs: Collection[str] = (),
 ) -> SkillDetail:
     owner_login = view.repo.owner_login
     skill_name = public_skill_name(view.repo.name)
@@ -685,7 +744,11 @@ def view_to_detail(
     # latest = release tag 如有；否则 default branch 名
     latest = release_tag or view.repo.default_branch
 
-    is_user_owned_org = not is_any_preset_org(owner_login)
+    # 渠道精选 = 调用方解析出来的那个 pool org（pool_orgs），不按 "pool-" 前缀猜——存量里
+    # 可能有恰好叫 pool-x 的个人账号，他分享出去的仓库不能被当成精选；自己名下的一定是我的。
+    is_user_owned_org = owner_login == gitea_username or not (
+        is_any_preset_org(owner_login) or owner_login.casefold() in {p.casefold() for p in pool_orgs}
+    )
 
     # 中文展示名跟列表一致：repo.description 首行；缺失回退拼音 slug。详情页标题用它，
     # 而不是 SKILL.md frontmatter 里的英文/拼音 name（那个会露出拼音 slug）。

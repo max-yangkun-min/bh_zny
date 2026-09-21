@@ -42,6 +42,9 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
 
     summaries = []
     starred_ids = {r.id for r in starred}
+    from .skills import presets_for_pool  # 局部导入避免循环
+
+    presets = await presets_for_pool(session.client, session.token, session.pool_id)
     for repo in starred:
         topics = await gitea_service.topics_for_listing(
             session.client, repo, token=session.token
@@ -52,6 +55,7 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
                 topics=topics,
                 gitea_username=session.username,
                 starred_repo_ids=starred_ids,
+                pool_orgs=presets,
             )
         )
 

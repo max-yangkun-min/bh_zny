@@ -29,7 +29,7 @@ from blade_auth_client import CasdoorClaims
 from ..config import settings
 from ..endpoints import service_url
 from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
-from ..gitea.errors import GiteaError
+from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
 from .db import User, UserDB
 from .models import LEGACY_CUTOVER_DONE
@@ -84,11 +84,17 @@ def _slug_from_email(email: str | None, fallback: str) -> str:
         # 中文/非 ASCII fallback 兜底：转拼音再清洗
         candidates.append(pinyin_slug(fallback))
 
+    from ..gitea.service import COMPANY_ORG_PREFIX, POOL_ORG_PREFIX
+
     for raw in candidates:
         cleaned = clean(raw)
         if cleaned:
             if not _GITEA_USERNAME_INITIAL.match(cleaned[0]):
                 cleaned = ("u" + cleaned)[:_MAX_USERNAME_LEN]
+            # pool- / org- 是 bo 投影渠道/公司 org 的前缀：个人用户名不能长成那样，否则
+            # 既会被当成精选 org 分类，也会抢掉 bo 将来要建的同名 org。
+            if cleaned.startswith((POOL_ORG_PREFIX, COMPANY_ORG_PREFIX)):
+                cleaned = ("u-" + cleaned)[:_MAX_USERNAME_LEN]
             return cleaned
     return "user"
 
@@ -359,7 +365,7 @@ async def ensure_gitea_user(
                 await _ensure_gitea_user_locked(user, claims, udb=udb)
 
     # PAT 此刻就位（本来就有 或 刚建好）→ 幂等预装 preset。
-    await _maybe_install_presets(user, udb=udb)
+    await _maybe_install_presets(user, udb=udb, pool_id=getattr(claims, "pool_id", None))
 
 
 # 每用户最近一次预装同步的单调时间。ensure_gitea_user 每个鉴权请求都跑，不节流的话
@@ -369,7 +375,7 @@ _PRESET_SYNC_INTERVAL = 600.0
 _preset_sync_at: dict[str, float] = {}
 
 
-async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
+async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None = None) -> None:
     """用「用户自己的 PAT」把 preset org 下带 ``preset`` topic、且还没替这个用户处理过的
     skill star 上（star = 已安装）。精选 org 里不带该 topic 的 = 只上架不预装。
 
@@ -386,7 +392,9 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
     - 用用户 PAT（非 admin token）列 + star，所以委托 bo 模式下 bh 没 admin token 也能跑。
     """
     now = time.monotonic()
-    if now - _preset_sync_at.get(user.id, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
+    # 节流按 (用户, 渠道) 记：令牌里的渠道变了要立刻按新渠道补装，不能等旧计时器过期。
+    sync_key = f"{user.id}:{pool_id or ''}"
+    if now - _preset_sync_at.get(sync_key, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
         return
     creds = udb.get_gitea_credentials(user.id)
     if creds is None:
@@ -397,9 +405,15 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
     # 顺手清掉过期项，字典大小 ≤ 十分钟内活跃用户数
     for uid in [u for u, t in _preset_sync_at.items() if now - t >= _PRESET_SYNC_INTERVAL]:
         del _preset_sync_at[uid]
-    _preset_sync_at[user.id] = now
+    _preset_sync_at[sync_key] = now
 
-    from ..gitea.service import SKILL_REPO_PREFIX, TOPIC_PRESET, is_skill_repo, preset_org_names
+    from ..gitea.service import (
+        SKILL_REPO_PREFIX,
+        TOPIC_PRESET,
+        is_skill_repo,
+        preset_org_names,
+        resolve_pool_org,
+    )
 
     handled: list[str] = []
     failed = 0
@@ -410,11 +424,27 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
         # 老用户首次走新逻辑：只登记不 star
         legacy_cutover = LEGACY_CUTOVER_DONE not in seen and udb.has_installed_presets(user.id)
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
-        # 只扫 skill 的预置 org——模板 org 里一个 skill 都没有
-        for org in preset_org_names(SKILL_REPO_PREFIX):
+        # 只扫 skill 的预置 org——模板 org 里一个 skill 都没有；再加上本渠道的 pool-<id>
+        # org（bo 投影，渠道管理员标了 preset topic 的就是渠道预装）。org 不存在 / 没权限
+        # 时 Gitea 404，按空处理，不影响其它 org。
+        # 渠道按**本次令牌**的 pool_id 算，不读用户表里存的：老令牌没带渠道时列表也退回全局
+        # 精选，预装口径要和它一致。
+        yaml_orgs = list(preset_org_names(SKILL_REPO_PREFIX))
+        orgs = list(yaml_orgs)
+        # 与列表同一个判据：只认 bo 投影的（private）渠道 org，同名的用户自建 org 不扫。
+        pool_org = await resolve_pool_org(client, token, pool_id)
+        if pool_org:
+            orgs.append(pool_org)
+        for org in orgs:
+            # 老用户切换（只登记不 star）只针对旧的全局精选——渠道精选是这次新引入的，
+            # 老用户不可能"主动卸载过"，照常补装。
+            cutover_here = legacy_cutover and org in yaml_orgs
             page = 1
             while True:
-                repos = await client.list_repos_in_org(org, token=token, page=page, limit=50)
+                try:
+                    repos = await client.list_repos_in_org(org, token=token, page=page, limit=50)
+                except GiteaNotFound:
+                    repos = []
                 if not repos:
                     break
                 for repo in repos:
@@ -436,7 +466,7 @@ async def _maybe_install_presets(user: User, *, udb: UserDB) -> None:
                         topics = await client.get_repo_topics(org, repo.name, token=token)
                     if TOPIC_PRESET not in {t.lower() for t in topics}:
                         continue
-                    if not legacy_cutover:
+                    if not cutover_here:
                         try:
                             await client.star_repo(org, repo.name, token=token)
                         except GiteaError:

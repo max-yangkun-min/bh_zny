@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import re
 from dataclasses import replace
 
@@ -304,6 +305,25 @@ def _skill_presets() -> list[str]:
     return gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)
 
 
+async def _skill_presets_for(access: SkillsAccess) -> list[str]:
+    """这个人看到的"精选"是哪个 org（docs/BH重构设计-skill权限 §7）。
+
+    令牌里带渠道、且 bo 已把渠道投影成 Gitea org → 只看本渠道的 pool-<id>（没有平台级
+    精选，每人只属于一个渠道）。匿名、老令牌、渠道 org 还没投影出来 → 退回 presets.yaml
+    的全局精选，行为和今天一样。
+    """
+    if not access.is_authenticated:
+        return _skill_presets()
+    return await presets_for_pool(access.client, access.token, access.tenant.pool_id)
+
+
+async def presets_for_pool(client, token: str, pool_id: str | None) -> list[str]:
+    """按渠道解析精选 org；/me/skills 那种只有 GiteaSession 的调用方也用它。
+    渠道 org 未投影（或不是 bo 投影的）→ 退回 presets.yaml 的全局精选。"""
+    slug = await gitea_service.resolve_pool_org(client, token, pool_id)
+    return [slug] if slug else _skill_presets()
+
+
 def _is_skill_preset_org(org: str) -> bool:
     # casefold：Gitea 解析 org 名不分大小写（同 is_reserved_org 的理由）
     return org.casefold() in {p.casefold() for p in _skill_presets()}
@@ -347,7 +367,7 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     - 匿名：只列 preset orgs。
     - 登录：preset orgs + 用户加入的 Gitea orgs + 自己的 namespace。
     """
-    preset = _skill_presets()
+    preset = await _skill_presets_for(access)
     # 「展示成 preset 的那批」按资源类型分（上面），但「不许用户往里建的那批」与
     # 资源类型无关——模板的 preset org 也是预置空间。两者用同一份会出岔子：用户若
     # 是模板 org 的成员，它就会以 can_author=true 出现在归属下拉里，而建仓路由用
@@ -401,7 +421,9 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
                 # 平台管理员可往精选 org 里**新建 skill**（写时提权，见 _elevate_for_preset）。
                 # 刻意不并进 can_author：fork 对话框、模板上传也拿 can_author 当选项，
                 # 那两条路不提权，并进去就成了「选得到、点了 403」。
-                "can_author_preset_skill": admin_presets and org in preset,
+                # 只对 presets.yaml 的精选 org 成立：渠道 org 的写权限走 bo 投影的 curators
+                # 团队（Gitea 判），bh 不提权，别把它标成"管理员可建"再让人点了 403。
+                "can_author_preset_skill": admin_presets and _is_skill_preset_org(org),
             }
         )
     return {"orgs": orgs, "org_options": options}
@@ -413,7 +435,7 @@ async def list_categories(access: SkillsAccess = Depends(get_skills_access)):
 
     分类存在 repo 的 website 字段，list 响应自带，零额外调用。
     """
-    repos = await fetch_repos_for_listing(access, org=None, preset_orgs=_skill_presets())
+    repos = await fetch_repos_for_listing(access, org=None, preset_orgs=await _skill_presets_for(access))
     cats: list[str] = []
     seen: set[str] = set()
     for repo in repos:
@@ -472,7 +494,8 @@ async def list_skills(
         _validate_path_component(org, "org")
         _enforce_anonymous_org_allowlist(org, access)
 
-    all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=_skill_presets())
+    presets = await _skill_presets_for(access)
+    all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
     # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
     all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
 
@@ -510,6 +533,7 @@ async def list_skills(
             topics=topics,
             gitea_username=access.gitea_username,
             starred_repo_ids=starred_ids,
+            pool_orgs=presets,
         )
         if repo.id in shared_by_id:
             summary.shared_by = shared_by_id[repo.id]
@@ -690,6 +714,7 @@ async def search_skills(
     candidates: 可选 skill_id（org/slug）白名单——ba 按场景收窄时传；提供时只在交集
     内搜。
     """
+    presets = await _skill_presets_for(access)
     if installed_only:
         if not access.is_authenticated:
             return SearchResponse(results=[], total=0)
@@ -697,7 +722,7 @@ async def search_skills(
             access.client, token=access.token
         )
     else:
-        repos = await fetch_repos_for_listing(access, org=None, preset_orgs=_skill_presets())
+        repos = await fetch_repos_for_listing(access, org=None, preset_orgs=presets)
         # 分享给我的也纳入浏览搜索候选集
         seen_ids = {r.id for r in repos}
         for repo, _sharer in await _shared_to_me_repos(access, session):
@@ -761,6 +786,7 @@ async def search_skills(
             topics=topics,
             gitea_username=access.gitea_username,
             starred_repo_ids=starred_ids,
+            pool_orgs=presets,
         )
         summary.call_count = counts.get(skill_id, 0)
         results.append(SearchResult(
@@ -808,11 +834,13 @@ async def get_skill(
     if view is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
 
+    presets = await _skill_presets_for(access)
     starred_ids = await _maybe_starred_ids(access)
     detail = gitea_service.view_to_detail(
         view,
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
+        pool_orgs=presets,
     )
     detail = _mark_admin_manageable(detail, access, org)
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
@@ -1022,11 +1050,13 @@ async def get_skill_version(
         )
 
     starred_ids = await _maybe_starred_ids(access)
+    presets = await _skill_presets_for(access)
     detail = gitea_service.view_to_detail(
         view,
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
         version=version,
+        pool_orgs=presets,
     )
     return _mark_admin_manageable(detail, access, org)
 

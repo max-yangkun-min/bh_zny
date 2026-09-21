@@ -310,15 +310,14 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
     """solution 的可见 org——和 skill 那侧同源（preset + 用户加入的 + 自己 namespace）。
     前端 SolutionListPage / SolutionUploadPage 用它做归属选项。
     """
-    # 这里是「把 preset org 从用户可写空间里剔掉」的排除集，与资源类型无关——
-    # 模板 org 也该留在里面，否则它的成员会在 solution 归属下拉里看到它。
-    preset = list(gitea_service.all_preset_orgs())
+    # 排除集 = 平台保留 org（presets.yaml 的 preset org、模板 org、bo 投影的 pool-* / org-*），
+    # 与上传路由的 is_reserved_org 判据同源：选择器给出的选项必须都是真能传的。
     display_by_slug: dict[str, str] = {}
     user_orgs_names: list[str] = []
     if access.is_authenticated:
         try:
             my_orgs = await access.client.list_my_orgs(token=access.token)
-            user_orgs_names = [o.username for o in my_orgs if o.username not in preset]
+            user_orgs_names = [o.username for o in my_orgs if not is_reserved_org(o.username)]
             for o in my_orgs:
                 if o.full_name:
                     display_by_slug[o.username] = o.full_name
@@ -336,7 +335,9 @@ async def list_solution_orgs(access: SkillsAccess = Depends(get_skills_access)):
             "display_name": "我的" if o == access.gitea_username else display_by_slug.get(o, o),
             # preset org 上传会被拒(403),个人 namespace / 加入的 org 才可写 —— 前端据此
             # 默认选第一个可写项,避免默认落到只读 preset 让首次上传失败。
-            "writable": o not in preset,
+            # 个人 namespace 永远可写（上传路由同样只对 org != 自己 做保留判定），
+            # 存量里恰好叫 pool-x 的个人账号不能被自己的名字挡在外面。
+            "writable": o == access.gitea_username or not is_reserved_org(o),
         }
         for o in orgs
     ]

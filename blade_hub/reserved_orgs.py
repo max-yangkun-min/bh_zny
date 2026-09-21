@@ -42,4 +42,8 @@ def is_reserved_org(name: str) -> bool:
     Gitea 会解析到同一个 org——于是抢注照旧成立，只是换了个大小写。
     """
     folded = name.casefold()
+    # bo 投影出来的渠道 / 公司 org 也是平台空间：用户不能拿这两个前缀抢注，也不能在
+    # 渠道 org 里直接建 skill（精选只由渠道管理员经收录放进去）。
+    if folded.startswith(gitea_service.POOL_ORG_PREFIX) or folded.startswith(gitea_service.COMPANY_ORG_PREFIX):
+        return True
     return any(reserved.casefold() == folded for reserved in reserved_org_names())
