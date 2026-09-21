@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from blade_auth_client.errors import InvalidTokenError
+from blade_auth_client import Assignment
 from blade_auth_client.users import CasdoorClaims
 
 from blade_hub.auth.db import User, get_user_db
@@ -29,11 +30,12 @@ class MockProvisioner:
         user = user_db.get_by_id(claims.sub)
         username = claims.preferred_username or claims.name or claims.email or claims.sub
         if user is not None:
-            return user_db.sync_user_profile(
+            user = user_db.sync_user_profile(
                 user.id,
                 username=username,
                 avatar_url=claims.picture,
             ) or user
+            return user_db.sync_user_tenant(user.id, claims.pool_id, claims.org_id) or user
 
         created = user_db.ensure_local_user_from_claims(
             claims.sub,
@@ -71,6 +73,9 @@ class MockBladeAuth:
             name=payload.get("name"),
             picture=payload.get("picture"),
             is_admin=bool(payload.get("is_admin", False)),
+            pool_id=payload.get("pool_id"),
+            org_id=payload.get("org_id"),
+            assignments=Assignment.list_from_claim(payload.get("assignments")),
         )
 
     async def provision(self, claims: CasdoorClaims) -> User:

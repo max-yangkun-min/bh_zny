@@ -21,12 +21,19 @@ class AuthBase(DeclarativeBase):
 
 class AuthUser(AuthBase):
     __tablename__ = "users"
+    # 索引名与 Alembic 迁移、SQLite 补列逻辑保持同一个 idx_users_org_id，
+    # 别用 index=True（会生成 ix_users_org_id，与另一处重复建两个等价索引）。
+    __table_args__ = (sa.Index("idx_users_org_id", "org_id"),)
 
     id = sa.Column(sa.Text(), primary_key=True)
     username = sa.Column(sa.Text(), nullable=False, unique=True)
     password_hash = sa.Column(sa.Text(), nullable=False, server_default="")
     avatar_url = sa.Column(sa.Text(), nullable=True)
     created_at = sa.Column(sa.Text(), nullable=False)
+    # 租户归属，来自 bo 令牌的 pool_id（渠道）/ org_id（组织=公司），每次请求同步。
+    # NULL = 令牌里没有（老 bo / 关认证 / 本地模式）；空串 = 有令牌但未归属组织（个人用户）。
+    pool_id = sa.Column(sa.Text(), nullable=True)
+    org_id = sa.Column(sa.Text(), nullable=True)
 
 
 class OAuthAccount(AuthBase):

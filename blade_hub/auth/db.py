@@ -38,6 +38,9 @@ class User(BaseModel):
     username: str
     avatar_url: str | None = None
     created_at: datetime
+    # 见 AuthUser.pool_id / org_id 的注释。
+    pool_id: str | None = None
+    org_id: str | None = None
 
 
 class OAuthUserInfo(BaseModel):
@@ -57,6 +60,8 @@ def _to_user(row: AuthUser) -> User:
         username=row.username,
         avatar_url=row.avatar_url,
         created_at=datetime.fromisoformat(row.created_at),
+        pool_id=row.pool_id,
+        org_id=row.org_id,
     )
 
 
@@ -155,7 +160,13 @@ class UserDB:
                     conn.exec_driver_sql(f"ALTER TABLE oauth_accounts ADD COLUMN {col} {decl}")
                 except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
                     pass
+            for col in ("pool_id", "org_id"):
+                try:
+                    conn.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {col} TEXT")
+                except Exception:  # noqa: BLE001 — duplicate column：已存在，忽略
+                    pass
             for ddl in (
+                "CREATE INDEX IF NOT EXISTS idx_users_org_id ON users(org_id)",
                 "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_user_id "
                 "ON oauth_accounts(user_id)",
                 "CREATE INDEX IF NOT EXISTS idx_oauth_accounts_union_id "
@@ -261,6 +272,26 @@ class UserDB:
                 .where(AuthUser.id == user_id)
                 .values(username=next_username, avatar_url=avatar_url)
             )
+            s.commit()
+        return self.get_by_id(user_id)
+
+    def sync_user_tenant(self, user_id: str, pool_id: str | None, org_id: str | None) -> User | None:
+        """把令牌里的渠道/组织写到用户行；没变化不写（每请求都会调，别白白产生写事务）。
+
+        令牌里没有这两个字段（老 bo）时传 None，不覆盖已有值。
+        """
+        current = self.get_by_id(user_id)
+        if current is None:
+            return None
+        values: dict[str, str] = {}
+        if pool_id is not None and pool_id != current.pool_id:
+            values["pool_id"] = pool_id
+        if org_id is not None and org_id != current.org_id:
+            values["org_id"] = org_id
+        if not values:
+            return current
+        with self._session() as s:
+            s.execute(update(AuthUser).where(AuthUser.id == user_id).values(**values))
             s.commit()
         return self.get_by_id(user_id)
 

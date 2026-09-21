@@ -32,6 +32,43 @@ _LIST_PAGE_SIZE = 50
 
 
 @dataclass(frozen=True, slots=True)
+class Tenant:
+    """调用者的租户身份，全部来自 bo 令牌（docs/BH重构设计-skill权限 §8）。
+
+    pool_id 是渠道（行业），org_id 是组织（公司）。两个都为 None 表示令牌里没有这些
+    字段（老 bo、关认证、本地模式），调用方应按"无租户"处理，退回今天的行为。
+    org_id 为空串表示有令牌但未归属组织（个人用户）。
+    """
+
+    pool_id: str | None = None
+    org_id: str | None = None
+    is_pool_admin: bool = False  # 本渠道的渠道管理员
+    is_org_admin: bool = False   # 本组织的组织管理员
+
+    @property
+    def has_org(self) -> bool:
+        return bool(self.org_id)
+
+
+def tenant_from_claims(claims: object | None) -> Tenant:
+    """从 CasdoorClaims 抽租户身份。管理员身份只认落在自己所在渠道/组织上的授权。"""
+    if claims is None:
+        return Tenant()
+    pool_id = getattr(claims, "pool_id", None)
+    org_id = getattr(claims, "org_id", None)
+    is_pool_admin = is_org_admin = False
+    for a in getattr(claims, "assignments", None) or []:
+        role, scope_type, scope_id = (
+            getattr(a, "role", None), getattr(a, "scope_type", None), getattr(a, "scope_id", None)
+        )
+        if role == "pool_admin" and scope_type == "pool" and pool_id and scope_id == pool_id:
+            is_pool_admin = True
+        if role == "org_admin" and scope_type == "org" and org_id and scope_id == org_id:
+            is_org_admin = True
+    return Tenant(pool_id=pool_id, org_id=org_id, is_pool_admin=is_pool_admin, is_org_admin=is_org_admin)
+
+
+@dataclass(frozen=True, slots=True)
 class SkillsAccess:
     """访问上下文：要么是登录用户带自己的 PAT，要么匿名带 admin token。"""
 
@@ -40,6 +77,7 @@ class SkillsAccess:
     user: User | None
     gitea_username: str | None  # None = 匿名，或已登录但 PAT 未配发
     is_admin: bool = False       # 平台管理员（bo is_admin claim）
+    tenant: Tenant = Tenant()    # 渠道 / 组织 / 管理员身份；匿名或无租户时全空
 
     @property
     def is_authenticated(self) -> bool:
@@ -67,6 +105,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
     # 是它把 blade_auth_claims 挂到 request.state 的（本地/无 auth 模式视为 admin）。
     claims = getattr(request.state, "blade_auth_claims", None)
     is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
+    tenant = tenant_from_claims(claims) if user is not None else Tenant()
 
     if user is not None:
         # delegate 模式：每次问 bo 要当前 PAT（bo 权威，撤销/重签即时生效）。
@@ -80,7 +119,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
 
             try:
                 username, pat = await fetch_gitea_pat_from_bo(sub)
-                return SkillsAccess(client, pat, user, username, is_admin)
+                return SkillsAccess(client, pat, user, username, is_admin, tenant)
             except GiteaAccessRevoked as exc:
                 raise HTTPException(
                     status_code=403,
@@ -99,7 +138,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
             except Exception:
                 logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
             else:
-                return SkillsAccess(client, pat, user, username, is_admin)
+                return SkillsAccess(client, pat, user, username, is_admin, tenant)
         logger.warning("用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id)
 
     if not settings.gitea_admin_token:

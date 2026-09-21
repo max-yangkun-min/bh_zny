@@ -41,6 +41,16 @@ class BladeHubProvisioner(LazyProvisioner[User]):
         except Exception as exc:
             raise UserProvisionError("Failed to provision blade-hub user") from exc
 
+        # 租户归属跟着令牌走：换了组织/渠道下一次请求就更新。失败只记日志，不影响登录。
+        try:
+            synced = get_user_db().sync_user_tenant(
+                user.id, getattr(claims, "pool_id", None), getattr(claims, "org_id", None)
+            )
+            if synced is not None:
+                user = synced
+        except Exception:
+            logger.exception("Failed to sync tenant for %s", user.id)
+
         # Gitea 账号 + PAT 自动配发。已签过的走 fast path（一次 SELECT）；
         # 调用失败不抛——能登录但 Gitea 写操作会在后续端点报错。
         # 用户的"私有空间"现在是 Gitea 上的个人 namespace，由建账号步骤天然提供，
