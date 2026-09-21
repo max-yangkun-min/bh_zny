@@ -7,9 +7,11 @@ import { useRuntime } from "../RuntimeContext";
 import { useInstallState } from "../InstallContext";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
-import { orgLabel, orgOptionsFromResponse } from "../lib/org-display";
+import { orgLabel, orgOptionsFromResponse, SKILL_TABS, skillTab } from "../lib/org-display";
+import type { SkillTab } from "../lib/org-display";
 
 type InstallFilter = "all" | "installed" | "uninstalled";
+
 type ToolProviderType = "mcp" | "http";
 type ToolHealthStatus = "healthy" | "unhealthy" | "unknown";
 import SkillCard from "../components/SkillCard";
@@ -215,6 +217,23 @@ export default function SkillListPage() {
       { replace: true },
     );
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
+  // 租户模式（新令牌）：三页签是三个视图，不是三个空间——个人=我是 owner 的（不管放哪），
+  // 精选=本渠道 pool org 的，组织=别人分享给我的。同一个 skill 只在一个页签出现。
+  const [tenantMode, setTenantMode] = useState(false);
+  const [serverHasShared, setServerHasShared] = useState(false);
+  const tabParam = searchParams.get("tab");
+  const tab: SkillTab = SKILL_TABS.some((t) => t.id === tabParam) ? (tabParam as SkillTab) : "mine";
+  const setTab = (t: SkillTab) =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (t === "mine") next.delete("tab");
+        else next.set("tab", t);
+        next.delete("org"); // 页签和 org 深链二选一，切页签就不再带旧的 ?org
+        return next;
+      },
+      { replace: true },
+    );
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [serverCategories, setServerCategories] = useState<string[]>([]);
@@ -258,6 +277,8 @@ export default function SkillListPage() {
       .then((res) => {
         setAllOrgs(res.orgs);
         setOrgOptions(orgOptionsFromResponse(res));
+        setTenantMode(!!res.tenant_mode);
+        setServerHasShared(!!res.has_shared);
       })
       .catch(() => {
         // Fall back to orgs derived from skills (below)
@@ -394,14 +415,32 @@ export default function SkillListPage() {
   // 而不是把「精选 Skill」的分类全堆上去。从 org 过滤后的子集算分类集合；
   // serverCategories 仅在"全部 org"时作为 >1000 时的兜底。"未分类"单独成桶。
   const UNCATEGORIZED = "__uncat__";
+  // 「组织」页签：有公司 org，或确实有别人分享给我的（点对点分享按后端查表，列表只拉前
+  // 1000 条且分享的排在后面，不能只看这一页；老自建 org 的仍从当前页推断），否则不出。
+  // 纯个人用户就只有「个人 / 精选」两个。
+  const hasShared =
+    orgOptions.some((o) => o.kind === "company") ||
+    serverHasShared ||
+    skills.some((s) => skillTab(s) === "shared");
+  // 老入口只带 ?org= 的深链：租户模式下按 org 类型猜页签（?tab 优先——详情页面包屑
+  // 会按 skill 自身算好 tab 带过来，公司 org 里自己建的 skill 才能落到「个人」）
+  const tabFromOrg = (o: string): SkillTab => {
+    const opt = orgOptionById.get(o);
+    if (opt?.is_mine) return "mine";
+    return opt?.kind === "preset" ? "featured" : "shared";
+  };
+  const wantedTab: SkillTab = tabParam == null && orgFilter !== "all" ? tabFromOrg(orgFilter) : tab;
+  const effectiveTab: SkillTab = wantedTab === "shared" && !hasShared ? "mine" : wantedTab;
   const orgFilteredSkills = skills.filter((s) => {
     const orgPart = s.id.split("/")[0];
+    // 页签是聚合视图，等价于老的「全部」：用户隐藏的 org（对话框里仍可隐藏）照样过滤
+    if (tenantMode) return skillTab(s) === effectiveTab && !isHidden(orgPart);
     if (effectiveOrgFilter === "all") return !isHidden(orgPart);
     return s.id.startsWith(effectiveOrgFilter + "/");
   });
   const categories = Array.from(
     new Set([
-      ...(effectiveOrgFilter === "all" ? serverCategories : []),
+      ...(effectiveOrgFilter === "all" && !tenantMode ? serverCategories : []),
       ...orgFilteredSkills.map((s) => s.category).filter((c): c is string => !!c),
     ]),
   ).sort();
@@ -467,6 +506,18 @@ export default function SkillListPage() {
                 read as a separate group from the org filters that follow.
                 Mounted-org chips are capped at MAX_INLINE_ORGS; the rest
                 fold into a "更多 ▾" dropdown so the row stays single-line. */}
+            {tenantMode && SKILL_TABS.filter((t) => t.id !== "shared" || hasShared).map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                  effectiveTab === t.id ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700" : "text-gray-300 hover:text-gray-50 hover:bg-gray-800"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+            {!tenantMode && (
             <button
               onClick={() => setOrgFilter("all")}
               className={`shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
@@ -475,7 +526,8 @@ export default function SkillListPage() {
             >
               全部
             </button>
-            {inlineOrgs.map((o) => {
+            )}
+            {!tenantMode && inlineOrgs.map((o) => {
               const isMine = isMineOrg(o);
               const label = orgLabel(o, orgOptions);
               return (
@@ -507,7 +559,7 @@ export default function SkillListPage() {
                 </div>
               );
             })}
-            {overflowOrgs.length > 0 && (
+            {!tenantMode && overflowOrgs.length > 0 && (
               <div className="relative shrink-0" ref={moreRef}>
                 <button
                   onClick={() => setMoreOpen((v) => !v)}

@@ -361,7 +361,10 @@ def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org: str) 
 
 
 @router.get("/orgs")
-async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
+async def list_orgs(
+    access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
+):
     """可见 org + 渲染元数据。
 
     - 匿名：只列 preset orgs。
@@ -376,6 +379,10 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
     # 参与的 org 从 list_my_orgs 一把拿到。
     display_by_slug: dict[str, str] = {}
     user_orgs_names: list[str] = []
+    # 本公司 org（org-<org_id>）：bo 投影时把用户放进 all 团队，所以 list_my_orgs 里有它——
+    # 不再额外用 admin token 查一次（那条路每次列表都会打 warning，且依赖 PAT 已配发）。
+    # 取 Gitea 拼写的 username，display_name / 比较都用它，不用令牌里的大小写。
+    company: str | None = None
     if access.is_authenticated:
         try:
             my_orgs = await access.client.list_my_orgs(token=access.token)
@@ -389,6 +396,9 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
             for o in my_orgs:
                 if o.full_name:
                     display_by_slug[o.username] = o.full_name
+            if access.tenant.org_id:
+                want = gitea_service.company_org_slug(access.tenant.org_id).casefold()
+                company = next((o.username for o in my_orgs if o.username.casefold() == want), None)
         except GiteaError:
             logger.exception("list_my_orgs 失败 user=%s", access.user.id)
 
@@ -400,20 +410,34 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
         if org_info is not None and org_info.full_name:
             display_by_slug[p] = org_info.full_name
 
+    # 公司 org 是保留前缀（上面被滤掉了），但列表页要靠它出「组织」页签、卡片要它的
+    # 展示名，所以带上；can_author 刻意不给——fork / 模板上传都拿 can_author 当选项，
+    # 而那两条路对保留 org 一律 403。skill 上传不用选：create_skill 自动落公司 org。
     orgs = preset + user_orgs_names
+    if company:
+        orgs.append(company)
     if access.gitea_username and access.gitea_username not in orgs:
         orgs.append(access.gitea_username)
 
     joined = set(user_orgs_names)
+    preset_set = {p.casefold() for p in preset}
     admin_presets = _can_admin_presets(access)
     options = []
     for org in orgs:
         is_personal = org == access.gitea_username
+        if is_personal:
+            kind = "personal"
+        elif org.casefold() in preset_set:
+            kind = "preset"
+        elif org == company:
+            kind = "company"
+        else:
+            kind = "org"
         options.append(
             {
                 "id": org,
                 "display_name": "我的" if is_personal else display_by_slug.get(org, org),
-                "kind": "personal" if is_personal else "org",
+                "kind": kind,
                 "is_mine": is_personal,
                 # can_author = 能在此空间新建 skill：个人空间，或用户已加入的非 preset
                 # org（preset 由运维铺设）。前端新建归属选择器据此过滤。
@@ -426,7 +450,22 @@ async def list_orgs(access: SkillsAccess = Depends(get_skills_access)):
                 "can_author_preset_skill": admin_presets and _is_skill_preset_org(org),
             }
         )
-    return {"orgs": orgs, "org_options": options}
+    # tenant_mode：新令牌（带渠道）的用户，前端把 org chip 换成「个人 / 精选 / 组织」三页签。
+    # has_shared：有人点对点分享给我——「组织」页签是否出现的依据之一；前端只拉前 1000 条
+    # 列表、分享的排在后面，不能靠那一页推断。只查表不复核 Gitea，够用（页签空着不算错）。
+    has_shared = False
+    if access.is_authenticated and access.user is not None:
+        has_shared = (
+            await session.exec(
+                select(SkillShare.id).where(SkillShare.recipient_user_id == access.user.id).limit(1)
+            )
+        ).first() is not None
+    return {
+        "orgs": orgs,
+        "org_options": options,
+        "tenant_mode": bool(access.tenant.pool_id),
+        "has_shared": has_shared,
+    }
 
 
 @router.get("/categories")

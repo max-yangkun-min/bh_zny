@@ -47,7 +47,7 @@ export interface TopSkill {
 export interface OrgOption {
   id: string;
   display_name: string;
-  kind: "personal" | "org";
+  kind: "personal" | "org" | "preset" | "company"; // preset=本渠道精选 org，company=本公司 org
   is_mine: boolean;
   can_author?: boolean;
   can_author_preset_skill?: boolean; // 平台管理员可往该精选 org 新建 skill（仅 skill 上传页用）
@@ -56,6 +56,8 @@ export interface OrgOption {
 export interface OrgListResponse {
   orgs: string[];
   org_options?: OrgOption[];
+  tenant_mode?: boolean; // 新令牌（带渠道）：列表页用「个人 / 精选 / 组织」三页签代替 org chip
+  has_shared?: boolean; // 有人点对点分享给我（后端查表，不受列表分页截断影响）
 }
 
 export interface OrgMember {

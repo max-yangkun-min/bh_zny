@@ -48,6 +48,7 @@ import WaveInstallButton from "../components/WaveInstallButton";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
+import { skillTab } from "../lib/org-display";
 
 type Tab = "readme" | "files";
 
@@ -323,7 +324,8 @@ export default function SkillDetailPage() {
           Skill 列表
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />
-        <Link to={`/skills?org=${encodeURIComponent(org ?? "")}`} className="text-gray-500 hover:text-gray-50 transition-colors">
+        {/* ?tab 给租户模式的三页签用（按这个 skill 自身算，非租户模式忽略），?org 给老的 chip 过滤 */}
+        <Link to={`/skills?org=${encodeURIComponent(org ?? "")}&tab=${skillTab(skill)}`} className="text-gray-500 hover:text-gray-50 transition-colors">
           {skill.org_display_name || org}
         </Link>
         <ChevronRight className="w-3.5 h-3.5" />

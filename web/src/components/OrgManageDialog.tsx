@@ -275,6 +275,9 @@ export default function OrgManageDialog({ onClose }: Props) {
               {sortedOrgs.map((org) => {
                 const isHidden = hidden.has(org.id);
                 const isMine = org.is_mine;
+                // 精选 / bo 投影的公司 org 不是用户自建的：留隐藏开关（升级前藏过的要能恢复），
+                // 去掉成员 / 删除按钮（Gitea 会 403）
+                const managed = isMine || org.kind === "preset" || org.kind === "company";
                 return (
                   <li key={org.id} className="py-3 flex items-center gap-3">
                     <div className="flex-1 min-w-0">
@@ -305,7 +308,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                     </button>
                     {/* 成员管理：仅真实 org（非个人空间）。owner 权限由后端判，
                         非 owner 点进去会收到 403。 */}
-                    {!isMine && (
+                    {!managed && (
                       <button
                         onClick={() => openMembers(org)}
                         title="管理维护者成员"
@@ -319,7 +322,7 @@ export default function OrgManageDialog({ onClose }: Props) {
                         to "我的" (private space) or statically configured orgs.
                         Backend enforces the actual permission; UI just shows
                         the button consistently and lets the API say no. */}
-                    {!isMine && (
+                    {!managed && (
                       <button
                         onClick={() => handleDelete(org)}
                         disabled={busyOrg === org.id}

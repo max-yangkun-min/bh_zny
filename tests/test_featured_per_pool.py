@@ -14,6 +14,17 @@ from blade_hub.gitea import service as gitea_service
 from blade_hub.routers import skills
 
 
+class _NoShares:
+    """list_orgs 的 session 替身：默认没人分享给我。"""
+
+    def __init__(self, first=None):
+        self._first = first
+
+    async def exec(self, stmt):
+        first = self._first
+        return SimpleNamespace(first=lambda: first)
+
+
 class _OrgClient:
     def __init__(self, orgs: set[str], fail: bool = False, visibility: str = "private"):
         self.orgs, self.fail, self.calls, self.visibility = orgs, fail, 0, visibility
@@ -249,7 +260,45 @@ async def test_org_selector_never_marks_pool_org_admin_writable(monkeypatch):
         async def get_org(self, name, *, token):
             return SimpleNamespace(username=name, full_name="军工", visibility="private")
 
-    resp = await skills.list_orgs(_access(Client(), Tenant(pool_id="p1")))
+    resp = await skills.list_orgs(_access(Client(), Tenant(pool_id="p1")), _NoShares())
     by_id = {o["id"]: o for o in resp["org_options"]}
     assert by_id["pool-p1"]["can_author_preset_skill"] is False  # 渠道 org 不提权，别标成可建
     assert by_id["pool-p1"]["can_author"] is False
+
+
+async def test_org_selector_exposes_tenant_mode_and_company_org(monkeypatch):
+    monkeypatch.setattr(skills, "is_reserved_org", lambda org: org.startswith(("pool-", "org-")))
+
+    class Client:
+        async def list_my_orgs(self, *, token):
+            # Gitea 拼写与令牌 org_id 大小写不同也要认出来，且按 Gitea 拼写返回
+            return [SimpleNamespace(username="pool-p1", full_name="军工"), SimpleNamespace(username="org-O28", full_name="28所")]
+
+        async def get_org(self, name, *, token):
+            return SimpleNamespace(username=name, full_name=None, visibility="private")
+
+    resp = await skills.list_orgs(_access(Client(), Tenant(pool_id="p1", org_id="o28")), _NoShares())
+    assert resp["tenant_mode"] is True and resp["has_shared"] is False
+    by_id = {o["id"]: o for o in resp["org_options"]}
+    assert by_id["pool-p1"]["kind"] == "preset"
+    # fork / 模板上传拿 can_author 当选项，而那两条路对保留 org 403：公司 org 不能标可建
+    assert by_id["org-O28"] == {
+        "id": "org-O28", "display_name": "28所", "kind": "company", "is_mine": False,
+        "can_author": False, "can_author_preset_skill": False,
+    }
+    assert by_id["alice"]["kind"] == "personal"
+
+    # 有 org_id 但 bo 还没投影公司 org：租户模式照常，只是没有 company 选项
+    class NotProjected(Client):
+        async def list_my_orgs(self, *, token):
+            return [SimpleNamespace(username="pool-p1", full_name="军工")]
+
+    resp = await skills.list_orgs(_access(NotProjected(), Tenant(pool_id="p1", org_id="o28")), _NoShares(first=7))
+    assert resp["tenant_mode"] is True and not [o for o in resp["org_options"] if o["kind"] == "company"]
+    assert resp["has_shared"] is True  # 没公司 org 但有人分享给我：前端据此仍出「组织」页签
+
+    # 老令牌 / 匿名：不是租户模式，选择器行为不变
+    assert (await skills.list_orgs(_access(Client(), Tenant()), _NoShares()))["tenant_mode"] is False
+    anon = await skills.list_orgs(_access(Client(), None, user=False), _NoShares(first=7))
+    assert anon["tenant_mode"] is False and "org-O28" not in anon["orgs"]
+    assert anon["has_shared"] is False  # 匿名不查表
