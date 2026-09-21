@@ -1,0 +1,294 @@
+"""bo 目录客户端：缓存、404 负缓存、不可达沿用旧值、未启用返回 None。"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from blade_hub.auth import bo_directory
+from blade_hub.config import settings
+
+PAYLOAD = {
+    "sub": "u1", "pool_id": "p1", "org_id": "o28", "user_type": "organization", "status": "active",
+    "assignments": [{"role": "org_admin", "scope_type": "org", "scope_id": "o28"}],
+    "teams": [{"id": "t-1", "kind": "team", "name": "课题组", "role": "owner"}, {"id": "t-2", "kind": "project", "name": "P", "role": "member"}],
+}
+
+
+@pytest.fixture
+def directory(monkeypatch):
+    monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: "http://bo" if name == "oauth" else None)
+    monkeypatch.setattr(settings, "license_service_token", "bk-test")
+    monkeypatch.setattr(settings, "bo_directory_cache_ttl", 60.0)
+    bo_directory.invalidate()
+    calls: list[httpx.Request] = []
+    state = {"status": 200, "payload": PAYLOAD, "raise": None, "keep_sub": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if state["raise"]:
+            raise state["raise"]
+        payload = state["payload"]
+        # 真 bo 会回请求的那个 sub；除非测试专门要制造串号（keep_sub），否则跟着 URL 走
+        if isinstance(payload, dict) and "sub" in payload and payload["sub"] is not None and not state["keep_sub"]:
+            payload = {**payload, "sub": request.url.path.rstrip("/").split("/")[-2]}
+        return httpx.Response(state["status"], json=payload)
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    return calls, state
+
+
+async def test_fetch_parses_and_caches(directory):
+    calls, _ = directory
+    m = await bo_directory.get_memberships("u1")
+    assert m is not None and m.org_id == "o28" and m.team_ids == {"t-1", "t-2"}
+    assert m.teams[0].role == "owner" and m.assignments[0].scope_id == "o28"
+    assert calls[0].url.path == "/api/v1/internal/users/u1/memberships"
+    assert calls[0].headers["authorization"] == "Bearer bk-test"
+
+    await bo_directory.get_memberships("u1")
+    assert len(calls) == 1  # 60 秒内不再打 bo
+
+    bo_directory.invalidate("u1")
+    await bo_directory.get_memberships("u1")
+    assert len(calls) == 2
+
+
+async def test_404_is_cached_as_none(directory):
+    calls, state = directory
+    state["status"] = 404
+    assert await bo_directory.get_memberships("ghost") is None
+    assert await bo_directory.get_memberships("ghost") is None
+    assert len(calls) == 1
+
+
+async def test_unreachable_keeps_last_good_value(directory):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    state["raise"] = httpx.ConnectError("down")
+    assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"
+    state["raise"] = None
+    state["status"] = 503
+    assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"
+    # 从没成功过的人：不可达就是 None
+    state["raise"] = httpx.ConnectError("down")
+    assert await bo_directory.get_memberships("u2") is None
+
+
+async def test_disabled_without_url_or_key(monkeypatch):
+    monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: None)
+    monkeypatch.setattr(settings, "license_service_token", "bk-test")
+    assert await bo_directory.get_memberships("u1") is None
+    monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: "http://bo")
+    monkeypatch.setattr(settings, "license_service_token", "")
+    assert await bo_directory.get_memberships("u1") is None
+    assert not bo_directory.directory_enabled()
+
+
+async def test_other_error_codes_keep_stale_not_parse_error_body(directory):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    for code in (400, 408, 429):
+        state["status"] = code
+        state["payload"] = {"error": "rate_limited"}
+        assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"
+    # 从没成功过的：None，且错误体不会被当成空归属缓存
+    assert await bo_directory.get_memberships("u9", force=True) is None
+    state["status"] = 200
+    state["payload"] = PAYLOAD
+    # 失败后有退避：普通查询这段时间内不打 bo；force 才立刻重试
+    assert await bo_directory.get_memberships("u9") is None
+    assert (await bo_directory.get_memberships("u9", force=True)).org_id == "o28"
+
+
+async def test_invalidate_during_inflight_discards_stale_result(directory, monkeypatch):
+    import asyncio
+
+    calls, state = directory
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    def slow_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=state["payload"])
+
+    class SlowTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            started.set()
+            await release.wait()
+            return slow_handler(request)
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=SlowTransport()))
+    task = asyncio.create_task(bo_directory.get_memberships("u1"))
+    await started.wait()
+    bo_directory.invalidate("u1")  # Team 变了
+    release.set()
+    result = await task
+    assert result is not None  # 本次调用照样拿到结果
+    assert "u1" not in bo_directory._cache  # 但过期结果没有写回缓存
+
+
+async def test_cache_is_bounded(directory, monkeypatch):
+    monkeypatch.setattr(bo_directory, "_CACHE_MAX", 3)
+    for i in range(5):
+        await bo_directory.get_memberships(f"u{i}")
+    assert len(bo_directory._cache) == 3
+    assert "u0" not in bo_directory._cache and "u4" in bo_directory._cache
+
+
+async def test_auth_error_logged_with_time_throttle(directory, monkeypatch, caplog):
+    calls, state = directory
+    monkeypatch.setattr(bo_directory, "_auth_error_logged_at", None)
+    state["status"] = 403
+    with caplog.at_level("ERROR", logger="blade_hub.auth.bo_directory"):
+        for sub in ("a", "b", "c"):
+            assert await bo_directory.get_memberships(sub) is None
+    assert sum("memberships:read" in r.message for r in caplog.records) == 1
+
+
+async def test_non_object_json_is_a_parse_failure_not_a_crash(directory):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    for body in (None, [], "str", 42):
+        state["payload"] = body
+        assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"  # 沿用旧值
+    state["payload"] = []
+    assert await bo_directory.get_memberships("u-new") is None
+
+
+async def test_invalidation_bookkeeping_is_bounded():
+    for i in range(10_000):
+        bo_directory.invalidate(f"u{i}")
+    assert isinstance(bo_directory._gen, int)  # 单个计数器，不随用户数增长
+
+
+async def test_failure_backs_off_before_hitting_bo_again(directory, monkeypatch):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    monkeypatch.setattr(settings, "bo_directory_cache_ttl", 0.0)  # 条目立刻过期
+    state["raise"] = httpx.ConnectError("down")
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    n = len(calls)
+    for _ in range(5):  # 退避期内不再打 bo
+        assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    assert len(calls) == n
+    # 从没成功过的人：失败后同样退避，返回 None 但不打 bo
+    assert await bo_directory.get_memberships("u7") is None
+    n = len(calls)
+    assert await bo_directory.get_memberships("u7") is None
+    assert len(calls) == n
+    # 退避过后恢复（把退避设为 0 再失败一次，让条目立刻可刷新）
+    monkeypatch.setattr(bo_directory, "_FAIL_BACKOFF", 0.0)
+    assert await bo_directory.get_memberships("u7", force=True) is None
+    state["raise"] = None
+    assert (await bo_directory.get_memberships("u7")).org_id == "o28"
+
+
+async def test_invalidate_during_inflight_failure_does_not_restore_stale(directory, monkeypatch):
+    import asyncio
+
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    monkeypatch.setattr(settings, "bo_directory_cache_ttl", 0.0)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class HangThenFail(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            started.set()
+            await release.wait()
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=HangThenFail()))
+    task = asyncio.create_task(bo_directory.get_memberships("u1"))
+    await started.wait()
+    bo_directory.invalidate("u1")
+    release.set()
+    await task
+    assert "u1" not in bo_directory._cache  # 失败回退也不能把失效前的值写回
+
+
+async def test_non_list_teams_or_assignments_is_a_parse_failure(directory):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).team_ids == {"t-1", "t-2"}
+    for bad in ({"teams": {"id": "t-1"}}, {"teams": "t-1"}, {"assignments": "x"}, {"teams": ["t-1"]}, {"teams": [{"name": "no id"}]}, {"assignments": ["x"]}, {"assignments": [{"role": "org_admin"}]}):
+        state["payload"] = {**PAYLOAD, **bad}
+        m = await bo_directory.get_memberships("u1", force=True)
+        assert m.team_ids == {"t-1", "t-2"} and m.assignments[0].scope_id == "o28"  # 沿用旧值
+    state["payload"] = {**PAYLOAD, "teams": None}  # 缺省/null 可以：就是没有 Team
+    assert (await bo_directory.get_memberships("u1", force=True)).team_ids == set()
+
+
+async def test_concurrent_lookups_share_one_request(directory, monkeypatch):
+    import asyncio
+
+    calls, _ = directory
+    gate = asyncio.Event()
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            calls.append(request)
+            await gate.wait()
+            return httpx.Response(200, json=PAYLOAD)
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=Slow()))
+    tasks = [asyncio.create_task(bo_directory.get_memberships("u1")) for _ in range(5)]
+    await asyncio.sleep(0.01)
+    gate.set()
+    results = await asyncio.gather(*tasks)
+    assert all(r is not None and r.org_id == "o28" for r in results)
+    assert len(calls) == 1  # 五个并发只打了一次 bo
+    assert "u1" not in bo_directory._inflight  # 结束后清理
+
+
+async def test_sub_mismatch_is_a_parse_failure(directory):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    state["keep_sub"] = True
+    state["payload"] = {**PAYLOAD, "sub": "someone-else", "org_id": "o15"}
+    assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"  # 沿用旧值
+    state["payload"] = {**PAYLOAD, "sub": None}  # 没带 sub 的响应仍接受
+    assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"
+
+
+async def test_lookup_after_invalidate_does_not_join_pre_invalidation_refresh(directory, monkeypatch):
+    import asyncio
+
+    calls, _ = directory
+    gate = asyncio.Event()
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            calls.append(request)
+            await gate.wait()
+            return httpx.Response(200, json={**PAYLOAD, "sub": "u1", "org_id": "old"})
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=Slow()))
+    old = asyncio.create_task(bo_directory.get_memberships("u1"))
+    await asyncio.sleep(0.01)
+    bo_directory.invalidate("u1")  # Team 变了
+    # 失效后到达的查询必须自己发一次新请求，不能搭失效前那趟的便车
+    new = asyncio.create_task(bo_directory.get_memberships("u1"))
+    await asyncio.sleep(0.01)
+    assert len(calls) == 2
+    gate.set()
+    await old
+    assert (await new) is not None
+
+
+async def test_refresh_uses_generation_captured_with_snapshot(directory, monkeypatch):
+    calls, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    snapshot = bo_directory._cache["u1"]
+    gen_at_snapshot = bo_directory._gen
+    bo_directory.invalidate("u1")  # task 排上了但还没跑：期间发生失效
+    state["raise"] = httpx.ConnectError("down")
+    assert (await bo_directory._refresh("u1", snapshot, gen_at_snapshot)).org_id == "o28"  # 这次调用照样返回旧值
+    assert "u1" not in bo_directory._cache  # 但旧快照没有被写回缓存
+
+
+async def test_subject_is_percent_encoded_in_path(directory):
+    calls, state = directory
+    state["keep_sub"] = True
+    state["payload"] = {**PAYLOAD, "sub": "alice#legacy/x?y"}
+    m = await bo_directory.get_memberships("alice#legacy/x?y")
+    assert m is not None and m.org_id == "o28"
+    assert calls[-1].url.raw_path.decode() == "/api/v1/internal/users/alice%23legacy%2Fx%3Fy/memberships"

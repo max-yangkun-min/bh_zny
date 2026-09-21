@@ -1,0 +1,235 @@
+"""bo 目录接口客户端：一个人属于哪、在哪些 Team（docs/BH重构设计-skill权限 §8）。
+
+Team 成员关系不在令牌里（数量无界、变更要即时），bh 按需向 bo 的
+``GET /api/v1/internal/users/{sub}/memberships`` 查，按用户缓存 ``bo_directory_cache_ttl`` 秒。
+列表稍滞后无妨：Gitea 那层的团队授权是实时的，bh 这里只决定"列表里显不显示"。
+
+凭证复用 ``license_service_token``（bh 在 bo 里那把 bk- 服务密钥），OAuth 侧需给它加
+``memberships:read`` scope。地址取内部投影的 oauth；两者任一为空 → 目录功能不启用，
+所有查询返回 None，调用方按"无 Team"处理。
+
+bo 不可达时返回上一次缓存（哪怕过期）；从没成功过就返回 None。404 表示 bo 不认识这个
+sub（本地/mock 用户），也缓存，避免每请求都打一次。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from blade_auth_client import Assignment
+
+from ..config import settings
+from ..endpoints import optional_service_url
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class TeamRef:
+    id: str
+    kind: str
+    name: str
+    role: str  # owner | member
+
+
+@dataclass(frozen=True, slots=True)
+class Memberships:
+    sub: str
+    pool_id: str
+    org_id: str
+    user_type: str
+    status: str
+    teams: tuple[TeamRef, ...]
+    assignments: tuple[Assignment, ...]
+
+    @property
+    def team_ids(self) -> frozenset[str]:
+        return frozenset(t.id for t in self.teams)
+
+
+@dataclass(slots=True)
+class _Entry:
+    value: Memberships | None  # None = bo 明确说没有这个人（404），或从没成功过
+    fetched_at: float
+    ok: bool = True  # False = 上次刷新失败，value 是沿用的旧值；fetched_at 已按退避前移
+
+
+# LRU：命中就挪到尾部，超过上限从头部淘汰。过期条目留着当"bo 不可达时的兜底"，
+# 但总量有界，长跑进程服务再多用户也不会无限长。
+_CACHE_MAX = 5000
+_cache: OrderedDict[str, _Entry] = OrderedDict()
+# 失效代数：任何 invalidate 都 +1，飞行中的请求带着旧代数回来就不写缓存，避免把失效前的
+# 结果复活一整个 TTL。用一个全局计数而不是按用户记：按用户记会随 Team 变更事件无限
+# 增长；全局计数的代价只是"别人失效时我恰好在飞行"这次结果不进缓存，下次再取。
+_gen = 0
+# 鉴权错误（密钥错 / 缺 scope）是配置问题，按时间节流记日志，与缓存有没有条目无关。
+_AUTH_LOG_INTERVAL = 600.0
+_auth_error_logged_at: float | None = None
+# 刷新失败后的退避：这段时间内的普通查询直接返回旧值，不再打 bo。没有它，bo 一挂每个
+# 请求都会等一次超时再记一次日志，正常流量变成重试风暴。
+_FAIL_BACKOFF = 15.0
+# 同一用户同时到达的多个冷/过期查询共用一次 bo 请求，别各打各的。
+_inflight: dict[str, asyncio.Task[Memberships | None]] = {}  # None = 从没记过；别用 0.0，刚开机的机器 monotonic() 可能不到阈值
+
+
+def directory_enabled() -> bool:
+    return bool(optional_service_url("oauth") and settings.license_service_token.strip())
+
+
+def _client() -> httpx.AsyncClient:
+    # trust_env=False：内部服务调用，别被 shell 里的 HTTP(S)_PROXY 劫持（同 gitea_provisioning）。
+    return httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0), trust_env=False)
+
+
+def _store(sub: str, entry: _Entry) -> None:
+    _cache[sub] = entry
+    _cache.move_to_end(sub)
+    while len(_cache) > _CACHE_MAX:
+        _cache.popitem(last=False)
+
+
+def _log_auth_error(status: int) -> None:
+    global _auth_error_logged_at
+    now = time.monotonic()
+    if _auth_error_logged_at is None or now - _auth_error_logged_at >= _AUTH_LOG_INTERVAL:
+        _auth_error_logged_at = now
+        logger.error(
+            "bo memberships 拒绝 %s：请给 bh 的服务密钥加 memberships:read 并确认渠道准入", status
+        )
+
+
+def _parse(sub: str, data: dict[str, Any]) -> Memberships:
+    # 响应里的 sub 必须就是问的那个人：上游路由/缓存串了，别把别人的 Team 和管理身份记到他名下。
+    got = data.get("sub")
+    if got is not None and str(got) != sub:
+        raise ValueError(f"sub mismatch: asked {sub}, got {got}")
+    # teams / assignments 有值就必须是数组：别的形状说明协议对不上，当解析失败沿用旧值，
+    # 不能悄悄变成"这个人没有 Team"把好缓存冲掉。
+    for key in ("teams", "assignments"):
+        if data.get(key) is not None and not isinstance(data[key], list):
+            raise ValueError(f"{key} must be a list, got {type(data[key]).__name__}")
+    teams: list[TeamRef] = []
+    for t in data.get("teams") or []:
+        # 每一项都要是带 id 的对象；坏一项整份响应就当解析失败，别悄悄少显示一个 Team。
+        if not isinstance(t, dict) or not t.get("id"):
+            raise ValueError(f"malformed team entry: {t!r}")
+        teams.append(TeamRef(
+            id=str(t["id"]),
+            kind=str(t.get("kind", "team")),
+            name=str(t.get("name", "")),
+            role=str(t.get("role", "member")),
+        ))
+    assignments: list[Assignment] = []
+    for a in data.get("assignments") or []:
+        # 同 teams：每项必须是带 role / scope_type / scope_id 三个非空字符串的对象，
+        # 不用 SDK 那个宽容的 list_from_claim（它会静默丢坏项，把管理身份藏掉）。
+        if not isinstance(a, dict) or not all(isinstance(a.get(k), str) and a[k] for k in ("role", "scope_type", "scope_id")):
+            raise ValueError(f"malformed assignment entry: {a!r}")
+        assignments.append(Assignment(role=a["role"], scope_type=a["scope_type"], scope_id=a["scope_id"]))
+    return Memberships(
+        sub=sub,
+        pool_id=str(data.get("pool_id") or ""),
+        org_id=str(data.get("org_id") or ""),
+        user_type=str(data.get("user_type") or ""),
+        status=str(data.get("status") or ""),
+        teams=tuple(teams),
+        assignments=tuple(assignments),
+    )
+
+
+async def get_memberships(sub: str, *, force: bool = False) -> Memberships | None:
+    """查某人的归属与 Team。缓存命中直接返回；未启用目录功能返回 None。"""
+    if not sub or not directory_enabled():
+        return None
+    now = time.monotonic()
+    entry = _cache.get(sub)
+    if entry is not None and not force and now - entry.fetched_at < settings.bo_directory_cache_ttl:
+        _cache.move_to_end(sub)
+        return entry.value
+    task = _inflight.get(sub)
+    if task is None or task.done():
+        # done() 的守卫：上一次的 task 刚完成、清理还没跑到时，别把它的旧结果再发给新来的。
+        # 代数和 entry 快照在同一时刻取，一起传进 task：task 真正开始跑之前若发生了 invalidate，
+        # 它带的仍是旧代数，失败回退就不会把旧快照写回去。
+        task = asyncio.ensure_future(_run_refresh(sub, entry, _gen))
+        _inflight[sub] = task
+    return await asyncio.shield(task)
+
+
+async def _run_refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | None:
+    try:
+        return await _refresh(sub, entry, gen)
+    finally:
+        if _inflight.get(sub) is asyncio.current_task():
+            _inflight.pop(sub, None)
+
+
+async def _refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | None:
+    """真正打 bo 的那一次；同一用户并发只跑一份（见 _inflight）。gen 是快照时的失效代数。"""
+
+    def _fallback() -> Memberships | None:
+        # 失败路径：先看有没有别的并发查询在我等待期间刷新成功了——有就用新的，别拿
+        # 快照把它盖回去；没有就沿用旧值，并把下一次允许刷新的时间推后 _FAIL_BACKOFF。
+        cur = _cache.get(sub)
+        if cur is not None and cur.ok and (entry is None or cur.fetched_at > entry.fetched_at):
+            return cur.value
+        value = entry.value if entry is not None else None
+        if _gen == gen:  # 等待期间被 invalidate 过就别把失效前的值写回去，只返回不缓存
+            _store(sub, _Entry(value, time.monotonic() - settings.bo_directory_cache_ttl + _FAIL_BACKOFF, ok=False))
+        return value
+
+    url = f"{optional_service_url('oauth')}/api/v1/internal/users/{quote(sub, safe='')}/memberships"
+    try:
+        async with _client() as cli:
+            resp = await cli.get(
+                url, headers={"Authorization": f"Bearer {settings.license_service_token.strip()}"}
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("bo memberships 不可达 sub=%s: %s（沿用缓存，%.0fs 后再试）", sub, exc, _FAIL_BACKOFF)
+        return _fallback()
+
+    if resp.status_code == 404:
+        value: Memberships | None = None
+    elif resp.status_code == 200:
+        try:
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise ValueError(f"top-level {type(data).__name__}, expected object")
+            value = _parse(sub, data)
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.warning("bo memberships 响应无法解析 sub=%s: %s", sub, exc)
+            return _fallback()
+    else:
+        # 除 404 外任何非 200（401/403 配置错、429 限流、5xx 故障、其它 4xx）都不能当
+        # 成功解析——错误体解出来是个全空的 Memberships，会把好缓存冲掉。一律沿用旧值。
+        if resp.status_code in (401, 403):
+            _log_auth_error(resp.status_code)
+        else:
+            logger.warning("bo memberships %s sub=%s（沿用缓存）", resp.status_code, sub)
+        return _fallback()
+
+    if _gen != gen:
+        # 请求飞行期间被 invalidate 过：结果已过期，不写缓存，下次调用重新取。
+        return value
+    _store(sub, _Entry(value, time.monotonic()))
+    return value
+
+
+def invalidate(sub: str | None = None) -> None:
+    """Team 变更后让缓存立刻失效；不传 sub 清全部（测试/配置变更用）。
+    同时推进失效代数，让飞行中的旧请求回来时不写缓存。"""
+    global _gen
+    if sub is None:
+        _cache.clear()
+        _inflight.clear()
+    else:
+        _cache.pop(sub, None)
+        _inflight.pop(sub, None)  # 失效前开始的请求不再给后来者共用，后来者重新取
+    _gen += 1

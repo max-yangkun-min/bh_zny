@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     # 地址与 token 任一为空 → 门不启用（fail-open，local/dev 一致）。
     license_service_token: str = ""
 
+    # ---- bo 目录接口（auth/bo_directory.py）----
+    # 同一把 license_service_token，OAuth 侧再加 memberships:read；按用户缓存这么多秒。
+    bo_directory_cache_ttl: float = 60.0
+
     def license_base_url(self) -> str:
         return optional_service_url("oauth") or ""
 
