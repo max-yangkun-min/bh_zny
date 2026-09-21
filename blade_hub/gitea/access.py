@@ -229,6 +229,19 @@ async def fetch_repos_for_listing(
         _extend(await paginate(
             lambda p, n: access.client.list_my_repos(token=access.token, page=p, limit=n)
         ))
+        # 公司 org 里我能访问的仓库：/user/repos 不返回"我是协作者"的仓库，而组织用户
+        # 建的 skill 正是以 admin 协作者身份持有的；/orgs/{org}/repos 按调用者可访问
+        # 范围返回（含协作者、含将来的团队授权），正好是"公司里我看得到的"。
+        if access.tenant.org_id:
+            company = gitea_service.company_org_slug(access.tenant.org_id)
+            try:
+                _extend(await paginate(
+                    lambda p, n: access.client.list_repos_in_org(company, token=access.token, page=p, limit=n)
+                ))
+            except GiteaNotFound:
+                pass  # bo 还没投影出这家公司
+            except GiteaError:
+                logger.exception("列公司 org %s 失败", company)
 
     return all_repos
 

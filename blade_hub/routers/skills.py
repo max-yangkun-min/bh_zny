@@ -273,6 +273,31 @@ def _not_installed_zip(skill_id: str, top_dir: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+async def _company_org_for(access: SkillsAccess) -> str | None:
+    """组织用户的 skill 该落在哪个 Gitea org；不适用时返回 None（走原路径）。
+
+    条件：令牌里有 org_id、bh 持有 admin token（建仓要用）、且 bo 已把这个公司投影成
+    Gitea org（用户在 bo 登录过就有）。任一不满足就退回个人空间并记日志——宁可暂时
+    放错地方，也不让人建不了 skill。
+    """
+    org_id = access.tenant.org_id
+    if not org_id or not access.can_write:
+        return None
+    if not settings.gitea_admin_token:
+        logger.warning("用户 %s 属于组织 %s，但 bh 未配 admin token，skill 退回个人空间", access.user.id, org_id)
+        return None
+    slug = gitea_service.company_org_slug(org_id)
+    try:
+        exists = await access.client.get_org(slug, token=settings.gitea_admin_token) is not None
+    except GiteaError:
+        logger.exception("查公司 org %s 失败，skill 退回个人空间", slug)
+        return None
+    if not exists:
+        logger.warning("公司 org %s 尚未由 bo 投影到 Gitea，用户 %s 的 skill 退回个人空间", slug, access.user.id)
+        return None
+    return slug
+
+
 def _skill_presets() -> list[str]:
     """skill 的预置 org。模板 org（repo_prefix: template--）下一个 skill 都没有，
     扫它是白翻页，露到 org 选择器里更是干扰。"""
@@ -525,8 +550,16 @@ async def create_skill(
     repo_name = gitea_service.to_gitea_repo(slug)
 
     target_org = org.strip()
-    in_org = bool(target_org) and target_org != access.gitea_username
-    if in_org:
+    # Gitea 解析 namespace 不分大小写：ALICE 就是 alice 的个人空间
+    in_org = bool(target_org) and target_org.casefold() != access.gitea_username.casefold()
+    # 组织用户：不指定 org、或指定的就是自己公司时，落到公司 org（用 admin token 建仓，
+    # 再把创建者加成 admin 协作者）。指定了别的 org（精选 / 老的自建组织）走原路径。
+    company_org = await _company_org_for(access)
+    # Gitea 解析 org 名不分大小写，比较也得 casefold，否则 ORG-O28 会漏到老路径建成公开仓库
+    in_company = company_org is not None and (not in_org or target_org.casefold() == company_org.casefold())
+    if in_company:
+        in_org, target_org, writer = True, company_org, access
+    elif in_org:
         _validate_path_component(target_org, "org")
         # preset org 由运维铺设，不让普通用户往里建
         # 写侧用「平台保留」这个与资源类型无关的判据：模板的预置 org 同样不许
@@ -567,7 +600,22 @@ async def create_skill(
     # zip 内容（README 不在 zip 里 → 被 delete）。比 auto_init=False 省掉"空 repo
     # 无 main 分支"的边界。
     try:
-        if in_org:
+        if in_company:
+            # 私有仓库 + 创建者 admin 协作者：此时能看到它的只有创建者和 org 的 Owners
+            # （只有 bo 的管理员账号）。之后分享 = 把仓库加进 Team / all 团队，仓库不动。
+            await access.client.create_repo_in_org(
+                target_org, repo_name, token=settings.gitea_admin_token,
+                description=repo_description, auto_init=True, private=True,
+            )
+            try:
+                await access.client.add_collaborator(
+                    target_org, repo_name, access.gitea_username,
+                    permission="admin", token=settings.gitea_admin_token,
+                )
+            except GiteaError:
+                await _rollback_repo(access, target_org, repo_name)
+                raise
+        elif in_org:
             await access.client.create_repo_in_org(
                 target_org, repo_name, token=writer.token,
                 description=repo_description, auto_init=True,

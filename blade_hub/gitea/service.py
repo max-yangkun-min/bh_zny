@@ -58,6 +58,31 @@ _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)
 
 SKILL_REPO_PREFIX = "skill--"
 
+# 公司（bo Organization）在 Gitea 里的 org，由 bo 的身份投影建出来（bo #188）。
+# 组织用户的 skill 从建立起就放这里："仅自己"靠不授权实现，分享靠加进 Team / all 团队。
+COMPANY_ORG_PREFIX = "org-"
+
+
+def company_org_slug(org_id: str) -> str:
+    """bo 的 org_id 只允许字母数字 . _ -，直接拼前缀即可，与 bo 投影的命名一致。"""
+    return COMPANY_ORG_PREFIX + org_id
+
+
+def is_company_org(login: str) -> bool:
+    return login.casefold().startswith(COMPANY_ORG_PREFIX)
+
+
+def _is_owner(repo: GiteaRepo, gitea_username: str | None) -> bool | None:
+    """谁是这个 skill 的 owner。个人空间：仓库归他名下；公司 org：仓库归 org，创建者是
+    admin 协作者——bo 投影的团队最高只到 write，所以 admin 位就是"我建的"。
+    （P2 引入 skill_owners 表后改查表，这是过渡判据。）"""
+    if gitea_username is None:
+        return None
+    if repo.owner_login == gitea_username:
+        return True
+    perms = repo.permissions
+    return is_company_org(repo.owner_login) and bool(perms and perms.admin)
+
 # Gitea repo 名合法字符（AlphaDashDot）：字母数字 . _ -
 _SLUG_INVALID = re.compile(r"[^a-z0-9._-]+")
 
@@ -524,10 +549,8 @@ def repo_to_summary(
     skill_name = public_skill_name(repo.name)
     preinstalled, uninstall_disabled, has_tools = _flags_from_topics(topics)
 
-    is_owner: bool | None = None
+    is_owner = _is_owner(repo, gitea_username)
     is_installed: bool | None = None
-    if gitea_username is not None:
-        is_owner = owner_login == gitea_username
     if starred_repo_ids is not None:
         is_installed = repo.id in starred_repo_ids
 
@@ -644,10 +667,8 @@ def view_to_detail(
     # 优先信文件实际存在性——topic 是约定，但 SKILL.md/tools.py 是事实
     has_tools = has_tools_topic or view.has_tools_file
 
-    is_owner: bool | None = None
     is_installed: bool | None = None
-    if gitea_username is not None:
-        is_owner = owner_login == gitea_username
+    is_owner = _is_owner(view.repo, gitea_username)
     if starred_repo_ids is not None:
         is_installed = view.repo.id in starred_repo_ids
 
