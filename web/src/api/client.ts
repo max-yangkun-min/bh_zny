@@ -1,20 +1,22 @@
 import type {
-  SkillListResponse,
-  SkillDetail,
-  FileListResponse,
+  CategoryCount,
   DirListResponse,
   FileContentResponse,
-  SearchResponse,
-  VersionListResponse,
+  FileListResponse,
   OrgListResponse,
   OrgMemberListResponse,
-  UploadResponse,
-  VersionDiffResponse,
+  SearchResponse,
+  ShareTarget,
+  SkillDetail,
+  SkillListResponse,
+  SkillScope,
   SkillShareListResponse,
   StatsSummary,
-  TrendPoint,
-  CategoryCount,
   TopSkill,
+  TrendPoint,
+  UploadResponse,
+  VersionDiffResponse,
+  VersionListResponse,
 } from "./types";
 import {
   buildApiUrl,
@@ -372,6 +374,41 @@ export async function revokeSkillShare(
     throw new Error(err.detail || `撤销分享失败: ${res.status}`);
   }
   cache.clear();
+}
+
+// --- 分享到 Team / 公司 ---
+
+// 走 requestJSON：401 会先静默续期再重试，错误信息取后端的 detail
+async function scopeRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const data = await requestJSON<T>(`${BASE}/skills/${path}`, init);
+  if (init?.method && init.method !== "GET") cache.clear();
+  return data;
+}
+
+const skillPath = (org: string, name: string) => `${encodeURIComponent(org)}/${encodeURIComponent(name)}`;
+
+/** 我能把 skill 分享到哪：我的公司 + 我所在的 Team。 */
+export async function fetchShareTargets(): Promise<ShareTarget[]> {
+  return (await scopeRequest<{ targets: ShareTarget[] }>("share-targets")).targets;
+}
+
+export async function fetchSkillScopes(org: string, name: string): Promise<SkillScope[]> {
+  return (await scopeRequest<{ scopes: SkillScope[] }>(`${skillPath(org, name)}/scopes`)).scopes;
+}
+
+export function grantSkillScope(org: string, name: string, target: ShareTarget): Promise<void> {
+  return scopeRequest<void>(`${skillPath(org, name)}/scopes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope_type: target.scope_type, scope_id: target.scope_id, permission: "read" }),
+  });
+}
+
+export function revokeSkillScope(org: string, name: string, target: ShareTarget): Promise<void> {
+  return scopeRequest<void>(
+    `${skillPath(org, name)}/scopes/${target.scope_type}/${encodeURIComponent(target.scope_id)}`,
+    { method: "DELETE" },
+  );
 }
 
 // --- Fork API ---

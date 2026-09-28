@@ -1,0 +1,157 @@
+import { useEffect, useRef, useState } from "react";
+import { Building2, Loader2, Users, X } from "lucide-react";
+import { fetchShareTargets, fetchSkillScopes, grantSkillScope, revokeSkillScope } from "../api/client";
+import type { ShareTarget, SkillScope } from "../api/types";
+
+interface Props {
+  skillOrg: string;
+  skillName: string;
+  onClose: () => void;
+}
+
+const keyOf = (t: ShareTarget) => `${t.scope_type}:${t.scope_id}`;
+
+/**
+ * 把公司名下的 skill 分享到 Team / 全公司。Team 与公司平级：只勾 Team A 就只有
+ * Team A 看得到。能勾的是我的公司和我所在的 Team；以前分享过、现在我已不在的 Team
+ * 也列出来（只能撤回）。仅 owner 能打开。
+ */
+export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
+  const [targets, setTargets] = useState<ShareTarget[]>([]);
+  const [scopes, setScopes] = useState<SkillScope[]>([]);
+  const [loading, setLoading] = useState(true);
+  // 「已分享到哪」有没有取到。没取到时不能画勾选框：全显示成未勾选是假的，点了是授权不是撤回
+  const [scopesKnown, setScopesKnown] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const reqKey = useRef(0); // 防乱序：仅采纳最后一次请求的结果
+
+  // keepError：操作失败后的重画不动错误条——刚才为什么失败比"列表刷新了"重要
+  const load = async (keepError = false) => {
+    const key = ++reqKey.current;
+    // 两个请求各算各的：能分享到哪取不到（比如暂时确认不了组织信息）时，
+    // 已经分享出去的仍要列出来，owner 得能撤回
+    const [t, s] = await Promise.allSettled([fetchShareTargets(), fetchSkillScopes(skillOrg, skillName)]);
+    if (reqKey.current !== key) return;
+    if (t.status === "fulfilled") setTargets(t.value);
+    if (s.status === "fulfilled") setScopes(s.value);
+    setScopesKnown(s.status === "fulfilled");
+    const failed = [s, t].find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+    if (failed) {
+      if (!keepError) setError(failed.reason instanceof Error ? failed.reason.message : "加载失败");
+    } else if (!keepError) {
+      setError(null);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skillOrg, skillName]);
+
+  const shared = new Set(scopes.map(keyOf));
+  const offered = new Set(targets.map(keyOf));
+  // 公司在前、Team 在后；分享过但我已不在的 Team 排最后
+  const rows: (ShareTarget & { left: boolean })[] = [
+    ...targets.map((t) => ({ ...t, left: false })),
+    ...scopes.filter((s) => !offered.has(keyOf(s))).map((s) => ({ ...s, left: true })),
+  ];
+
+  const toggle = async (row: ShareTarget, on: boolean) => {
+    setBusy(keyOf(row));
+    setError(null);
+    let failed = false;
+    try {
+      await (on ? grantSkillScope : revokeSkillScope)(skillOrg, skillName, row);
+    } catch (err) {
+      failed = true;
+      setError(err instanceof Error ? err.message : on ? "分享失败" : "撤回失败");
+    }
+    // 成败都以服务端为准重画。操作失败时保留它的原因；操作成功但刷新失败要报出来，
+    // 否则列表停在旧状态而用户不知道
+    await load(failed);
+    setBusy(null);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="分享范围"
+        className="bg-gray-900 border border-gray-700 rounded-xl w-full max-w-md max-h-[80vh] flex flex-col shadow-xl"
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-gray-50">分享范围</h2>
+            <p className="text-xs text-gray-500 truncate">勾选的 Team 或公司里的人可以查看、安装这个 Skill</p>
+          </div>
+          <button onClick={onClose} aria-label="关闭" className="p-1 text-gray-400 hover:text-gray-200 transition-colors">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {error && (
+          <div role="alert" className="mx-5 mt-3 p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
+            {error}
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          {loading ? (
+            <div className="flex items-center gap-2 text-sm text-gray-400">
+              <Loader2 className="w-4 h-4 animate-spin" /> 加载中...
+            </div>
+          ) : !scopesKnown ? (
+            <button
+              onClick={() => void load()}
+              className="text-sm text-blue-400 hover:text-blue-300 underline underline-offset-2"
+            >
+              重新加载
+            </button>
+          ) : rows.length === 0 ? (
+            !error && <p className="text-sm text-gray-500">暂时没有可以分享到的 Team 或公司。</p>
+          ) : (
+            <ul className="divide-y divide-gray-800">
+              {rows.map((row) => {
+                const k = keyOf(row);
+                const on = shared.has(k);
+                const Icon = row.scope_type === "org" ? Building2 : Users;
+                return (
+                  <li key={k}>
+                    <label className="py-3 flex items-center gap-3 cursor-pointer">
+                      <Icon className="w-4 h-4 shrink-0 text-gray-400" />
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-sm text-gray-100 truncate">
+                          {row.scope_type === "org" ? `全公司${row.name ? `（${row.name}）` : ""}` : (row.name ?? "我已不在的 Team")}
+                        </span>
+                        {row.left && <span className="block text-xs text-gray-500">你已不在这个 Team，只能撤回</span>}
+                      </span>
+                      {on && <span className="text-xs text-gray-500">可读</span>}
+                      {busy === k ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
+                      ) : (
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={busy !== null}
+                          onChange={(e) => void toggle(row, e.target.checked)}
+                          className="w-4 h-4 accent-blue-500"
+                        />
+                      )}
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <p className="px-5 py-3 border-t border-gray-800 text-xs text-gray-500">
+          都不勾就不对 Team 和公司开放。Team 和全公司互不包含，可以同时勾。分享后此 Skill 由公司管理，你离开公司后公司仍保留一份。
+        </p>
+      </div>
+    </div>
+  );
+}

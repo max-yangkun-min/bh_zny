@@ -301,3 +301,44 @@ async def test_company_skills_keep_the_legacy_dialog_only_to_revoke_existing_sha
 
     d = await skills_api._limit_legacy_share(_detail("org-o28"), Broken(), "org-o28", "demo")
     assert d.can_share is True  # 查不了就留着入口
+
+
+def test_detail_offers_the_scope_panel_to_the_owner_of_a_company_skill():
+    from blade_hub.gitea import service
+    from blade_hub.gitea.models import GiteaPermissions, GiteaRepo, GiteaUser
+
+    def _detail(owner, owners=None):
+        repo = GiteaRepo(
+            id=1, name="skill--demo", full_name=f"{owner}/skill--demo", owner=GiteaUser(id=9, login=owner),
+            permissions=GiteaPermissions(admin=True, push=True, pull=True),
+        )
+        view = service.SkillView(
+            repo=repo, topics=[], latest_release=None, skill_md_ref="main", has_tools_file=False,
+            skill_md_text="---\nname: demo\ndescription: d\n---\n",
+        )
+        return service.view_to_detail(view, gitea_username="alice", starred_repo_ids=None, owners=owners)
+
+    assert _detail("alice").can_manage_scopes is False  # 个人名下的没有 Team / 公司可分享
+    assert _detail("org-o28").can_manage_scopes is True  # 没登记，退回 admin 位
+    assert _detail("org-o28", {1: False}).can_manage_scopes is False  # 有 admin 位但登记的 owner 不是我
+    assert _detail("Org-O28", {1: True}).can_manage_scopes is True
+
+
+def test_scope_panel_is_offered_only_to_callers_the_endpoints_would_accept(monkeypatch):
+    from blade_hub.models import SkillDetail
+
+    def _detail(skill_id="org-o28/demo", flag=True):
+        return SkillDetail(id=skill_id, name="demo", description="", content="", can_manage_scopes=flag)
+
+    def _shown(access, **kw):
+        return skills_api._limit_scope_panel(_detail(**kw), access).can_manage_scopes
+
+    c = _Client()
+    assert _shown(_access(c)) is True
+    assert _shown(_access(c), skill_id="Org-O28/demo") is True
+    assert _shown(_access(c), flag=False) is False  # 不是 owner
+    # 没登记 owner 的老 skill 上有 admin 位、但不是这家公司的人：别家公司、个人用户 / 平台管理员
+    assert _shown(_access(c, org_id="o15")) is False
+    assert _shown(_access(c, org_id=None)) is False
+    monkeypatch.setattr(settings, "gitea_admin_token", "")
+    assert _shown(_access(c)) is False  # 功能没开，亮出来每次勾选都是 503

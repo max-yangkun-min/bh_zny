@@ -323,6 +323,22 @@ async def _owners_for(access: SkillsAccess, session: AsyncSession, repos) -> dic
     return await owners_for(session, repos, access.user.id if access.user else None)
 
 
+def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail:
+    """「分享范围」入口只亮给接口真会放行的人：是 owner 还不够，得是这家公司的人
+    （平台 / Gitea 管理员、换了公司的人在没登记 owner 的老 skill 上也有 admin 位），
+    且 bh 配了 admin token（没配的话每次勾选都是 503）。bo 里是否在职留给接口运行时判。
+    """
+    if not detail.can_manage_scopes:
+        return detail
+    mine = gitea_service.company_org_slug(access.tenant.org_id or "")
+    ok = (
+        bool(access.tenant.org_id)
+        and bool(settings.gitea_admin_token)
+        and mine.casefold() == detail.id.split("/", 1)[0].casefold()
+    )
+    return detail if ok else detail.model_copy(update={"can_manage_scopes": False})
+
+
 async def _limit_legacy_share(detail: SkillDetail, session: AsyncSession, org: str, skill_name: str) -> SkillDetail:
     """公司名下的 skill：没有存量点对点分享就不亮老的分享弹窗（里面只能撤回，空的没意义）。"""
     if not detail.can_share or detail.can_add_share:
@@ -943,6 +959,7 @@ async def get_skill(
         owners=await _owners_for(access, session, [view.repo]),
     )
     detail = _mark_admin_manageable(detail, access, org)
+    detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
@@ -1162,6 +1179,7 @@ async def get_skill_version(
         owners=await _owners_for(access, session, [view.repo]),
     )
     detail = _mark_admin_manageable(detail, access, org)
+    detail = _limit_scope_panel(detail, access)
     return await _limit_legacy_share(detail, session, org, skill_name)
 
 

@@ -152,6 +152,7 @@ async def test_version_detail_route_passes_owners(session, monkeypatch):
         return d
 
     monkeypatch.setattr(skills, "_limit_legacy_share", _same)
+    monkeypatch.setattr(skills, "_limit_scope_panel", lambda d, access: d)
 
     access = SimpleNamespace(client=None, token="PAT", gitea_username="alice", user=SimpleNamespace(id="u1"))
     assert await skills.get_skill_version("org-o28", "demo", "v1", access, session) == "detail"

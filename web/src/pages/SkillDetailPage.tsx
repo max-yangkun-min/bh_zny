@@ -15,6 +15,7 @@ import {
   PackageOpen,
   Pencil,
   Share2,
+  Users,
   Tag,
   Trash2,
   UploadCloud,
@@ -42,6 +43,7 @@ import { buildBaSkillEditUrl } from "../api/http";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
 import ForkDialog from "../components/ForkDialog";
+import ScopeDialog from "../components/ScopeDialog";
 import ShareDialog from "../components/ShareDialog";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import WaveInstallButton from "../components/WaveInstallButton";
@@ -81,6 +83,7 @@ export default function SkillDetailPage() {
   const [installAnimating, setInstallAnimating] = useState(false);
   const [showForkDialog, setShowForkDialog] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
+  const [showScopeDialog, setShowScopeDialog] = useState(false);
 
   async function handleInstall() {
     if (!skillId || installAnimating) return;
@@ -559,6 +562,16 @@ export default function SkillDetailPage() {
                 <GitFork className="w-4 h-4" />
               </button>
             )}
+            {!isLocal && skill.can_manage_scopes === true && (
+              <button
+                onClick={() => setShowScopeDialog(true)}
+                title="分享到 Team 或全公司"
+                aria-label="分享范围"
+                className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
+              >
+                <Users className="w-4 h-4" />
+              </button>
+            )}
             {!isLocal && skill.can_share === true && (
               <button
                 onClick={() => setShowShareDialog(true)}
@@ -769,6 +782,9 @@ export default function SkillDetailPage() {
         />
       )}
 
+      {showScopeDialog && org && name && (
+        <ScopeDialog skillOrg={org} skillName={name} onClose={() => setShowScopeDialog(false)} />
+      )}
       {showShareDialog && org && name && (
         <ShareDialog
           canAdd={skill?.can_add_share !== false}

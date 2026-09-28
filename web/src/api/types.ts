@@ -123,6 +123,7 @@ export interface SkillDetail {
   can_manage?: boolean;
   can_share?: boolean; // 能否打开点对点分享弹窗（需 repo admin；公司 skill 只在有存量分享时为真）
   can_add_share?: boolean; // 能否新增点对点分享；false 时弹窗只能撤回存量
+  can_manage_scopes?: boolean; // 能否分享到 Team / 公司（公司名下的 skill 且我是 owner）
   can_set_preinstalled?: boolean; // 平台管理员 + 精选 org：可开关「预装」
   updated_at?: string | null; // Gitea repo 最后更新时间
   install_count?: number; // = Gitea stars（star==安装），「安装数」
@@ -187,4 +188,15 @@ export interface VersionDiffResponse {
   base: string;
   head: string;
   files: DiffEntry[];
+}
+
+// 分享范围：skill 分享到了哪个 Team / 公司。Team 与公司平级，不是包含关系。
+export interface ShareTarget {
+  scope_type: "team" | "org";
+  scope_id: string;
+  name: string | null; // 我已不在的 Team 取不到名字
+}
+
+export interface SkillScope extends ShareTarget {
+  permission: "read" | "write";
 }
