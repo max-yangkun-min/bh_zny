@@ -1,4 +1,4 @@
-"""Skill 权限相关的表：owner（本文件）、之后的范围 / 别名也放这。
+"""Skill 权限相关的表：owner、分享范围；之后的别名也放这。
 
 owner 由 bh 自己记，不从 Gitea 反推：公司 org 里的仓库归 org，创建者只是 admin 协作者，
 而管理员代行、转让之后 admin 位不再等于"我建的"。Gitea 协作者是这张表的镜像。
@@ -33,6 +33,33 @@ class SkillOwner(SQLModel, table=True):
     # personal | org：最初建在哪。现在只有 org（公司 org 里新建的）；个人 skill 首次分享
     # 迁入公司时才会写 personal。个人空间里的不登记——仓库在谁名下就是谁的。
     origin: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))
+    created_at: str = Field(
+        default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)
+    )
+
+
+class SkillScope(SQLModel, table=True):
+    """skill 分享到了哪：某个 Team，或整个公司。Team 与公司平级，不是包含关系。
+
+    一行 = 一个授权。实际的读权限在 Gitea：仓库被加进 bo 投影的对应团队
+    （Team → ``t-<id>``，公司 → ``all``）。这张表是 bh 的账，用来列范围、撤回、
+    以及 Team 解散 / 人离开公司时知道该清什么。
+    """
+
+    __tablename__ = "skill_scopes"
+    __table_args__ = (
+        sa.UniqueConstraint("repo_id", "scope_type", "scope_id", name="uq_skill_scopes_target"),
+        sa.Index("idx_skill_scopes_scope", "scope_type", "scope_id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    repo_id: int = Field(sa_column=sa.Column(sa.BigInteger(), nullable=False))
+    skill_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
+    scope_type: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # team | org
+    scope_id: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bo 的 team id / org id
+    permission: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # read（write 待 bo 写团队）
+    granted_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
     created_at: str = Field(
         default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)
     )

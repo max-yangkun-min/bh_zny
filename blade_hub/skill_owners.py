@@ -33,11 +33,9 @@ async def record(
     await session.commit()
 
 
-async def forget(session: AsyncSession, org: str, skill_name: str) -> None:
-    o, n = key(org, skill_name)
-    rows = (
-        await session.exec(select(SkillOwner).where(SkillOwner.skill_org == o, SkillOwner.skill_name == n))
-    ).all()
+async def forget(session: AsyncSession, repo_id: int) -> None:
+    """按仓库 id 清，不按名字：同名重建的新仓库有自己的登记，不能被旧仓库的清理带走。"""
+    rows = (await session.exec(select(SkillOwner).where(SkillOwner.repo_id == repo_id))).all()
     for r in rows:
         await session.delete(r)
     if rows:

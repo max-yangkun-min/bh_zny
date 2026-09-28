@@ -12,7 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from blade_hub import skill_owners
 from blade_hub.gitea import service as gitea_service
 from blade_hub.routers import skills
-from blade_hub.skill_acl_models import SkillOwner
+from blade_hub.skill_acl_models import SkillOwner, SkillScope
 from blade_hub.skill_share_models import SkillShare
 
 
@@ -20,7 +20,7 @@ from blade_hub.skill_share_models import SkillShare
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillOwner.__table__, SkillShare.__table__])
+        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillOwner.__table__, SkillShare.__table__, SkillScope.__table__])
     async with AsyncSession(engine, expire_on_commit=False) as s:
         yield s
     await engine.dispose()
@@ -46,9 +46,9 @@ async def test_record_and_forget_are_case_insensitive(session):
     assert await skill_owners.mine(session, [1], "u2") == {1: False}
     assert await skill_owners.mine(session, [], "u1") == {}
 
-    await skill_owners.forget(session, "ORG-O28", "DEMO")
+    await skill_owners.forget(session, 1)
     assert await skill_owners.mine(session, [1], "u1") == {}
-    await skill_owners.forget(session, "org-o28", "demo")  # 没有也不报错
+    await skill_owners.forget(session, 1)  # 没有也不报错
 
 
 async def test_same_name_recreate_never_inherits_the_old_owner(session):
@@ -95,6 +95,9 @@ async def test_delete_clears_the_record_and_survives_a_db_failure(session, monke
     deleted: list[tuple] = []
 
     class Client:
+        async def get_repo(self, org, name, *, token):
+            return SimpleNamespace(id=1)
+
         async def delete_repo(self, org, name, *, token):
             deleted.append((org, name))
 
@@ -110,7 +113,7 @@ async def test_delete_clears_the_record_and_survives_a_db_failure(session, monke
 
     async def flaky(stmt):
         calls["n"] += 1
-        if calls["n"] == 2:  # 第 1 次是清分享记录，第 2 次是清 owner
+        if calls["n"] >= 2:  # 第 1 次是清点对点分享，之后是清 owner、清分享范围
             raise RuntimeError("db down")
         return await real_exec(stmt)
 

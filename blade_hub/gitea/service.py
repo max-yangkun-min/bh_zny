@@ -76,6 +76,14 @@ def is_company_org(login: str) -> bool:
     return login.casefold().startswith(COMPANY_ORG_PREFIX)
 
 
+COMPANY_ALL_TEAM = "all"  # 公司 org 里装全员的只读团队（不含全部仓库，仓库要逐个加）
+
+
+def team_slug(team_id: str) -> str:
+    """bo 的 Team 在 Gitea 里的团队名：uuid 去连字符取前 12 位。与 bo 的 GiteaTeamForTeam 一致。"""
+    return "t-" + team_id.replace("-", "")[:12]
+
+
 # 渠道（bo UserPool）在 Gitea 里的 org，同样由 bo 投影。里面放的是本渠道的精选 skill：
 # 渠道全员在 members 团队（read，含全部仓库），渠道管理员在 curators 团队（write）。
 POOL_ORG_PREFIX = "pool-"

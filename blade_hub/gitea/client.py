@@ -171,6 +171,39 @@ class GiteaClient:
             page += 1
         return teams
 
+    async def find_team_id(self, org: str, name: str, *, token: str) -> int | None:
+        """按名字找 org 下的团队 id（Gitea 团队名不分大小写）；没有返回 None。
+
+        走搜索接口再精确比对。搜索是模糊的（"all" 能搜出一堆），所以要翻完才能说
+        "没有"；翻到上限还没翻完就报错，绝不把"没翻到"当成"没有"——调用方会据此
+        认为团队已不存在而跳过撤权。
+        """
+        limit = 50
+        for page in range(1, 51):
+            data = await self._request(
+                "GET", f"/orgs/{_q(org)}/teams/search", token=token,
+                params={"q": name, "page": page, "limit": limit},
+            )
+            batch = (data or {}).get("data") or []
+            for t in batch:
+                if str(t.get("name", "")).casefold() == name.casefold():
+                    return int(t["id"])
+            if len(batch) < limit:
+                return None
+        raise GiteaError(0, f"org {org} 下匹配 {name!r} 的团队太多，无法确认", path=f"/orgs/{org}/teams/search")
+
+    async def add_team_repo(self, team_id: int, org: str, repo: str, *, token: str) -> None:
+        """把仓库加进团队（团队成员按团队权限访问它）。重复加幂等。"""
+        await self._request(
+            "PUT", f"/teams/{team_id}/repos/{_q(org)}/{_q(repo)}", token=token, expect_json=False
+        )
+
+    async def remove_team_repo(self, team_id: int, org: str, repo: str, *, token: str) -> None:
+        """把仓库移出团队。本就不在时 Gitea 返回 204，幂等。"""
+        await self._request(
+            "DELETE", f"/teams/{team_id}/repos/{_q(org)}/{_q(repo)}", token=token, expect_json=False
+        )
+
     async def create_team(
         self,
         org: str,

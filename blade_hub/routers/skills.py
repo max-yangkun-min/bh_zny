@@ -44,7 +44,7 @@ from ..gitea.errors import GiteaError, GiteaNotFound
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import skill_owners
+from .. import skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -1164,6 +1164,10 @@ async def delete_skill(
             "请先从清单移除，或改为关闭「预装」",
         )
     try:
+        # 先记下仓库 id：删完之后的清理按它来，不按名字（见下）
+        repo = await access.client.get_repo(org, repo_name, token=access.token)
+        if repo is None:
+            raise GiteaNotFound(404, "repo not found")
         await access.client.delete_repo(org, repo_name, token=access.token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
@@ -1187,13 +1191,15 @@ async def delete_skill(
         await session.delete(r)
     if rows:
         await session.commit()
-    # owner 登记也清掉。清失败不算删除失败（仓库已经没了）：留下的旧行按仓库 id 对不上
-    # 新仓库，不会错判，下次同名新建时被覆盖。
-    try:
-        await skill_owners.forget(session, org, skill_name)
-    except Exception:  # noqa: BLE001
-        await session.rollback()
-        logger.exception("清 skill owner 登记失败 %s/%s", org, skill_name)
+    # owner 登记、分享范围也清掉，都按刚删的那个仓库 id 清：删除和清理之间有人同名
+    # 重建了，那是新仓库的记录，不能动。清失败不算删除失败（仓库已经没了）——留下的
+    # 旧行按 id 对不上任何现存仓库，不会错判。
+    for what, forget in (("owner 登记", skill_owners.forget), ("分享范围", skill_scopes.forget_repo)):
+        try:
+            await forget(session, repo.id)
+        except Exception:  # noqa: BLE001
+            await session.rollback()
+            logger.exception("清 skill %s失败 %s/%s", what, org, skill_name)
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
 
 
