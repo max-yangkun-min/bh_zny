@@ -44,6 +44,7 @@ from ..gitea.errors import GiteaError, GiteaNotFound
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
+from .. import skill_owners
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -297,6 +298,28 @@ async def _company_org_for(access: SkillsAccess) -> str | None:
         logger.warning("公司 org %s 尚未由 bo 投影到 Gitea，用户 %s 的 skill 退回个人空间", slug, access.user.id)
         return None
     return slug
+
+
+async def owners_for(session: AsyncSession, repos, user_id: str | None) -> dict[int, bool]:
+    """这批仓库里登记过 owner 的 → 是不是我的；给 is_owner 判定用。
+
+    按仓库查，不按调用者的公司查：平台管理员、换过公司的人看别家公司的 skill 时，
+    也得以表为准，不能因为自己没有 org_id 就退回 admin 位。只有公司 org 里的才登记。
+    查库失败不拖垮列表：返回空，is_owner 退回 admin 协作者位兜底。
+    """
+    ids = [r.id for r in repos if gitea_service.is_company_org(r.owner_login)]
+    if not ids or not user_id:
+        return {}
+    try:
+        return await skill_owners.mine(session, ids, user_id)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("查 skill owner 失败，本次按 Gitea 权限位判", exc_info=True)
+        return {}
+
+
+async def _owners_for(access: SkillsAccess, session: AsyncSession, repos) -> dict[int, bool]:
+    return await owners_for(session, repos, access.user.id if access.user else None)
 
 
 def _skill_presets() -> list[str]:
@@ -561,6 +584,7 @@ async def list_skills(
 
     total = len(all_repos)
     page_repos = all_repos[offset : offset + limit]
+    owners = await _owners_for(access, session, page_repos)
 
     summaries = []
     for repo in page_repos:
@@ -573,6 +597,7 @@ async def list_skills(
             gitea_username=access.gitea_username,
             starred_repo_ids=starred_ids,
             pool_orgs=presets,
+            owners=owners,
         )
         if repo.id in shared_by_id:
             summary.shared_by = shared_by_id[repo.id]
@@ -597,6 +622,7 @@ async def create_skill(
     org: str = Form("", description="归属 org slug；空=个人空间"),
     file: UploadFile = File(..., description="skill 内容 zip"),
     access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
 ):
     """新建 skill = 建 repo + 首次上传内容到 main。归属可选：
 
@@ -666,7 +692,7 @@ async def create_skill(
         if in_company:
             # 私有仓库 + 创建者 admin 协作者：此时能看到它的只有创建者和 org 的 Owners
             # （只有 bo 的管理员账号）。之后分享 = 把仓库加进 Team / all 团队，仓库不动。
-            await access.client.create_repo_in_org(
+            created = await access.client.create_repo_in_org(
                 target_org, repo_name, token=settings.gitea_admin_token,
                 description=repo_description, auto_init=True, private=True,
             )
@@ -720,6 +746,15 @@ async def create_skill(
         await access.client.star_repo(owner, repo_name, token=access.token)
     except GiteaError:
         logger.warning("auto-star 失败 %s/%s（用户可手动安装）", owner, repo_name)
+    # 登记 owner：只记公司 org 里的（个人空间的仓库在谁名下就是谁的；精选的 owner 是渠道
+    # 这个角色）。登记失败不回滚仓库：is_owner 会退回 admin 协作者位兜底，skill 是好的。
+    if in_company:
+        assert access.user is not None  # require_skills_write 已保证
+        try:
+            await skill_owners.record(session, created.id, owner, slug, access.user.id, "org")
+        except Exception:  # noqa: BLE001
+            await session.rollback()
+            logger.exception("登记 skill owner 失败 %s/%s", owner, slug)
     return UploadResponse(
         id=f"{owner}/{slug}", version=version or "main", message="created",
     )
@@ -814,6 +849,7 @@ async def search_skills(
         await session.rollback()
         logger.warning("搜索结果回填调用量失败", exc_info=True)
 
+    owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
     results: list[SearchResult] = []
     for skill_id, score in ordered:
         repo = repo_by_id[skill_id]
@@ -826,6 +862,7 @@ async def search_skills(
             gitea_username=access.gitea_username,
             starred_repo_ids=starred_ids,
             pool_orgs=presets,
+            owners=owners,
         )
         summary.call_count = counts.get(skill_id, 0)
         results.append(SearchResult(
@@ -880,6 +917,7 @@ async def get_skill(
         gitea_username=access.gitea_username,
         starred_repo_ids=starred_ids,
         pool_orgs=presets,
+        owners=await _owners_for(access, session, [view.repo]),
     )
     detail = _mark_admin_manageable(detail, access, org)
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
@@ -1071,6 +1109,7 @@ async def get_skill_version(
     skill_name: str,
     version: str,
     access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
@@ -1096,6 +1135,7 @@ async def get_skill_version(
         starred_repo_ids=starred_ids,
         version=version,
         pool_orgs=presets,
+        owners=await _owners_for(access, session, [view.repo]),
     )
     return _mark_admin_manageable(detail, access, org)
 
@@ -1147,6 +1187,13 @@ async def delete_skill(
         await session.delete(r)
     if rows:
         await session.commit()
+    # owner 登记也清掉。清失败不算删除失败（仓库已经没了）：留下的旧行按仓库 id 对不上
+    # 新仓库，不会错判，下次同名新建时被覆盖。
+    try:
+        await skill_owners.forget(session, org, skill_name)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.exception("清 skill owner 登记失败 %s/%s", org, skill_name)
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
 
 

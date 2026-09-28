@@ -334,8 +334,15 @@ async def test_create_in_featured_elevates_write_but_stars_as_user(monkeypatch):
     monkeypatch.setattr(skills, "is_reserved_org", lambda org: org == "featured")
     upload = SimpleNamespace(read=lambda: _aread(_zip()))
 
+    recorded: list[tuple] = []
+
+    async def _record(*a):
+        recorded.append(a)
+
+    monkeypatch.setattr(skills.skill_owners, "record", _record)
     c = _FakeClient({})
     await skills.create_skill("demo", None, "featured", upload, _access(c, is_admin=True))
+    assert recorded == []  # 精选的 owner 是渠道这个角色，不登记到个人
     assert [(op, tok) for op, _, tok in c.calls] == [("create", "ADMIN")]
     assert synced == ["ADMIN"]
     assert c.star_tokens == ["USERPAT"]  # star 按人记，绝不能用 admin token

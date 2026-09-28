@@ -143,6 +143,7 @@ async def init_db() -> None:
     # 导入触发 SQLModel.metadata 注册表；不导入则 create_all 看不到这些表。
     from . import resource_models  # noqa: F401
     from . import skill_share_models  # noqa: F401
+    from . import skill_acl_models  # noqa: F401
     from . import skill_stats_models  # noqa: F401
     from .registry import models as registry_models  # noqa: F401
 

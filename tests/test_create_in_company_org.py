@@ -22,6 +22,9 @@ def _zip() -> bytes:
     return buf.getvalue()
 
 
+_owners: list[tuple] = []  # create_skill 登记的 owner（真表的读写见 test_skill_owners.py）
+
+
 async def _aread() -> bytes:
     return _zip()
 
@@ -38,6 +41,7 @@ class _Client:
 
     async def create_repo_in_org(self, org, name, *, token, **kw):
         self.calls.append(("create_in_org", org, name, token, kw.get("private")))
+        return SimpleNamespace(id=42)
 
     async def create_user_repo(self, name, *, token, **kw):
         self.calls.append(("create_user", name, token))
@@ -64,6 +68,12 @@ def _env(monkeypatch):
         pass
 
     monkeypatch.setattr(skills, "_sync_skill_to_branch", _sync)
+    _owners.clear()
+
+    async def _record(session, repo_id, org, name, user_id, origin):
+        _owners.append((repo_id, org, name, user_id, origin))
+
+    monkeypatch.setattr(skills.skill_owners, "record", _record)
 
 
 def _access(client, tenant: Tenant) -> SkillsAccess:
@@ -80,6 +90,7 @@ async def test_org_user_creates_in_company_org_as_private_with_admin_collaborato
     assert c.calls[1] == ("create_in_org", "org-o28", "skill--demo", "ADMIN", True)  # admin token、私有
     assert c.calls[2] == ("collab", "org-o28", "skill--demo", "alice", "admin", "ADMIN")
     assert c.calls[3][-1] == "USERPAT"  # star 按人
+    assert _owners == [(42, "org-o28", "demo", "u1", "org")]  # bh 自己记 owner，带仓库 id
 
 
 async def test_org_param_naming_own_company_or_personal_still_lands_in_company():
@@ -94,6 +105,7 @@ async def test_individual_user_keeps_personal_namespace():
     resp = await skills.create_skill("demo", None, "", SimpleNamespace(read=_aread), _access(c, Tenant(pool_id="p1", org_id="")))
     assert resp.id == "alice/demo"
     assert [x[0] for x in c.calls] == ["create_user", "star"]  # 没去查公司 org
+    assert _owners == []  # 个人空间不登记：仓库在谁名下就是谁的
 
 
 async def test_falls_back_to_personal_when_company_org_missing_or_no_admin_token(monkeypatch):
@@ -183,3 +195,22 @@ async def test_listing_includes_company_org_repos_visible_to_me():
     lst3 = Lister(company_exists=False)
     repos = await fetch_repos_for_listing(_access(lst3, Tenant(org_id="o28")), org=None, preset_orgs=["featured"])
     assert {r.name for r in repos} == {"skill--x", "skill--mine"}
+
+
+async def test_owner_record_failure_does_not_fail_the_create(monkeypatch):
+    async def _boom(*a, **kw):
+        raise RuntimeError("db down")
+
+    rolled: list[int] = []
+
+    async def _rollback():
+        rolled.append(1)
+
+    monkeypatch.setattr(skills.skill_owners, "record", _boom)
+    c = _Client({"org-o28"})
+    resp = await skills.create_skill(
+        "demo", None, "", SimpleNamespace(read=_aread), _access(c, Tenant(org_id="o28")),
+        SimpleNamespace(rollback=_rollback),
+    )
+    assert resp.id == "org-o28/demo" and rolled == [1]
+    assert "delete" not in [x[0] for x in c.calls]  # 仓库是好的，不回滚

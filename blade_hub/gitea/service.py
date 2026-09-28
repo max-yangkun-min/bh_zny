@@ -8,7 +8,7 @@ router 不直接调 client，而是过这一层；这里集中处理:
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 import base64
 import hashlib
@@ -125,16 +125,31 @@ async def resolve_pool_org(client, token: str, pool_id: str | None) -> str | Non
     return slug if exists else None
 
 
-def _is_owner(repo: GiteaRepo, gitea_username: str | None) -> bool | None:
-    """谁是这个 skill 的 owner。个人空间：仓库归他名下；公司 org：仓库归 org，创建者是
-    admin 协作者——bo 投影的团队最高只到 write，所以 admin 位就是"我建的"。
-    （P2 引入 skill_owners 表后改查表，这是过渡判据。）"""
+def _is_owner(
+    repo: GiteaRepo,
+    gitea_username: str | None,
+    owners: Mapping[int, bool] | None = None,
+) -> bool | None:
+    """谁是这个 skill 的 owner。个人空间：仓库归他名下。公司 org：查 bh 的 skill_owners
+    （``owners`` = 仓库 id → 是不是我的，只含登记过的）。
+
+    没登记的（表上线前建的、或在 bh 之外建的）退回老判据：admin 协作者位。只当兜底——
+    管理员代行、转让之后 admin 位就不等于"我建的"了，所以登记过的一律以表为准。
+
+    目前只用于展示（归到哪个页签）；能不能分享 / 删除仍由 Gitea 权限位判
+    （_require_skill_admin），转让与代行那个 PR 再一并改成查表。
+    """
     if gitea_username is None:
         return None
     if repo.owner_login == gitea_username:
         return True
+    if not is_company_org(repo.owner_login):
+        return False
+    mine = owners.get(repo.id) if owners else None
+    if mine is not None:
+        return mine
     perms = repo.permissions
-    return is_company_org(repo.owner_login) and bool(perms and perms.admin)
+    return bool(perms and perms.admin)
 
 # Gitea repo 名合法字符（AlphaDashDot）：字母数字 . _ -
 _SLUG_INVALID = re.compile(r"[^a-z0-9._-]+")
@@ -596,6 +611,7 @@ def repo_to_summary(
     gitea_username: str | None,
     starred_repo_ids: set[int] | None,
     pool_orgs: Collection[str] = (),
+    owners: Mapping[int, bool] | None = None,
 ) -> SkillSummary:
     owner_login = repo.owner_login
     # 对外名 = 剥掉 skill-- 前缀；非 skill repo 不该走到这（调用方已过滤），
@@ -603,7 +619,7 @@ def repo_to_summary(
     skill_name = public_skill_name(repo.name)
     preinstalled, uninstall_disabled, has_tools = _flags_from_topics(topics)
 
-    is_owner = _is_owner(repo, gitea_username)
+    is_owner = _is_owner(repo, gitea_username, owners)
     is_installed: bool | None = None
     if starred_repo_ids is not None:
         is_installed = repo.id in starred_repo_ids
@@ -716,6 +732,7 @@ def view_to_detail(
     starred_repo_ids: set[int] | None,
     version: str | None = None,
     pool_orgs: Collection[str] = (),
+    owners: Mapping[int, bool] | None = None,
 ) -> SkillDetail:
     owner_login = view.repo.owner_login
     skill_name = public_skill_name(view.repo.name)
@@ -727,7 +744,7 @@ def view_to_detail(
     has_tools = has_tools_topic or view.has_tools_file
 
     is_installed: bool | None = None
-    is_owner = _is_owner(view.repo, gitea_username)
+    is_owner = _is_owner(view.repo, gitea_username, owners)
     if starred_repo_ids is not None:
         is_installed = view.repo.id in starred_repo_ids
 

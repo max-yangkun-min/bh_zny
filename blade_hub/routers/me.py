@@ -30,7 +30,10 @@ router = APIRouter(prefix="/me", tags=["me"])
 
 
 @router.get("/skills", response_model=SkillListResponse)
-async def list_my_skills(session: GiteaSession = Depends(require_gitea_session)):
+async def list_my_skills(
+    session: GiteaSession = Depends(require_gitea_session),
+    db: AsyncSession = Depends(get_session),
+):
     """当前用户已 star 的所有 skill repo。
 
     只列**当前仍可读**的——star 失去访问权后不自动清除，复核见
@@ -42,9 +45,10 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
 
     summaries = []
     starred_ids = {r.id for r in starred}
-    from .skills import presets_for_pool  # 局部导入避免循环
+    from .skills import owners_for, presets_for_pool  # 局部导入避免循环
 
     presets = await presets_for_pool(session.client, session.token, session.pool_id)
+    owners = await owners_for(db, starred, session.user.id)
     for repo in starred:
         topics = await gitea_service.topics_for_listing(
             session.client, repo, token=session.token
@@ -56,6 +60,7 @@ async def list_my_skills(session: GiteaSession = Depends(require_gitea_session))
                 gitea_username=session.username,
                 starred_repo_ids=starred_ids,
                 pool_orgs=presets,
+                owners=owners,
             )
         )
 

@@ -1,0 +1,56 @@
+"""skill owner 的读写。名字键一律小写（Gitea 解析 org / repo 名不分大小写）。"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .skill_acl_models import SkillOwner
+
+
+def key(org: str, skill_name: str) -> tuple[str, str]:
+    return org.lower(), skill_name.lower()
+
+
+async def record(
+    session: AsyncSession, repo_id: int, org: str, skill_name: str, user_id: str, origin: str
+) -> None:
+    """登记 owner。同名的旧行（仓库删了重建）原地改成新仓库的。
+
+    不走"先删后插"：同一次 flush 里 SQLAlchemy 先发 INSERT 再发 DELETE，会撞唯一约束。
+    """
+    o, n = key(org, skill_name)
+    row = (
+        await session.exec(select(SkillOwner).where(SkillOwner.skill_org == o, SkillOwner.skill_name == n))
+    ).first()
+    if row is None:
+        row = SkillOwner(repo_id=repo_id, skill_org=o, skill_name=n, owner_user_id=user_id, origin=origin)
+    else:
+        row.repo_id, row.owner_user_id, row.origin = repo_id, user_id, origin
+    session.add(row)
+    await session.commit()
+
+
+async def forget(session: AsyncSession, org: str, skill_name: str) -> None:
+    o, n = key(org, skill_name)
+    rows = (
+        await session.exec(select(SkillOwner).where(SkillOwner.skill_org == o, SkillOwner.skill_name == n))
+    ).all()
+    for r in rows:
+        await session.delete(r)
+    if rows:
+        await session.commit()
+
+
+async def mine(session: AsyncSession, repo_ids: Collection[int], user_id: str) -> dict[int, bool]:
+    """这些仓库里登记过 owner 的 → 是不是我的。没登记的不在返回里（调用方走兜底）。"""
+    if not repo_ids:
+        return {}
+    rows = (
+        await session.exec(
+            select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_(repo_ids))
+        )
+    ).all()
+    return {rid: uid == user_id for rid, uid in rows}
