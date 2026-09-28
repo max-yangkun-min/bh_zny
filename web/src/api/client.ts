@@ -51,8 +51,9 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
   return data;
 }
 
-export function fetchSkills(): Promise<SkillListResponse> {
-  return fetchJSON(`${BASE}/skills?limit=1000`, true);
+/** tab 给了就由后端只返回那个页签的（先筛再截断），不给是全部的前 1000 条。 */
+export function fetchSkills(tab?: "mine" | "featured" | "shared"): Promise<SkillListResponse> {
+  return fetchJSON(`${BASE}/skills?limit=1000${tab ? `&tab=${tab}` : ""}`, true);
 }
 
 // ---- 成果墙调用量统计 ----

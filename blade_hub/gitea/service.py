@@ -612,6 +612,29 @@ async def topics_for_listing(client, repo: GiteaRepo, *, token: str | None) -> l
         return []
 
 
+def _is_preset_repo(owner_login: str, gitea_username: str | None, pool_orgs: Collection[str]) -> bool:
+    return owner_login != gitea_username and (
+        is_any_preset_org(owner_login) or owner_login.casefold() in {p.casefold() for p in pool_orgs}
+    )
+
+
+def repo_tab(
+    repo: GiteaRepo,
+    *,
+    gitea_username: str | None,
+    pool_orgs: Collection[str] = (),
+    owners: Mapping[int, bool] | None = None,
+) -> str:
+    """这个 skill 归哪个页签：mine（我是 owner）/ featured（精选）/ shared（别人分享给我的）。
+
+    同一个 skill 只归一个，owner 优先。和 SkillSummary 的 is_owner / is_preset 是同一套
+    判据——前端按这两个字段分、后端按这里筛，两边必须一致。
+    """
+    if _is_owner(repo, gitea_username, owners):
+        return "mine"
+    return "featured" if _is_preset_repo(repo.owner_login, gitea_username, pool_orgs) else "shared"
+
+
 def repo_to_summary(
     repo: GiteaRepo,
     *,
@@ -634,9 +657,7 @@ def repo_to_summary(
 
     # 渠道精选 = 调用方解析出来的那个 pool org（pool_orgs），不按 "pool-" 前缀猜——存量里
     # 可能有恰好叫 pool-x 的个人账号，他分享出去的仓库不能被当成精选；自己名下的一定是我的。
-    is_user_owned_org = owner_login == gitea_username or not (
-        is_any_preset_org(owner_login) or owner_login.casefold() in {p.casefold() for p in pool_orgs}
-    )
+    is_user_owned_org = not _is_preset_repo(owner_login, gitea_username, pool_orgs)
     org_is_mine = is_user_namespace(owner_login, gitea_username)
 
     # 约定：repo.description = "中文名" 或 "中文名\n一句话简介"。首行作列表标题
@@ -775,9 +796,7 @@ def view_to_detail(
 
     # 渠道精选 = 调用方解析出来的那个 pool org（pool_orgs），不按 "pool-" 前缀猜——存量里
     # 可能有恰好叫 pool-x 的个人账号，他分享出去的仓库不能被当成精选；自己名下的一定是我的。
-    is_user_owned_org = owner_login == gitea_username or not (
-        is_any_preset_org(owner_login) or owner_login.casefold() in {p.casefold() for p in pool_orgs}
-    )
+    is_user_owned_org = not _is_preset_repo(owner_login, gitea_username, pool_orgs)
 
     # 中文展示名跟列表一致：repo.description 首行；缺失回退拼音 slug。详情页标题用它，
     # 而不是 SKILL.md frontmatter 里的英文/拼音 name（那个会露出拼音 slug）。

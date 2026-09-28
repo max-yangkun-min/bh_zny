@@ -44,14 +44,17 @@ async def forget(session: AsyncSession, repo_id: int) -> None:
 
 async def mine(session: AsyncSession, repo_ids: Collection[int], user_id: str) -> dict[int, bool]:
     """这些仓库里登记过 owner 的 → 是不是我的。没登记的不在返回里（调用方走兜底）。"""
-    if not repo_ids:
-        return {}
-    rows = (
-        await session.exec(
-            select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_(repo_ids))
-        )
-    ).all()
-    return {rid: uid == user_id for rid, uid in rows}
+    ids = list(repo_ids)
+    out: dict[int, bool] = {}
+    # 分批：整页筛选时一次能来几千个 id，别撞数据库的绑定参数上限
+    for i in range(0, len(ids), 500):
+        rows = (
+            await session.exec(
+                select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_(ids[i : i + 500]))
+            )
+        ).all()
+        out.update((rid, uid == user_id) for rid, uid in rows)
+    return out
 
 
 async def owner_of(session: AsyncSession, repo_id: int) -> str | None:

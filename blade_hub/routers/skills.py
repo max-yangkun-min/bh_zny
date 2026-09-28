@@ -21,6 +21,8 @@ import re
 from dataclasses import replace
 
 import httpx
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
@@ -515,8 +517,9 @@ async def list_orgs(
     # tenant_mode：新令牌（带渠道）的用户，前端把 org chip 换成「个人 / 精选 / 组织」三页签。
     # has_shared：有人点对点分享给我——「组织」页签是否出现的依据之一；前端只拉前 1000 条
     # 列表、分享的排在后面，不能靠那一页推断。只查表不复核 Gitea，够用（页签空着不算错）。
-    has_shared = False
-    if access.is_authenticated and access.user is not None:
+    # 老的自建 org（我加入的、非保留的）里别人的 skill 也归「组织」页签
+    has_shared = bool(user_orgs_names)
+    if not has_shared and access.is_authenticated and access.user is not None:
         has_shared = (
             await session.exec(
                 select(SkillShare.id).where(SkillShare.recipient_user_id == access.user.id).limit(1)
@@ -585,6 +588,9 @@ async def list_skills(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
+    tab: Literal["mine", "featured", "shared"] | None = Query(
+        None, description="只要某个页签的：mine=我是 owner 的 / featured=精选 / shared=别人分享给我的"
+    ),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
 ):
@@ -621,9 +627,22 @@ async def list_skills(
 
     starred_ids = await _maybe_starred_ids(access)
 
-    total = len(all_repos)
-    page_repos = all_repos[offset : offset + limit]
-    owners = await _owners_for(access, session, page_repos)
+    if tab is not None:
+        # 先筛再分页：精选排在前、个人的在后、分享的追加在最后，让前端从前 N 条里自己切的话，
+        # 精选一多「个人」「组织」就是空的。total 是这个页签的总数。
+        owners = await _owners_for(access, session, all_repos)
+        all_repos = [
+            r for r in all_repos
+            if gitea_service.repo_tab(
+                r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners
+            ) == tab
+        ]
+        total = len(all_repos)
+        page_repos = all_repos[offset : offset + limit]
+    else:
+        total = len(all_repos)
+        page_repos = all_repos[offset : offset + limit]
+        owners = await _owners_for(access, session, page_repos)
 
     summaries = []
     for repo in page_repos:

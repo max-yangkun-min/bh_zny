@@ -221,6 +221,11 @@ export default function SkillListPage() {
   // 精选=本渠道 pool org 的，组织=别人分享给我的。同一个 skill 只在一个页签出现。
   const [tenantMode, setTenantMode] = useState(false);
   const [serverHasShared, setServerHasShared] = useState(false);
+  // 租户模式下当前页签的 skill，由后端按页签筛好（首屏那份"全部的前 1000 条"精选一多，
+  // 个人 / 组织就被挤没了）。没到之前先用首屏那份在前端切，到了就换。
+  const [tabSkills, setTabSkills] = useState<{ tab: SkillTab; skills: SkillSummary[]; total: number } | null>(null);
+  const [tabFailed, setTabFailed] = useState<SkillTab | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const tabParam = searchParams.get("tab");
   const tab: SkillTab = SKILL_TABS.some((t) => t.id === tabParam) ? (tabParam as SkillTab) : "mine";
   const setTab = (t: SkillTab) =>
@@ -330,6 +335,7 @@ export default function SkillListPage() {
   useEffect(() => {
     const handler = () => {
       reloadSkills();
+      setReloadTick((n) => n + 1); // 当前页签那份也重取
       if (query.trim()) handleSearch(query);
     };
     window.addEventListener(ORG_MUTATION_EVENT, handler);
@@ -431,7 +437,29 @@ export default function SkillListPage() {
   };
   const wantedTab: SkillTab = tabParam == null && orgFilter !== "all" ? tabFromOrg(orgFilter) : tab;
   const effectiveTab: SkillTab = wantedTab === "shared" && !hasShared ? "mine" : wantedTab;
-  const orgFilteredSkills = skills.filter((s) => {
+  useEffect(() => {
+    if (!tenantMode) return;
+    let stale = false;
+    fetchSkills(effectiveTab)
+      .then((res) => {
+        if (stale) return;
+        setTabSkills({ tab: effectiveTab, skills: res.skills, total: res.total });
+        setTabFailed(null);
+      })
+      .catch(() => {
+        if (!stale) setTabFailed(effectiveTab); // 取不到：退回用首屏那份在前端切
+      });
+    return () => {
+      stale = true;
+    };
+  }, [tenantMode, effectiveTab, reloadTick]);
+  const fromServer = tenantMode && tabSkills?.tab === effectiveTab ? tabSkills.skills : null;
+  // 这个页签的还没到：显示加载中，别先画首屏那份切出来的——精选一多它就是空的，
+  // 会闪一下"没有 skill"再冒出来
+  const tabPending = tenantMode && fromServer === null && tabFailed !== effectiveTab;
+  const busy = loading || tabPending;
+  const shownTotal = fromServer ? tabSkills!.total : skills.length;
+  const orgFilteredSkills = (fromServer ?? skills).filter((s) => {
     const orgPart = s.id.split("/")[0];
     // 页签是聚合视图，等价于老的「全部」：用户隐藏的 org（对话框里仍可隐藏）照样过滤
     if (tenantMode) return skillTab(s) === effectiveTab && !isHidden(orgPart);
@@ -498,7 +526,7 @@ export default function SkillListPage() {
       </div>
 
       {/* 过滤条：tabs（左） + 搜索 + 高级筛选（右），按 .pen */}
-      {!loading && !error && (
+      {!busy && !error && (
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             {/* Meta filters ("全部" / "我的") — not mounted orgs. Distinguished
@@ -714,7 +742,7 @@ export default function SkillListPage() {
       )}
 
       {/* Skeletons */}
-      {loading && (
+      {busy && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="bg-gray-900 rounded-xl p-5 space-y-3">
@@ -732,7 +760,7 @@ export default function SkillListPage() {
       )}
 
       {/* Empty state */}
-      {!loading && !error && (showingSearchResults ? visibleSearchResults!.length === 0 : sortedSkills.length === 0) && (
+      {!busy && !error && (showingSearchResults ? visibleSearchResults!.length === 0 : sortedSkills.length === 0) && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
@@ -756,7 +784,7 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
+      {!busy && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {visibleSearchResults!.map((result) => {
             if (getResultType(result) === "skill") {
@@ -768,7 +796,7 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && !showingSearchResults && sortedSkills.length > 0 && (
+      {!busy && !error && !showingSearchResults && sortedSkills.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {sortedSkills.map((skill) => (
             <SkillCard key={skill.id} skill={skill} query={query} />
@@ -776,15 +804,15 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!loading && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
+      {!busy && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
           搜索结果 {visibleSearchResults!.length} 个
         </p>
       )}
 
-      {!loading && !error && !showingSearchResults && sortedSkills.length > 0 && (
+      {!busy && !error && !showingSearchResults && sortedSkills.length > 0 && (
         <p className="text-center text-gray-600 text-sm mt-8">
-          共 {skills.length} 个 Skill，当前显示 {sortedSkills.length} 个
+          共 {shownTotal} 个 Skill，当前显示 {sortedSkills.length} 个
         </p>
       )}
     </div>
