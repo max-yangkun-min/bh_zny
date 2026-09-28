@@ -764,6 +764,10 @@ def view_to_detail(
     # 掉匿名 admin token。
     perms = view.repo.permissions
     can_share = gitea_username is not None and bool(perms and perms.admin)
+    # 公司名下的 skill 不能再新增点对点分享（那条路不看公司边界，接口已拒）；它分享到
+    # Team / 公司。can_share 仍为真是为了让 owner 能看到并撤回存量的点对点分享——
+    # 路由层会在没有存量时把它关掉（见 routers.skills._limit_legacy_share）。
+    can_add_share = can_share and not is_company_org(view.repo.owner_login)
 
     release_tag = view.latest_release.tag_name if view.latest_release else None
     # latest = release tag 如有；否则 default branch 名
@@ -799,6 +803,7 @@ def view_to_detail(
         category=repo_category(view.repo),
         can_manage=can_manage,
         can_share=can_share,
+        can_add_share=can_add_share,
         updated_at=view.repo.updated_at.isoformat() if view.repo.updated_at else None,
         install_count=view.repo.stars_count,
     )

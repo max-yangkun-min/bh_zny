@@ -163,6 +163,26 @@ async def get_memberships(sub: str, *, force: bool = False) -> Memberships | Non
     return await asyncio.shield(task)
 
 
+class DirectoryUnavailable(Exception):
+    """此刻拿不到 bo 的权威答复（未启用、不可达、报错）。"""
+
+
+async def get_memberships_fresh(sub: str) -> Memberships | None:
+    """给**授权判断**用：强制向 bo 取一次，取不到就抛，绝不沿用旧值。
+
+    ``get_memberships`` 在 bo 故障时会一直返回上次的结果，拿来决定列表里显示什么没问题，
+    拿来决定"这个人能不能做某件事"不行——被移出 Team / 停用的人会在 bo 故障期间一直有权。
+    返回 None = bo 明确说没有这个人。
+    """
+    if not sub or not directory_enabled():
+        raise DirectoryUnavailable
+    value = await get_memberships(sub, force=True)
+    entry = _cache.get(sub)
+    if entry is not None and not entry.ok:
+        raise DirectoryUnavailable
+    return value
+
+
 async def _run_refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | None:
     try:
         return await _refresh(sub, entry, gen)

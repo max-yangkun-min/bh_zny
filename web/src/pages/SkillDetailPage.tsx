@@ -771,6 +771,7 @@ export default function SkillDetailPage() {
 
       {showShareDialog && org && name && (
         <ShareDialog
+          canAdd={skill?.can_add_share !== false}
           skillOrg={org}
           skillName={name}
           onClose={() => setShowShareDialog(false)}

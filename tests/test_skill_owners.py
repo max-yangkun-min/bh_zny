@@ -148,6 +148,11 @@ async def test_version_detail_route_passes_owners(session, monkeypatch):
     monkeypatch.setattr(skills, "_enforce_anonymous_org_allowlist", lambda org, access: None)
     monkeypatch.setattr(skills, "_mark_admin_manageable", lambda d, access, org: d)
 
+    async def _same(d, session, org, name):
+        return d
+
+    monkeypatch.setattr(skills, "_limit_legacy_share", _same)
+
     access = SimpleNamespace(client=None, token="PAT", gitea_username="alice", user=SimpleNamespace(id="u1"))
     assert await skills.get_skill_version("org-o28", "demo", "v1", access, session) == "detail"
     assert seen["owners"] == {1: True}

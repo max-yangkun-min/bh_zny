@@ -24,6 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
+import sqlalchemy as sa
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -320,6 +321,28 @@ async def owners_for(session: AsyncSession, repos, user_id: str | None) -> dict[
 
 async def _owners_for(access: SkillsAccess, session: AsyncSession, repos) -> dict[int, bool]:
     return await owners_for(session, repos, access.user.id if access.user else None)
+
+
+async def _limit_legacy_share(detail: SkillDetail, session: AsyncSession, org: str, skill_name: str) -> SkillDetail:
+    """公司名下的 skill：没有存量点对点分享就不亮老的分享弹窗（里面只能撤回，空的没意义）。"""
+    if not detail.can_share or detail.can_add_share:
+        return detail
+    try:
+        has_legacy = (
+            await session.exec(
+                select(SkillShare.id)
+                .where(
+                    sa.func.lower(SkillShare.skill_org) == org.lower(),
+                    sa.func.lower(SkillShare.skill_name) == skill_name.lower(),
+                )
+                .limit(1)
+            )
+        ).first() is not None
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("查存量点对点分享失败 %s/%s", org, skill_name, exc_info=True)
+        has_legacy = True  # 查不了就留着入口：多一个空弹窗，好过撤不掉
+    return detail if has_legacy else detail.model_copy(update={"can_share": False})
 
 
 def _skill_presets() -> list[str]:
@@ -920,6 +943,7 @@ async def get_skill(
         owners=await _owners_for(access, session, [view.repo]),
     )
     detail = _mark_admin_manageable(detail, access, org)
+    detail = await _limit_legacy_share(detail, session, org, skill_name)
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
     serving_placeholder = (
@@ -1137,7 +1161,8 @@ async def get_skill_version(
         pool_orgs=presets,
         owners=await _owners_for(access, session, [view.repo]),
     )
-    return _mark_admin_manageable(detail, access, org)
+    detail = _mark_admin_manageable(detail, access, org)
+    return await _limit_legacy_share(detail, session, org, skill_name)
 
 
 @router.delete("/{org}/{skill_name}", status_code=204)
@@ -1533,6 +1558,10 @@ async def share_skill(
     repo admin（owner）可分享。按 bh 用户名指定，对方须已登录过本系统。幂等。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
+    # 公司名下的 skill 不走点对点：这条路不看公司边界，能把它分享给别家公司的人。
+    # 公司 skill 分享到 Team / 公司（skill_sharing）。存量的点对点分享照常生效、可撤。
+    if gitea_service.is_company_org(org):
+        raise HTTPException(status_code=400, detail="公司的 skill 请分享到 Team 或全公司")
     bh_username = _validate_share_username(body.username)
 
     recipient_uid, target_gitea = _resolve_recipient(bh_username)

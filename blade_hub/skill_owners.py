@@ -52,3 +52,10 @@ async def mine(session: AsyncSession, repo_ids: Collection[int], user_id: str) -
         )
     ).all()
     return {rid: uid == user_id for rid, uid in rows}
+
+
+async def owner_of(session: AsyncSession, repo_id: int) -> str | None:
+    """这个仓库登记的 owner（bh user_id）；没登记返回 None。"""
+    return (
+        await session.exec(select(SkillOwner.owner_user_id).where(SkillOwner.repo_id == repo_id))
+    ).first()

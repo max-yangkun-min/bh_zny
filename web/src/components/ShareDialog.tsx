@@ -6,6 +6,8 @@ import type { SkillShare } from "../api/types";
 interface Props {
   skillOrg: string;
   skillName: string;
+  /** false = 只能撤回存量分享（公司名下的 skill 不再新增点对点分享） */
+  canAdd?: boolean;
   onClose: () => void;
 }
 
@@ -14,7 +16,7 @@ interface Props {
  * 使用该 skill。按对方的用户名指定（须已登录过本系统）。仅对该 skill 有管理权
  * （owner）的用户能打开此弹窗——分享 = 加 Gitea 协作者，需 repo admin。
  */
-export default function ShareDialog({ skillOrg, skillName, onClose }: Props) {
+export default function ShareDialog({ skillOrg, skillName, canAdd = true, onClose }: Props) {
   const [shares, setShares] = useState<SkillShare[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +101,7 @@ export default function ShareDialog({ skillOrg, skillName, onClose }: Props) {
         </div>
 
         {/* 分享输入 */}
+        {canAdd ? (
         <div className="px-5 py-3 border-b border-gray-800 space-y-2">
           <div className="flex items-center gap-2">
             <input
@@ -132,6 +135,11 @@ export default function ShareDialog({ skillOrg, skillName, onClose }: Props) {
             被分享的用户可在自己的列表里看到、安装并使用该 skill；可随时撤销。
           </p>
         </div>
+        ) : (
+          <p className="px-5 py-3 border-b border-gray-800 text-xs text-gray-500">
+            公司的 Skill 不再按人分享。下面是以前按人分享过的，可以撤销。
+          </p>
+        )}
 
         {error && (
           <div className="mx-5 mt-3 p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
