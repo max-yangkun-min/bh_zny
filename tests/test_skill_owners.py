@@ -96,15 +96,16 @@ async def test_delete_clears_the_record_and_survives_a_db_failure(session, monke
 
     class Client:
         async def get_repo(self, org, name, *, token):
-            return SimpleNamespace(id=1)
+            # 清理按仓库 id 走，和仓库在谁名下无关；这里用个人名下的，不牵扯公司 skill 的 owner 判定
+            return SimpleNamespace(id=1, owner_login=org, name=name)
 
         async def delete_repo(self, org, name, *, token):
             deleted.append((org, name))
 
     access = SimpleNamespace(client=Client(), token="PAT", user=SimpleNamespace(id="u1"))
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
-    await skills.delete_skill("Org-O28", "demo", access, session)
-    assert deleted == [("Org-O28", "skill--demo")]
+    await skills.delete_skill("Alice", "demo", access, session)
+    assert deleted == [("Alice", "skill--demo")]
     assert await skill_owners.mine(session, [1], "u1") == {}
 
     # 清登记失败：仓库已经删了，接口不能报 500
@@ -118,7 +119,7 @@ async def test_delete_clears_the_record_and_survives_a_db_failure(session, monke
         return await real_exec(stmt)
 
     monkeypatch.setattr(session, "exec", flaky)
-    await skills.delete_skill("org-o28", "demo", access, session)
+    await skills.delete_skill("alice", "demo", access, session)
     assert len(deleted) == 2
 
 

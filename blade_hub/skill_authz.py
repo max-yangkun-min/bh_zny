@@ -1,0 +1,96 @@
+"""公司名下 skill 的"谁说了算"：owner 判定 + 此刻是否仍是这家公司的在职成员。
+
+分享、删除共用这一处。"此刻"以 bo 为准，不以令牌为准：令牌在有效期内不会变，
+人可能已经调走或被停用。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import HTTPException
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from . import skill_owners
+from .auth import bo_directory
+from .auth.bo_directory import DirectoryUnavailable, Memberships
+from .auth.db import get_user_db
+from .gitea import service as gitea_service
+from .gitea.access import SkillsAccess
+from .gitea.models import GiteaRepo
+
+logger = logging.getLogger(__name__)
+
+UNAVAILABLE = "暂时无法确认你的组织信息，请稍后再试"
+
+
+async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
+    """bo 里此刻的我。返回 None = 没有 bo 的答复可用，调用方退回只信令牌。
+
+    fresh=True 用于改动：强制问 bo，问不到就 503，不拿旧答案放行。
+    fresh=False 用于只读展示：可用缓存；bo 答不上来时返回 None，不拦只读。
+    bo 明确说没有这个人 / 已停用 → 403。
+    """
+    if not bo_directory.directory_enabled():
+        return None
+    assert access.user is not None
+    sub = get_user_db().get_provider_sub(access.user.id)
+    if not sub:
+        raise HTTPException(status_code=403, detail="无法确认你的身份")
+    try:
+        m = await bo_directory.get_memberships_checked(sub, force=fresh)
+    except DirectoryUnavailable:
+        if fresh:
+            raise HTTPException(status_code=503, detail=UNAVAILABLE)
+        return None
+    if m is None or m.status != "active":
+        raise HTTPException(status_code=403, detail="你的账号当前不可用")
+    return m
+
+
+async def require_company_owner(
+    access: SkillsAccess, session: AsyncSession, repo: GiteaRepo, *, fresh: bool, to: str,
+    org_admin_too: bool = False, recorded_only: bool = False,
+) -> Memberships | None:
+    """确认调用者是这个公司 skill 的 owner 且仍在这家公司。``to`` 是动作名，拼进提示里。
+
+    org_admin_too：本公司的组织管理员也放行（代行 owner）。要 bo 此刻确认他有这个授权，
+    光令牌里写着不算；目录没启用时才退回信令牌。
+    recorded_only：只认登记在 skill_owners 里的 owner，不退回 admin 协作者位。用于
+    会动用 admin token 的破坏性动作——admin 位除了创建者，被手工加成 admin 协作者、
+    或在 admin 级团队里的人也有，不足以证明"这是我建的"。
+    """
+    assert access.user is not None
+    if not gitea_service.is_company_org(repo.owner_login):
+        raise HTTPException(status_code=400, detail="只有公司名下的 skill 才能这样操作")
+
+    def _in_company(org_id: str | None) -> bool:
+        return bool(org_id) and gitea_service.company_org_slug(org_id).casefold() == repo.owner_login.casefold()
+
+    m = await member(access, fresh=fresh)
+    # 令牌和 bo 都得说他在这家公司：令牌过期前人可能已经调走，bo 才是现在时
+    if not _in_company(access.tenant.org_id) or (m is not None and not _in_company(m.org_id)):
+        raise HTTPException(status_code=403, detail="你不在这个 skill 所属的公司")
+    owner = await skill_owners.owner_of(session, repo.id)
+    if owner is None:
+        # 没登记的（表上线前建的）：退回 admin 协作者位——除非调用方只认登记
+        is_owner = not recorded_only and bool(repo.permissions and repo.permissions.admin)
+    else:
+        is_owner = owner == access.user.id
+    if is_owner:
+        return m
+    if org_admin_too and access.tenant.is_org_admin and (
+        m is None
+        or any(
+            a.role == "org_admin" and a.scope_type == "org" and _in_company(a.scope_id)
+            for a in m.assignments
+        )
+    ):
+        # 审计表随"转让 / 代行"那个 PR 上，先记日志
+        logger.info(
+            "skill.on_behalf %s %s/%s by org admin %s (owner=%s)",
+            to, repo.owner_login, repo.name, access.user.id, owner,
+        )
+        return m
+    logger.info("skill.denied %s %s/%s by %s（不是 owner）", to, repo.owner_login, repo.name, access.user.id)
+    raise HTTPException(status_code=403, detail=f"只有 owner 可以{to}")

@@ -43,6 +43,9 @@ class _Client:
         self.calls.append(("create_in_org", org, name, token, kw.get("private")))
         return SimpleNamespace(id=42)
 
+    async def get_repo(self, org, name, *, token):
+        return SimpleNamespace(id=42)  # 回滚前复核：名字下还是刚建的那个
+
     async def create_user_repo(self, name, *, token, **kw):
         self.calls.append(("create_user", name, token))
 
@@ -133,7 +136,7 @@ async def test_collaborator_failure_rolls_back_repo():
     with pytest.raises(HTTPException) as exc:
         await skills.create_skill("demo", None, "", SimpleNamespace(read=_aread), _access(c, Tenant(org_id="o28")))
     assert exc.value.status_code == 500
-    assert any(x[0] == "delete" and x[1:3] == ("org-o28", "skill--demo") for x in c.calls)  # 不留孤儿仓库
+    assert ("delete", "org-o28", "skill--demo", "ADMIN") in c.calls  # 不留孤儿仓库；用 admin token 删
     assert not any(x[0] == "star" for x in c.calls)
 
 

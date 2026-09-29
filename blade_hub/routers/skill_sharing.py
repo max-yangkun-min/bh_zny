@@ -5,8 +5,8 @@ Team、自己的公司——和飞书云文档一样，只能发到自己在的�
 拿到的一定是真实、未解散、属于本公司的。撤回不受这条限制：owner 退出了某个 Team，
 也得能把以前发到那里的收回来。
 
-"此刻"以 bo 为准，不以令牌为准：令牌在有效期内不会变，人可能已经调走或被停用。
-改动类接口每次强制问 bo，问不到就 503，不拿旧答案放行。
+"此刻"以 bo 为准，不以令牌为准（见 skill_authz）。改动类接口每次强制问 bo，问不到就
+503，不拿旧答案放行；只读的列表在 bo 答不上来时照常显示（Team 名字取不到而已）。
 
 审计：目前只记日志。审计表随"转让 / 管理员代行"那个 PR 一起上。
 """
@@ -21,10 +21,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_owners, skill_scopes
-from ..auth import bo_directory
-from ..auth.bo_directory import DirectoryUnavailable, Memberships
-from ..auth.db import get_user_db
+from .. import skill_authz, skill_scopes
+from ..auth.bo_directory import Memberships
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
@@ -69,29 +67,6 @@ def _admin_token() -> str:
     return settings.gitea_admin_token
 
 
-async def _member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
-    """bo 里此刻的我。目录未启用返回 None（调用方退回只信令牌）。
-
-    fresh=True 用于改动：强制问 bo，问不到抛 503。fresh=False 用于只读展示，可用缓存。
-    """
-    if not bo_directory.directory_enabled():
-        return None
-    assert access.user is not None
-    sub = get_user_db().get_provider_sub(access.user.id)
-    if not sub:
-        raise HTTPException(status_code=403, detail="无法确认你的身份")
-    if not fresh:
-        m = await bo_directory.get_memberships(sub)
-    else:
-        try:
-            m = await bo_directory.get_memberships_fresh(sub)
-        except DirectoryUnavailable:
-            raise HTTPException(status_code=503, detail="暂时无法确认你的组织信息，请稍后再试")
-    if m is None or m.status != "active":
-        raise HTTPException(status_code=403, detail="你的账号当前不可用")
-    return m
-
-
 def _teams_of(m: Memberships | None) -> dict[str, str]:
     return {t.id.lower(): t.name for t in m.teams if t.kind == "team"} if m else {}
 
@@ -111,7 +86,6 @@ async def _require_owner(
     """确认调用者是这个 skill 的 owner 且仍在仓库所在的公司，返回仓库和他在 bo 里的归属。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    assert access.user is not None  # require_skills_write 已保证
     try:
         repo = await access.client.get_repo(org, gitea_service.to_gitea_repo(skill_name), token=access.token)
     except GiteaError:
@@ -121,25 +95,7 @@ async def _require_owner(
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     if not gitea_service.is_company_org(repo.owner_login):
         raise HTTPException(status_code=400, detail="只有公司名下的 skill 才能分享")
-
-    def _in_company(org_id: str | None) -> bool:
-        return bool(org_id) and gitea_service.company_org_slug(org_id).casefold() == repo.owner_login.casefold()
-
-    m = await _member(access, fresh=fresh)
-    # 令牌和 bo 都得说他在这家公司：令牌过期前人可能已经调走，bo 才是现在时
-    if not _in_company(access.tenant.org_id) or (m is not None and not _in_company(m.org_id)):
-        raise HTTPException(status_code=403, detail="你不在这个 skill 所属的公司")
-    owner = await skill_owners.owner_of(session, repo.id)
-    if owner is None:
-        # 没登记的（表上线前建的）：退回 admin 协作者位。公司 org 里拿得到这个位的，
-        # 除了创建者只有 org 的 Owners（bo 的管理员账号）。
-        is_owner = bool(repo.permissions and repo.permissions.admin)
-    else:
-        is_owner = owner == access.user.id
-    if not is_owner:
-        logger.info("skill.scope.denied %s/%s by %s（不是 owner）", org, skill_name, access.user.id)
-        raise HTTPException(status_code=403, detail="只有 owner 可以管理分享")
-    return repo, m
+    return repo, await skill_authz.require_company_owner(access, session, repo, fresh=fresh, to="管理分享")
 
 
 async def _fail(session: AsyncSession, exc: Exception, what: str, org: str, skill_name: str):
@@ -162,7 +118,7 @@ async def share_targets(access: SkillsAccess = Depends(require_skills_write)):
     """我能把 skill 分享到哪：我的公司 + 我所在的 Team。个人用户为空。"""
     if not access.tenant.org_id:
         return ShareTargetsResponse(targets=[])
-    m = await _member(access, fresh=False)
+    m = await skill_authz.member(access, fresh=False)
     if m is not None and m.org_id.lower() != access.tenant.org_id.lower():
         return ShareTargetsResponse(targets=[])  # 令牌和 bo 对不上（刚换公司）：宁可不给
     targets = [ShareTarget(scope_type="org", scope_id=access.tenant.org_id.lower(), name=await _company_name(access))]
@@ -208,7 +164,7 @@ async def grant_scope(
     assert access.user is not None
     if body.scope_type == "team":
         if m is None:
-            raise HTTPException(status_code=503, detail="暂时无法确认 Team 信息，请稍后再试")
+            raise HTTPException(status_code=503, detail=skill_authz.UNAVAILABLE)
         if body.scope_id.strip().lower() not in _teams_of(m):
             logger.info("skill.scope.denied %s/%s by %s（不在目标 Team）", org, skill_name, access.user.id)
             raise HTTPException(status_code=403, detail="只能分享到你所在的 Team")

@@ -76,7 +76,7 @@ _auth_error_logged_at: float | None = None
 # 请求都会等一次超时再记一次日志，正常流量变成重试风暴。
 _FAIL_BACKOFF = 15.0
 # 同一用户同时到达的多个冷/过期查询共用一次 bo 请求，别各打各的。
-_inflight: dict[str, asyncio.Task[Memberships | None]] = {}  # None = 从没记过；别用 0.0，刚开机的机器 monotonic() 可能不到阈值
+_inflight: dict[str, asyncio.Task[tuple[Memberships | None, bool]]] = {}  # None = 从没记过；别用 0.0，刚开机的机器 monotonic() 可能不到阈值
 
 
 def directory_enabled() -> bool:
@@ -146,13 +146,22 @@ def _parse(sub: str, data: dict[str, Any]) -> Memberships:
 
 async def get_memberships(sub: str, *, force: bool = False) -> Memberships | None:
     """查某人的归属与 Team。缓存命中直接返回；未启用目录功能返回 None。"""
+    return (await _lookup(sub, force))[0]
+
+
+async def _lookup(sub: str, force: bool) -> tuple[Memberships | None, bool]:
+    """(值, 这个值是不是 bo 的有效答复)。第二项为 False = bo 此刻答不上来，值是沿用的旧值或 None。
+
+    是否有效由取数的那一次直接给出，不事后去缓存里猜：结果不一定进缓存
+    （飞行期间被 invalidate），缓存里的也不一定是这一次的。
+    """
     if not sub or not directory_enabled():
-        return None
+        return None, False
     now = time.monotonic()
     entry = _cache.get(sub)
     if entry is not None and not force and now - entry.fetched_at < settings.bo_directory_cache_ttl:
         _cache.move_to_end(sub)
-        return entry.value
+        return entry.value, entry.ok
     task = _inflight.get(sub)
     if task is None or task.done():
         # done() 的守卫：上一次的 task 刚完成、清理还没跑到时，别把它的旧结果再发给新来的。
@@ -167,6 +176,23 @@ class DirectoryUnavailable(Exception):
     """此刻拿不到 bo 的权威答复（未启用、不可达、报错）。"""
 
 
+async def get_memberships_checked(sub: str, *, force: bool = False) -> Memberships | None:
+    """同 ``get_memberships``，但分得清"bo 说没有这个人"和"bo 此刻答不上来"。
+
+    ``get_memberships`` 两种情况都可能返回 None。调用方要据此给用户提示或做授权判断时，
+    混在一起会把"服务密钥没权限 / bo 挂了"说成"你的账号不可用"。
+
+    - bo 有效答复：原样返回（None = bo 明确说没有这个人）。
+    - bo 答不上来（未启用、不可达、被拒、报错）：
+      force=True 一律抛 DirectoryUnavailable，绝不沿用旧值；
+      force=False 有旧值就沿用（只读展示用），没有才抛。
+    """
+    value, ok = await _lookup(sub, force)
+    if ok or (not force and value is not None):
+        return value
+    raise DirectoryUnavailable
+
+
 async def get_memberships_fresh(sub: str) -> Memberships | None:
     """给**授权判断**用：强制向 bo 取一次，取不到就抛，绝不沿用旧值。
 
@@ -174,16 +200,10 @@ async def get_memberships_fresh(sub: str) -> Memberships | None:
     拿来决定"这个人能不能做某件事"不行——被移出 Team / 停用的人会在 bo 故障期间一直有权。
     返回 None = bo 明确说没有这个人。
     """
-    if not sub or not directory_enabled():
-        raise DirectoryUnavailable
-    value = await get_memberships(sub, force=True)
-    entry = _cache.get(sub)
-    if entry is not None and not entry.ok:
-        raise DirectoryUnavailable
-    return value
+    return await get_memberships_checked(sub, force=True)
 
 
-async def _run_refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | None:
+async def _run_refresh(sub: str, entry: _Entry | None, gen: int) -> tuple[Memberships | None, bool]:
     try:
         return await _refresh(sub, entry, gen)
     finally:
@@ -191,19 +211,19 @@ async def _run_refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships 
             _inflight.pop(sub, None)
 
 
-async def _refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | None:
+async def _refresh(sub: str, entry: _Entry | None, gen: int) -> tuple[Memberships | None, bool]:
     """真正打 bo 的那一次；同一用户并发只跑一份（见 _inflight）。gen 是快照时的失效代数。"""
 
-    def _fallback() -> Memberships | None:
+    def _fallback() -> tuple[Memberships | None, bool]:
         # 失败路径：先看有没有别的并发查询在我等待期间刷新成功了——有就用新的，别拿
         # 快照把它盖回去；没有就沿用旧值，并把下一次允许刷新的时间推后 _FAIL_BACKOFF。
         cur = _cache.get(sub)
         if cur is not None and cur.ok and (entry is None or cur.fetched_at > entry.fetched_at):
-            return cur.value
+            return cur.value, True
         value = entry.value if entry is not None else None
         if _gen == gen:  # 等待期间被 invalidate 过就别把失效前的值写回去，只返回不缓存
             _store(sub, _Entry(value, time.monotonic() - settings.bo_directory_cache_ttl + _FAIL_BACKOFF, ok=False))
-        return value
+        return value, False
 
     url = f"{optional_service_url('oauth')}/api/v1/internal/users/{quote(sub, safe='')}/memberships"
     try:
@@ -237,9 +257,9 @@ async def _refresh(sub: str, entry: _Entry | None, gen: int) -> Memberships | No
 
     if _gen != gen:
         # 请求飞行期间被 invalidate 过：结果已过期，不写缓存，下次调用重新取。
-        return value
+        return value, True
     _store(sub, _Entry(value, time.monotonic()))
-    return value
+    return value, True
 
 
 def invalidate(sub: str | None = None) -> None:

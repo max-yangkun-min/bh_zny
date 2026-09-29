@@ -129,17 +129,17 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
                         {row.left && <span className="block text-xs text-gray-500">你已不在这个 Team，只能撤回</span>}
                       </span>
                       {on && <span className="text-xs text-gray-500">可读</span>}
-                      {busy === k ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
-                      ) : (
-                        <input
-                          type="checkbox"
-                          checked={on}
-                          disabled={busy !== null}
-                          onChange={(e) => void toggle(row, e.target.checked)}
-                          className="w-4 h-4 accent-blue-500"
-                        />
-                      )}
+                      {/* 处理中也保留勾选框（禁用），转圈图标放旁边：换掉它会丢键盘焦点，
+                          列表里勾选框的个数和顺序也跟着变 */}
+                      {busy === k && <Loader2 className="w-4 h-4 animate-spin text-gray-400" aria-hidden />}
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        disabled={busy !== null}
+                        aria-busy={busy === k}
+                        onChange={(e) => void toggle(row, e.target.checked)}
+                        className="w-4 h-4 accent-blue-500"
+                      />
                     </label>
                   </li>
                 );

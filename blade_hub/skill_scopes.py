@@ -40,7 +40,7 @@ SCOPE_TYPES = ("team", "org")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-# 同一个名字（org/repo）的授权 / 撤回串行做——按名字不按 id，因为 Gitea 的接口按名字
+# 同一个名字（org/repo）上的动作串行做——按名字不按 id，因为 Gitea 的接口按名字
 # 寻址，同名替换前后的两个仓库动的是同一个地方。不串行的话，重叠的"撤回 + 重复授权"会交错成：
 # 撤回先把 Gitea 撤了 → 授权看到行还在、把 Gitea 又授上 → 撤回把行删了，
 # 结果 Gitea 授着权、账上没有。
@@ -50,8 +50,11 @@ _locks: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
 
 
 @contextlib.asynccontextmanager
-async def _serialized(repo: GiteaRepo):
-    key = (repo.owner_login.lower(), repo.name.lower())
+async def name_lock(org: str, repo_name: str):
+    """按名字（org/repo，不分大小写）串行。分享 / 撤回、公司 skill 的新建 / 删除都走它：
+    这些动作在 Gitea 那边都按名字寻址，又都用 admin token，必须互相排队，
+    否则"核对的是甲、动手时名字下已经是乙"。"""
+    key = (org.lower(), repo_name.lower())
     lock, n = _locks.get(key) or (asyncio.Lock(), 0)
     _locks[key] = (lock, n + 1)
     try:
@@ -63,6 +66,10 @@ async def _serialized(repo: GiteaRepo):
             del _locks[key]
         else:
             _locks[key] = (lock, n - 1)
+
+
+def _serialized(repo: GiteaRepo):
+    return name_lock(repo.owner_login, repo.name)
 
 
 class ScopeError(Exception):

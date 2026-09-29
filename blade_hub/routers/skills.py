@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 import re
@@ -47,7 +48,7 @@ from ..gitea.errors import GiteaError, GiteaNotFound
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import skill_owners, skill_scopes
+from .. import skill_authz, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -743,62 +744,71 @@ async def create_skill(
     name_clean = display_name.strip()
     repo_description = f"{name_clean}\n{blurb}" if blurb else name_clean
 
-    # auto_init=True 先让 main 分支存在（带个占位 README），首次上传会把它同步成
-    # zip 内容（README 不在 zip 里 → 被 delete）。比 auto_init=False 省掉"空 repo
-    # 无 main 分支"的边界。
-    try:
+    # 公司 skill：从建仓到首次上传完成，全程拿着按名字的锁（和同名的删除、分享排队）。
+    # 这几步都按名字寻址、都用 admin token 或创建者的 admin 位；中途放锁的话，仓库若被
+    # 删掉、别人同名新建，后面的加协作者 / 上传就会落到别人的仓库上。
+    async with contextlib.AsyncExitStack() as held:
         if in_company:
-            # 私有仓库 + 创建者 admin 协作者：此时能看到它的只有创建者和 org 的 Owners
-            # （只有 bo 的管理员账号）。之后分享 = 把仓库加进 Team / all 团队，仓库不动。
-            created = await access.client.create_repo_in_org(
-                target_org, repo_name, token=settings.gitea_admin_token,
-                description=repo_description, auto_init=True, private=True,
-            )
-            try:
-                await access.client.add_collaborator(
-                    target_org, repo_name, access.gitea_username,
-                    permission="admin", token=settings.gitea_admin_token,
+            await held.enter_async_context(skill_scopes.name_lock(target_org, repo_name))
+        # auto_init=True 先让 main 分支存在（带个占位 README），首次上传会把它同步成
+        # zip 内容（README 不在 zip 里 → 被 delete）。比 auto_init=False 省掉"空 repo
+        # 无 main 分支"的边界。
+        try:
+            if in_company:
+                # 私有仓库 + 创建者 admin 协作者：此时能看到它的只有创建者和 org 的 Owners
+                # （只有 bo 的管理员账号）。之后分享 = 把仓库加进 Team / all 团队，仓库不动。
+                created = await access.client.create_repo_in_org(
+                    target_org, repo_name, token=settings.gitea_admin_token,
+                    description=repo_description, auto_init=True, private=True,
                 )
-            except GiteaError:
-                await _rollback_repo(access, target_org, repo_name)
-                raise
-        elif in_org:
-            await access.client.create_repo_in_org(
-                target_org, repo_name, token=writer.token,
-                description=repo_description, auto_init=True,
-            )
-        else:
-            await access.client.create_user_repo(
-                repo_name, token=access.token,
-                description=repo_description, auto_init=True,
-            )
-    except GiteaError as exc:
-        if exc.status_code in (409, 422):
-            raise HTTPException(status_code=409, detail=f"该空间已有同名 skill：{slug}")
-        if exc.status_code == 403:
-            raise HTTPException(status_code=403, detail="无权在该组织下新建 skill")
-        if exc.status_code == 404:
-            raise HTTPException(status_code=404, detail=f"组织不存在: {target_org}")
-        logger.exception("建 skill repo 失败 %s/%s", owner, repo_name)
-        raise HTTPException(status_code=500, detail="后端调用失败")
+                try:
+                    await access.client.add_collaborator(
+                        target_org, repo_name, access.gitea_username,
+                        permission="admin", token=settings.gitea_admin_token,
+                    )
+                except GiteaError:
+                    await _rollback_company_repo(access, target_org, repo_name, created.id, held=True)
+                    raise
+            elif in_org:
+                await access.client.create_repo_in_org(
+                    target_org, repo_name, token=writer.token,
+                    description=repo_description, auto_init=True,
+                )
+            else:
+                await access.client.create_user_repo(
+                    repo_name, token=access.token,
+                    description=repo_description, auto_init=True,
+                )
+        except GiteaError as exc:
+            if exc.status_code in (409, 422):
+                raise HTTPException(status_code=409, detail=f"该空间已有同名 skill：{slug}")
+            if exc.status_code == 403:
+                raise HTTPException(status_code=403, detail="无权在该组织下新建 skill")
+            if exc.status_code == 404:
+                raise HTTPException(status_code=404, detail=f"组织不存在: {target_org}")
+            logger.exception("建 skill repo 失败 %s/%s", owner, repo_name)
+            raise HTTPException(status_code=500, detail="后端调用失败")
 
-    # 首次上传失败 → 回滚删掉刚建的 repo，否则该 slug 被占用且用户无法从 bh 清理。
-    # org repo 下「能建」未必「能删」（取决于 team 配置），用户 PAT 删失败时退回
-    # admin token 兜底，保证不留孤儿。
-    try:
-        if version is not None:
-            await _upload_version(
-                writer, org=owner, repo_name=repo_name,
-                version=version, zip_bytes=zip_bytes, branch="main",
-            )
-        else:
-            await _sync_skill_to_branch(
-                writer, org=owner, repo_name=repo_name,
-                zip_bytes=zip_bytes, branch="main",
-            )
-    except Exception:
-        await _rollback_repo(writer, owner, repo_name)
-        raise
+        # 首次上传失败 → 回滚删掉刚建的 repo，否则该 slug 被占用且用户无法从 bh 清理。
+        # org repo 下「能建」未必「能删」（取决于 team 配置），用户 PAT 删失败时退回
+        # admin token 兜底，保证不留孤儿。
+        try:
+            if version is not None:
+                await _upload_version(
+                    writer, org=owner, repo_name=repo_name,
+                    version=version, zip_bytes=zip_bytes, branch="main",
+                )
+            else:
+                await _sync_skill_to_branch(
+                    writer, org=owner, repo_name=repo_name,
+                    zip_bytes=zip_bytes, branch="main",
+                )
+        except Exception:
+            if in_company:
+                await _rollback_company_repo(access, owner, repo_name, created.id, held=True)
+            else:
+                await _rollback_repo(writer, owner, repo_name)
+            raise
     # 新建即自动 star——/api/me/skills 只看 star，否则用户传完自己看不到（Codex P2 反馈）。
     try:
         await access.client.star_repo(owner, repo_name, token=access.token)
@@ -1202,6 +1212,67 @@ async def get_skill_version(
     return await _limit_legacy_share(detail, session, org, skill_name)
 
 
+async def _rollback_company_repo(
+    access: SkillsAccess, org: str, repo_name: str, repo_id: int, *, held: bool = False
+) -> None:
+    """公司 skill 新建到一半失败，删掉刚建的那个仓库——只删它。
+
+    回滚用的是 admin token，按名字删；所以先确认名字下还是自己建的那个（按 id），是才删。
+    held=True 表示调用方已经拿着这个名字的锁（锁不可重入）。回滚尽力而为，失败只记日志。
+    """
+    async def _do() -> None:
+        now = await access.client.get_repo(org, repo_name, token=settings.gitea_admin_token)
+        if now is None or now.id != repo_id:
+            logger.warning("回滚跳过：%s/%s 已不是本次新建的仓库", org, repo_name)
+            return
+        await access.client.delete_repo(org, repo_name, token=settings.gitea_admin_token)
+
+    try:
+        if held:
+            await _do()
+        else:
+            async with skill_scopes.name_lock(org, repo_name):
+                await _do()
+    except GiteaError:
+        logger.exception("回滚公司 skill 仓库失败 %s/%s", org, repo_name)
+
+
+async def _delete_company_repo(access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str) -> None:
+    """用 admin token 删掉刚判过权限的那个公司仓库。
+
+    admin token 什么都删得掉，所以复核和删除要在按名字的锁里一气做完：公司 org 里的仓库
+    只能经 bh 新建（成员对 org 没有建仓权限），新建也拿这把锁，于是"复核之后、删除之前
+    名字下换成了别人的新仓库"不会发生。
+    """
+    if not settings.gitea_admin_token:
+        raise HTTPException(status_code=503, detail="删除功能暂不可用")
+    token = settings.gitea_admin_token
+    async with skill_scopes.name_lock(org, repo_name):
+        try:
+            now = await access.client.get_repo(org, repo_name, token=token)
+            # 路径和仓库对得上（没被重定向到别处），且这个名字下还是同一个仓库
+            # （判权限要问 bo，期间可能被删了同名重建）
+            if (
+                now is None
+                or now.id != repo.id
+                or repo.owner_login.casefold() != org.casefold()
+                or repo.name.casefold() != repo_name.casefold()
+            ):
+                raise HTTPException(status_code=409, detail="这个 skill 刚刚发生了变化，请刷新后重试")
+            await access.client.delete_repo(org, repo_name, token=token)
+        except GiteaError as exc:
+            _admin_token_refused(exc, org, skill_name)
+            raise
+
+
+def _admin_token_refused(exc: GiteaError, org: str, skill_name: str) -> None:
+    """bh 自己的 admin token 被 Gitea 拒了（过期 / 权限不够）：是功能不可用，不是调用者没权限
+    ——他已经过了 owner 判定。不是这种情况就什么都不做，由调用方照常处理。"""
+    if exc.status_code in (401, 403):
+        logger.error("admin token 被 Gitea 拒绝 %s/%s", org, skill_name, exc_info=exc)
+        raise HTTPException(status_code=503, detail="删除功能暂不可用")
+
+
 @router.delete("/{org}/{skill_name}", status_code=204)
 async def delete_skill(
     org: str,
@@ -1209,7 +1280,8 @@ async def delete_skill(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
 ):
-    """删除 skill 等于 Gitea 删 repo——权限由 Gitea 判；平台管理员删精选 skill 时提权。"""
+    """删除 skill 等于 Gitea 删 repo。个人 / 老自建 org 的由 Gitea 判权限；公司名下的由 bh 判
+    （只有 owner）后代删；平台管理员删精选 skill 时提权。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     access = _elevate_for_preset(access, org)
@@ -1230,7 +1302,17 @@ async def delete_skill(
         repo = await access.client.get_repo(org, repo_name, token=access.token)
         if repo is None:
             raise GiteaNotFound(404, "repo not found")
-        await access.client.delete_repo(org, repo_name, token=access.token)
+        if gitea_service.is_company_org(repo.owner_login):
+            # 公司名下的 skill：Gitea 删仓库要 org 的 owner 级权限，创建者只是 admin 协作者，
+            # 用他自己的 PAT 删不掉。由 bh 判定（owner，或本公司的组织管理员代行）后用
+            # admin token 代删。
+            # 没登记 owner 的老 skill 只能由组织管理员删：admin 协作者位不足以动用 admin token
+            await skill_authz.require_company_owner(
+                access, session, repo, fresh=True, to="删除", org_admin_too=True, recorded_only=True
+            )
+            await _delete_company_repo(access, repo, org, repo_name, skill_name)
+        else:
+            await access.client.delete_repo(org, repo_name, token=access.token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     except GiteaError as exc:
@@ -1241,11 +1323,12 @@ async def delete_skill(
 
     # 预装登记（preset_installs）不用清：按 Gitea repo id 记，同名重建是新 id。
     # 连带清掉该 skill 的分享记录——否则同名 repo 重建会继承旧分享 + 错误徽标。
+    # 不分大小写：Gitea 按 ORG-O28/Demo 也能解析到 org-o28/demo，表里存的是分享时的写法
     rows = (
         await session.exec(
             select(SkillShare).where(
-                SkillShare.skill_org == org,
-                SkillShare.skill_name == skill_name,
+                sa.func.lower(SkillShare.skill_org) == org.lower(),
+                sa.func.lower(SkillShare.skill_name) == skill_name.lower(),
             )
         )
     ).all()

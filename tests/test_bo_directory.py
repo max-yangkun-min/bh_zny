@@ -281,7 +281,8 @@ async def test_refresh_uses_generation_captured_with_snapshot(directory, monkeyp
     gen_at_snapshot = bo_directory._gen
     bo_directory.invalidate("u1")  # task 排上了但还没跑：期间发生失效
     state["raise"] = httpx.ConnectError("down")
-    assert (await bo_directory._refresh("u1", snapshot, gen_at_snapshot)).org_id == "o28"  # 这次调用照样返回旧值
+    value, ok = await bo_directory._refresh("u1", snapshot, gen_at_snapshot)
+    assert value.org_id == "o28" and ok is False  # 这次调用照样返回旧值，并标明不是 bo 的答复
     assert "u1" not in bo_directory._cache  # 但旧快照没有被写回缓存
 
 
@@ -292,3 +293,81 @@ async def test_subject_is_percent_encoded_in_path(directory):
     m = await bo_directory.get_memberships("alice#legacy/x?y")
     assert m is not None and m.org_id == "o28"
     assert calls[-1].url.raw_path.decode() == "/api/v1/internal/users/alice%23legacy%2Fx%3Fy/memberships"
+
+
+# ---- get_memberships_checked / fresh：分清"bo 说没有这个人"和"bo 答不上来" ----
+
+
+async def test_checked_cold_cache_and_bo_refuses(directory):
+    # 226 上的实况：服务密钥没有 memberships:read，bo 一律 403，从没成功过
+    _, state = directory
+    state["status"] = 403
+    for force in (False, True):
+        with pytest.raises(bo_directory.DirectoryUnavailable):
+            await bo_directory.get_memberships_checked("u1", force=force)
+    assert await bo_directory.get_memberships("u1") is None  # 老接口分不清，所以才有 checked
+
+
+async def test_checked_404_is_an_answer_not_an_outage(directory):
+    _, state = directory
+    state["status"] = 404
+    assert await bo_directory.get_memberships_checked("ghost") is None
+    assert await bo_directory.get_memberships_fresh("ghost") is None
+
+
+async def test_checked_uses_stale_value_for_reads_but_never_for_forced_lookups(directory, monkeypatch):
+    calls, state = directory
+    assert (await bo_directory.get_memberships_checked("u1")).org_id == "o28"
+    assert (await bo_directory.get_memberships_checked("u1")).org_id == "o28" and len(calls) == 1  # 好缓存
+
+    monkeypatch.setattr(settings, "bo_directory_cache_ttl", 0.0)  # 过期了，而 bo 挂了
+    state["raise"] = httpx.ConnectError("down")
+    assert (await bo_directory.get_memberships_checked("u1")).org_id == "o28"  # 只读：沿用旧值
+    assert (await bo_directory.get_memberships_checked("u1")).org_id == "o28"  # 退避窗口内同样
+    with pytest.raises(bo_directory.DirectoryUnavailable):  # 授权判断：不沿用
+        await bo_directory.get_memberships_fresh("u1")
+
+    state["raise"] = None
+    assert (await bo_directory.get_memberships_fresh("u1")).org_id == "o28"  # bo 恢复
+
+
+async def test_forced_lookup_failing_after_invalidate_is_not_mistaken_for_an_answer(directory, monkeypatch):
+    import asyncio
+
+    _, state = directory
+    assert (await bo_directory.get_memberships("u1")).org_id == "o28"
+    assert (await bo_directory.get_memberships("u2")).org_id == "o28"
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class HangThenFail(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            started.set()
+            await release.wait()
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=HangThenFail()))
+    # 飞行期间被 invalidate（自己的，或别人的）：失败回退的旧值不进缓存，但也绝不能当成 bo 的答复
+    for victim in ("u1", "u2"):
+        started.clear()
+        release.clear()
+        task = asyncio.create_task(bo_directory.get_memberships_fresh("u1"))
+        await started.wait()
+        bo_directory.invalidate(victim)
+        release.set()
+        with pytest.raises(bo_directory.DirectoryUnavailable):
+            await task
+        monkeypatch.undo()
+        monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: "http://bo" if name == "oauth" else None)
+        monkeypatch.setattr(settings, "license_service_token", "bk-test")
+        monkeypatch.setattr(
+            bo_directory, "_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={**PAYLOAD, "sub": r.url.path.rstrip("/").split("/")[-2]}))),
+        )
+        assert (await bo_directory.get_memberships("u1", force=True)).org_id == "o28"
+        monkeypatch.setattr(bo_directory, "_client", lambda: httpx.AsyncClient(transport=HangThenFail()))
+
+
+async def test_checked_when_directory_is_disabled(monkeypatch):
+    monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: None)
+    with pytest.raises(bo_directory.DirectoryUnavailable):
+        await bo_directory.get_memberships_checked("u1")
