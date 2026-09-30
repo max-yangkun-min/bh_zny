@@ -103,7 +103,7 @@ class SkillAudit(SQLModel, table=True):
 
     __tablename__ = "skill_audit"
     __table_args__ = (
-        sa.Index("idx_skill_audit_org_at", "skill_org", "at"),
+        sa.Index("idx_skill_audit_org_id", "skill_org", "id"),  # 查询页按公司筛、按 id 倒序翻页
         sa.Index("idx_skill_audit_repo", "repo_id"),
     )
 

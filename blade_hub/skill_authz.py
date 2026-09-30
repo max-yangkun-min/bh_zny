@@ -101,15 +101,36 @@ async def require_company_owner(
         is_owner = owner == access.user.id
     if is_owner:
         return Grant(m)
-    if org_admin_too and access.tenant.is_org_admin and (
-        m is None
-        or any(
-            a.role == "org_admin" and a.scope_type == "org" and _in_company(a.scope_id)
-            for a in m.assignments
-        )
-    ):
+    if org_admin_too and is_org_admin_of(access, m, repo.owner_login):
         return Grant(m, on_behalf=True)
     await skill_audit.record(
         f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_owner"
     )
     raise HTTPException(status_code=403, detail=f"只有 owner 可以{to}")
+
+
+def is_org_admin_of(access: SkillsAccess, m: Memberships | None, company_org: str) -> bool:
+    """令牌说他是组织管理员，且 bo 此刻确认他管的就是这家公司（目录没启用时才退回只信令牌）。"""
+    if not access.tenant.is_org_admin:
+        return False
+    if m is None:
+        return True
+    return any(
+        a.role == "org_admin" and a.scope_type == "org"
+        and gitea_service.company_org_slug(a.scope_id).casefold() == company_org.casefold()
+        for a in m.assignments
+    )
+
+
+async def require_org_admin(access: SkillsAccess, *, fresh: bool) -> str:
+    """确认调用者是自己公司的组织管理员，返回公司的 Gitea org 名。不是 → 403。"""
+    org_id = access.tenant.org_id
+    if not org_id:
+        raise HTTPException(status_code=403, detail="只有组织管理员可以查看")
+    company = gitea_service.company_org_slug(org_id)
+    m = await member(access, fresh=fresh)
+    if m is not None and not (m.org_id and gitea_service.company_org_slug(m.org_id).casefold() == company.casefold()):
+        raise HTTPException(status_code=403, detail="你已不在这家公司")
+    if not is_org_admin_of(access, m, company):
+        raise HTTPException(status_code=403, detail="只有组织管理员可以查看")
+    return company

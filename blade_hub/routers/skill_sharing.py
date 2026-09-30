@@ -14,21 +14,25 @@ Team、自己的公司——和飞书云文档一样，只能发到自己在的�
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import skill_audit, skill_authz, skill_scopes
+from ..auth.db import get_user_db
 from ..auth.bo_directory import Memberships
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
-from ..gitea.access import SkillsAccess, require_skills_write
+from ..gitea.access import SkillsAccess, require_login, require_skills_write
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.models import GiteaRepo
+from ..skill_acl_models import SkillAudit
 from ..skill_scopes import ScopeError
 from .skills import _validate_path_component
 
@@ -114,6 +118,56 @@ async def _fail(session: AsyncSession, exc: Exception, what: str, org: str, skil
     if isinstance(exc, GiteaError) and exc.status_code in (401, 403):
         raise HTTPException(status_code=503, detail="分享功能暂不可用")  # admin token 失效 / 权限不够
     raise HTTPException(status_code=500, detail="后端调用失败")
+
+
+class AuditEntry(BaseModel):
+    id: int
+    at: str
+    actor: str  # bh 用户名；用户已注销时是 user_id
+    action: str
+    result: str
+    on_behalf: bool
+    skill_name: str
+    detail: dict
+
+
+class AuditListResponse(BaseModel):
+    entries: list[AuditEntry]
+    next_before: int | None  # 还有更早的：下一页传这个
+
+
+@router.get("/audit", response_model=AuditListResponse)
+async def list_audit(
+    skill_name: str | None = Query(default=None, max_length=100),
+    before: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    access: SkillsAccess = Depends(require_login),
+    session: AsyncSession = Depends(get_session),
+):
+    """本公司 skill 的审计记录，新的在前。只有本公司的组织管理员能看（设计稿 §5）。
+
+    只读、不碰 Gitea：要求登录但不要求 PAT（require_login）。bo 答不上来时按令牌放行。按 id 往前翻页，不用偏移量——翻页期间新写进来的行不会让后面的页错位。
+    """
+    company = await skill_authz.require_org_admin(access, fresh=False)
+    stmt = select(SkillAudit).where(SkillAudit.skill_org == company.lower())
+    if skill_name:
+        stmt = stmt.where(SkillAudit.skill_name == skill_name.strip().lower())
+    if before is not None:
+        stmt = stmt.where(SkillAudit.id < before)
+    rows = list((await session.exec(stmt.order_by(SkillAudit.id.desc()).limit(limit + 1))).all())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    names = get_user_db().usernames_by_ids([r.actor_user_id for r in rows])  # 一次查完，不逐行回捞
+    return AuditListResponse(
+        entries=[
+            AuditEntry(
+                id=r.id, at=r.at, actor=names.get(r.actor_user_id, r.actor_user_id), action=r.action, result=r.result,
+                on_behalf=r.on_behalf, skill_name=r.skill_name, detail=json.loads(r.detail) if r.detail else {},
+            )
+            for r in rows
+        ],
+        next_before=rows[-1].id if more else None,
+    )
 
 
 @router.get("/share-targets", response_model=ShareTargetsResponse)

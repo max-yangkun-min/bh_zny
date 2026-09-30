@@ -177,6 +177,16 @@ async def init_db() -> None:
                 # 多 worker 同时首启同一旧库：另一个 worker 先 ADD 了这列，这里
                 # 撞 "duplicate column name"。SQLite 下失败的 DDL 不污染事务，吞掉即可。
                 pass
+        # create_all 也不会改已有表的索引。skill_audit 的翻页索引换成 (skill_org, id)
+        # （迁移 d0e1f2a3b4c5 管 PG / 达梦，这里管老的 sqlite 库）。IF EXISTS 幂等，多 worker 同启也没事
+        for ddl in (
+            "CREATE INDEX IF NOT EXISTS idx_skill_audit_org_id ON skill_audit (skill_org, id)",
+            "DROP INDEX IF EXISTS idx_skill_audit_org_at",
+        ):
+            try:
+                await conn.exec_driver_sql(ddl)
+            except OperationalError:
+                pass
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

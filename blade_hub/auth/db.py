@@ -185,6 +185,15 @@ class UserDB:
             row = s.get(AuthUser, user_id)
             return _to_user(row) if row else None
 
+    def usernames_by_ids(self, user_ids: list[str]) -> dict[str, str]:
+        """一批 user_id → 用户名（不存在的不在返回里）。一次查询，别逐个 get_by_id。"""
+        ids = list({u for u in user_ids if u})
+        if not ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(select(AuthUser.id, AuthUser.username).where(AuthUser.id.in_(ids))).all()
+        return {uid: name for uid, name in rows}
+
     def find_user_id_by_username(self, username: str) -> str | None:
         """按 bh 用户名（users.username，UNIQUE）反查 user_id。"""
         with self._session() as s:

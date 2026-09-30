@@ -246,3 +246,77 @@ async def test_blocked_deletion_of_a_seeded_preset_is_recorded(session, monkeypa
         await skills_api.delete_skill("featured", "demo", _access(), session)
     assert exc.value.status_code == 409
     assert [(a, r, d["reason"]) for a, r, _, _, d in await _rows(session)] == [("skill.delete", "denied", "seeded_preset")]
+
+
+async def test_org_admin_reads_the_companys_trail_newest_first(session, monkeypatch):
+    looked: list[list[str]] = []
+
+    def _names(ids):
+        looked.append(sorted(set(ids)))
+        return {"u1": "alice"}
+
+    monkeypatch.setattr(api, "get_user_db", lambda: SimpleNamespace(usernames_by_ids=_names))
+    for i in range(3):
+        await skill_audit.record("skill.scope.grant", session=session, actor="u1", org="Org-O28", skill_name=f"s{i}", scope_id="o28")
+    await skill_audit.record("skill.delete", session=session, actor="gone", org="org-o28", skill_name="s0", result="denied")
+    await skill_audit.record("skill.delete", session=session, actor="u1", org="org-o15", skill_name="x")  # 别家公司的
+
+    _dir["sub-u2"] = _member(admin_of="o28")
+    admin = _access(uid="u2", org_admin=True)
+    page = await api.list_audit(None, None, 3, admin, session)
+    assert [(e.skill_name, e.actor, e.result) for e in page.entries] == [("s0", "gone", "denied"), ("s2", "alice", "ok"), ("s1", "alice", "ok")]
+    assert page.entries[1].detail == {"scope_id": "o28"} and page.next_before == page.entries[-1].id
+    assert looked == [["gone", "u1"]]  # 一页一次查询，不逐行回捞
+    rest = await api.list_audit(None, page.next_before, 3, admin, session)
+    assert [e.skill_name for e in rest.entries] == ["s0"] and rest.next_before is None
+    only = await api.list_audit("S0", None, 50, admin, session)
+    assert [e.action for e in only.entries] == ["skill.delete", "skill.scope.grant"]
+
+    # 不是组织管理员 / 令牌说是但 bo 说管的是别家 / 个人用户
+    for a in (_access(uid="u1"), _access(uid="u1", org_admin=True), _access(uid="u2", org_id="")):
+        with pytest.raises(HTTPException) as exc:
+            await api.list_audit(None, None, 50, a, session)
+        assert exc.value.status_code == 403
+    _dir["sub-u2"] = _member(org_id="o15", admin_of="o15")  # 已经调去别家公司
+    with pytest.raises(HTTPException):
+        await api.list_audit(None, None, 50, admin, session)
+
+
+async def test_audit_read_needs_login_but_not_a_gitea_pat(monkeypatch):
+    from blade_hub.gitea import access as access_mod
+
+    async def _user(request):
+        return request.state.user
+
+    monkeypatch.setattr(access_mod, "_resolve_current_user", _user)
+    monkeypatch.setattr(access_mod, "get_gitea_client", lambda: None)
+    claims = SimpleNamespace(pool_id="p1", org_id="o28", roles=["org_admin"], is_admin=False)
+    req = SimpleNamespace(state=SimpleNamespace(user=SimpleNamespace(id="u7"), blade_auth_claims=claims))
+    a = await access_mod.require_login(req)  # 没有 PAT 也拿得到租户信息，不会退成匿名
+    assert a.user.id == "u7" and a.tenant.org_id == "o28" and a.token == ""
+    req.state.user = None
+    with pytest.raises(HTTPException) as exc:
+        await access_mod.require_login(req)
+    assert exc.value.status_code == 401
+
+
+async def test_sqlite_upgrade_swaps_the_audit_index(tmp_path, monkeypatch):
+    import sqlite3
+
+    db_file = tmp_path / "old.db"
+    con = sqlite3.connect(db_file)  # 老库：表已经在了，带的是旧索引
+    con.execute("CREATE TABLE skill_audit (id INTEGER PRIMARY KEY, at TEXT, actor_user_id TEXT, action TEXT, result TEXT, "
+                "on_behalf BOOLEAN NOT NULL DEFAULT 0, repo_id BIGINT, skill_org TEXT, skill_name TEXT, detail TEXT NOT NULL DEFAULT '')")
+    con.execute("CREATE INDEX idx_skill_audit_org_at ON skill_audit (skill_org, at)")
+    con.commit()
+    con.close()
+    database.configure_database(db_file)
+    try:
+        await database.init_db()
+        await database.init_db()  # 再跑一遍也没事
+    finally:
+        await database.engine.dispose()
+    con = sqlite3.connect(db_file)
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='skill_audit'")}
+    con.close()
+    assert "idx_skill_audit_org_id" in names and "idx_skill_audit_org_at" not in names

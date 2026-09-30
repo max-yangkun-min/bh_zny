@@ -155,6 +155,20 @@ async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)
     return access
 
 
+async def require_login(request: Request) -> SkillsAccess:
+    """只读本地库、不碰 Gitea 的接口用：要求登录，带上租户 claims，但不要求 Gitea PAT。
+
+    get_skills_access 在 PAT 没配发 / 解不开时会退成匿名（tenant 丢了）；这类接口
+    （比如看审计）和 Gitea 无关，不该因此 401。返回的 access 没有可用的 token，别拿它调 Gitea。
+    """
+    user = await _resolve_current_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="登录后才能查看")
+    claims = getattr(request.state, "blade_auth_claims", None)
+    is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
+    return SkillsAccess(get_gitea_client(), "", user, None, is_admin, tenant_from_claims(claims))
+
+
 # ---------------------------------------------------------------------------
 # 仓库列举
 # ---------------------------------------------------------------------------

@@ -532,6 +532,8 @@ async def list_orgs(
         "org_options": options,
         "tenant_mode": bool(access.tenant.pool_id),
         "has_shared": has_shared,
+        # 组织管理员：列表页亮出「审计」入口。只按令牌判，接口本身再问 bo
+        "is_org_admin": bool(access.tenant.org_id) and access.tenant.is_org_admin,
     }
 
 
