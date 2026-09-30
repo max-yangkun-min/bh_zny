@@ -368,6 +368,36 @@ async def ensure_gitea_user(
     await _maybe_install_presets(user, udb=udb, pool_id=getattr(claims, "pool_id", None))
 
 
+def _moved_key(parent_id) -> str:
+    """"这个原件的安装已经挪到某个渠道副本上了"的登记键。"""
+    return f"moved:{parent_id}"
+
+
+async def _carry_over_install(client, token: str, org: str, repo, parent, moved: bool, on_moved) -> bool | None:
+    """原件还装着 → 改装副本（装副本、卸原件）；原件已卸 → 不装。返回装没装；None = 没做完。
+
+    先装后卸。卸原件失败算没做完：调用方不登记这个副本，下次同步再来一遍
+    （原件还装着 → 副本再装一次是幂等的 → 重试卸载），否则两份会一直都装着。
+
+    moved：原件是被上一个渠道的搬迁卸掉的，不是他自己卸的——换了渠道，新渠道的副本照装。
+    ponytail: 搬过之后他自己卸了旧渠道的副本、再换渠道，会被装回来；要精确得按副本记安装状态。
+    """
+    if not await client.is_starred(parent.owner_login, parent.name, token=token):
+        if moved:
+            await client.star_repo(org, repo.name, token=token)
+        return moved
+    await client.star_repo(org, repo.name, token=token)
+    # 卸原件之前先把"搬过了"落库：卸完之后这一轮要是在别处失败、整批登记作废，
+    # 重试时原件已经没装着，没有这条就会被当成他自己卸载的
+    on_moved()
+    try:
+        await client.unstar_repo(parent.owner_login, parent.name, token=token)
+    except GiteaError:
+        logger.warning("卸载平台精选原件失败 %s/%s（副本已装，下次重试）", parent.owner_login, parent.name)
+        return None
+    return True
+
+
 # 每用户最近一次预装同步的单调时间。ensure_gitea_user 每个鉴权请求都跑，不节流的话
 # 每个请求都去 Gitea 列一次精选 org。
 # ponytail: 进程内字典，多实例各自节流（顶多各扫一次）；进程重启清零也无妨。
@@ -418,6 +448,7 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
     handled: list[str] = []
     failed = 0
     legacy_cutover = False
+    defer_cutover = False
     seen: set[str] | None = None  # None = 还没读到记录，此时什么都不能写
     try:
         seen = udb.preset_installs_seen(user.id)
@@ -433,11 +464,36 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
         orgs = list(yaml_orgs)
         # 与列表同一个判据：只认 bo 投影的（private）渠道 org，同名的用户自建 org 不扫。
         pool_org = await resolve_pool_org(client, token, pool_id)
+        if pool_id and not pool_org:
+            # 令牌里有渠道、但 bo 还没把渠道 org 投影出来：一分钟后再看（和列表发现它的节奏
+            # 一致），别等满十分钟——那期间「精选」已经切到新出现的空渠道库，却没人去灌
+            _preset_sync_at[sync_key] = now - _PRESET_SYNC_INTERVAL + 60.0
         if pool_org:
-            orgs.append(pool_org)
+            # 有渠道精选就只扫它，和这个人在「精选」页签里看到的一致。平台精选不再扫：
+            # 渠道里的是它的副本，两边都扫会把同一个 skill 装两遍。
+            orgs = [pool_org]
+            # 渠道精选库刚投影出来是空的：后台从平台精选灌一次。灌完把这个渠道的节流清掉，
+            # 下一个请求就会重扫，把刚灌进去的预装项装上。
+            from ..featured_seed import is_pending, seed_in_background
+
+            seeding = await is_pending(pool_org)
+            if seeding and settings.gitea_admin_token:
+                # 还在灌：一分钟后再扫。灌完的可能是别的实例，它清不到这个进程的节流
+                # （没配 admin token 的部署灌不了，不为它缩短——否则永远每分钟扫一次）
+                _preset_sync_at[sync_key] = now - _PRESET_SYNC_INTERVAL + 60.0
+            seed_in_background(
+                client, settings.gitea_admin_token, pool_org, yaml_orgs,
+                on_seeded=lambda suffix=f":{pool_id or ''}": [
+                    _preset_sync_at.pop(k, None) for k in list(_preset_sync_at) if k.endswith(suffix)
+                ],
+            )
+            # 老用户的切换要等渠道精选灌完才算完成：现在扫到的可能是空的（或只灌了一半），
+            # 这时写下"已切换"，之后灌进来的副本就会被当成新 skill 全装上——包括他卸载过的。
+            # 这一轮照常处理扫得到的，只是不写哨兵，下一轮仍按老用户对待。
+            defer_cutover = legacy_cutover and seeding
         for org in orgs:
-            # 老用户切换（只登记不 star）只针对旧的全局精选——渠道精选是这次新引入的，
-            # 老用户不可能"主动卸载过"，照常补装。
+            # 老用户切换（只登记不 star）只针对旧的全局精选。渠道精选里管理员自己新建的
+            # 照常补装；从平台精选复制来的副本沿用原件的安装状态（见下）。
             cutover_here = legacy_cutover and org in yaml_orgs
             page = 1
             while True:
@@ -465,6 +521,38 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
                     if topics is None:
                         topics = await client.get_repo_topics(org, repo.name, token=token)
                     if TOPIC_PRESET not in {t.lower() for t in topics}:
+                        continue  # 只上架不预装的不登记：之后被标成预装时还要能补装
+                    # 渠道精选里从平台精选复制来的副本：这个人对原件已经有过结论（装过，
+                    # 或装了又卸了），副本沿用那个结论，不当成新 skill 再装一遍。
+                    # 老用户没有逐个 skill 的记录（只有"装过预装"的总标志），同样按原件
+                    # 此刻装没装着来定。
+                    parent = getattr(repo, "parent", None)
+                    if org == pool_org and parent is None and getattr(repo, "fork", False):
+                        # 列表里的 fork 不一定带 parent：单独取一次，否则副本会被当成新 skill
+                        detail = await client.get_repo(org, repo.name, token=token)
+                        parent = getattr(detail, "parent", None)
+                    # 只有从平台精选来的副本才沿用：管理员从别处 fork 来当预装的，走正常安装
+                    from_platform = parent is not None and parent.owner_login.casefold() in {
+                        o.casefold() for o in yaml_orgs
+                    }
+                    if org == pool_org and from_platform and (str(parent.id) in seen or legacy_cutover):
+                        moved = _moved_key(parent.id)
+                        installed = await _carry_over_install(
+                            client, token, org, repo, parent, moved in seen,
+                            lambda moved=moved, pid=str(parent.id): udb.mark_preset_installs(
+                                user.id, [k for k in (moved, pid) if k not in seen]
+                            ),
+                        )
+                        if installed is None:
+                            failed += 1
+                            # 老用户只有总标志：这时写下"已切换"，下次就不再走这条路，原件永远卸不掉
+                            defer_cutover = defer_cutover or legacy_cutover
+                        else:
+                            # 原件也登记上（老用户没有逐个记录）：以后换渠道，新渠道的副本
+                            # 还走这条路沿用结论，不当成新 skill 装
+                            handled += [k for k in (key, str(parent.id)) if k not in seen and k not in handled]
+                            if installed and moved not in seen and moved not in handled:
+                                handled.append(moved)
                         continue
                     if not cutover_here:
                         try:
@@ -490,7 +578,7 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
     # 非切换：已 star 的即使中途异常也先登记，别每个周期重 star 一遍。
     # star 失败的不登记 → 下个周期重试。记账失败同样不能炸掉这次请求。
     try:
-        first_time = LEGACY_CUTOVER_DONE not in seen
+        first_time = LEGACY_CUTOVER_DONE not in seen and not defer_cutover
         if first_time:
             handled.append(LEGACY_CUTOVER_DONE)
         # 哨兵 + 旧标志位（让旧副本别再碰这个用户）+ 登记行：同一事务

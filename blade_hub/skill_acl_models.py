@@ -63,3 +63,31 @@ class SkillScope(SQLModel, table=True):
     created_at: str = Field(
         default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)
     )
+
+
+class PoolFeaturedSeed(SQLModel, table=True):
+    """某个渠道精选库已经从平台精选灌过一次的标记。
+
+    灌只做一次：之后渠道管理员删掉的精选不会在下次启动时复活。
+    """
+
+    __tablename__ = "pool_featured_seeds"
+
+    pool_org: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写的 Gitea org 名
+    copied: int = Field(sa_column=sa.Column(sa.Integer(), nullable=False))
+    seeded_at: str = Field(
+        default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)
+    )
+
+
+class PoolFeaturedSeedItem(SQLModel, table=True):
+    """灌到一半的副本：fork 之前记上，展示名 / 分类 / 标记都写完才删。
+
+    留着的行 = 这个副本是我们灌的、还没做完，下次接着补。渠道管理员自己从平台精选 fork 来的
+    同名 skill 没有这行，哪怕它故意去掉了预装标记，也不会被当成半成品重写。
+    """
+
+    __tablename__ = "pool_featured_seed_items"
+
+    pool_org: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写
+    repo_name: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写的 Gitea 仓库名

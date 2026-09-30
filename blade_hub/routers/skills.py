@@ -624,7 +624,19 @@ async def list_skills(
     rank = gitea_service.preset_skill_rank()
     if rank:
         unranked = len(rank)
-        all_repos.sort(key=lambda r: rank.get((r.owner_login, r.name), unranked))
+        # 渠道精选里的是平台精选的副本，org 不同、仓库名相同：按名字沿用声明顺序
+        by_name: dict[str, int] = {}
+        for (_, name), r in rank.items():
+            by_name.setdefault(name, r)
+        pool = {p.casefold() for p in presets}
+
+        def _rank(r) -> int:
+            hit = rank.get((r.owner_login, r.name))
+            if hit is None and r.owner_login.casefold() in pool:
+                hit = by_name.get(r.name)
+            return unranked if hit is None else hit
+
+        all_repos.sort(key=_rank)
 
     starred_ids = await _maybe_starred_ids(access)
 

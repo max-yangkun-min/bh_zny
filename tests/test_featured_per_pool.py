@@ -125,8 +125,9 @@ async def test_preinstall_scans_pool_org_too(monkeypatch):
     gitea_provisioning._preset_sync_at.clear()
     udb = _Udb()
     await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u1"), udb=udb, pool_id="p1")
-    assert c.listed == ["featured", "pool-p1"]
-    assert c.starred == ["featured/skill--global", "pool-p1/skill--pool-pre"]  # 渠道 org 里只装带 preset topic 的
+    # 有渠道精选就只扫它（和「精选」页签一致）；平台精选不再扫，否则同一个 skill 装两遍
+    assert c.listed == ["pool-p1"]
+    assert c.starred == ["pool-p1/skill--pool-pre"]  # 渠道 org 里只装带 preset topic 的
 
     # 渠道 org 还没投影（404）：不影响全局精选
     c2 = _PreinstallClient()
@@ -167,8 +168,151 @@ async def test_legacy_cutover_still_installs_channel_presets(monkeypatch):
 
     udb = LegacyUdb()
     await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="old"), udb=udb, pool_id="p1")
-    assert c.starred == ["pool-p1/skill--pool-pre"]  # 全局的只登记，渠道的真装
-    assert {"1", "7"} <= udb.seen
+    assert c.starred == ["pool-p1/skill--pool-pre"]  # 渠道管理员自己建的（不是副本）：真装
+    assert "7" in udb.seen
+
+
+class _CopyClient(_PreinstallClient):
+    """渠道精选里是平台精选的副本：id 不同，parent 指向原件。"""
+
+    def __init__(self, parent_starred: bool):
+        super().__init__()
+        self.parent_starred = parent_starred
+        self.unstarred: list[str] = []
+        self.fail_unstar = False
+
+    async def list_repos_in_org(self, org, *, token, page, limit):
+        self.listed.append(org)
+        if org != "pool-p1" or page != 1:
+            return []
+        parent = SimpleNamespace(id=1, name="skill--global", owner_login="featured")
+        return [SimpleNamespace(id=70, name="skill--global", topics=["preset"], parent=parent)]
+
+    async def is_starred(self, owner, name, *, token):
+        return self.parent_starred
+
+    async def unstar_repo(self, owner, name, *, token):
+        if self.fail_unstar:
+            raise GiteaError(500, "boom")
+        self.unstarred.append(f"{owner}/{name}")
+        self.parent_starred = False
+
+
+async def test_copies_inherit_the_users_verdict_on_the_original(monkeypatch):
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+
+    async def run(client, udb):
+        gitea_service._pool_org_seen.clear()
+        gitea_provisioning._preset_sync_at.clear()
+        monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: client)
+        await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u"), udb=udb, pool_id="p1")
+
+    class LegacyUdb(_Udb):
+        def has_installed_presets(self, uid):
+            return True
+
+    def handled_original():
+        u = _Udb()
+        u.seen = {"1"}
+        return u
+
+    for udb in (handled_original(), LegacyUdb()):  # 有逐个记录的用户、只有总标志的老用户
+        # 原件还装着：改装副本，原件卸掉——「已安装」里不会出现两份
+        c = _CopyClient(parent_starred=True)
+        await run(c, udb)
+        assert c.starred == ["pool-p1/skill--global"] and c.unstarred == ["featured/skill--global"]
+        assert "70" in udb.seen
+    for udb in (handled_original(), LegacyUdb()):
+        # 原件被他卸载了：副本不装回来
+        c = _CopyClient(parent_starred=False)
+        await run(c, udb)
+        assert c.starred == [] and c.unstarred == [] and "70" in udb.seen
+
+    # 副本装上了、原件没卸掉：不登记，下次同步接着卸——否则两份永远都装着
+    udb = handled_original()
+    c = _CopyClient(parent_starred=True)
+    c.fail_unstar = True
+    await run(c, udb)
+    assert c.starred == ["pool-p1/skill--global"] and "70" not in udb.seen
+    c.fail_unstar = False
+    await run(c, udb)
+    assert c.unstarred == ["featured/skill--global"] and "70" in udb.seen
+
+    # "搬过了"要在卸原件之前落库：卸完后这一轮在别处失败、登记作废，重试时才不会当成他自己卸的
+    class SeesBooksAtUnstar(_CopyClient):
+        async def unstar_repo(self, owner, name, *, token):
+            self.books = set(self.udb.seen)
+            await super().unstar_repo(owner, name, token=token)
+
+    for udb in (handled_original(), LegacyUdb()):
+        c = SeesBooksAtUnstar(parent_starred=True)
+        c.udb = udb
+        await run(c, udb)
+        assert {"moved:1", "1"} <= c.books
+
+    # 老用户卸原件失败：不能写"已切换"，否则下次不再走这条路，两份永远都装着
+    from blade_hub import featured_seed
+
+    monkeypatch.setattr(featured_seed, "_done", {"pool-p1"})  # 渠道精选已灌完，切换不因为它推迟
+    udb = LegacyUdb()
+    c = _CopyClient(parent_starred=True)
+    c.fail_unstar = True
+    await run(c, udb)
+    assert gitea_provisioning.LEGACY_CUTOVER_DONE not in udb.seen and "70" not in udb.seen
+    c.fail_unstar = False
+    await run(c, udb)
+    assert c.unstarred == ["featured/skill--global"] and {"70", gitea_provisioning.LEGACY_CUTOVER_DONE} <= udb.seen
+
+    # 换渠道：原件是上次搬迁卸掉的，不是他自己卸的——新渠道的副本照装；他卸载过的照旧不装
+    class OtherChannel(_CopyClient):
+        async def list_repos_in_org(self, org, *, token, page, limit):
+            repos = await super().list_repos_in_org(org, token=token, page=page, limit=limit)
+            for r in repos:
+                r.id = 71  # 另一个渠道里的另一份副本
+            return repos
+
+    for make, was_installed in ((handled_original, True), (LegacyUdb, True), (handled_original, False), (LegacyUdb, False)):
+        udb = make()
+        await run(_CopyClient(parent_starred=was_installed), udb)  # 第一个渠道
+        c = OtherChannel(parent_starred=False)
+        await run(c, udb)
+        assert c.starred == (["pool-p1/skill--global"] if was_installed else []) and "71" in udb.seen
+    monkeypatch.setattr(featured_seed, "_done", set())
+
+    # 列表没带 parent（只说它是 fork）：要单独取一次，不然副本会被当成新 skill 装上
+    class NoParentInList(_CopyClient):
+        async def list_repos_in_org(self, org, *, token, page, limit):
+            repos = await super().list_repos_in_org(org, token=token, page=page, limit=limit)
+            self._full = list(repos)
+            return [SimpleNamespace(id=r.id, name=r.name, topics=r.topics, fork=True, parent=None) for r in repos]
+
+        async def get_repo(self, org, name, *, token):
+            return next((r for r in self._full if r.name == name), None)
+
+    for udb in (handled_original(), LegacyUdb()):
+        c = NoParentInList(parent_starred=False)  # 他卸载过原件
+        await run(c, udb)
+        assert c.starred == [] and "70" in udb.seen
+
+    # 管理员从别处（不是平台精选）fork 来当预装的：不是副本，走正常安装
+    class ForkOfSomethingElse(_CopyClient):
+        async def list_repos_in_org(self, org, *, token, page, limit):
+            repos = await super().list_repos_in_org(org, token=token, page=page, limit=limit)
+            for r in repos:
+                r.parent = SimpleNamespace(id=999, name="skill--global", owner_login="someone")
+            return repos
+
+    for udb in (handled_original(), LegacyUdb()):
+        c = ForkOfSomethingElse(parent_starred=False)
+        await run(c, udb)
+        assert c.starred == ["pool-p1/skill--global"] and "70" in udb.seen
+
+    # 全新用户：直接装副本，不去管原件
+    c = _CopyClient(parent_starred=False)
+    fresh = _Udb()
+    await run(c, fresh)
+    assert c.starred == ["pool-p1/skill--global"] and c.unstarred == [] and "70" in fresh.seen
 
 
 def test_pool_org_skills_classified_as_preset_not_user_owned():
@@ -302,3 +446,125 @@ async def test_org_selector_exposes_tenant_mode_and_company_org(monkeypatch):
     anon = await skills.list_orgs(_access(Client(), None, user=False), _NoShares(first=7))
     assert anon["tenant_mode"] is False and "org-O28" not in anon["orgs"]
     assert anon["has_shared"] is False  # 匿名不查表
+
+
+async def test_legacy_cutover_waits_for_the_seed_to_finish(monkeypatch):
+    from blade_hub import featured_seed
+    from blade_hub.auth.gitea_provisioning import LEGACY_CUTOVER_DONE
+    from blade_hub.config import settings
+
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+    # 没配 admin token 也一样要等：以后配上了（或有人手工灌了），副本照样会进来
+    monkeypatch.setattr(settings, "gitea_admin_token", "")
+    monkeypatch.setattr(featured_seed, "seed_in_background", lambda *a, **kw: None)
+    featured_seed._done.clear()
+
+    class LegacyUdb(_Udb):
+        def has_installed_presets(self, uid):
+            return True
+
+    async def run(client, udb):
+        gitea_service._pool_org_seen.clear()
+        gitea_provisioning._preset_sync_at.clear()
+        monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: client)
+        await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="old"), udb=udb, pool_id="p1")
+
+    # 还在灌（或永远灌不完：平台精选是空的）：渠道管理员自己建的预装照常装，只是不写哨兵
+    udb = LegacyUdb()
+    own = _PreinstallClient()
+    await run(own, udb)
+    assert own.starred == ["pool-p1/skill--pool-pre"] and "7" in udb.seen
+    assert LEGACY_CUTOVER_DONE not in udb.seen  # 下一轮仍按老用户对待
+
+    # 灌完了：副本沿用原件的结论——他卸载过，就不装回来；这时才写哨兵
+    featured_seed._done.add("pool-p1")
+    c = _CopyClient(parent_starred=False)
+    await run(c, udb)
+    assert c.starred == [] and "70" in udb.seen and LEGACY_CUTOVER_DONE in udb.seen
+    featured_seed._done.clear()
+
+
+async def test_copies_that_are_not_presets_are_left_unrecorded(monkeypatch):
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+
+    class ShelfOnly(_CopyClient):
+        topics: list[str] = []
+
+        async def list_repos_in_org(self, org, *, token, page, limit):
+            repos = await super().list_repos_in_org(org, token=token, page=page, limit=limit)
+            for r in repos:
+                r.topics = list(self.topics)
+            return repos
+
+    class LegacyUdb(_Udb):
+        def has_installed_presets(self, uid):
+            return True
+
+    udb = LegacyUdb()
+    c = ShelfOnly(parent_starred=True)
+
+    async def run():
+        gitea_service._pool_org_seen.clear()
+        gitea_provisioning._preset_sync_at.clear()
+        monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+        await gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u"), udb=udb, pool_id="p1")
+
+    await run()
+    assert c.starred == [] and "70" not in udb.seen  # 只上架不预装：不装、也不登记
+    c.topics = ["preset"]  # 管理员后来把它标成预装
+    await run()
+    assert c.starred == ["pool-p1/skill--global"] and "70" in udb.seen  # 能补装
+
+
+async def test_preinstall_looks_again_soon_when_the_pool_org_is_not_projected_yet(monkeypatch):
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+    gitea_service._pool_org_seen.clear()
+    gitea_provisioning._preset_sync_at.clear()
+
+    class NotYet(_PreinstallClient):
+        async def get_org(self, name, *, token):
+            return None
+
+    c = NotYet()
+    monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    clock = [1000.0]
+    monkeypatch.setattr(gitea_provisioning.time, "monotonic", lambda: clock[0])
+    sync = lambda: gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u"), udb=_Udb(), pool_id="p1")  # noqa: E731
+    await sync()
+    clock[0] += 30
+    await sync()
+    assert c.listed.count("featured") == 1  # 一分钟内不重扫
+    clock[0] += 40
+    await sync()
+    assert c.listed.count("featured") == 2  # 过了一分钟就再看，不等满十分钟
+
+
+async def test_preinstall_looks_again_soon_while_the_pool_is_still_being_seeded(monkeypatch):
+    from blade_hub import featured_seed
+    from blade_hub.config import settings
+
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda enc: "USERPAT")
+    monkeypatch.setattr("blade_hub.gitea.service.preset_org_names", lambda prefix: ["featured"])
+    monkeypatch.setattr(settings, "gitea_admin_token", "ADMIN")
+    monkeypatch.setattr(featured_seed, "seed_in_background", lambda *a, **kw: None)  # 这个实例灌失败了
+    monkeypatch.setattr(featured_seed, "_done", set())
+    gitea_service._pool_org_seen.clear()
+    gitea_provisioning._preset_sync_at.clear()
+    c = _PreinstallClient()
+    monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    clock = [1000.0]
+    monkeypatch.setattr(gitea_provisioning.time, "monotonic", lambda: clock[0])
+    sync = lambda: gitea_provisioning._maybe_install_presets(SimpleNamespace(id="u"), udb=_Udb(), pool_id="p1")  # noqa: E731
+    await sync()
+    clock[0] += 70  # 这期间别的实例灌完了：它清不到这个进程的节流，得自己一分钟后再看
+    await sync()
+    assert c.listed.count("pool-p1") == 2
+    monkeypatch.setattr(featured_seed, "_done", {"pool-p1"})
+    clock[0] += 70
+    await sync()
+    clock[0] += 70
+    await sync()
+    assert c.listed.count("pool-p1") == 3  # 灌完之后回到十分钟一次
