@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { Building2, Loader2, Users, X } from "lucide-react";
-import { fetchShareTargets, fetchSkillScopes, grantSkillScope, revokeSkillScope } from "../api/client";
+import {
+  fetchShareTargets,
+  fetchSkillScopes,
+  grantSkillScope,
+  revokeSkillScope,
+  transferSkillOwner,
+} from "../api/client";
 import type { ShareTarget, SkillScope } from "../api/types";
 
 interface Props {
   skillOrg: string;
   skillName: string;
   onClose: () => void;
+  /** 转让成功后调：这个 skill 已经不归我管了，详情页要重取 */
+  onTransferred?: () => void;
+  /** 组织管理员代行：不是 owner，看不了、改不了分享范围，只有转让 */
+  transferOnly?: boolean;
+  /** 能不能转让（登记的 owner 或组织管理员）。没登记的老 skill 上只有 admin 位的人能分享但不能转让 */
+  canTransfer?: boolean;
 }
 
 const keyOf = (t: ShareTarget) => `${t.scope_type}:${t.scope_id}`;
@@ -16,7 +28,9 @@ const keyOf = (t: ShareTarget) => `${t.scope_type}:${t.scope_id}`;
  * Team A 看得到。能勾的是我的公司和我所在的 Team；以前分享过、现在我已不在的 Team
  * 也列出来（只能撤回）。仅 owner 能打开。
  */
-export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
+export default function ScopeDialog({
+  skillOrg, skillName, onClose, onTransferred, transferOnly = false, canTransfer = true,
+}: Props) {
   const [targets, setTargets] = useState<ShareTarget[]>([]);
   const [scopes, setScopes] = useState<SkillScope[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,6 +39,7 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const reqKey = useRef(0); // 防乱序：仅采纳最后一次请求的结果
+  const [newOwner, setNewOwner] = useState("");
 
   // keepError：操作失败后的重画不动错误条——刚才为什么失败比"列表刷新了"重要
   const load = async (keepError = false) => {
@@ -46,9 +61,13 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
   };
 
   useEffect(() => {
+    if (transferOnly) {
+      setLoading(false);
+      return;
+    }
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [skillOrg, skillName]);
+  }, [skillOrg, skillName, transferOnly]);
 
   const shared = new Set(scopes.map(keyOf));
   const offered = new Set(targets.map(keyOf));
@@ -74,6 +93,23 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
     setBusy(null);
   };
 
+  const transfer = async () => {
+    const to = newOwner.trim();
+    const note = transferOnly ? "转让后由对方管理分享和删除。" : "转让后由对方管理分享和删除，你保留编辑权限。";
+    if (!to || !window.confirm(`把这个 Skill 转让给「${to}」？${note}`)) return;
+    setBusy("transfer");
+    setError(null);
+    try {
+      await transferSkillOwner(skillOrg, skillName, to);
+      onTransferred?.();
+      onClose();
+      return;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "转让失败");
+    }
+    setBusy(null);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div
@@ -84,8 +120,10 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-800">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-gray-50">分享范围</h2>
-            <p className="text-xs text-gray-500 truncate">勾选的 Team 或公司里的人可以查看、安装这个 Skill</p>
+            <h2 className="text-lg font-semibold text-gray-50">{transferOnly ? "转让 owner" : "分享范围"}</h2>
+            <p className="text-xs text-gray-500 truncate">
+              {transferOnly ? "以组织管理员身份代行：把这个 Skill 交给公司里的另一个人" : "勾选的 Team 或公司里的人可以查看、安装这个 Skill"}
+            </p>
           </div>
           <button onClick={onClose} aria-label="关闭" className="p-1 text-gray-400 hover:text-gray-200 transition-colors">
             <X className="w-5 h-5" />
@@ -98,6 +136,7 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
           </div>
         )}
 
+        {!transferOnly && (
         <div className="flex-1 overflow-y-auto px-5 py-3">
           {loading ? (
             <div className="flex items-center gap-2 text-sm text-gray-400">
@@ -147,10 +186,43 @@ export default function ScopeDialog({ skillOrg, skillName, onClose }: Props) {
             </ul>
           )}
         </div>
+        )}
 
+        {!transferOnly && (
         <p className="px-5 py-3 border-t border-gray-800 text-xs text-gray-500">
           都不勾就不对 Team 和公司开放。Team 和全公司互不包含，可以同时勾。分享后此 Skill 由公司管理，你离开公司后公司仍保留一份。
         </p>
+        )}
+
+        {/* 转让：交给同公司的同事，分享范围不变 */}
+        {canTransfer && (
+        <form
+          className="px-5 py-3 border-t border-gray-800 flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void transfer();
+          }}
+        >
+          <label htmlFor="scope-transfer-to" className="text-xs text-gray-400 shrink-0">
+            转让给同事
+          </label>
+          <input
+            id="scope-transfer-to"
+            value={newOwner}
+            onChange={(e) => setNewOwner(e.target.value)}
+            placeholder="对方的用户名"
+            disabled={busy !== null}
+            className="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-md px-2 py-1 text-sm text-gray-100 placeholder:text-gray-600"
+          />
+          <button
+            type="submit"
+            disabled={busy !== null || !newOwner.trim()}
+            className="shrink-0 px-3 py-1 text-sm rounded-md bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {busy === "transfer" ? <Loader2 className="w-4 h-4 animate-spin" aria-label="转让中" /> : "转让"}
+          </button>
+        </form>
+        )}
       </div>
     </div>
   );

@@ -31,6 +31,7 @@ class Grant:
 
     member: Memberships | None
     on_behalf: bool = False
+    owner: str | None = None  # 判定那一刻登记的 owner；动手前在锁里再对一次（转让会改它）
 
 
 async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
@@ -100,9 +101,9 @@ async def require_company_owner(
     else:
         is_owner = owner == access.user.id
     if is_owner:
-        return Grant(m)
+        return Grant(m, owner=owner)
     if org_admin_too and is_org_admin_of(access, m, repo.owner_login):
-        return Grant(m, on_behalf=True)
+        return Grant(m, on_behalf=True, owner=owner)
     await skill_audit.record(
         f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_owner"
     )
@@ -134,3 +135,29 @@ async def require_org_admin(access: SkillsAccess, *, fresh: bool) -> str:
     if not is_org_admin_of(access, m, company):
         raise HTTPException(status_code=403, detail="只有组织管理员可以查看")
     return company
+
+
+async def still_owned_by(session: AsyncSession, repo_id: int, grant: Grant) -> bool:
+    """在按名字的锁里调：登记的 owner 还是判权限时看到的那个（排队期间没被转让走）。"""
+    return await skill_owners.owner_of(session, repo_id) == grant.owner
+
+
+async def still_allowed(
+    session: AsyncSession, access: SkillsAccess, grant: Grant, repo: GiteaRepo, *, team: str | None = None
+) -> bool:
+    """在按名字的锁里调：权限是在锁外判的，排队期间 skill 可能已转让、发起人可能已离职或被撤了授权。
+
+    owner 变了返回 False（调用方按"刚刚发生了变化"处理）；发起人不合格、已不在目标 Team 里直接抛 403 / 503。
+    """
+    if not await still_owned_by(session, repo.id, grant):
+        return False
+    m = await member(access, fresh=True)  # 账号停用 → 403，bo 挂了 → 503
+    company = repo.owner_login.casefold()
+    if m is not None and not (m.org_id and gitea_service.company_org_slug(m.org_id).casefold() == company):
+        raise HTTPException(status_code=403, detail="你不在这个 skill 所属的公司")
+    if grant.on_behalf and not is_org_admin_of(access, m, repo.owner_login):
+        raise HTTPException(status_code=403, detail="你已不是这家公司的组织管理员")
+    # 分享到 Team：排队期间他可能已经退出了那个 Team
+    if team is not None and m is not None and team.lower() not in {t.id.lower() for t in m.teams if t.kind == "team"}:
+        raise HTTPException(status_code=403, detail="只能分享到你所在的 Team")
+    return True

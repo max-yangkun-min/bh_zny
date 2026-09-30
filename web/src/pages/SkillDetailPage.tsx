@@ -562,11 +562,11 @@ export default function SkillDetailPage() {
                 <GitFork className="w-4 h-4" />
               </button>
             )}
-            {!isLocal && skill.can_manage_scopes === true && (
+            {!isLocal && (skill.can_manage_scopes === true || skill.can_transfer === true) && (
               <button
                 onClick={() => setShowScopeDialog(true)}
-                title="分享到 Team 或全公司"
-                aria-label="分享范围"
+                title={skill.can_manage_scopes ? "分享到 Team 或全公司" : "转让 owner（组织管理员代行）"}
+                aria-label={skill.can_manage_scopes ? "分享范围" : "转让"}
                 className="flex items-center justify-center w-9 h-9 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg transition-colors border border-gray-700"
               >
                 <Users className="w-4 h-4" />
@@ -593,7 +593,7 @@ export default function SkillDetailPage() {
             >
               <Download className="w-4 h-4" />
             </a>
-            {skill.can_manage === true && (
+            {(skill.can_delete ?? skill.can_manage) === true && (
               <button
                 onClick={handleDelete}
                 disabled={deleting}
@@ -783,7 +783,14 @@ export default function SkillDetailPage() {
       )}
 
       {showScopeDialog && org && name && (
-        <ScopeDialog skillOrg={org} skillName={name} onClose={() => setShowScopeDialog(false)} />
+        <ScopeDialog
+          skillOrg={org}
+          skillName={name}
+          transferOnly={skill?.can_manage_scopes !== true}
+          canTransfer={skill?.can_transfer === true}
+          onClose={() => setShowScopeDialog(false)}
+          onTransferred={loadData}
+        />
       )}
       {showShareDialog && org && name && (
         <ShareDialog

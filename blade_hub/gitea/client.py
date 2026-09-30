@@ -929,6 +929,28 @@ class GiteaClient:
         except GiteaNotFound:
             return False
 
+    async def list_collaborators(self, owner: str, repo: str, *, token: str) -> list[GiteaUser]:
+        """仓库的直接协作者（不含经团队拿到权限的）。"""
+        out: list[GiteaUser] = []
+        page = 1
+        while True:
+            data = await self._request(
+                "GET", f"/repos/{_q(owner)}/{_q(repo)}/collaborators", token=token,
+                params={"page": page, "limit": 50},
+            )
+            batch = [GiteaUser.model_validate(u) for u in (data or [])]
+            out += batch
+            if len(batch) < 50:
+                return out
+            page += 1
+
+    async def collaborator_permission(self, owner: str, repo: str, username: str, *, token: str) -> str:
+        """某人在仓库上的权限档：admin / write / read / none。"""
+        data = await self._request(
+            "GET", f"/repos/{_q(owner)}/{_q(repo)}/collaborators/{_q(username)}/permission", token=token
+        )
+        return str((data or {}).get("permission") or "none")
+
     async def add_collaborator(
         self,
         owner: str,

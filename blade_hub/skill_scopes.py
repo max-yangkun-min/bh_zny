@@ -155,6 +155,7 @@ async def _align_with_books(
 async def grant(
     session: AsyncSession, client: GiteaClient, admin_token: str, repo: GiteaRepo, *,
     scope_type: str, scope_id: str, permission: str, granted_by: str,
+    still_allowed=None,
 ) -> None:
     """分享到一个 Team 或公司。重复分享、并发分享都幂等。Gitea 调用失败原样抛出。"""
     name, sid, team = _normalize(repo, scope_type, scope_id)
@@ -164,6 +165,9 @@ async def grant(
     org = repo.owner_login
     async with _serialized(repo):
         if not await _is_current(client, admin_token, repo):
+            raise _Replaced(_CHANGED)
+        # 权限是在锁外判的：排队期间 skill 可能已经转让给别人了
+        if still_allowed is not None and not await still_allowed():
             raise _Replaced(_CHANGED)
         team_id = await client.find_team_id(org, team, token=admin_token)
         if team_id is None:
@@ -210,7 +214,7 @@ async def grant(
 
 async def revoke(
     session: AsyncSession, client: GiteaClient, admin_token: str, repo: GiteaRepo, *,
-    scope_type: str, scope_id: str,
+    scope_type: str, scope_id: str, still_allowed=None,
 ) -> None:
     """撤回。幂等；团队或仓库在 Gitea 里已经没了也照常销账（没东西可撤了）。"""
     _, sid, team = _normalize(repo, scope_type, scope_id)
@@ -221,6 +225,8 @@ async def revoke(
             # 原仓库没了，它的授权也就没了；名字下现在是谁都不归这次撤回管，不碰 Gitea
             await _delete(session, target)
             return
+        if still_allowed is not None and not await still_allowed():
+            raise _Replaced(_CHANGED)
         team_id = await client.find_team_id(org, team, token=admin_token)
         if team_id is not None:
             try:

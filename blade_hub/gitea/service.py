@@ -823,6 +823,7 @@ def view_to_detail(
         can_share=can_share,
         can_add_share=can_add_share,
         can_manage_scopes=is_company_org(view.repo.owner_login) and is_owner is True,
+        owner_recorded=bool(owners) and view.repo.id in owners,
         updated_at=view.repo.updated_at.isoformat() if view.repo.updated_at else None,
         install_count=view.repo.stars_count,
     )

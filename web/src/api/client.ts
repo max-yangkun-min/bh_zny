@@ -423,6 +423,15 @@ export function fetchSkillAudit(params: { skill_name?: string; before?: number |
   return scopeRequest<SkillAuditResponse>(`audit${qs ? `?${qs}` : ""}`);
 }
 
+/** 把公司名下的 skill 转让给同公司的同事（bh 用户名）。仅 owner；组织管理员可代行。 */
+export function transferSkillOwner(org: string, name: string, username: string): Promise<void> {
+  return scopeRequest<void>(`${skillPath(org, name)}/owner`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username }),
+  });
+}
+
 // --- Fork API ---
 
 /** 新建 skill：上传 zip + 中文展示名 + 初始版本。 */

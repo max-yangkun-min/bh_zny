@@ -31,6 +31,11 @@ class SkillDetail(BaseModel):
     can_share: bool = False  # 能否打开点对点分享弹窗（需 repo admin；公司名下的 skill 只在有存量分享时为真）
     can_add_share: bool = False  # 能否新增点对点分享（公司名下的 skill 恒为 False，只能撤回存量）
     can_manage_scopes: bool = False  # 当前用户能否把它分享到 Team / 公司（公司名下的 skill 且我是 owner）
+    owner_recorded: bool = False  # 公司 skill：skill_owners 里有登记（is_owner 没登记时退回 admin 位，不算数）
+    can_transfer: bool = False  # 能否转让 owner：owner，或本公司的组织管理员代行
+    # 能否删除。公司 skill 只有登记的 owner / 组织管理员能删——转让后原 owner 还有可写权限，
+    # can_manage 仍为真，不能拿它亮删除按钮。None = 沿用 can_manage（个人空间等）
+    can_delete: bool | None = None
     can_set_preinstalled: bool = False  # 平台管理员 + 精选 org：可开关「预装」
     updated_at: str | None = None  # Gitea repo 最后更新时间（详情页「更新 X 天前」用）
     install_count: int = 0  # = Gitea stars_count（star==安装），图里「安装数」读这个
