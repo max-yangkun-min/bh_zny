@@ -58,6 +58,23 @@ export interface OrgListResponse {
   org_options?: OrgOption[];
   tenant_mode?: boolean; // 新令牌（带渠道）：列表页用「个人 / 精选 / 组织」三页签代替 org chip
   has_shared?: boolean; // 有人点对点分享给我（后端查表，不受列表分页截断影响）
+  is_org_admin?: boolean; // 本公司的组织管理员：列表页亮出「审计」入口
+}
+
+export interface SkillAuditEntry {
+  id: number;
+  at: string;
+  actor: string; // bh 用户名；用户已注销时是 user_id
+  action: string; // skill.create / skill.scope.grant / skill.scope.revoke / skill.delete / skill.transfer …
+  result: "ok" | "denied" | "failed";
+  on_behalf: boolean;
+  skill_name: string;
+  detail: Record<string, unknown>;
+}
+
+export interface SkillAuditResponse {
+  entries: SkillAuditEntry[];
+  next_before: number | null;
 }
 
 export interface OrgMember {

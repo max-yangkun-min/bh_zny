@@ -17,6 +17,7 @@ import type {
   UploadResponse,
   VersionDiffResponse,
   VersionListResponse,
+  SkillAuditResponse,
 } from "./types";
 import {
   buildApiUrl,
@@ -410,6 +411,16 @@ export function revokeSkillScope(org: string, name: string, target: ShareTarget)
     `${skillPath(org, name)}/scopes/${target.scope_type}/${encodeURIComponent(target.scope_id)}`,
     { method: "DELETE" },
   );
+}
+
+/** 本公司 skill 的审计记录（组织管理员）。按 id 往前翻页。 */
+export function fetchSkillAudit(params: { skill_name?: string; before?: number | null; limit?: number }): Promise<SkillAuditResponse> {
+  const q = new URLSearchParams();
+  if (params.skill_name) q.set("skill_name", params.skill_name);
+  if (params.before) q.set("before", String(params.before));
+  if (params.limit) q.set("limit", String(params.limit));
+  const qs = q.toString();
+  return scopeRequest<SkillAuditResponse>(`audit${qs ? `?${qs}` : ""}`);
 }
 
 // --- Fork API ---

@@ -21,6 +21,7 @@ import NotFoundPage from "./pages/NotFoundPage";
 import OAuthCallbackPage from "./pages/OAuthCallbackPage";
 import SkillDetailPage from "./pages/SkillDetailPage";
 import SkillListPage from "./pages/SkillListPage";
+import SkillAuditPage from "./pages/SkillAuditPage";
 import SoftwareFactoryDetailPage from "./pages/SoftwareFactoryDetailPage";
 import SoftwareFactoryListPage from "./pages/SoftwareFactoryListPage";
 import SoftwareFactoryUploadPage from "./pages/SoftwareFactoryUploadPage";
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/global-dashboard" element={<DashboardPage />} />
           <Route path="/skills" element={<SkillListPage />} />
+          <Route path="/skills/audit" element={<SkillAuditPage />} />
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/skills/:org/:name" element={<SkillDetailPage />} />
           <Route path="/solutions" element={<SolutionListPage />} />

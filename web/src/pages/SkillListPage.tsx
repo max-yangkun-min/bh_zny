@@ -221,6 +221,7 @@ export default function SkillListPage() {
   // 精选=本渠道 pool org 的，组织=别人分享给我的。同一个 skill 只在一个页签出现。
   const [tenantMode, setTenantMode] = useState(false);
   const [serverHasShared, setServerHasShared] = useState(false);
+  const [isOrgAdmin, setIsOrgAdmin] = useState(false); // 组织管理员：亮「审计」入口
   // 租户模式下当前页签的 skill，由后端按页签筛好（首屏那份"全部的前 1000 条"精选一多，
   // 个人 / 组织就被挤没了）。没到之前先用首屏那份在前端切，到了就换。
   const [tabSkills, setTabSkills] = useState<{ tab: SkillTab; skills: SkillSummary[]; total: number } | null>(null);
@@ -284,6 +285,7 @@ export default function SkillListPage() {
         setOrgOptions(orgOptionsFromResponse(res));
         setTenantMode(!!res.tenant_mode);
         setServerHasShared(!!res.has_shared);
+        setIsOrgAdmin(!!res.is_org_admin);
       })
       .catch(() => {
         // Fall back to orgs derived from skills (below)
@@ -545,6 +547,15 @@ export default function SkillListPage() {
                 {t.label}
               </button>
             ))}
+            {tenantMode && isOrgAdmin && (
+              <Link
+                to="/skills/audit"
+                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
+                title="本公司 skill 的分享、转让、删除记录"
+              >
+                审计
+              </Link>
+            )}
             {!tenantMode && (
             <button
               onClick={() => setOrgFilter("all")}
