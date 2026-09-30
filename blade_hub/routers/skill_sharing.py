@@ -8,7 +8,7 @@ Team、自己的公司——和飞书云文档一样，只能发到自己在的�
 "此刻"以 bo 为准，不以令牌为准（见 skill_authz）。改动类接口每次强制问 bo，问不到就
 503，不拿旧答案放行；只读的列表在 bo 答不上来时照常显示（Team 名字取不到而已）。
 
-审计：目前只记日志。审计表随"转让 / 管理员代行"那个 PR 一起上。
+分享、撤回和被拒的尝试都写审计（skill_audit）。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_authz, skill_scopes
+from .. import skill_audit, skill_authz, skill_scopes
 from ..auth.bo_directory import Memberships
 from ..config import settings
 from ..database import get_session
@@ -81,7 +81,7 @@ async def _company_name(access: SkillsAccess) -> str | None:
 
 
 async def _require_owner(
-    access: SkillsAccess, session: AsyncSession, org: str, skill_name: str, *, fresh: bool
+    access: SkillsAccess, session: AsyncSession, org: str, skill_name: str, *, fresh: bool, action: str
 ) -> tuple[GiteaRepo, Memberships | None]:
     """确认调用者是这个 skill 的 owner 且仍在仓库所在的公司，返回仓库和他在 bo 里的归属。"""
     _validate_path_component(org, "org")
@@ -95,7 +95,10 @@ async def _require_owner(
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     if not gitea_service.is_company_org(repo.owner_login):
         raise HTTPException(status_code=400, detail="只有公司名下的 skill 才能分享")
-    return repo, await skill_authz.require_company_owner(access, session, repo, fresh=fresh, to="管理分享")
+    grant = await skill_authz.require_company_owner(
+        access, session, repo, fresh=fresh, to="管理分享", action=action
+    )
+    return repo, grant.member
 
 
 async def _fail(session: AsyncSession, exc: Exception, what: str, org: str, skill_name: str):
@@ -137,7 +140,7 @@ async def list_scopes(
     session: AsyncSession = Depends(get_session),
 ):
     """这个 skill 分享到了哪。仅 owner 可看。"""
-    repo, m = await _require_owner(access, session, org, skill_name, fresh=False)
+    repo, m = await _require_owner(access, session, org, skill_name, fresh=False, action="scope.list")
     rows = await skill_scopes.list_for(session, repo.id)
     teams = _teams_of(m)
     company = await _company_name(access) if any(r.scope_type == "org" for r in rows) else None
@@ -159,24 +162,34 @@ async def grant_scope(
     session: AsyncSession = Depends(get_session),
 ):
     """分享到一个 Team 或公司。幂等。"""
-    repo, m = await _require_owner(access, session, org, skill_name, fresh=True)
-    token = _admin_token()
+    repo, m = await _require_owner(access, session, org, skill_name, fresh=True, action="scope.grant")
     assert access.user is not None
+    target = {"scope_type": body.scope_type, "scope_id": body.scope_id.strip().lower(), "permission": body.permission}
     if body.scope_type == "team":
         if m is None:
             raise HTTPException(status_code=503, detail=skill_authz.UNAVAILABLE)
         if body.scope_id.strip().lower() not in _teams_of(m):
-            logger.info("skill.scope.denied %s/%s by %s（不在目标 Team）", org, skill_name, access.user.id)
+            await skill_audit.record(
+                "skill.scope.grant", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED,
+                reason="not_in_team", **target,
+            )
             raise HTTPException(status_code=403, detail="只能分享到你所在的 Team")
     try:
+        token = _admin_token()  # 没配也算一次失败的尝试，要留痕
         await skill_scopes.grant(
             session, access.client, token, repo,
             scope_type=body.scope_type, scope_id=body.scope_id,
             permission=body.permission, granted_by=access.user.id,
         )
     except Exception as exc:  # noqa: BLE001
+        with contextlib.suppress(Exception):  # 事务可能已经坏了：先回滚，审计才写得进去
+            await session.rollback()
+        await skill_audit.record(
+            "skill.scope.grant", session=session, actor=access.user.id, repo=repo, result=skill_audit.FAILED,
+            error=str(exc)[:200], **target,
+        )
         await _fail(session, exc, "分享", org, skill_name)
-    logger.info("skill.scope.grant %s/%s → %s:%s by %s", org, skill_name, body.scope_type, body.scope_id, access.user.id)
+    await skill_audit.record("skill.scope.grant", session=session, actor=access.user.id, repo=repo, **target)
 
 
 @router.delete("/{org}/{skill_name}/scopes/{scope_type}/{scope_id}", status_code=204)
@@ -189,11 +202,18 @@ async def revoke_scope(
     session: AsyncSession = Depends(get_session),
 ):
     """撤回。幂等。不要求 owner 还在那个 Team 里。"""
-    repo, _ = await _require_owner(access, session, org, skill_name, fresh=True)
-    token = _admin_token()
+    repo, _ = await _require_owner(access, session, org, skill_name, fresh=True, action="scope.revoke")
     assert access.user is not None
+    target = {"scope_type": scope_type, "scope_id": scope_id.strip().lower()}
     try:
+        token = _admin_token()
         await skill_scopes.revoke(session, access.client, token, repo, scope_type=scope_type, scope_id=scope_id)
     except Exception as exc:  # noqa: BLE001
+        with contextlib.suppress(Exception):  # 事务可能已经坏了：先回滚，审计才写得进去
+            await session.rollback()
+        await skill_audit.record(
+            "skill.scope.revoke", session=session, actor=access.user.id, repo=repo, result=skill_audit.FAILED,
+            error=str(exc)[:200], **target,
+        )
         await _fail(session, exc, "撤回分享", org, skill_name)
-    logger.info("skill.scope.revoke %s/%s → %s:%s by %s", org, skill_name, scope_type, scope_id, access.user.id)
+    await skill_audit.record("skill.scope.revoke", session=session, actor=access.user.id, repo=repo, **target)

@@ -17,7 +17,7 @@ from blade_hub.gitea.access import SkillsAccess, Tenant
 from blade_hub.gitea.errors import GiteaError, GiteaNotFound
 from blade_hub.routers import skills as skills_api
 from blade_hub.routers import skill_sharing as api
-from blade_hub.skill_acl_models import SkillOwner, SkillScope
+from blade_hub.skill_acl_models import SkillAudit, SkillOwner, SkillScope
 
 T1 = "3f2a9c1e-7b44-4d10-9a6e-0c5d8e2b1f77"
 T2 = "aaaaaaaa-0000-4000-8000-000000000002"
@@ -27,7 +27,7 @@ T2 = "aaaaaaaa-0000-4000-8000-000000000002"
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillOwner.__table__, SkillScope.__table__])
+        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillAudit.__table__, SkillOwner.__table__, SkillScope.__table__])
     async with AsyncSession(engine, expire_on_commit=False) as s:
         yield s
     await engine.dispose()

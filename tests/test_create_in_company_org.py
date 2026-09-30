@@ -215,5 +215,5 @@ async def test_owner_record_failure_does_not_fail_the_create(monkeypatch):
         "demo", None, "", SimpleNamespace(read=_aread), _access(c, Tenant(org_id="o28")),
         SimpleNamespace(rollback=_rollback),
     )
-    assert resp.id == "org-o28/demo" and rolled == [1]
+    assert resp.id == "org-o28/demo" and rolled  # 登记失败回滚了（假会话连审计也写不进去，还会再回滚一次）
     assert "delete" not in [x[0] for x in c.calls]  # 仓库是好的，不回滚

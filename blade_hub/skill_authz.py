@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from fastapi import HTTPException
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from . import skill_owners
+from . import skill_audit, skill_owners
 from .auth import bo_directory
 from .auth.bo_directory import DirectoryUnavailable, Memberships
 from .auth.db import get_user_db
@@ -22,6 +23,14 @@ from .gitea.models import GiteaRepo
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "暂时无法确认你的组织信息，请稍后再试"
+
+
+@dataclass(frozen=True, slots=True)
+class Grant:
+    """放行的依据。on_behalf = 他不是 owner，是以本公司组织管理员的身份代行。"""
+
+    member: Memberships | None
+    on_behalf: bool = False
 
 
 async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
@@ -49,10 +58,13 @@ async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
 
 
 async def require_company_owner(
-    access: SkillsAccess, session: AsyncSession, repo: GiteaRepo, *, fresh: bool, to: str,
+    access: SkillsAccess, session: AsyncSession, repo: GiteaRepo, *, fresh: bool, to: str, action: str,
     org_admin_too: bool = False, recorded_only: bool = False,
-) -> Memberships | None:
-    """确认调用者是这个公司 skill 的 owner 且仍在这家公司。``to`` 是动作名，拼进提示里。
+) -> Grant:
+    """确认调用者是这个公司 skill 的 owner 且仍在这家公司。
+
+    ``to`` 是给人看的动作名，拼进提示里；``action`` 是审计里的动作名（如 ``delete``）。
+    被拒的尝试在这里记审计；放行后的动作由调用方在做完时记（那时才知道成没成）。
 
     org_admin_too：本公司的组织管理员也放行（代行 owner）。要 bo 此刻确认他有这个授权，
     光令牌里写着不算；目录没启用时才退回信令牌。
@@ -67,9 +79,19 @@ async def require_company_owner(
     def _in_company(org_id: str | None) -> bool:
         return bool(org_id) and gitea_service.company_org_slug(org_id).casefold() == repo.owner_login.casefold()
 
-    m = await member(access, fresh=fresh)
+    try:
+        m = await member(access, fresh=fresh)
+    except HTTPException as exc:
+        if exc.status_code == 403:  # 身份对不上 / 账号已停用：正是最该留痕的那种被拒
+            await skill_audit.record(
+                f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="identity"
+            )
+        raise
     # 令牌和 bo 都得说他在这家公司：令牌过期前人可能已经调走，bo 才是现在时
     if not _in_company(access.tenant.org_id) or (m is not None and not _in_company(m.org_id)):
+        await skill_audit.record(
+            f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_in_company"
+        )
         raise HTTPException(status_code=403, detail="你不在这个 skill 所属的公司")
     owner = await skill_owners.owner_of(session, repo.id)
     if owner is None:
@@ -78,7 +100,7 @@ async def require_company_owner(
     else:
         is_owner = owner == access.user.id
     if is_owner:
-        return m
+        return Grant(m)
     if org_admin_too and access.tenant.is_org_admin and (
         m is None
         or any(
@@ -86,11 +108,8 @@ async def require_company_owner(
             for a in m.assignments
         )
     ):
-        # 审计表随"转让 / 代行"那个 PR 上，先记日志
-        logger.info(
-            "skill.on_behalf %s %s/%s by org admin %s (owner=%s)",
-            to, repo.owner_login, repo.name, access.user.id, owner,
-        )
-        return m
-    logger.info("skill.denied %s %s/%s by %s（不是 owner）", to, repo.owner_login, repo.name, access.user.id)
+        return Grant(m, on_behalf=True)
+    await skill_audit.record(
+        f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_owner"
+    )
     raise HTTPException(status_code=403, detail=f"只有 owner 可以{to}")

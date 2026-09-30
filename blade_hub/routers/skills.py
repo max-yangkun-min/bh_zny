@@ -48,7 +48,7 @@ from ..gitea.errors import GiteaError, GiteaNotFound
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import skill_authz, skill_owners, skill_scopes
+from .. import skill_audit, skill_authz, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -760,6 +760,8 @@ async def create_skill(
     # 这几步都按名字寻址、都用 admin token 或创建者的 admin 位；中途放锁的话，仓库若被
     # 删掉、别人同名新建，后面的加协作者 / 上传就会落到别人的仓库上。
     async with contextlib.AsyncExitStack() as held:
+        assert access.user is not None  # require_skills_write 已保证
+        await held.enter_async_context(_audit_create_failure(session, access.user.id, owner, slug))
         if in_company:
             await held.enter_async_context(skill_scopes.name_lock(target_org, repo_name))
         # auto_init=True 先让 main 分支存在（带个占位 README），首次上传会把它同步成
@@ -782,12 +784,12 @@ async def create_skill(
                     await _rollback_company_repo(access, target_org, repo_name, created.id, held=True)
                     raise
             elif in_org:
-                await access.client.create_repo_in_org(
+                created = await access.client.create_repo_in_org(
                     target_org, repo_name, token=writer.token,
                     description=repo_description, auto_init=True,
                 )
             else:
-                await access.client.create_user_repo(
+                created = await access.client.create_user_repo(
                     repo_name, token=access.token,
                     description=repo_description, auto_init=True,
                 )
@@ -829,12 +831,15 @@ async def create_skill(
     # 登记 owner：只记公司 org 里的（个人空间的仓库在谁名下就是谁的；精选的 owner 是渠道
     # 这个角色）。登记失败不回滚仓库：is_owner 会退回 admin 协作者位兜底，skill 是好的。
     if in_company:
-        assert access.user is not None  # require_skills_write 已保证
         try:
             await skill_owners.record(session, created.id, owner, slug, access.user.id, "org")
         except Exception:  # noqa: BLE001
             await session.rollback()
             logger.exception("登记 skill owner 失败 %s/%s", owner, slug)
+    await skill_audit.record(
+        "skill.create", session=session, actor=access.user.id, org=owner, skill_name=slug,
+        repo_id=getattr(created, "id", None),
+    )
     return UploadResponse(
         id=f"{owner}/{slug}", version=version or "main", message="created",
     )
@@ -1249,6 +1254,19 @@ async def _rollback_company_repo(
         logger.exception("回滚公司 skill 仓库失败 %s/%s", org, repo_name)
 
 
+@contextlib.asynccontextmanager
+async def _audit_create_failure(session: AsyncSession, actor: str, org: str, slug: str):
+    """新建到一半失败（建仓被拒、加协作者失败、首次上传失败后回滚）也留痕。"""
+    try:
+        yield
+    except Exception as exc:
+        await skill_audit.record(
+            "skill.create", session=session, actor=actor, org=org, skill_name=slug,
+            result=skill_audit.FAILED, error=str(getattr(exc, "detail", exc))[:200],
+        )
+        raise
+
+
 async def _delete_company_repo(access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str) -> None:
     """用 admin token 删掉刚判过权限的那个公司仓库。
 
@@ -1304,6 +1322,11 @@ async def delete_skill(
     # org 和 repo 名 Gitea 都按大小写不敏感解析，两边都 casefold
     seeded = {(o.casefold(), r.casefold()) for o, r in gitea_service.preset_skill_rank()}
     if (org.casefold(), repo_name.casefold()) in seeded:
+        assert access.user is not None
+        await skill_audit.record(
+            "skill.delete", session=session, actor=access.user.id, org=org, skill_name=skill_name,
+            result=skill_audit.DENIED, reason="seeded_preset",
+        )
         raise HTTPException(
             status_code=409,
             detail="该 skill 在 presets.yaml 种子清单里，删除后下次启动/重灌会被重建；"
@@ -1319,12 +1342,34 @@ async def delete_skill(
             # 用他自己的 PAT 删不掉。由 bh 判定（owner，或本公司的组织管理员代行）后用
             # admin token 代删。
             # 没登记 owner 的老 skill 只能由组织管理员删：admin 协作者位不足以动用 admin token
-            await skill_authz.require_company_owner(
-                access, session, repo, fresh=True, to="删除", org_admin_too=True, recorded_only=True
+            grant = await skill_authz.require_company_owner(
+                access, session, repo, fresh=True, to="删除", action="delete",
+                org_admin_too=True, recorded_only=True,
             )
-            await _delete_company_repo(access, repo, org, repo_name, skill_name)
+            owner = await skill_owners.owner_of(session, repo.id)
+            try:
+                await _delete_company_repo(access, repo, org, repo_name, skill_name)
+            except Exception as exc:  # noqa: BLE001
+                # 失败也留痕：超时之类的失败仓库可能已经没了，这行是唯一的记录
+                await skill_audit.record(
+                    "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=grant.on_behalf,
+                    result=skill_audit.FAILED, owner=owner, error=str(getattr(exc, "detail", exc))[:200],
+                )
+                raise
+            await skill_audit.record(
+                "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=grant.on_behalf, owner=owner,
+            )
         else:
-            await access.client.delete_repo(org, repo_name, token=access.token)
+            # 个人 / 老自建 org / 精选：Gitea 判权限。仓库删了就没了，成没成都留痕
+            try:
+                await access.client.delete_repo(org, repo_name, token=access.token)
+            except Exception as exc:  # noqa: BLE001
+                await skill_audit.record(
+                    "skill.delete", session=session, actor=access.user.id, repo=repo,
+                    result=skill_audit.FAILED, error=str(exc)[:200],
+                )
+                raise
+            await skill_audit.record("skill.delete", session=session, actor=access.user.id, repo=repo)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     except GiteaError as exc:

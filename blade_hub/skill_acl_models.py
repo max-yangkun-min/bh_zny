@@ -1,4 +1,4 @@
-"""Skill 权限相关的表：owner、分享范围；之后的别名也放这。
+"""Skill 权限相关的表：owner、分享范围、审计；之后的别名也放这。
 
 owner 由 bh 自己记，不从 Gitea 反推：公司 org 里的仓库归 org，创建者只是 admin 协作者，
 而管理员代行、转让之后 admin 位不再等于"我建的"。Gitea 协作者是这张表的镜像。
@@ -91,3 +91,32 @@ class PoolFeaturedSeedItem(SQLModel, table=True):
 
     pool_org: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写
     repo_name: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写的 Gitea 仓库名
+
+
+class SkillAudit(SQLModel, table=True):
+    """谁在什么时候对哪个 skill 做了什么。只追加，不改不删。
+
+    记三类事：改变了"谁能看 / 谁拥有"的动作（新建、分享、撤回、删除、转让），
+    管理员代行 owner 做的事（on_behalf），以及被拒绝的尝试。
+    分享行撤回即删、仓库删了就没了，事后要查"当时是谁放出去的"只能靠这张表。
+    """
+
+    __tablename__ = "skill_audit"
+    __table_args__ = (
+        sa.Index("idx_skill_audit_org_at", "skill_org", "at"),
+        sa.Index("idx_skill_audit_repo", "repo_id"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+    actor_user_id: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
+    action: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # skill.create / skill.scope.grant / …
+    result: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # ok | denied | failed
+    # 不是 owner、以组织管理员身份代行
+    on_behalf: bool = Field(
+        default=False, sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.false())
+    )
+    repo_id: Optional[int] = Field(default=None, sa_column=sa.Column(sa.BigInteger(), nullable=True))
+    skill_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
+    detail: str = Field(default="", sa_column=sa.Column(sa.Text(), nullable=False, server_default=""))  # JSON
