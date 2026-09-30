@@ -146,6 +146,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Blade Hub", lifespan=lifespan)
 
+# 旧 skill 路径转发（迁入公司之后）。挂在 CORS 之外、路由之前
+if settings.runtime_mode() == "gitea":
+    from .skill_aliases import SkillAliasMiddleware
+
+    app.add_middleware(SkillAliasMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

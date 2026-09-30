@@ -136,8 +136,8 @@ async def test_only_the_recorded_owner_in_the_same_company_may_manage(session):
     for org_id in ("o15", ""):
         moved = _access(_Client(), org_id=org_id)
         assert await _status(api.grant_scope("org-o28", "demo", _body("org", "o28"), moved, session)) == 403
-    # 个人名下的、不存在的
-    assert await _status(api.grant_scope("alice", "demo", _body(), _access(_Client()), session)) == 400
+    # 个人用户名下的（组织用户自己名下的会先迁入公司，见 test_skill_migrate）、不存在的
+    assert await _status(api.grant_scope("alice", "demo", _body(), _access(_Client(), org_id=""), session)) == 400
     assert await _status(api.grant_scope("org-o28", "nope", _body(), _access(_Client()), session)) == 404
     assert await skill_scopes.list_for(session, 1) == []
 

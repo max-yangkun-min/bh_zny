@@ -106,6 +106,10 @@ class GiteaClient:
 
         if resp.status_code == 404:
             raise GiteaNotFound(404, "not found", path=path)
+        if 300 <= resp.status_code < 400:
+            # Gitea 给转移 / 改名过的仓库留跳转（307）。这里不跟：GET 跟过去拿到的是别的路径下的东西，
+            # PUT / DELETE 跟过去会变成 GET。按"这个路径下没有"处理，由 bh 自己的别名表负责转发
+            raise GiteaNotFound(resp.status_code, "moved", path=path)
         if resp.status_code >= 400:
             raise GiteaError(resp.status_code, resp.text, path=path)
         if not expect_json or not resp.content:
@@ -429,6 +433,16 @@ class GiteaClient:
         )
         return GiteaRepo.model_validate(data)
 
+    async def transfer_repo(self, owner: str, name: str, *, new_owner: str, token: str) -> None:
+        """把仓库转到另一个名下。用 admin token 时立即生效（不用对方确认），id 不变。"""
+        await self._request(
+            "POST",
+            f"/repos/{_q(owner)}/{_q(name)}/transfer",
+            token=token,
+            json_body={"new_owner": new_owner},
+            expect_json=False,
+        )
+
     async def update_repo(
         self,
         owner: str,
@@ -437,6 +451,7 @@ class GiteaClient:
         token: str,
         website: str | None = None,
         description: str | None = None,
+        private: bool | None = None,
     ) -> GiteaRepo:
         """PATCH repo 元数据。只传非 None 的字段。
 
@@ -448,6 +463,8 @@ class GiteaClient:
             body["website"] = website
         if description is not None:
             body["description"] = description
+        if private is not None:
+            body["private"] = private
         data = await self._request(
             "PATCH", f"/repos/{_q(owner)}/{_q(name)}", token=token, json_body=body
         )

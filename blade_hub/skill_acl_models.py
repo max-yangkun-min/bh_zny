@@ -120,3 +120,18 @@ class SkillAudit(SQLModel, table=True):
     skill_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写
     skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
     detail: str = Field(default="", sa_column=sa.Column(sa.Text(), nullable=False, server_default=""))  # JSON
+
+
+class SkillAlias(SQLModel, table=True):
+    """skill 换过名下之后的旧路径 → 新路径对照（个人 skill 迁入公司、离开公司搬回）。永久保留：
+    ba / 收藏里存的是旧 id，经它转发。"""
+
+    __tablename__ = "skill_aliases"
+
+    old_org: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写
+    old_name: str = Field(sa_column=sa.Column(sa.Text(), primary_key=True))  # 小写，对外名（不含 skill-- 前缀）
+    new_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))
+    new_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))
+    # 转发的目标是哪个仓库：新路径下住的不是它了（删了又建了别的）就不转发
+    target_repo_id: Optional[int] = Field(default=None, sa_column=sa.Column(sa.BigInteger(), nullable=True))
+    created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))

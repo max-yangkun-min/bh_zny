@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_audit, skill_authz, skill_owners, skill_scopes
+from .. import skill_audit, skill_authz, skill_migrate, skill_owners, skill_scopes
 from ..auth import bo_directory
 from ..auth.bo_directory import DirectoryUnavailable, Memberships
 from ..auth.db import get_user_db
@@ -89,10 +89,7 @@ async def _company_name(access: SkillsAccess) -> str | None:
     return (org.full_name or None) if org else None
 
 
-async def _require_owner(
-    access: SkillsAccess, session: AsyncSession, org: str, skill_name: str, *, fresh: bool, action: str
-) -> tuple[GiteaRepo, skill_authz.Grant]:
-    """确认调用者是这个 skill 的 owner 且仍在仓库所在的公司，返回仓库和他在 bo 里的归属。"""
+async def _load_repo(access: SkillsAccess, org: str, skill_name: str) -> GiteaRepo:
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
     try:
@@ -102,6 +99,14 @@ async def _require_owner(
         raise HTTPException(status_code=500, detail="后端调用失败")
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    return repo
+
+
+async def _require_owner(
+    access: SkillsAccess, session: AsyncSession, org: str, skill_name: str, *, fresh: bool, action: str
+) -> tuple[GiteaRepo, skill_authz.Grant]:
+    """确认调用者是这个 skill 的 owner 且仍在仓库所在的公司，返回仓库和判定依据。"""
+    repo = await _load_repo(access, org, skill_name)
     if not gitea_service.is_company_org(repo.owner_login):
         raise HTTPException(status_code=400, detail="只有公司名下的 skill 才能分享")
     grant = await skill_authz.require_company_owner(
@@ -115,6 +120,39 @@ def _outcome(exc: Exception) -> str:
     if isinstance(exc, HTTPException) and exc.status_code < 500:
         return skill_audit.DENIED
     return skill_audit.FAILED
+
+
+async def _recovered_org(session: AsyncSession, access: SkillsAccess, org: str, skill_name: str) -> str:
+    """上次迁入没收尾完的先补完（用 admin token，在用创建者 PAT 读仓库之前），返回该按哪个 org 找。"""
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    if not settings.gitea_admin_token:
+        return org
+    moved = await skill_migrate.recover_pending(session, access, settings.gitea_admin_token, org, skill_name)
+    return moved.owner_login if moved is not None else org
+
+
+async def _migrate_first(
+    session: AsyncSession, access: SkillsAccess, repo: GiteaRepo, body: ScopeRequest
+) -> GiteaRepo:
+    """组织用户第一次分享自己名下的 skill：先把该校验的校验完，再迁进公司（设计稿 §8）。
+    仓库一旦搬了就不搬回去，所以「还在这家公司」「分享目标合法」都得在搬之前判。"""
+    assert access.user is not None
+    m = await skill_authz.member(access, fresh=True)
+    my_org = (access.tenant.org_id or "").lower()
+    if m is not None and (m.org_id or "").lower() != my_org:
+        raise HTTPException(status_code=403, detail="你已不在令牌里的这家公司，请重新登录")
+    if body.permission != "read":
+        raise HTTPException(status_code=400, detail="暂时只支持「可读」分享")
+    sid = body.scope_id.strip().lower()
+    if body.scope_type == "org" and sid != my_org:
+        raise HTTPException(status_code=400, detail="不能分享到别的公司")
+    if body.scope_type == "team":
+        if m is None:
+            raise HTTPException(status_code=503, detail=skill_authz.UNAVAILABLE)
+        if sid not in _teams_of(m):
+            raise HTTPException(status_code=403, detail="只能分享到你所在的 Team")
+    return await skill_migrate.into_company(session, access, _admin_token(), repo)
 
 
 async def _fail(session: AsyncSession, exc: Exception, what: str, org: str, skill_name: str):
@@ -205,7 +243,10 @@ async def list_scopes(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
 ):
-    """这个 skill 分享到了哪。仅 owner 可看。"""
+    """这个 skill 分享到了哪。仅 owner 可看。组织用户自己名下的（还没迁进公司）：空的。"""
+    org = await _recovered_org(session, access, org, skill_name)
+    if skill_migrate.is_my_personal_skill(access, await _load_repo(access, org, skill_name)):
+        return ScopeListResponse(scopes=[])
     repo, grant = await _require_owner(access, session, org, skill_name, fresh=False, action="scope.list")
     m = grant.member
     rows = await skill_scopes.list_for(session, repo.id)
@@ -229,9 +270,16 @@ async def grant_scope(
     session: AsyncSession = Depends(get_session),
 ):
     """分享到一个 Team 或公司。幂等。"""
+    org = await _recovered_org(session, access, org, skill_name)
+    repo = await _load_repo(access, org, skill_name)
+    if skill_migrate.is_my_personal_skill(access, repo):
+        repo = await _migrate_first(session, access, repo, body)
+        org = repo.owner_login  # 后面按新路径找
     repo, grant = await _require_owner(access, session, org, skill_name, fresh=True, action="scope.grant")
     m = grant.member
     assert access.user is not None
+    if settings.gitea_admin_token:  # 没配的话下面 _admin_token() 会带审计地 503
+        await skill_migrate.resettle_if_pending(session, access, settings.gitea_admin_token, repo)  # 上次迁入没收尾完的先补
     target = {"scope_type": body.scope_type, "scope_id": body.scope_id.strip().lower(), "permission": body.permission}
     if body.scope_type == "team":
         if m is None:
