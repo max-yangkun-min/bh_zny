@@ -45,6 +45,7 @@ from ..gitea.access import (
     sync_files_to_branch,
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
+from ..gitea.models import GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
@@ -1295,12 +1296,12 @@ async def _delete_company_repo(access: SkillsAccess, repo, org: str, repo_name: 
             raise
 
 
-def _admin_token_refused(exc: GiteaError, org: str, skill_name: str) -> None:
+def _admin_token_refused(exc: GiteaError, org: str, skill_name: str, what: str = "删除") -> None:
     """bh 自己的 admin token 被 Gitea 拒了（过期 / 权限不够）：是功能不可用，不是调用者没权限
     ——他已经过了 owner 判定。不是这种情况就什么都不做，由调用方照常处理。"""
     if exc.status_code in (401, 403):
         logger.error("admin token 被 Gitea 拒绝 %s/%s", org, skill_name, exc_info=exc)
-        raise HTTPException(status_code=503, detail="删除功能暂不可用")
+        raise HTTPException(status_code=503, detail=f"{what}功能暂不可用")
 
 
 @router.delete("/{org}/{skill_name}", status_code=204)
@@ -1694,9 +1695,14 @@ def _resolve_recipient(bh_username: str) -> tuple[str, str]:
     return uid, gitea_username
 
 
-async def _require_skill_admin(access: SkillsAccess, org: str, skill_name: str) -> str:
-    """确认当前用户对该 skill repo 有 admin 权（= 能管理分享）。返回 Gitea repo 名。
-    无 repo→404；非 admin→403。"""
+async def _require_skill_admin(
+    access: SkillsAccess, session: AsyncSession, org: str, skill_name: str, *, action: str, fresh: bool
+) -> GiteaRepo:
+    """确认当前用户能管理该 skill 的点对点分享。返回放行的那个仓库。无 repo→404；无权→403。
+
+    个人空间：对 repo 有 admin 权。公司名下：以 skill_owners 登记的 owner 为准，且此刻仍在
+    这家公司（skill_authz）——转让、代行之后 admin 位不再等于 owner。
+    """
     repo_name = gitea_service.to_gitea_repo(skill_name)
     try:
         repo = await access.client.get_repo(org, repo_name, token=access.token)
@@ -1705,10 +1711,36 @@ async def _require_skill_admin(access: SkillsAccess, org: str, skill_name: str) 
         raise HTTPException(status_code=500, detail="后端调用失败")
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    if gitea_service.is_company_org(repo.owner_login):
+        await skill_authz.require_company_owner(
+            access, session, repo, fresh=fresh, to="管理分享", action=action
+        )
+        return repo
     perms = repo.permissions
     if not (perms and perms.admin):
         raise HTTPException(status_code=403, detail="无权管理该 skill 的分享（仅 owner 可分享）")
-    return repo_name
+    return repo
+
+
+async def _remove_collaborator_elevated(access: SkillsAccess, org: str, repo: GiteaRepo, username: str) -> None:
+    """用 admin token 移除刚按 owner 表放行的那个仓库（``repo``）的协作者。
+    按名字寻址：进锁后核对名字下还是同一个仓库，不是就 409。admin token 被拒 → 503。"""
+    if not settings.gitea_admin_token:
+        raise HTTPException(status_code=503, detail="撤销功能暂不可用")
+    token = settings.gitea_admin_token
+    async with skill_scopes.name_lock(org, repo.name):
+        try:
+            now = await access.client.get_repo(org, repo.name, token=token)
+            if now is None:
+                raise GiteaNotFound(404, "repo gone")
+            if now.id != repo.id:
+                raise HTTPException(status_code=409, detail="这个 skill 刚刚发生了变化，请刷新后重试")
+            await access.client.remove_collaborator(org, repo.name, username, token=token)
+        except GiteaNotFound:
+            raise
+        except GiteaError as exc:
+            _admin_token_refused(exc, org, repo.name, "撤销")
+            raise
 
 
 class ShareRequest(BaseModel):
@@ -1746,7 +1778,7 @@ async def share_skill(
     if recipient_uid == access.user.id:
         raise HTTPException(status_code=400, detail="不能分享给自己")
 
-    repo_name = await _require_skill_admin(access, org, skill_name)
+    repo_name = (await _require_skill_admin(access, session, org, skill_name, action="p2p_share", fresh=True)).name
     # 1) 给 Gitea repo 加 read 协作者（保证对方真能读，私有 skill 必需）。先查是否
     #    已是协作者：是 → 不重复 PUT，避免把运维/外部手加的 write/admin 降级成 read，
     #    且撤销时不会误删（created_collaborator=False）。
@@ -1842,7 +1874,7 @@ async def list_skill_shares(
     admin（owner）可查看——否则只读被分享方也能枚举名单。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    await _require_skill_admin(access, org, skill_name)
+    await _require_skill_admin(access, session, org, skill_name, action="p2p_list", fresh=False)
     rows = (
         await session.exec(
             select(SkillShare).where(
@@ -1876,8 +1908,8 @@ async def revoke_skill_share(
     _validate_path_component(skill_name, "skill_name")
     bh_username = _validate_share_username(username)
     recipient_uid, target_gitea = _resolve_recipient(bh_username)
-    await _require_skill_admin(access, org, skill_name)
-    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await _require_skill_admin(access, session, org, skill_name, action="p2p_revoke", fresh=True)
+    repo_name = repo.name
 
     # 1) 以表为真源：没有分享记录就不碰 Gitea（不误删非本功能建立的协作者）。
     row = (
@@ -1896,9 +1928,14 @@ async def revoke_skill_share(
     #    （移除失败则保留行，可重试；不会出现已失权但仍显示已分享之外的更糟态）。
     if row.created_collaborator:
         try:
-            await access.client.remove_collaborator(
-                org, repo_name, target_gitea, token=access.token
-            )
+            if gitea_service.is_company_org(org):
+                # 公司 skill 刚按 owner 表放行：登记的 owner 未必还有 admin 位（转让之后），
+                # 用 admin token 代撤。按名字寻址，进锁并核对还是同一个仓库
+                await _remove_collaborator_elevated(access, org, repo, target_gitea)
+            else:
+                await access.client.remove_collaborator(
+                    org, repo_name, target_gitea, token=access.token
+                )
         except GiteaNotFound:
             pass  # repo/协作者已不在 → 视作已撤
         except GiteaError as exc:

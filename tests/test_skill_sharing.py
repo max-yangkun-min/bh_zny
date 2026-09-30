@@ -624,3 +624,61 @@ async def test_company_create_holds_the_name_lock_until_the_first_upload_is_done
     go.set()
     await asyncio.gather(creating, other)
     assert order == ["create", "collab", "upload", "other"] and skill_scopes._locks == {}
+
+
+async def test_legacy_share_list_and_revoke_follow_the_owner_table_for_company_skills(session):
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+    # 有 admin 位但不是登记的 owner：看不了名单、撤不了
+    other = _access(_Client(admin_bit=True), uid="u2")
+    req = lambda a, fresh: skills_api._require_skill_admin(a, session, "org-o28", "demo", action="p2p_list", fresh=fresh)  # noqa: E731
+    assert await _status(req(other, False)) == 403
+    # 登记的 owner 没有 admin 位（转让之后）也放行
+    assert (await req(_access(_Client()), False)).name == "skill--demo"
+    # owner 调去别家公司了：bo 说了算
+    _dir["sub-u1"] = _member("o15", [])
+    assert await _status(req(_access(_Client()), True)) == 403
+    # 个人空间照旧看 admin 位
+    assert await _status(skills_api._require_skill_admin(
+        _access(_Client()), session, "alice", "demo", action="p2p_list", fresh=False)) == 403
+
+
+async def test_owner_without_the_admin_bit_can_still_revoke_a_legacy_share(session, monkeypatch):
+    from blade_hub.skill_share_models import SkillShare
+
+    await (await session.connection()).run_sync(SkillShare.__table__.create)
+    await session.commit()
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+    session.add(SkillShare(skill_org="org-o28", skill_name="demo", recipient_user_id="u2",
+                           sharer_user_id="u1", created_collaborator=True))
+    await session.commit()
+    monkeypatch.setattr(skills_api, "get_user_db", lambda: SimpleNamespace(
+        find_user_id_by_username=lambda n: "u2", get_gitea_username=lambda uid: "g-u2"))
+
+    class C(_Client):
+        async def remove_collaborator(self, org, repo, username, *, token):
+            self.calls.append(("uncollab", username, token))
+
+    # 放行之后、动手之前仓库被同名重建：admin token 不能落到别人的仓库上
+    class Replaced(C):
+        async def get_repo(self, org, name, *, token):
+            repo = await super().get_repo(org, name, token=token)
+            if repo is not None and token == "ADMIN":
+                repo.id = 2
+            return repo
+
+    c = Replaced()
+    assert await _status(skills_api.revoke_skill_share("org-o28", "demo", "bob", _access(c), session)) == 409
+    assert c.calls == []
+    # admin token 被 Gitea 拒：是功能不可用（503），不是「你没权限」
+    class Refused(C):
+        async def get_repo(self, org, name, *, token):
+            if token == "ADMIN":
+                raise GiteaError(401, "expired")
+            return await super().get_repo(org, name, token=token)
+
+    assert await _status(skills_api.revoke_skill_share("org-o28", "demo", "bob", _access(Refused()), session)) == 503
+    # 登记的 owner、没有 admin 位（转让之后）：用 admin token 代撤，不是用他的 PAT
+    c = C()
+    await skills_api.revoke_skill_share("org-o28", "demo", "bob", _access(c), session)
+    assert c.calls == [("uncollab", "g-u2", "ADMIN")]
+    assert (await session.exec(select(SkillShare))).all() == []

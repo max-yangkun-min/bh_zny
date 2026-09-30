@@ -144,8 +144,7 @@ def _is_owner(
     没登记的（表上线前建的、或在 bh 之外建的）退回老判据：admin 协作者位。只当兜底——
     管理员代行、转让之后 admin 位就不等于"我建的"了，所以登记过的一律以表为准。
 
-    目前只用于展示（归到哪个页签）；能不能分享 / 删除仍由 Gitea 权限位判
-    （_require_skill_admin），转让与代行那个 PR 再一并改成查表。
+    这里只管展示（归到哪个页签）；动作放不放行由 skill_authz 判，同一张表、同一个兜底。
     """
     if gitea_username is None:
         return None
