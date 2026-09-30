@@ -110,6 +110,7 @@ while (( poll_count < MAX_POLLS )); do
         exit 6
     fi
 
+    fetch_failed=false
     # --- Check 4: Unreplied Codex comments ---
     # Use --slurp to aggregate all paginated pages into a single array before filtering
     unreplied_codex=$(gh api --paginate "repos/${REPO}/pulls/${PR}/comments" --jq '.' | jq -s '
@@ -120,6 +121,7 @@ while (( poll_count < MAX_POLLS )); do
     ' 2>&1) || {
         echo "[babysit] WARNING: Failed to fetch comments: $unreplied_codex" >&2
         unreplied_codex="[]"
+        fetch_failed=true
     }
 
     if [ "$unreplied_codex" != "[]" ] && [ -n "$unreplied_codex" ]; then
@@ -139,6 +141,7 @@ while (( poll_count < MAX_POLLS )); do
     ' 2>&1) || {
         echo "[babysit] WARNING: Failed to fetch other comments: $unreplied_others" >&2
         unreplied_others="[]"
+        fetch_failed=true
     }
 
     if [ "$unreplied_others" != "[]" ] && [ -n "$unreplied_others" ]; then
@@ -165,8 +168,13 @@ while (( poll_count < MAX_POLLS )); do
     fi
 
     # --- No issues found, increment stability ---
-    # Only declare pass after: 1) observing a review lifecycle signal, and 2) CI is not pending
-    if [ "$seen_review_signal" = true ] && [ "$ci_pending" = false ]; then
+    # Only declare pass after: 1) observing a review lifecycle signal, and 2) CI is not pending.
+    # A poll whose comment fetch failed proves nothing: "no unreplied comment" then just means
+    # "could not look" — it must not count towards (or keep) the quiet streak.
+    if [ "$fetch_failed" = true ]; then
+        stable_count=0
+        echo "[babysit] (${poll_count}/${MAX_POLLS}) Comment fetch failed this poll; not counting as quiet..."
+    elif [ "$seen_review_signal" = true ] && [ "$ci_pending" = false ]; then
         (( stable_count++ ))
         if (( stable_count >= STABLE_THRESHOLD )); then
             echo "[babysit] Clear for ${STABLE_THRESHOLD} consecutive checks after review. Review complete."
