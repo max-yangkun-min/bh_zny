@@ -12,6 +12,7 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.scope.revoke": "撤回分享",
   "skill.scope.list": "查看分享范围",
   "skill.transfer": "转让",
+  "skill.migrate": "迁入公司",
   "skill.p2p_share": "点对点分享",
   "skill.p2p_list": "查看点对点分享",
   "skill.p2p_revoke": "撤销点对点分享",
