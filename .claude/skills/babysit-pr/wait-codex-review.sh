@@ -82,6 +82,34 @@ while (( poll_count < MAX_POLLS )); do
         continue
     fi
 
+    # --- Check 3b: Codex never actually reviewed the head commit ---
+    # Codex keeps one "Review Summary" issue comment with a row per review run. A run can end
+    # in "Failed" (bot-side error) or be refused outright ("usage limits"); neither leaves 👀,
+    # comments or 👍 behind, so the quiet-period logic below would wrongly declare a pass.
+    head_sha=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq '.headRefOid[0:7]' 2>/dev/null || echo "")
+    # The summary is one specific comment (edited in place); the bot may post others after it.
+    summary=$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" --jq '.' | jq -rs '
+        flatten | [.[] | select(.user.login == "chatgpt-codex-connector[bot]" and (.body | contains("codex-pull-request-review-summary")))] | last | .body // ""' 2>/dev/null || echo "")
+    latest_bot=$(gh api --paginate "repos/${REPO}/issues/${PR}/comments" --jq '.' | jq -rs '
+        flatten | [.[] | select(.user.login == "chatgpt-codex-connector[bot]")] | last | .body // ""' 2>/dev/null || echo "")
+    if [ -n "$head_sha" ] && [ -n "$summary" ]; then
+        head_row=$(echo "$summary" | grep -F "\`${head_sha}\`" | tail -1)
+        if echo "$head_row" | grep -q "Failed"; then
+            echo "[babysit] Codex review of ${head_sha} failed on the bot side; re-trigger with '@codex review'."
+            exit 6
+        fi
+    fi
+    if echo "$latest_bot" | grep -qi "usage limits"; then
+        echo "[babysit] Codex refused to review (usage limits); try again later."
+        exit 6
+    fi
+    # "Something went wrong ... Failed to set up container": the run never happened. Only counts
+    # when it is the bot's latest word, i.e. no review row for the head commit came after it.
+    if echo "$latest_bot" | grep -q "Something went wrong" && ! echo "$summary" | grep -F "\`${head_sha}\`" | grep -qE "Completed|Running"; then
+        echo "[babysit] Codex could not start its review (bot-side error); re-trigger with '@codex review'."
+        exit 6
+    fi
+
     # --- Check 4: Unreplied Codex comments ---
     # Use --slurp to aggregate all paginated pages into a single array before filtering
     unreplied_codex=$(gh api --paginate "repos/${REPO}/pulls/${PR}/comments" --jq '.' | jq -s '

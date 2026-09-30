@@ -35,11 +35,12 @@ bash wait-codex-review.sh {owner/repo} {pr_number}
 
 脚本会自动检测 CI 状态、合并冲突、👀 reaction、未回复评论等。根据退出码：
 - **0** → 有未回复的 Codex comment（脚本最后一行输出未回复 comment ID 的 JSON 数组），进入步骤 3
-- **1** → 审核通过（无未回复 comment），通知用户，结束
+- **1** → 审核通过（无未回复 comment），通知用户，结束。注意 Codex 推送后会自动审，但**不会因为新推送重审已有评论**，改完必须评论 `@codex review`
 - **2** → 超时，通知用户，结束
 - **3** → CI check 失败（stdout: 失败的 check 名称 JSON 数组），进入步骤 3a
 - **4** → 合并冲突，进入步骤 3b
 - **5** → 其他 reviewer 的未回复评论（stdout: comment ID 的 JSON 数组），进入步骤 3c
+- **6** → Codex 根本没审成（它自己的审查跑失败，或额度用完被拒）：**不是通过**。评论 `@codex review` 重新触发后回到步骤 2；连续两次还是 6 就告诉用户，等额度恢复
 
 ### 3. 处理异常情况
 
