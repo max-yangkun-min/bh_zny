@@ -365,7 +365,9 @@ async def ensure_gitea_user(
                 await _ensure_gitea_user_locked(user, claims, udb=udb)
 
     # PAT 此刻就位（本来就有 或 刚建好）→ 幂等预装 preset。
-    await _maybe_install_presets(user, udb=udb, pool_id=getattr(claims, "pool_id", None))
+    await _maybe_install_presets(
+        user, udb=udb, pool_id=getattr(claims, "pool_id", None), org_id=getattr(claims, "org_id", None)
+    )
 
 
 def _moved_key(parent_id) -> str:
@@ -405,7 +407,33 @@ _PRESET_SYNC_INTERVAL = 600.0
 _preset_sync_at: dict[str, float] = {}
 
 
-async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None = None) -> None:
+async def _company_presets(org_id: str) -> list[tuple[str, str, int]]:
+    """本公司的公司预装：(org, Gitea 仓库名, 仓库 id)。
+
+    来源是本公司 skill 的，此刻还得分享在全公司（设的时候要求过，owner 之后可能撤了）：撤了就不再装，
+    否则只有还看得见它的那部分人（owner、同 Team 的）被装上，不再是"全公司预装"。"""
+    from sqlmodel import select
+
+    from .. import database
+    from ..gitea.service import company_org_slug, to_gitea_repo
+    from ..skill_acl_models import CompanyPreset, SkillScope
+
+    company = company_org_slug(org_id).lower()
+    async with database.async_session_factory() as session:
+        rows = (await session.exec(select(CompanyPreset).where(CompanyPreset.company_org == company))).all()
+        shared = set((await session.exec(select(SkillScope.repo_id).where(
+            SkillScope.repo_id.in_([r.repo_id for r in rows]), SkillScope.scope_type == "org",
+            SkillScope.scope_id == org_id.lower(),
+        ))).all()) if rows else set()
+    return [
+        (r.skill_org, to_gitea_repo(r.skill_name), r.repo_id)
+        for r in rows if r.skill_org != company or r.repo_id in shared
+    ]
+
+
+async def _maybe_install_presets(
+    user: User, *, udb: UserDB, pool_id: str | None = None, org_id: str | None = None
+) -> None:
     """用「用户自己的 PAT」把 preset org 下带 ``preset`` topic、且还没替这个用户处理过的
     skill star 上（star = 已安装）。精选 org 里不带该 topic 的 = 只上架不预装。
 
@@ -423,7 +451,7 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
     """
     now = time.monotonic()
     # 节流按 (用户, 渠道) 记：令牌里的渠道变了要立刻按新渠道补装，不能等旧计时器过期。
-    sync_key = f"{user.id}:{pool_id or ''}"
+    sync_key = f"{user.id}:{pool_id or ''}:{org_id or ''}"
     if now - _preset_sync_at.get(sync_key, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
         return
     creds = udb.get_gitea_credentials(user.id)
@@ -483,8 +511,9 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
                 _preset_sync_at[sync_key] = now - _PRESET_SYNC_INTERVAL + 60.0
             seed_in_background(
                 client, settings.gitea_admin_token, pool_org, yaml_orgs,
-                on_seeded=lambda suffix=f":{pool_id or ''}": [
-                    _preset_sync_at.pop(k, None) for k in list(_preset_sync_at) if k.endswith(suffix)
+                # 节流键是 user:pool:org，按中间的渠道段清
+                on_seeded=lambda part=f":{pool_id or ''}:": [
+                    _preset_sync_at.pop(k, None) for k in list(_preset_sync_at) if part in k
                 ],
             )
             # 老用户的切换要等渠道精选灌完才算完成：现在扫到的可能是空的（或只灌了一半），
@@ -567,6 +596,23 @@ async def _maybe_install_presets(user: User, *, udb: UserDB, pool_id: str | None
                 if len(repos) < 50:
                     break
                 page += 1
+        # 第二层：公司预装（组织管理员设，company_presets）。和渠道预装取并集，同一个仓库 id 只装一次
+        if org_id:
+            for org, repo_name, repo_id in await _company_presets(org_id):
+                key = str(repo_id)
+                if key in seen or key in handled:
+                    continue
+                try:
+                    # 先按用户自己的 PAT 认一下：看不到（还没分享到他）、或名字下已换了仓库，都先不装
+                    repo = await client.get_repo(org, repo_name, token=token)
+                    if repo is None or repo.id != repo_id:
+                        continue
+                    await client.star_repo(org, repo_name, token=token)
+                except GiteaError:
+                    failed += 1
+                    logger.warning("公司预装 star 失败 user=%s repo=%s/%s", user.id, org, repo_name)
+                    continue
+                handled.append(key)
     except Exception:
         # 下个节流周期重试（不立刻重试：PAT 失效之类的持续失败会把每个请求都变成
         # 一次 Gitea 列表调用）

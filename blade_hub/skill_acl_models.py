@@ -135,3 +135,45 @@ class SkillAlias(SQLModel, table=True):
     # 转发的目标是哪个仓库：新路径下住的不是它了（删了又建了别的）就不转发
     target_repo_id: Optional[int] = Field(default=None, sa_column=sa.Column(sa.BigInteger(), nullable=True))
     created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+
+
+class PoolFeaturedItem(SQLModel, table=True):
+    """渠道精选里一个 skill 的来历：谁收录的、从哪收录的（设计稿 §7）。
+
+    收录 = 复制一份进 ``pool-<渠道>``，原件不动、不自动同步；「重新收录」照这里记的来源再拉一次。
+    渠道管理员直接在精选里新建的没有来源（source_* 为空）。从平台精选灌进来的副本不在这张表里，
+    展示时按 Gitea 的 fork 来源补。按仓库 id 记：同名删了重建是新仓库，旧行自然失效。
+    """
+
+    __tablename__ = "pool_featured_items"
+
+    repo_id: int = Field(sa_column=sa.Column(sa.BigInteger(), primary_key=True, autoincrement=False))
+    pool_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False, index=True))  # 小写
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
+    source_org: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+    source_name: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))  # 对外名
+    source_repo_id: Optional[int] = Field(default=None, sa_column=sa.Column(sa.BigInteger(), nullable=True))
+    curated_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
+    curated_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+    recurated_at: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+
+
+class CompanyPreset(SQLModel, table=True):
+    """公司预装：组织管理员给本公司全员设的预装（设计稿 §7 第二层）。
+
+    来源可以是本渠道精选，也可以是本公司已分享到全公司的 skill。渠道预装仍是渠道精选仓库上的
+    ``preset`` topic——精选仓库本来就只属于这一个渠道，topic 就是那张表；公司这层的来源可能是
+    整个渠道共用的精选仓库，不能往仓库上打标记，所以单独一张表。首登装两层的并集，记账照旧
+    按「用户 × 仓库 id」（preset_installs）。
+    """
+
+    __tablename__ = "company_presets"
+    __table_args__ = (sa.UniqueConstraint("company_org", "repo_id", name="uq_company_presets_repo"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    company_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False, index=True))  # 小写，org-<id>
+    repo_id: int = Field(sa_column=sa.Column(sa.BigInteger(), nullable=False))
+    skill_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
+    set_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
+    created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))

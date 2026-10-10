@@ -61,6 +61,10 @@ async def test_same_name_recreate_never_inherits_the_old_owner(session):
     assert await skill_owners.mine(session, [1, 2], "u1") == {2: False}
 
 
+
+async def _passthrough(detail, access, org):
+    return detail
+
 def test_is_owner_trusts_the_table_over_the_admin_bit():
     # 登记过：以表为准。管理员代行拿到 admin 位不算 owner；owner 被降成 write 仍是 owner
     assert gitea_service._is_owner(_repo("org-o28", 1, admin=True), "alice", {1: False}) is False
@@ -147,7 +151,7 @@ async def test_version_detail_route_passes_owners(session, monkeypatch):
     monkeypatch.setattr(skills, "_maybe_starred_ids", _none)
     monkeypatch.setattr(skills, "_skill_presets_for", _presets)
     monkeypatch.setattr(skills, "_enforce_anonymous_org_allowlist", lambda org, access: None)
-    monkeypatch.setattr(skills, "_mark_admin_manageable", lambda d, access, org: d)
+    monkeypatch.setattr(skills, "_mark_admin_manageable", _passthrough)
 
     async def _same(d, session, org, name):
         return d
@@ -203,7 +207,7 @@ async def test_org_admin_opens_a_company_skill_nobody_shared_with_him(session, m
     monkeypatch.setattr(skills, "_maybe_starred_ids", _none)
     monkeypatch.setattr(skills, "_skill_presets_for", _presets)
     monkeypatch.setattr(skills, "_enforce_anonymous_org_allowlist", lambda org, access: None)
-    monkeypatch.setattr(skills, "_mark_admin_manageable", lambda d, access, org: d)
+    monkeypatch.setattr(skills, "_mark_admin_manageable", _passthrough)
     monkeypatch.setattr(skills, "_limit_legacy_share", _same)
     monkeypatch.setattr(skills, "_limit_scope_panel", lambda d, access: d)
 

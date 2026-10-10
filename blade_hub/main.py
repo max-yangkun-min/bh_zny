@@ -32,6 +32,7 @@ from .routers.me import router as me_router
 from .routers.config import router as config_router
 from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
+from .routers.featured import router as featured_router
 from .routers.skill_sharing import router as skill_sharing_router
 from .routers.skill_stats_router import router as skill_stats_router
 from .routers.skills import router as gitea_skills_router
@@ -165,6 +166,7 @@ app.include_router(build_auth_router())
 if settings.runtime_mode() == "gitea":
     app.include_router(skill_stats_router, prefix="/api")
     app.include_router(skill_sharing_router, prefix="/api")
+    app.include_router(featured_router, prefix="/api")
     app.include_router(gitea_skills_router, prefix="/api")
     app.include_router(gitea_solutions_router, prefix="/api")
     app.include_router(me_router, prefix="/api")

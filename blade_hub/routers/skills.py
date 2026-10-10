@@ -49,8 +49,9 @@ from ..gitea.models import GiteaPermissions, GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import skill_aliases, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
+from .. import pool_featured, skill_aliases, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
+from ..skill_acl_models import CompanyPreset, PoolFeaturedItem
 from ..models import (
     DiffEntry,
     DirListResponse,
@@ -492,10 +493,33 @@ def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
     return access
 
 
-def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org: str) -> SkillDetail:
-    """精选 skill 对平台管理员亮出管理入口（can_manage）——Gitea 按其个人 PAT 报的是
-    无写权限，但写路径会提权，两边口径必须一致。can_share 不动：精选本就公开。"""
-    if _can_admin_presets(access) and _is_skill_preset_org(org):
+async def _elevate_featured(access: SkillsAccess, org: str) -> SkillsAccess:
+    """精选的建仓、删仓、开关预装：平台管理员管 presets.yaml 的精选 org（_elevate_for_preset），
+    渠道管理员管本渠道的 ``pool-<id>``（bo 此刻确认后换 admin token）。其余原样返回。
+
+    和 _elevate_for_preset 一样，提权后的 access 只能用来写仓库，star 之类按人记的不能用。
+    """
+    writer = _elevate_for_preset(access, org)
+    if writer is not access or not gitea_service.is_pool_org(org):
+        return writer
+    # 名字对上还不够：bo 投影之前同名的 org 可能被人自建过（public），不能拿 admin token 去改它
+    if await pool_featured.is_curator(access, org, fresh=True) and await pool_featured.projected_pool_org(access):
+        logger.info("渠道管理员提权写精选 org=%s user=%s", org, access.user.id if access.user else "?")
+        return replace(access, token=settings.gitea_admin_token)
+    return access
+
+
+def _by_curator(access: SkillsAccess, writer: SkillsAccess, org: str) -> bool:
+    """这次写是渠道管理员代渠道做的（审计里记成代行）。"""
+    return writer is not access and gitea_service.is_pool_org(org)
+
+
+async def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org: str) -> SkillDetail:
+    """精选 skill 对平台管理员 / 本渠道的渠道管理员亮出管理入口（can_manage）——Gitea 按其个人
+    PAT 报的可能没有删、开关预装的权限，但写路径会提权，两边口径必须一致。can_share 不动：精选本就公开。"""
+    if (_can_admin_presets(access) and _is_skill_preset_org(org)) or (
+        gitea_service.is_pool_org(org) and await pool_featured.is_curator(access, org, fresh=False)
+    ):
         return detail.model_copy(update={"can_manage": True, "can_set_preinstalled": True})
     return detail
 
@@ -562,6 +586,8 @@ async def list_orgs(
     joined = set(user_orgs_names)
     preset_set = {p.casefold() for p in preset}
     admin_presets = _can_admin_presets(access)
+    curator = await pool_featured.is_curator(access, fresh=False) if access.is_authenticated else False
+    own_pool = (pool_featured.own_pool_org(access) or "").casefold()
     options = []
     for org in orgs:
         is_personal = org == access.gitea_username
@@ -587,7 +613,9 @@ async def list_orgs(
                 # 那两条路不提权，并进去就成了「选得到、点了 403」。
                 # 只对 presets.yaml 的精选 org 成立：渠道 org 的写权限走 bo 投影的 curators
                 # 团队（Gitea 判），bh 不提权，别把它标成"管理员可建"再让人点了 403。
-                "can_author_preset_skill": admin_presets and _is_skill_preset_org(org),
+                # 本渠道的渠道管理员同理可往自己渠道的 pool org 里建（bh 判定后提权，见 _elevate_featured）。
+                "can_author_preset_skill": (admin_presets and _is_skill_preset_org(org))
+                or (curator and org.casefold() == own_pool),
             }
         )
     # tenant_mode：新令牌（带渠道）的用户，前端把 org chip 换成「个人 / 精选 / 组织」三页签。
@@ -608,6 +636,8 @@ async def list_orgs(
         "has_shared": has_shared,
         # 组织管理员：列表页亮出「审计」入口。只按令牌判，接口本身再问 bo
         "is_org_admin": bool(access.tenant.org_id) and access.tenant.is_org_admin,
+        # 渠道管理员：亮出「精选管理」入口。接口本身再问 bo
+        "is_pool_curator": curator,
     }
 
 
@@ -839,7 +869,7 @@ async def create_skill(
         # preset org 由运维铺设，不让普通用户往里建
         # 写侧用「平台保留」这个与资源类型无关的判据：模板的预置 org 同样不许
         # 用户往里建 skill。例外：平台管理员可往 skill 的精选 org 里建（提权写）。
-        writer = _elevate_for_preset(access, target_org)
+        writer = await _elevate_featured(access, target_org)
         if is_reserved_org(target_org) and writer is access:
             raise HTTPException(status_code=403, detail="不能在预置组织下新建 skill")
     else:
@@ -904,6 +934,8 @@ async def create_skill(
                 created = await access.client.create_repo_in_org(
                     target_org, repo_name, token=writer.token,
                     description=repo_description, auto_init=True,
+                    # 渠道精选和收录一样建私有：只给渠道里的人看（members 团队），不能经直链被外面读到
+                    private=_by_curator(access, writer, target_org),
                 )
             else:
                 created = await access.client.create_user_repo(
@@ -940,6 +972,19 @@ async def create_skill(
             else:
                 await _rollback_repo(writer, owner, repo_name)
             raise
+        # 渠道管理员直接在精选里新建：记来历（没有来源），精选管理页靠它显示收录人
+        if _by_curator(access, writer, owner):
+            try:
+                session.add(PoolFeaturedItem(
+                    repo_id=created.id, pool_org=owner.lower(), skill_name=slug.lower(), curated_by=access.user.id,
+                ))
+                await session.commit()
+            except Exception:  # noqa: BLE001
+                # 来历是管理页认收录人的唯一依据、事后补不回来：记不上就撤销这次新建，让人重试
+                await session.rollback()
+                logger.exception("登记精选来历失败 %s/%s，撤销新建", owner, slug)
+                await _rollback_repo(writer, owner, repo_name)
+                raise HTTPException(status_code=500, detail="新建精选失败（登记来历出错），已撤销，请重试")
         # 登记 owner：只记公司 org 里的（个人空间的仓库在谁名下就是谁的；精选的 owner 是渠道
         # 这个角色）。登记失败不回滚仓库：is_owner 会退回 admin 协作者位兜底，skill 是好的。
         # 要在锁里做：排队的转让 / 删除拿到锁后会查登记，此时必须已经有创建者这一行——否则
@@ -957,7 +1002,7 @@ async def create_skill(
         logger.warning("auto-star 失败 %s/%s（用户可手动安装）", owner, repo_name)
     await skill_audit.record(
         "skill.create", session=session, actor=access.user.id, org=owner, skill_name=slug,
-        repo_id=getattr(created, "id", None),
+        repo_id=getattr(created, "id", None), on_behalf=_by_curator(access, writer, owner),
     )
     with contextlib.suppress(Exception):  # 这个路径下现在有真的仓库了：别再被迁走时留下的别名遮住
         await skill_aliases.forget_old(session, owner, slug)
@@ -1168,7 +1213,7 @@ async def get_skill(
         pool_orgs=presets,
         owners=await _owners_for(access, session, [view.repo]),
     )
-    detail = _mark_admin_manageable(detail, access, org)
+    detail = await _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
     if admin_view:
@@ -1382,7 +1427,7 @@ async def get_skill_version(
         pool_orgs=presets,
         owners=await _owners_for(access, session, [view.repo]),
     )
-    detail = _mark_admin_manageable(detail, access, org)
+    detail = await _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
     return detail.model_copy(update={"admin_view": True}) if admin_view else detail
@@ -1474,10 +1519,12 @@ async def delete_skill(
     session: AsyncSession = Depends(get_session),
 ):
     """删除 skill 等于 Gitea 删 repo。个人 / 老自建 org 的由 Gitea 判权限；公司名下的由 bh 判
-    （只有 owner）后代删；平台管理员删精选 skill 时提权。"""
+    （只有 owner）后代删；平台管理员删精选 skill、渠道管理员删本渠道精选时提权。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    access = _elevate_for_preset(access, org)
+    caller = access
+    access = await _elevate_featured(access, org)
+    by_curator = _by_curator(caller, access, org)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
     # presets.yaml 里声明的种子删了不算数：bootstrap 见 repo 不在就照种子重建（带回
@@ -1534,11 +1581,11 @@ async def delete_skill(
                 await access.client.delete_repo(org, repo_name, token=access.token)
             except Exception as exc:  # noqa: BLE001
                 await skill_audit.record(
-                    "skill.delete", session=session, actor=access.user.id, repo=repo,
+                    "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator,
                     result=skill_audit.FAILED, error=str(exc)[:200],
                 )
                 raise
-            await skill_audit.record("skill.delete", session=session, actor=access.user.id, repo=repo)
+            await skill_audit.record("skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     except GiteaError as exc:
@@ -1565,13 +1612,23 @@ async def delete_skill(
     # owner 登记、分享范围也清掉，都按刚删的那个仓库 id 清：删除和清理之间有人同名
     # 重建了，那是新仓库的记录，不能动。清失败不算删除失败（仓库已经没了）——留下的
     # 旧行按 id 对不上任何现存仓库，不会错判。
-    for what, forget in (("owner 登记", skill_owners.forget), ("分享范围", skill_scopes.forget_repo)):
+    for what, forget in (
+        ("owner 登记", skill_owners.forget), ("分享范围", skill_scopes.forget_repo),
+        ("精选来历 / 公司预装", _forget_featured),
+    ):
         try:
             await forget(session, repo.id)
         except Exception:  # noqa: BLE001
             await session.rollback()
             logger.exception("清 skill %s失败 %s/%s", what, org, skill_name)
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
+
+
+async def _forget_featured(session: AsyncSession, repo_id: int) -> None:
+    """仓库删了：它的精选来历、指向它的公司预装都没用了。"""
+    for model in (PoolFeaturedItem, CompanyPreset):
+        await session.exec(sa.delete(model).where(model.repo_id == repo_id))
+    await session.commit()
 
 
 class CategoryRequest(BaseModel):
@@ -1591,7 +1648,7 @@ async def set_category(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    access = _elevate_for_preset(access, org)
+    access = await _elevate_featured(access, org)  # 渠道管理员改本渠道精选的分类：update_repo 要 owner 级
 
     try:
         website_value = gitea_service.normalize_category_input(body.category)
@@ -1628,19 +1685,21 @@ async def set_preinstalled(
     skill_name: str,
     body: PreinstalledRequest,
     access: SkillsAccess = Depends(require_skills_write),
+    session: AsyncSession = Depends(get_session),
 ):
-    """平台管理员开/关精选 skill 的「预装」= 增删 repo 的 ``preset`` topic。
+    """平台管理员 / 渠道管理员开/关精选 skill 的「预装」= 增删 repo 的 ``preset`` topic。
+    渠道精选上的这个开关就是**渠道预装**（公司预装另有 company_presets 表，见 routers/featured）。
 
     开 = 所有用户下次访问时自动安装（每人每 skill 只装一次，用户之后卸载不重装，
     见 _maybe_install_presets）；关 = 之后不再替任何人装，已装的不回收。
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    if not _is_skill_preset_org(org):
+    if not _is_skill_preset_org(org) and not gitea_service.is_pool_org(org):
         raise HTTPException(status_code=400, detail="只有精选组织下的 skill 才能设置预装")
-    writer = _elevate_for_preset(access, org)
+    writer = await _elevate_featured(access, org)
     if writer is access:
-        raise HTTPException(status_code=403, detail="仅平台管理员可设置预装")
+        raise HTTPException(status_code=403, detail="仅平台管理员或本渠道的渠道管理员可设置预装")
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
     # 只动 preset 这一个 topic（Gitea 单 topic PUT/DELETE 端点）：整份读-改-写会和
@@ -1667,9 +1726,10 @@ async def set_preinstalled(
     except GiteaError:
         logger.exception("设预装失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
-    logger.info(
-        "Set preinstalled: %s/%s -> %s by %s",
-        org, skill_name, body.preinstalled, access.user.id if access.user else "?",
+    assert access.user is not None
+    await skill_audit.record(
+        "featured.preinstall", session=session, actor=access.user.id, org=org, skill_name=skill_name,
+        on_behalf=_by_curator(access, writer, org), preinstalled=body.preinstalled,
     )
 
 
