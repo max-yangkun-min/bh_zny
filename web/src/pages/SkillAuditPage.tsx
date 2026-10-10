@@ -16,6 +16,8 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.p2p_share": "点对点分享",
   "skill.p2p_list": "查看点对点分享",
   "skill.p2p_revoke": "撤销点对点分享",
+  "preset.company.add": "设为公司预装",
+  "preset.company.remove": "取消公司预装",
 };
 
 const RESULT_LABEL: Record<SkillAuditEntry["result"], { text: string; cls: string }> = {
@@ -39,6 +41,7 @@ function describe(e: SkillAuditEntry): string {
   if (typeof d.to === "string") parts.push(`给 ${d.to}`);
   if (typeof d.owner === "string") parts.push(`原 owner ${d.owner}`);
   if (typeof d.reason === "string") parts.push(`原因 ${d.reason}`);
+  if (typeof d.source === "string") parts.push(`来源 ${d.source}`);
   if (typeof d.error === "string") parts.push(d.error);
   return parts.join(" · ");
 }

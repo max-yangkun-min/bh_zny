@@ -1,5 +1,7 @@
 import type {
   CategoryCount,
+  CompanyPresetItem,
+  FeaturedItem,
   DirListResponse,
   FileContentResponse,
   FileListResponse,
@@ -50,6 +52,16 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
     cache.set(cacheKey, { data, ts: Date.now() });
   }
   return data;
+}
+
+/** 某个页签的全部 skill（按 offset 翻到 total 为止）。挑选器要的是完整候选，不能只看第一页。 */
+export async function fetchAllSkills(tab: "mine" | "featured" | "shared"): Promise<SkillListResponse> {
+  const skills: SkillListResponse["skills"] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await requestJSON<SkillListResponse>(`${BASE}/skills?limit=1000&offset=${offset}&tab=${tab}`);
+    skills.push(...page.skills);
+    if (page.skills.length < 1000 || skills.length >= page.total) return { skills, total: page.total };
+  }
 }
 
 /** tab 给了就由后端只返回那个页签的（先筛再截断），不给是全部的前 1000 条。 */
@@ -543,4 +555,45 @@ export async function forkSkill(
   }
   cache.clear();
   return res.json();
+}
+
+// --- 渠道精选管理（渠道管理员）、公司预装（组织管理员） ---
+
+async function featuredRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const data = await requestJSON<T>(`${BASE}/featured/${path}`, init);
+  if (init?.method && init.method !== "GET") cache.clear();
+  return data;
+}
+
+const jsonBody = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export function fetchFeaturedManage(): Promise<{ pool_org: string; ready: boolean; items: FeaturedItem[] }> {
+  return featuredRequest("manage");
+}
+
+/** 收录：把一个看得到的 skill 复制一份进本渠道精选。name 给了就用它作精选里的名字（重名时）。 */
+export function curateSkill(sourceId: string, name?: string): Promise<FeaturedItem> {
+  return featuredRequest("curate", jsonBody("POST", { source_id: sourceId, name: name || null }));
+}
+
+/** 重新收录：照原来源再复制一次内容。 */
+export function recurateSkill(name: string): Promise<void> {
+  return featuredRequest(`${encodeURIComponent(name)}/recurate`, { method: "POST" });
+}
+
+export async function fetchCompanyPresets(): Promise<CompanyPresetItem[]> {
+  return (await featuredRequest<{ items: CompanyPresetItem[] }>("company-presets")).items;
+}
+
+export function addCompanyPreset(skillId: string): Promise<void> {
+  return featuredRequest("company-presets", jsonBody("PUT", { skill_id: skillId }));
+}
+
+export function removeCompanyPreset(skillId: string): Promise<void> {
+  const [org, name] = skillId.split("/", 2);
+  return featuredRequest(`company-presets/${encodeURIComponent(org)}/${encodeURIComponent(name)}`, { method: "DELETE" });
 }

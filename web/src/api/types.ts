@@ -60,7 +60,33 @@ export interface OrgListResponse {
   org_options?: OrgOption[];
   tenant_mode?: boolean; // 新令牌（带渠道）：列表页用「个人 / 精选 / 组织」三页签代替 org chip
   has_shared?: boolean; // 有人点对点分享给我（后端查表，不受列表分页截断影响）
-  is_org_admin?: boolean; // 本公司的组织管理员：列表页亮出「审计」入口
+  is_org_admin?: boolean; // 本公司的组织管理员：列表页亮出「审计」「公司预装」入口
+  is_pool_curator?: boolean; // 本渠道的渠道管理员：列表页亮出「精选管理」入口
+}
+
+/** 渠道精选里的一项（精选管理页）。 */
+export interface FeaturedItem {
+  id: string; // pool-<渠道>/<名字>
+  name: string;
+  display_name: string;
+  description: string;
+  category: string;
+  preinstalled: boolean; // = 渠道预装
+  locked: boolean; // 锁定（禁止卸载）：必须保持预装，开关不能关
+  source_id: string | null; // 从哪收录的；直接新建的为空
+  curated_by: string | null;
+  curated_at: string | null;
+  recurated_at: string | null;
+  can_recurate: boolean;
+}
+
+export interface CompanyPresetItem {
+  id: string;
+  display_name: string;
+  source: "featured" | "company";
+  missing: boolean; // 仓库已经没了 / 换了
+  set_by: string;
+  created_at: string;
 }
 
 export interface SkillAuditEntry {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, Loader2, Upload, UploadCloud, FileArchive, X } from "lucide-react";
 import { createSkill, fetchOrgs } from "../api/client";
 import { orgOptionsFromResponse } from "../lib/org-display";
@@ -22,7 +22,9 @@ export default function UploadPage() {
   const [company, setCompany] = useState<OrgOption | null>(null);
   // 归属还没拿到（或拿失败）时不能先显示「我的」：组织用户不选也会落到公司
   const [orgsState, setOrgsState] = useState<"loading" | "ok" | "failed">("loading");
-  const [targetOrg, setTargetOrg] = useState("");
+  // ?org= 预选归属（精选管理页「在精选里新建」带过来）；选项里没有它时提交会被后端拒
+  const [searchParams] = useSearchParams();
+  const [targetOrg, setTargetOrg] = useState(searchParams.get("org") ?? "");
 
   useEffect(() => {
     if (isLocal) return; // 本地模式无 org/团队概念，不调 /api/skills/orgs
