@@ -39,11 +39,17 @@ export default function ScopeDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const reqKey = useRef(0); // 防乱序：仅采纳最后一次请求的结果
+  // 每次分享 / 撤回 / 转让 +1。加载出错时若期间有过操作，错误条归那次操作，加载的失败不去覆盖它
+  const opSeq = useRef(0);
   const [newOwner, setNewOwner] = useState("");
 
   // keepError：操作失败后的重画不动错误条——刚才为什么失败比"列表刷新了"重要
   const load = async (keepError = false) => {
     const key = ++reqKey.current;
+    const seq = opSeq.current;
+    // 错误条在发请求前清，不在请求回来后清：弹窗刚打开列表还在加载时用户可能已经点了转让
+    // 并失败，加载完成再清会把那条失败原因抹掉
+    if (!keepError) setError(null);
     // 两个请求各算各的：能分享到哪取不到（比如暂时确认不了组织信息）时，
     // 已经分享出去的仍要列出来，owner 得能撤回
     const [t, s] = await Promise.allSettled([fetchShareTargets(), fetchSkillScopes(skillOrg, skillName)]);
@@ -52,11 +58,7 @@ export default function ScopeDialog({
     if (s.status === "fulfilled") setScopes(s.value);
     setScopesKnown(s.status === "fulfilled");
     const failed = [s, t].find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
-    if (failed) {
-      if (!keepError) setError(failed.reason instanceof Error ? failed.reason.message : "加载失败");
-    } else if (!keepError) {
-      setError(null);
-    }
+    if (failed && !keepError && opSeq.current === seq) setError(failed.reason instanceof Error ? failed.reason.message : "加载失败");
     setLoading(false);
   };
 
@@ -79,6 +81,7 @@ export default function ScopeDialog({
 
   const toggle = async (row: ShareTarget, on: boolean) => {
     setBusy(keyOf(row));
+    opSeq.current++;
     setError(null);
     let failed = false;
     try {
@@ -98,6 +101,7 @@ export default function ScopeDialog({
     const note = transferOnly ? "转让后由对方管理分享和删除。" : "转让后由对方管理分享和删除，你保留编辑权限。";
     if (!to || !window.confirm(`把这个 Skill 转让给「${to}」？${note}`)) return;
     setBusy("transfer");
+    opSeq.current++;
     setError(null);
     try {
       await transferSkillOwner(skillOrg, skillName, to);

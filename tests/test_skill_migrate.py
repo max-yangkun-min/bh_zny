@@ -43,7 +43,7 @@ async def session(monkeypatch):
     _dir["sub-u1"] = Memberships(sub="s", pool_id="p1", org_id="o28", user_type="org", status="active",
                                  teams=(TeamRef(id=T1, kind="team", name="项目一组", role="member"),), assignments=())
 
-    async def _checked(sub, *, force=False):
+    async def _checked(sub, *, force=False, **_):
         return _dir.get(sub)
 
     monkeypatch.setattr(skill_authz.bo_directory, "get_memberships_checked", _checked)

@@ -38,7 +38,7 @@ async def session(monkeypatch):
     monkeypatch.setattr(skill_authz, "get_user_db", lambda: SimpleNamespace(get_provider_sub=lambda uid: f"sub-{uid}"))
     monkeypatch.setattr(skill_authz.bo_directory, "directory_enabled", lambda: True)
 
-    async def _checked(sub, *, force=False):
+    async def _checked(sub, *, force=False, **_):
         return _dir[sub]
 
     monkeypatch.setattr(skill_authz.bo_directory, "get_memberships_checked", _checked)
@@ -126,6 +126,28 @@ async def test_sharing_leaves_a_trail_including_refusals_and_failures(session):
         await api.list_scopes("org-o28", "demo", _access(uid="u2"), session)
     await api.list_scopes("org-o28", "demo", _access(), session)
     assert [(a, r) for a, r, *_ in await _rows(session)][5:] == [("skill.scope.list", "denied")]
+
+
+async def test_org_admin_deletes_a_skill_nobody_shared_with_him(session, monkeypatch):
+    """删除先拿他自己的 PAT 读仓库：没分享给组织管理员的读不到，换 admin token 再读；普通员工照旧 404。"""
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+
+    class _Unshared(_Client):
+        async def get_repo(self, org, name, *, token):
+            return None if token == "PAT" else await super().get_repo(org, name, token=token)
+
+    def _who(uid, org_admin):
+        return SkillsAccess(_Unshared(), "PAT", SimpleNamespace(id=uid), "alice", False,
+                            Tenant(pool_id="p1", org_id="o28", is_org_admin=org_admin))
+
+    with pytest.raises(HTTPException) as exc:
+        await skills_api.delete_skill("org-o28", "demo", _who("u3", False), session)
+    assert exc.value.status_code == 404
+    _dir["sub-u2"] = _member(admin_of="o28")
+    await skills_api.delete_skill("org-o28", "demo", _who("u2", True), session)
+    assert [(a, r, who, behalf) for a, r, who, behalf, _ in await _rows(session)] == [("skill.delete", "ok", "u2", True)]
 
 
 async def test_delete_records_who_acted_on_whose_skill(session, monkeypatch):

@@ -16,6 +16,7 @@ from . import skill_audit, skill_owners
 from .auth import bo_directory
 from .auth.bo_directory import DirectoryUnavailable, Memberships
 from .auth.db import get_user_db
+from .config import settings
 from .gitea import service as gitea_service
 from .gitea.access import SkillsAccess
 from .gitea.models import GiteaRepo
@@ -34,11 +35,39 @@ class Grant:
     owner: str | None = None  # 判定那一刻登记的 owner；动手前在锁里再对一次（转让会改它）
 
 
-async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
+async def admin_read_token(access: SkillsAccess, org: str, *, fresh: bool = False) -> str | None:
+    """本公司的组织管理员读本公司 skill 用的 token。没分享给他的仓库他自己的 PAT 看不见，
+    而代行转让 / 删除的入口就在那个详情页上。令牌说他是组织管理员还不够（令牌有效期内人可能
+    已被撤了授权），bo 也得确认，且只认 bo 的有效答复——bo 故障时沿用的旧答复不算（撤了授权
+    之后 bo 挂掉，旧缓存不能继续放行）；目录没启用时才退回信令牌。别的公司、非公司 org 一律 None。
+
+    fresh=False 给只读页面：可用 TTL 内的有效缓存，bo 答不上来就不换（照旧 404）。
+    fresh=True 给转让 / 删除这类改动入口：强制问 bo，问不到抛 503，别把"bo 挂了"说成"没有这个 skill"。
+    真动手前另外还会问一次 bo（require_company_owner）。"""
+    if not settings.gitea_admin_token or not access.tenant.org_id or not access.tenant.is_org_admin:
+        return None
+    if gitea_service.company_org_slug(access.tenant.org_id).casefold() != org.casefold():
+        return None
+    try:
+        m = await member(access, fresh=fresh, stale_ok=False)
+    except HTTPException as exc:
+        if exc.status_code == 503:  # 只有 fresh=True 会走到：改动入口要明说是暂时问不到
+            raise
+        return None  # 账号已停用 / 认不出身份：不提权，按读不到处理
+    if m is None and bo_directory.directory_enabled():
+        return None
+    # 人已经调去别家公司、令牌还没过期：不算（同 require_org_admin / require_company_owner）
+    if m is not None and (m.org_id or "").casefold() != access.tenant.org_id.casefold():
+        return None
+    return settings.gitea_admin_token if is_org_admin_of(access, m, org) else None
+
+
+async def member(access: SkillsAccess, *, fresh: bool, stale_ok: bool = True) -> Memberships | None:
     """bo 里此刻的我。返回 None = 没有 bo 的答复可用，调用方退回只信令牌。
 
     fresh=True 用于改动：强制问 bo，问不到就 503，不拿旧答案放行。
     fresh=False 用于只读展示：可用缓存；bo 答不上来时返回 None，不拦只读。
+    stale_ok=False：fresh=False 时不沿用 bo 故障期间留下的旧答复，只认 TTL 内的有效答复。
     bo 明确说没有这个人 / 已停用 → 403。
     """
     if not bo_directory.directory_enabled():
@@ -48,7 +77,7 @@ async def member(access: SkillsAccess, *, fresh: bool) -> Memberships | None:
     if not sub:
         raise HTTPException(status_code=403, detail="无法确认你的身份")
     try:
-        m = await bo_directory.get_memberships_checked(sub, force=fresh)
+        m = await bo_directory.get_memberships_checked(sub, force=fresh, stale_ok=stale_ok)
     except DirectoryUnavailable:
         if fresh:
             raise HTTPException(status_code=503, detail=UNAVAILABLE)

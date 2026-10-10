@@ -71,11 +71,11 @@ def _env(monkeypatch):
     _dir["sub-u1"] = _member("o28", [(T1, "项目一组")])
     _dir["sub-u2"] = _member("o28", [])
 
-    async def _checked(sub, *, force=False):
+    async def _checked(sub, *, force=False, stale_ok=True):
         # 和真的一致（真的那份在 test_bo_directory.py 里测）：bo 答不上来时，
-        # 强制取一定失败；不强制时有旧值就沿用，没有才失败
+        # 强制取一定失败；不强制时有旧值就沿用（stale_ok=False 不沿用），没有才失败
         if _dir.get(sub) is _DOWN:
-            if force or _stale.get(sub) is None:
+            if force or not stale_ok or _stale.get(sub) is None:
                 raise DirectoryUnavailable
             return _stale[sub]
         return _dir.get(sub)
@@ -858,11 +858,27 @@ async def test_owner_hands_a_skill_to_a_colleague(session, _people, audits):
     # 新 owner 拿 admin 位，原 owner 降成可写；都用 admin token
     assert c.calls == [("collab", "g-u2", "admin", "ADMIN"), ("collab", "g-u1", "write", "ADMIN")]
     assert audits[-1] == {"action": "skill.transfer", "result": "ok", "actor": "u1",
-                          "on_behalf": False, "demoted": True, "to": "u2", "from": "u1"}
+                          "on_behalf": False, "demoted": True, "to": "bob", "to_id": "u2", "from": "u1"}
     # 接手人身上的老点对点分享记录清掉：留着的话日后一撤，他的 owner 位就跟着没了
     assert (await session.exec(select(SkillShare))).all() == []
     # 转出去之后原 owner 不再说了算——哪怕 Gitea 上的 admin 位还没来得及降
     assert await _status(_transfer(_TransferClient(admin_bit=True), session, to="bob")) == 403
+
+
+async def test_org_admin_transfers_a_skill_nobody_shared_with_him(session, _people, audits):
+    """转让先拿发起人自己的 PAT 读仓库。没分享给组织管理员的 skill 他读不到，得换 admin token
+    再读一次——否则代行只对恰好分享给他的 skill 有效。普通员工照旧 404。"""
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+
+    class _Unshared(_TransferClient):
+        async def get_repo(self, org, name, *, token):
+            return None if token == "PAT" else await super().get_repo(org, name, token=token)
+
+    assert await _status(_transfer(_Unshared(), session, to="bob", uid="u3")) == 404
+    c = _Unshared()
+    await api.transfer_owner("org-o28", "demo", api.TransferRequest(username="bob"), _org_admin(c), session)
+    assert await skill_owners.owner_of(session, 1) == "u2"
+    assert audits[-1]["on_behalf"] is True and audits[-1]["result"] == "ok"
 
 
 async def test_transfer_guards(session, _people, audits, monkeypatch):
@@ -1312,3 +1328,33 @@ async def test_tracked_writers_are_reconciled_on_later_transfers(session, _peopl
     c = _TransferClient()
     await api.transfer_owner("org-o28", "demo", api.TransferRequest(username="eve"), _org_admin(c), session)
     assert c.calls == [("collab", "g-u5", "admin", "ADMIN")]
+
+
+async def test_unshared_fallback_never_trusts_a_stale_directory_answer(session, _people, audits, monkeypatch):
+    """没分享给组织管理员的 skill 靠 admin token 才读得到。bo 挂了时：
+    只读不靠故障期间沿用的旧答复提权（授权可能刚被撤）→ 404；转让 / 删除要明说暂时问不到 → 503，不说"没有这个 skill"。"""
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
+
+    class _Unshared(_TransferClient):
+        async def get_repo(self, org, name, *, token):
+            return None if token == "PAT" else await super().get_repo(org, name, token=token)
+
+        async def delete_repo(self, org, name, *, token):
+            self.calls.append(("delete", name, token))
+
+    access = _org_admin(_Unshared())
+    _stale["sub-u7"] = _dir["sub-u7"]  # bo 挂之前的答复：还是组织管理员
+    _dir["sub-u7"] = _DOWN
+    assert await skill_authz.admin_read_token(access, "org-o28") is None
+    assert await _status(api.transfer_owner("org-o28", "demo", api.TransferRequest(username="bob"), access, session)) == 503
+    c = _Unshared()
+    assert await _status(skills_api.delete_skill("org-o28", "demo", _org_admin_down(c), session)) == 503
+    assert c.calls == [] and await skill_owners.owner_of(session, 1) == "u1"
+
+
+def _org_admin_down(client):
+    access = _org_admin(client)
+    _dir["sub-u7"] = _DOWN
+    return access

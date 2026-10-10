@@ -560,6 +560,8 @@ async def transfer_owner(
     repo_name = gitea_service.to_gitea_repo(skill_name)
     try:
         repo = await access.client.get_repo(org, repo_name, token=access.token)
+        if repo is None and (admin_token := await skill_authz.admin_read_token(access, org, fresh=True)):
+            repo = await access.client.get_repo(org, repo_name, token=admin_token)  # 组织管理员代行没分享给他的
     except GiteaError:
         logger.exception("拉 repo 失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
@@ -586,7 +588,7 @@ async def transfer_owner(
         # 接手人校验、取 admin token 都在留痕的范围里：查无此人、没登录过、目录不可用也记
         token = _admin_token()
         new_uid, new_gitea, new_sub = await _colleague(repo, body.username)
-        detail["to"] = new_uid
+        detail["to_id"] = new_uid  # 审计页显示的是 to（用户名），id 另记一份
         async with skill_scopes.name_lock(repo.owner_login, repo.name):
             # 锁里重读：排队期间可能已经被转让、被删、被同名替换
             now = await access.client.get_repo(repo.owner_login, repo.name, token=token)

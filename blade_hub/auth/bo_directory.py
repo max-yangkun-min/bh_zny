@@ -176,7 +176,7 @@ class DirectoryUnavailable(Exception):
     """此刻拿不到 bo 的权威答复（未启用、不可达、报错）。"""
 
 
-async def get_memberships_checked(sub: str, *, force: bool = False) -> Memberships | None:
+async def get_memberships_checked(sub: str, *, force: bool = False, stale_ok: bool = True) -> Memberships | None:
     """同 ``get_memberships``，但分得清"bo 说没有这个人"和"bo 此刻答不上来"。
 
     ``get_memberships`` 两种情况都可能返回 None。调用方要据此给用户提示或做授权判断时，
@@ -185,10 +185,11 @@ async def get_memberships_checked(sub: str, *, force: bool = False) -> Membershi
     - bo 有效答复：原样返回（None = bo 明确说没有这个人）。
     - bo 答不上来（未启用、不可达、被拒、报错）：
       force=True 一律抛 DirectoryUnavailable，绝不沿用旧值；
-      force=False 有旧值就沿用（只读展示用），没有才抛。
+      force=False 有旧值就沿用（只读展示用），没有才抛；stale_ok=False 时不沿用，
+      只认 TTL 内的有效答复（拿来提权的只读路径用：不多打 bo，也不靠旧答复放行）。
     """
     value, ok = await _lookup(sub, force)
-    if ok or (not force and value is not None):
+    if ok or (not force and stale_ok and value is not None):
         return value
     raise DirectoryUnavailable
 

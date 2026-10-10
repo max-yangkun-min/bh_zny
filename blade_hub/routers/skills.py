@@ -44,7 +44,7 @@ from ..gitea.access import (
     sync_files_to_branch,
 )
 from ..gitea.errors import GiteaError, GiteaNotFound
-from ..gitea.models import GiteaRepo
+from ..gitea.models import GiteaPermissions, GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
@@ -122,14 +122,14 @@ def _validate_version(version: str) -> None:
 
 
 async def _list_all_tags(
-    access: SkillsAccess, org: str, repo_name: str
+    access: SkillsAccess, org: str, repo_name: str, *, token: str | None = None
 ) -> list[dict]:
     """翻页拉全部 tag——单页 list_tags 只回 100 条，version 数过百会丢老版本。"""
     tags: list[dict] = []
     page = 1
     while page <= 50:  # 安全上限：5000 个版本
         batch = await access.client.list_tags(
-            org, repo_name, token=access.token, page=page, limit=100
+            org, repo_name, token=token or access.token, page=page, limit=100
         )
         tags.extend(batch)
         if len(batch) < 100:
@@ -1056,6 +1056,42 @@ async def search_skills(
     return SearchResponse(results=results, total=total)
 
 
+async def _resolve_readable(access: SkillsAccess, org: str, skill_name: str) -> tuple[GiteaRepo, str]:
+    """按名字找仓库，返回 (repo, 接下来读它该用的 token)。调用者自己的 PAT 读不到、而他是本公司的
+    组织管理员时换 admin token（skill_authz.admin_read_token）——代行转让 / 删除的入口在详情页上，
+    详情页的版本 / 文件 / 下载都得跟着能读，否则半个页面 404。"""
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo = await gitea_service.resolve_owner_name(access.client, org, repo_name, token=access.token)
+    if repo is not None:
+        return repo, access.token
+    if admin_token := await skill_authz.admin_read_token(access, org):
+        repo = await gitea_service.resolve_owner_name(access.client, org, repo_name, token=admin_token)
+        if repo is not None and _same_path(repo, org, repo_name):
+            return repo, admin_token
+    raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+
+def _same_path(repo: GiteaRepo, org: str, repo_name: str) -> bool:
+    """Gitea 按旧路径能重定向到搬走 / 改名后的仓库。提权读只认路径和仓库对得上的：
+    否则旧公司的组织管理员拿着一条老地址就能读到转去别家公司的私有 skill。"""
+    return repo.owner_login.casefold() == org.casefold() and repo.name.casefold() == repo_name.casefold()
+
+
+async def _fetch_view(access: SkillsAccess, org: str, skill_name: str, *, version: str | None = None) -> tuple:
+    """详情视图，同 _resolve_readable 的回退规则；返回 (view | None, 是否换了 admin token 才读到)。
+    换 admin token 读到的按只读呈现：admin token 对谁都是 admin，不压掉 permissions 组织管理员
+    会被当成 owner 亮出编辑 / 分享。"""
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    view = await gitea_service.fetch_skill_view(access.client, token=access.token, owner=org, name=repo_name, version=version)
+    if view is not None:
+        return view, False
+    if admin_token := await skill_authz.admin_read_token(access, org):
+        view = await gitea_service.fetch_skill_view(access.client, token=admin_token, owner=org, name=repo_name, version=version)
+        if view is not None and _same_path(view.repo, org, repo_name):
+            return replace(view, repo=view.repo.model_copy(update={"permissions": GiteaPermissions(pull=True)})), True
+    return None, False
+
+
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)
 async def get_skill(
     org: str,
@@ -1071,10 +1107,7 @@ async def get_skill(
     _validate_path_component(skill_name, "skill_name")
     _enforce_anonymous_org_allowlist(org, access)
 
-    repo_name = gitea_service.to_gitea_repo(skill_name)
-    view = await gitea_service.fetch_skill_view(
-        access.client, token=access.token, owner=org, name=repo_name
-    )
+    view, admin_view = await _fetch_view(access, org, skill_name)
     if view is None:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
 
@@ -1090,6 +1123,8 @@ async def get_skill(
     detail = _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
+    if admin_view:
+        detail = detail.model_copy(update={"admin_view": True})
     # installed_only：没安装就只给提示、不给真内容（匿名 is_installed 为 None 也算没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，不拿占位误伤可能已装的用户。
     serving_placeholder = (
@@ -1131,18 +1166,14 @@ async def list_versions(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    repo = await gitea_service.resolve_owner_name(
-        access.client, org, repo_name, token=access.token
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    repo, token = await _resolve_readable(access, org, skill_name)
 
     # 版本 = tag 全集（上传都打 tag）；release 指针来自最新 Gitea release。
     # head_sha 用来认出哪个 tag 指向当前默认分支 HEAD（= 最新上传），不靠 tag 顺序。
-    tags = await _list_all_tags(access, org, repo_name)
-    latest_release = await access.client.get_latest_release(org, repo_name, token=access.token)
+    tags = await _list_all_tags(access, org, repo_name, token=token)
+    latest_release = await access.client.get_latest_release(org, repo_name, token=token)
     head_sha = await access.client.get_branch_sha(
-        org, repo_name, repo.default_branch, token=access.token
+        org, repo_name, repo.default_branch, token=token
     )
     return gitea_service.build_version_list_from_tags(
         tags,
@@ -1259,13 +1290,14 @@ async def diff_versions(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
+    _, token = await _resolve_readable(access, org, skill_name)
     # diff 契约是「比较两个版本 tag」——先确认两个 ref 都是真实 tag，否则 get_tree
     # 会把缺失 ref 当空 tree，误报「整包新增/删除」而不是报版本不存在。
-    tag_names = {t.get("name") for t in await _list_all_tags(access, org, repo_name)}
+    tag_names = {t.get("name") for t in await _list_all_tags(access, org, repo_name, token=token)}
     if base not in tag_names or head not in tag_names:
         raise HTTPException(status_code=404, detail="版本不存在")
-    base_tree = await access.client.get_tree(org, repo_name, base, token=access.token)
-    head_tree = await access.client.get_tree(org, repo_name, head, token=access.token)
+    base_tree = await access.client.get_tree(org, repo_name, base, token=token)
+    head_tree = await access.client.get_tree(org, repo_name, head, token=token)
     files = gitea_service.tree_diff(base_tree, head_tree)
     return VersionDiffResponse(
         base=base, head=head,
@@ -1285,13 +1317,7 @@ async def get_skill_version(
     _validate_path_component(skill_name, "skill_name")
     _enforce_anonymous_org_allowlist(org, access)
 
-    view = await gitea_service.fetch_skill_view(
-        access.client,
-        token=access.token,
-        owner=org,
-        name=gitea_service.to_gitea_repo(skill_name),
-        version=version,
-    )
+    view, admin_view = await _fetch_view(access, org, skill_name, version=version)
     if view is None or not view.skill_md_text:
         raise HTTPException(
             status_code=404, detail=f"Version not found: {org}/{skill_name}@{version}"
@@ -1309,7 +1335,8 @@ async def get_skill_version(
     )
     detail = _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
-    return await _limit_legacy_share(detail, session, org, skill_name)
+    detail = await _limit_legacy_share(detail, session, org, skill_name)
+    return detail.model_copy(update={"admin_view": True}) if admin_view else detail
 
 
 async def _rollback_company_repo(
@@ -1422,6 +1449,8 @@ async def delete_skill(
     try:
         # 先记下仓库 id：删完之后的清理按它来，不按名字（见下）
         repo = await access.client.get_repo(org, repo_name, token=access.token)
+        if repo is None and (admin_token := await skill_authz.admin_read_token(access, org, fresh=True)):
+            repo = await access.client.get_repo(org, repo_name, token=admin_token)  # 组织管理员代删没分享给他的
         if repo is None:
             raise GiteaNotFound(404, "repo not found")
         if gitea_service.is_company_org(repo.owner_login):
@@ -2095,15 +2124,11 @@ async def list_skill_dir(
     dir_path = _validate_repo_dir_path(path)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    repo = await gitea_service.resolve_owner_name(
-        access.client, org, repo_name, token=access.token
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    repo, token = await _resolve_readable(access, org, skill_name)
 
     effective_ref = ref or repo.default_branch
     items = await access.client.list_dir(
-        org, repo_name, dir_path, ref=effective_ref, token=access.token
+        org, repo_name, dir_path, ref=effective_ref, token=token
     )
     return DirListResponse(entries=gitea_service.dir_entries_from_contents(items))
 
@@ -2120,18 +2145,14 @@ async def list_skill_files(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    repo = await gitea_service.resolve_owner_name(
-        access.client, org, repo_name, token=access.token
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    repo, token = await _resolve_readable(access, org, skill_name)
 
     effective_ref = ref or repo.default_branch
     listing = await gitea_service.list_repo_files_recursive(
         access.client,
         owner=org,
         repo=repo_name,
-        token=access.token,
+        token=token,
         ref=effective_ref,
     )
     # 同下载/单文件接口——挡 .env/凭据等敏感名（Codex P1：单文件接口绕过下载过滤）
@@ -2158,15 +2179,11 @@ async def get_file_content(
         raise HTTPException(status_code=400, detail="Binary file cannot be displayed")
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    repo = await gitea_service.resolve_owner_name(
-        access.client, org, repo_name, token=access.token
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    repo, token = await _resolve_readable(access, org, skill_name)
 
     effective_ref = ref or repo.default_branch
     file = await access.client.get_file(
-        org, repo_name, file_path, ref=effective_ref, token=access.token
+        org, repo_name, file_path, ref=effective_ref, token=token
     )
     if file is None:
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
@@ -2209,11 +2226,7 @@ async def download_skill(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    repo = await gitea_service.resolve_owner_name(
-        access.client, org, repo_name, token=access.token
-    )
-    if repo is None:
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+    repo, token = await _resolve_readable(access, org, skill_name)
 
     # installed_only：没安装就返回只含提示 SKILL.md 的 zip（匿名无 star→视为没装）。
     # Gitea 拉 star 失败（哨兵）→ fail-open 放行，照常下发真 zip。
@@ -2233,7 +2246,7 @@ async def download_skill(
     effective_ref = ref or repo.default_branch
     # 下载要过滤掉 .env/凭据等敏感文件——直接代理 Gitea 归档会把这些原样发出去
     # （Codex P1 反馈）。这里 download → 内存重打包 → 返回过滤后的 zip。
-    filtered = await _download_filtered_archive(access, org, repo_name, effective_ref)
+    filtered = await _download_filtered_archive(access, org, repo_name, effective_ref, token=token)
     filename = f"{skill_name}-{effective_ref}.zip"
 
     # 取真内容也算一次调用量——agent（BA）取 skill 走的就是这个 download 端点（不走详情）。
@@ -2260,7 +2273,7 @@ async def download_skill(
 
 
 async def _download_filtered_archive(
-    access: SkillsAccess, owner: str, repo_name: str, ref: str
+    access: SkillsAccess, owner: str, repo_name: str, ref: str, *, token: str | None = None
 ) -> bytes:
     """从 Gitea 拉归档 → 解压 → 剔除 _DOWNLOAD_SENSITIVE_GLOBS 命中的条目 →
     重打包后返回。Gitea 归档默认带顶层目录 \`<repo>/\`，过滤前剥掉以便匹配。
@@ -2273,7 +2286,7 @@ async def _download_filtered_archive(
     try:
         try:
             resp = await upstream.get(
-                archive_url, headers={"Authorization": f"token {access.token}"}
+                archive_url, headers={"Authorization": f"token {token or access.token}"}
             )
         except httpx.HTTPError as exc:
             logger.exception("download proxy 上游连接失败 %s/%s", owner, repo_name)

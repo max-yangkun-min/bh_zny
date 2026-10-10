@@ -34,6 +34,7 @@ class SkillDetail(BaseModel):
     can_manage_scopes: bool = False  # 当前用户能否把它分享到 Team / 公司（公司名下的 skill 且我是 owner）
     owner_recorded: bool = False  # 公司 skill：skill_owners 里有登记（is_owner 没登记时退回 admin 位，不算数）
     can_transfer: bool = False  # 能否转让 owner：owner，或本公司的组织管理员代行
+    admin_view: bool = False  # 组织管理员靠 admin token 才读到的（没分享给他）：装 / fork 用他自己的 PAT 会失败，前端别亮
     # 能否删除。公司 skill 只有登记的 owner / 组织管理员能删——转让后原 owner 还有可写权限，
     # can_manage 仍为真，不能拿它亮删除按钮。None = 沿用 can_manage（个人空间等）
     can_delete: bool | None = None

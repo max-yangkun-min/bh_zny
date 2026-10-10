@@ -361,7 +361,7 @@ export default function SkillDetailPage() {
                   最新
                 </span>
               )}
-            {!isLocal && (installed ? (
+            {!isLocal && !skill.admin_view && (installed ? (
               <span className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/40 light:bg-emerald-100 light:text-emerald-800 light:border-emerald-700">
                 已安装
               </span>
@@ -472,7 +472,8 @@ export default function SkillDetailPage() {
               ))}
             </select>
           )}
-          {user && !isLocal && (
+          {/* admin_view：组织管理员靠 admin token 才读到的，装 / fork 走他自己的 PAT 必失败，不亮 */}
+          {user && !isLocal && !skill.admin_view && (
             <WaveInstallButton
               installed={installed}
               busy={installAnimating}
@@ -563,7 +564,7 @@ export default function SkillDetailPage() {
               </button>
             )}
             {/* 管理员对精选 skill 的 can_manage 来自提权而非属主——仍应能 fork 一份自用 */}
-            {user && !isLocal && (!skill.can_manage || skill.can_set_preinstalled === true) && (
+            {user && !isLocal && !skill.admin_view && (!skill.can_manage || skill.can_set_preinstalled === true) && (
               <button
                 onClick={() => setShowForkDialog(true)}
                 title="Fork 到我的空间或所在组织"

@@ -145,6 +145,7 @@ export interface SkillDetail {
   can_add_share?: boolean; // 能否新增点对点分享；false 时弹窗只能撤回存量
   can_manage_scopes?: boolean; // 能否分享到 Team / 公司（公司名下的 skill 且我是 owner）
   can_transfer?: boolean; // 能否转让 owner：owner，或本公司的组织管理员代行
+  admin_view?: boolean; // 组织管理员靠 admin token 才读到的（没分享给他）：装 / fork 用他自己的 PAT 会失败，不亮
   can_delete?: boolean | null; // 公司 skill 才有：只有 owner / 组织管理员能删；空则沿用 can_manage
   can_set_preinstalled?: boolean; // 平台管理员 + 精选 org：可开关「预装」
   updated_at?: string | null; // Gitea repo 最后更新时间

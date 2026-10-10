@@ -326,6 +326,8 @@ async def test_checked_uses_stale_value_for_reads_but_never_for_forced_lookups(d
     assert (await bo_directory.get_memberships_checked("u1")).org_id == "o28"  # 退避窗口内同样
     with pytest.raises(bo_directory.DirectoryUnavailable):  # 授权判断：不沿用
         await bo_directory.get_memberships_fresh("u1")
+    with pytest.raises(bo_directory.DirectoryUnavailable):  # 提权读：也不沿用
+        await bo_directory.get_memberships_checked("u1", stale_ok=False)
 
     state["raise"] = None
     assert (await bo_directory.get_memberships_fresh("u1")).org_id == "o28"  # bo 恢复
@@ -371,3 +373,10 @@ async def test_checked_when_directory_is_disabled(monkeypatch):
     monkeypatch.setattr(bo_directory, "optional_service_url", lambda name: None)
     with pytest.raises(bo_directory.DirectoryUnavailable):
         await bo_directory.get_memberships_checked("u1")
+
+
+async def test_checked_without_stale_still_uses_a_good_cache(directory):
+    # stale_ok=False 只拒故障期间沿用的旧值；TTL 内的有效答复照用，不多打 bo
+    calls, _ = directory
+    assert (await bo_directory.get_memberships_checked("u1", stale_ok=False)).org_id == "o28"
+    assert (await bo_directory.get_memberships_checked("u1", stale_ok=False)).org_id == "o28" and len(calls) == 1
