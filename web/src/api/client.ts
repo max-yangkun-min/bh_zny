@@ -19,6 +19,7 @@ import type {
   UploadResponse,
   VersionDiffResponse,
   VersionListResponse,
+  PendingSkillEntry,
   SkillAuditResponse,
 } from "./types";
 import {
@@ -441,6 +442,11 @@ export function fetchSkillAudit(params: { skill_name?: string; before?: number |
   if (params.limit) q.set("limit", String(params.limit));
   const qs = q.toString();
   return scopeRequest<SkillAuditResponse>(`audit${qs ? `?${qs}` : ""}`);
+}
+
+/** 本公司待处理的 skill（owner 已离开公司）。仅组织管理员。 */
+export async function fetchPendingSkills(): Promise<PendingSkillEntry[]> {
+  return (await scopeRequest<{ entries: PendingSkillEntry[] }>("pending")).entries;
 }
 
 /** 把公司名下的 skill 转让给同公司的同事（bh 用户名）。仅 owner；组织管理员可代行。 */

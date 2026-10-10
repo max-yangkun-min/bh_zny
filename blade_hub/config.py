@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     # ---- bo 目录接口（auth/bo_directory.py）----
     # 同一把 license_service_token，OAuth 侧再加 memberships:read；按用户缓存这么多秒。
     bo_directory_cache_ttl: float = 60.0
+    # 生命周期对账（skill_lifecycle）：多久问一次 bo「登记了公司 skill 的人还在不在」、清解散的 Team。0 = 关
+    skill_lifecycle_interval: float = 600.0
 
     def license_base_url(self) -> str:
         return optional_service_url("oauth") or ""

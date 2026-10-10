@@ -52,7 +52,7 @@ from ..search import bm25 as bm25_search
 from .. import skill_stats
 from .. import pool_featured, skill_aliases, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
-from ..skill_acl_models import CompanyPreset, PoolFeaturedItem
+from ..skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillDeparture
 from ..models import (
     DiffEntry,
     DirListResponse,
@@ -1620,7 +1620,7 @@ async def delete_skill(
     # 旧行按 id 对不上任何现存仓库，不会错判。
     for what, forget in (
         ("owner 登记", skill_owners.forget), ("分享范围", skill_scopes.forget_repo),
-        ("精选来历 / 公司预装", _forget_featured),
+        ("精选来历 / 公司预装 / 待处理", _forget_featured),
     ):
         try:
             await forget(session, repo.id)
@@ -1631,8 +1631,8 @@ async def delete_skill(
 
 
 async def _forget_featured(session: AsyncSession, repo_id: int) -> None:
-    """仓库删了：它的精选来历、指向它的公司预装都没用了。"""
-    for model in (PoolFeaturedItem, CompanyPreset):
+    """仓库删了：它的精选来历、指向它的公司预装、待处理标记都没用了。"""
+    for model in (PoolFeaturedItem, CompanyPreset, SkillDeparture):
         await session.exec(sa.delete(model).where(model.repo_id == repo_id))
     await session.commit()
 

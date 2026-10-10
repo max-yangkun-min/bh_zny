@@ -1,4 +1,6 @@
 import argparse
+import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -134,10 +136,19 @@ async def lifespan(app: FastAPI):
         logger.warning("gitea 模式但 auth 未启用:注册表(插件/工作流/Hook)所有请求共用 owner=local")
     # 知识库索引后台协程（docs/knowledge-base-design.md §4）
     await get_indexer().start()
+    lifecycle_task = None
+    if mode == "gitea" and settings.auth_enabled() and settings.skill_lifecycle_interval > 0:
+        from .skill_lifecycle import run_reconciler
+
+        lifecycle_task = asyncio.create_task(run_reconciler(settings.skill_lifecycle_interval))
     logger.info("Startup complete: mode=%s auth_enabled=%s", mode, settings.auth_enabled())
 
     yield
 
+    if lifecycle_task is not None:
+        lifecycle_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await lifecycle_task
     await get_indexer().stop()
     await close_auth_runtime()
     if mode == "gitea":

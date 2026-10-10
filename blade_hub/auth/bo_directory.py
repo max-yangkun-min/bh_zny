@@ -342,3 +342,57 @@ async def team_names(team_ids: list[str]) -> dict[str, str]:
     for t in pending:
         t.cancel()
     return {tid: name for tid, name in (t.result() for t in done if not t.exception()) if name}
+
+
+async def dissolved_team_ids(org_id: str, *, max_pages: int = 20) -> set[str] | None:
+    """这家公司在 bo 里已经解散的 Team（id 小写）。问不到返回 None。
+
+    用 ``GET /internal/teams?org_id=``：bo 连已解散的也返回（带 deleted_at），以此为准——只认这个
+    明确的"已解散"信号，不把 404 / 列表里查无当成解散（渠道准入配错时 bo 也回 404）。
+    游标是最后一条的 updated_at（条件 >=，可能重复，按 id 去重）。
+    """
+    if not org_id or not directory_enabled():
+        return None
+    url = f"{optional_service_url('oauth')}/api/v1/internal/teams"
+    headers = {"Authorization": f"Bearer {settings.license_service_token.strip()}"}
+    out: set[str] = set()
+    seen: set[str] = set()
+    since: str | None = None
+    try:
+        async with _client() as cli:
+            for _ in range(max_pages):
+                # 取 bo 允许的最大页：游标是 updated_at >=，同一时刻的 Team 超过一页就会原地打转
+                params = {"org_id": org_id, "limit": "2000", **({"updated_since": since} if since else {})}
+                resp = await cli.get(url, headers=headers, params=params)
+                if resp.status_code != 200:
+                    if resp.status_code in (401, 403):
+                        _log_auth_error(resp.status_code)
+                    return None
+                data = resp.json()
+                items = data.get("items") if isinstance(data, dict) else None
+                if not isinstance(items, list):
+                    return None
+                fresh = 0
+                for t in items:
+                    if not isinstance(t, dict) or not t.get("id"):
+                        return None
+                    tid = str(t["id"]).lower()
+                    if tid not in seen:
+                        seen.add(tid)
+                        fresh += 1
+                    if t.get("deleted_at"):
+                        out.add(tid)
+                if not data.get("has_more") or not items:
+                    return out
+                if fresh == 0:
+                    # 一整页都是见过的（同一时刻的 Team 比一页还多）：游标推不动了。已看到的解散是真的，
+                    # 照样返回——只会少删、不会多删；后面那些这一轮看不到，记一笔
+                    logger.warning("bo teams 游标停滞 org=%s since=%s，本轮只处理已看到的", org_id, since)
+                    return out
+                since = str(items[-1].get("updated_at") or "") or None
+                if since is None:
+                    return out
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("bo teams 不可达 org=%s: %s", org_id, exc)
+        return None
+    return out

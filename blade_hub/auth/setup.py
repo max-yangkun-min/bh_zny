@@ -43,11 +43,17 @@ class BladeHubProvisioner(LazyProvisioner[User]):
 
         # 租户归属跟着令牌走：换了组织/渠道下一次请求就更新。失败只记日志，不影响登录。
         try:
+            prev_org = user.org_id
             synced = get_user_db().sync_user_tenant(
                 user.id, getattr(claims, "pool_id", None), getattr(claims, "org_id", None)
             )
             if synced is not None:
                 user = synced
+                if synced.org_id != prev_org:
+                    # 离开了原来的公司：后台向 bo 核实后处理他名下的公司 skill（设计稿 §9.2）
+                    from ..skill_lifecycle import on_tenant_changed
+
+                    on_tenant_changed(user.id, prev_org, synced.org_id)
         except Exception:
             logger.exception("Failed to sync tenant for %s", user.id)
 

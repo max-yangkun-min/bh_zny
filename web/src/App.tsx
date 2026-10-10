@@ -24,6 +24,7 @@ import SkillListPage from "./pages/SkillListPage";
 import SkillAuditPage from "./pages/SkillAuditPage";
 import FeaturedManagePage from "./pages/FeaturedManagePage";
 import CompanyPresetPage from "./pages/CompanyPresetPage";
+import SkillPendingPage from "./pages/SkillPendingPage";
 import SoftwareFactoryDetailPage from "./pages/SoftwareFactoryDetailPage";
 import SoftwareFactoryListPage from "./pages/SoftwareFactoryListPage";
 import SoftwareFactoryUploadPage from "./pages/SoftwareFactoryUploadPage";
@@ -58,6 +59,7 @@ export default function App() {
           <Route path="/skills/audit" element={<SkillAuditPage />} />
           <Route path="/skills/featured-manage" element={<FeaturedManagePage />} />
           <Route path="/skills/company-presets" element={<CompanyPresetPage />} />
+          <Route path="/skills/pending" element={<SkillPendingPage />} />
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/skills/:org/:name" element={<SkillDetailPage />} />
           <Route path="/solutions" element={<SolutionListPage />} />

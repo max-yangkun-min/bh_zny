@@ -389,11 +389,14 @@ class GiteaClient:
         *,
         token: str,
         organization: str | None = None,
+        fork_name: str | None = None,
     ) -> GiteaRepo:
-        """Fork 到当前 token 用户名下；如指定 organization 则 fork 到该 org。"""
+        """Fork 到当前 token 用户名下；如指定 organization 则 fork 到该 org。fork_name：副本另起的仓库名。"""
         body: dict[str, Any] = {}
         if organization:
             body["organization"] = organization
+        if fork_name:
+            body["name"] = fork_name
         data = await self._request(
             "POST", f"/repos/{_q(owner)}/{_q(name)}/forks", token=token, json_body=body
         )
@@ -452,8 +455,9 @@ class GiteaClient:
         website: str | None = None,
         description: str | None = None,
         private: bool | None = None,
+        new_name: str | None = None,
     ) -> GiteaRepo:
-        """PATCH repo 元数据。只传非 None 的字段。
+        """PATCH repo 元数据。只传非 None 的字段。new_name：改仓库名。
 
         skill 分类挪用 `website` 字段（见 docs §12.1）；owner 才有写权限，
         非 owner Gitea 返回 403。
@@ -465,6 +469,8 @@ class GiteaClient:
             body["description"] = description
         if private is not None:
             body["private"] = private
+        if new_name is not None:
+            body["name"] = new_name
         data = await self._request(
             "PATCH", f"/repos/{_q(owner)}/{_q(name)}", token=token, json_body=body
         )

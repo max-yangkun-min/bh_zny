@@ -177,3 +177,24 @@ class CompanyPreset(SQLModel, table=True):
     skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
     set_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
     created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+
+
+class SkillDeparture(SQLModel, table=True):
+    """owner 离开公司时分享过的 skill：原件留在公司、标「待处理」，给他复制一份带走（设计稿 §9.2）。
+
+    一行 = 一个原件。owner 登记同时改成 ``departed:<他的 user_id>``，谁都不再是它的 owner，
+    组织管理员代行转让 / 删除（转让后登记换成接手的人，这里就不再算待处理）。
+    copy_name：给他的副本在他个人名下叫什么；copied=False 表示副本还没送到，下次接着做。
+    """
+
+    __tablename__ = "skill_departures"
+
+    repo_id: int = Field(sa_column=sa.Column(sa.BigInteger(), primary_key=True, autoincrement=False))
+    company_org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False, index=True))  # 小写
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
+    former_owner_user_id: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))
+    copy_name: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))  # Gitea 仓库名
+    # 送副本过程中用的临时仓库名（先 fork 进公司、transfer 给他、再改成 copy_name）；被占了就换
+    copy_temp: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+    copied: bool = Field(default=False, sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.false()))
+    created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))

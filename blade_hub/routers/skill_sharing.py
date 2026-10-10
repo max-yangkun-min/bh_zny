@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_audit, skill_authz, skill_migrate, skill_owners, skill_scopes
+from .. import skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
 from ..auth import bo_directory
 from ..auth.bo_directory import DirectoryUnavailable, Memberships
 from ..auth.db import get_user_db
@@ -37,7 +37,7 @@ from ..gitea import service as gitea_service
 from ..gitea.access import SkillsAccess, require_login, require_skills_write
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.models import GiteaRepo
-from ..skill_acl_models import SkillAudit, SkillOwner
+from ..skill_acl_models import SkillAudit, SkillDeparture, SkillOwner
 from ..skill_share_models import SkillShare
 from ..skill_scopes import ScopeError
 from .skills import _validate_path_component
@@ -245,6 +245,45 @@ async def list_audit(
         ],
         next_before=rows[-1].id if more else None,
     )
+
+
+class PendingEntry(BaseModel):
+    skill_id: str  # 公司 org/对外名，详情页路径
+    skill_name: str
+    former_owner: str  # bh 用户名；用户已注销时是 user_id
+    since: str  # 什么时候转成待处理的
+    copied: bool  # 他的副本送到了没有
+
+
+class PendingListResponse(BaseModel):
+    entries: list[PendingEntry]
+
+
+@router.get("/pending", response_model=PendingListResponse)
+async def list_pending(
+    access: SkillsAccess = Depends(require_login),
+    session: AsyncSession = Depends(get_session),
+):
+    """本公司「待处理」的 skill：owner 离开公司时分享过、原件留在公司的（设计稿 §9.2）。
+
+    组织管理员在详情页代行转让或删除；转让后登记换成接手的人，这里就不再列。只读、不碰 Gitea。
+    """
+    company = await skill_authz.require_org_admin(access, fresh=False)
+    deps = (await session.exec(
+        select(SkillDeparture).where(SkillDeparture.company_org == company.lower()).order_by(SkillDeparture.created_at.desc())
+    )).all()
+    owners = dict((await session.exec(
+        select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_([d.repo_id for d in deps] or [-1]))
+    )).all())
+    live = [d for d in deps if owners.get(d.repo_id) == skill_lifecycle.departed(d.former_owner_user_id)]
+    names = get_user_db().usernames_by_ids([d.former_owner_user_id for d in live])
+    return PendingListResponse(entries=[
+        PendingEntry(
+            skill_id=f"{company}/{d.skill_name}", skill_name=d.skill_name,
+            former_owner=names.get(d.former_owner_user_id, d.former_owner_user_id), since=d.created_at, copied=d.copied,
+        )
+        for d in live
+    ])
 
 
 @router.get("/share-targets", response_model=ShareTargetsResponse)
@@ -524,7 +563,8 @@ async def _demote_all(
     left: list[str] = []
     wrote: list[str] = []
     removed: list[str] = []
-    for u in dict.fromkeys(users):
+    # 待处理的 skill（前任已离开公司）登记的是 departed:<他>：按他本人降——他已不在公司，会被移除
+    for u in dict.fromkeys(skill_lifecycle.former_owner(x) or x for x in users):
         if u.startswith(GITEA_PREFIX):
             try:
                 await access.client.add_collaborator(

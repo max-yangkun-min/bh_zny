@@ -143,6 +143,13 @@ export default function ScopeDialog({
           </div>
         )}
 
+        {/* 第一次分享（还一个范围都没有）时醒目提示一次：分享出去就归公司了 */}
+        {!transferOnly && scopesKnown && scopes.length === 0 && (
+          <div className="mx-5 mt-3 p-2 bg-amber-500/10 border border-amber-500/20 rounded-lg text-amber-300 text-xs light:text-amber-700">
+            分享后此 Skill 由公司管理，你离开公司后公司仍保留一份。
+          </div>
+        )}
+
         {!transferOnly && (
         <div className="flex-1 overflow-y-auto px-5 py-3">
           {loading ? (

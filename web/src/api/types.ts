@@ -253,3 +253,12 @@ export interface ShareTarget {
 export interface SkillScope extends ShareTarget {
   permission: "read" | "write";
 }
+
+/** 待处理的 skill：owner 离开公司时分享过、原件留在公司的。组织管理员在详情页转让或删除。 */
+export interface PendingSkillEntry {
+  skill_id: string;
+  skill_name: string;
+  former_owner: string;
+  since: string;
+  copied: boolean;
+}

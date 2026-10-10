@@ -569,6 +569,15 @@ export default function SkillListPage() {
                 公司预装
               </Link>
             )}
+            {tenantMode && isOrgAdmin && (
+              <Link
+                to="/skills/pending"
+                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
+                title="原 owner 已离开公司、等你转让或删除的 skill"
+              >
+                待处理
+              </Link>
+            )}
             {tenantMode && isPoolCurator && (
               <Link
                 to="/skills/featured-manage"

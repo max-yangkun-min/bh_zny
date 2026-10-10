@@ -19,6 +19,10 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.p2p_revoke": "撤销点对点分享",
   "preset.company.add": "设为公司预装",
   "preset.company.remove": "取消公司预装",
+  "skill.leave.return": "离开公司·搬回个人",
+  "skill.leave.pending": "离开公司·留公司待处理",
+  "skill.leave.copy": "离开公司·送副本",
+  "skill.scope.team_dissolved": "Team 解散·收回分享",
 };
 
 const RESULT_LABEL: Record<SkillAuditEntry["result"], { text: string; cls: string }> = {
@@ -147,7 +151,7 @@ export default function SkillAuditPage() {
               <tr key={e.id} className="text-gray-200">
                 <td className="px-4 py-2 whitespace-nowrap text-gray-400" title={e.at}>{localTime(e.at)}</td>
                 <td className="px-4 py-2 whitespace-nowrap">
-                  {e.actor}
+                  {e.actor === "system" ? "系统" : e.actor}
                   {e.on_behalf && <span className="ml-1.5 rounded-full bg-blue-500/10 px-1.5 py-px text-[10px] text-blue-300">代行</span>}
                 </td>
                 <td className="px-4 py-2 whitespace-nowrap">{ACTION_LABEL[e.action] ?? e.action}</td>
