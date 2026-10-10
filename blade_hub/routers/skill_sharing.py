@@ -227,13 +227,21 @@ async def list_audit(
     more = len(rows) > limit
     rows = rows[:limit]
     names = get_user_db().usernames_by_ids([r.actor_user_id for r in rows])  # 一次查完，不逐行回捞
+    details = [json.loads(r.detail) if r.detail else {} for r in rows]
+    # 分享到 Team 的记录补上 Team 名（bo 目录取不到就只有 id，前端退回显示 id 前缀）
+    team_ids = [str(d.get("scope_id", "")) for d in details if d.get("scope_type") == "team"]
+    if team_ids:
+        teams = await bo_directory.team_names(team_ids)
+        for d in details:
+            if d.get("scope_type") == "team" and (tn := teams.get(str(d.get("scope_id", "")).lower())):
+                d["scope_name"] = tn
     return AuditListResponse(
         entries=[
             AuditEntry(
                 id=r.id, at=r.at, actor=names.get(r.actor_user_id, r.actor_user_id), action=r.action, result=r.result,
-                on_behalf=r.on_behalf, skill_name=r.skill_name, detail=json.loads(r.detail) if r.detail else {},
+                on_behalf=r.on_behalf, skill_name=r.skill_name, detail=d,
             )
-            for r in rows
+            for r, d in zip(rows, details)
         ],
         next_before=rows[-1].id if more else None,
     )

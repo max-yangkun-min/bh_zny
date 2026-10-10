@@ -407,6 +407,22 @@ _PRESET_SYNC_INTERVAL = 600.0
 _preset_sync_at: dict[str, float] = {}
 
 
+def invalidate_preset_sync(*, org_id: str | None = None) -> None:
+    """预装清单刚变（新设公司预装 / 打开渠道预装）：清掉节流，相关的人**下一个请求**就补装，
+    不用等满十分钟——页面上写的是「下次访问时自动装上」。
+
+    ``org_id`` 给了只清这个公司的人（键是 ``user:pool:org``）；不给清全部（渠道预装，
+    扫一次精选 org 的代价可以接受）。
+    ponytail: 只清本进程；多实例时别的实例最多再等一个节流周期（十分钟）。
+    """
+    if org_id is None:
+        _preset_sync_at.clear()
+        return
+    want = org_id.casefold()
+    for key in [k for k in _preset_sync_at if k.rsplit(":", 1)[-1].casefold() == want]:
+        del _preset_sync_at[key]
+
+
 async def _company_presets(org_id: str) -> list[tuple[str, str, int]]:
     """本公司的公司预装：(org, Gitea 仓库名, 仓库 id)。
 

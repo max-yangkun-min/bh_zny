@@ -121,7 +121,7 @@ export default function FeaturedManagePage() {
   const remove = async (it: FeaturedItem) => {
     const go = await confirm({
       title: "删除精选",
-      message: `从本渠道精选里删除「${it.display_name}」？来源 skill 不受影响；已经装上的用户之后也看不到它了。`,
+      message: `从本渠道精选里删除「${it.display_name}」（${it.name}）？来源 skill 不受影响；已经装上的用户之后也看不到它了。`,
       confirmText: "删除",
       danger: true,
     });
@@ -254,7 +254,7 @@ export default function FeaturedManagePage() {
                 </td>
               </tr>
             ))}
-            {!loading && items.length === 0 && (
+            {!loading && !error && items.length === 0 && (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-gray-500">
                   {ready ? "本渠道精选还是空的" : "本渠道的精选库还没有建好（用户登录后由统一登录服务建出），请稍后再来"}

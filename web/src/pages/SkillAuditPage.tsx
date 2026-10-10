@@ -38,7 +38,8 @@ function describe(e: SkillAuditEntry): string {
   const d = e.detail;
   const parts: string[] = [];
   if (d.scope_type === "org") parts.push("到全公司");
-  if (d.scope_type === "team") parts.push(`到 Team ${String(d.scope_id).slice(0, 8)}`);
+  if (d.scope_type === "team")
+    parts.push(`到 Team ${typeof d.scope_name === "string" ? d.scope_name : String(d.scope_id).slice(0, 8)}`);
   const level = (p: unknown) => (p === "write" ? "可写" : p === "read" ? "可读" : null);
   if (typeof d.previous_permission === "string" && level(d.permission))
     parts.push(`${level(d.previous_permission)} → ${level(d.permission)}`);

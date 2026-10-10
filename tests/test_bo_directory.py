@@ -380,3 +380,67 @@ async def test_checked_without_stale_still_uses_a_good_cache(directory):
     calls, _ = directory
     assert (await bo_directory.get_memberships_checked("u1", stale_ok=False)).org_id == "o28"
     assert (await bo_directory.get_memberships_checked("u1", stale_ok=False)).org_id == "o28" and len(calls) == 1
+
+
+async def test_display_and_team_names_tolerate_malformed_directory_payloads(monkeypatch):
+    """bo 返回合法 JSON 但形状不对（顶层数组、items 不是列表、项不是对象）：按取不到处理，不抛。"""
+    for payload in ([{"id": "x"}], {"items": 5}, {"items": ["bad", {"id": "s1", "display_name": "甲"}]}, None):
+        async def _fake(method, path, **kw):
+            return payload
+
+        monkeypatch.setattr(bo_directory, "_get_json", _fake)
+        names = await bo_directory.display_names(["s1"])
+        ok = isinstance(payload, dict) and isinstance(payload.get("items"), list)
+        assert names == ({"s1": "甲"} if ok else {})
+    for payload in ([1], {"team": 5}, {"team": {"name": 7}}, None):
+        async def _fake_team(method, path, **kw):
+            return payload
+
+        monkeypatch.setattr(bo_directory, "_get_json", _fake_team)
+        assert await bo_directory.team_names(["t1"]) == {}
+
+
+async def test_team_names_looks_up_only_the_given_ids(monkeypatch):
+    """只查给定的 Team（去重、不区分大小写），不拉整个公司的列表——Team 再多也不会漏名字。"""
+    asked: list[str] = []
+
+    async def _fake(method, path, **kw):
+        asked.append(path)
+        return {"team": {"id": path.rsplit("/", 1)[-1], "name": "名-" + path.rsplit("/", 1)[-1]}}
+
+    monkeypatch.setattr(bo_directory, "_get_json", _fake)
+    got = await bo_directory.team_names(["T-1", "t-1", "t-2", ""])
+    assert got == {"t-1": "名-t-1", "t-2": "名-t-2"} and sorted(asked) == ["/teams/t-1", "/teams/t-2"]
+
+
+async def test_team_names_caps_concurrent_lookups(monkeypatch):
+    """一页里很多不同的 Team：同时在飞的 bo 请求不超过上限。"""
+    import asyncio
+
+    inflight = peak = 0
+
+    async def _fake(method, path, **kw):
+        nonlocal inflight, peak
+        inflight += 1
+        peak = max(peak, inflight)
+        await asyncio.sleep(0.01)
+        inflight -= 1
+        return {"team": {"name": "n"}}
+
+    monkeypatch.setattr(bo_directory, "_get_json", _fake)
+    got = await bo_directory.team_names([f"t{i}" for i in range(30)])
+    assert len(got) == 30 and peak <= bo_directory._TEAM_LOOKUP_CONCURRENCY
+
+
+async def test_team_names_gives_up_after_budget(monkeypatch):
+    """bo 卡住：到时间就返回已查到的，没查到的不在结果里（调用方退回 id），不把审计页拖住。"""
+    import asyncio
+
+    async def _fake(method, path, **kw):
+        if path.endswith("slow"):
+            await asyncio.sleep(10)
+        return {"team": {"name": "n"}}
+
+    monkeypatch.setattr(bo_directory, "_get_json", _fake)
+    monkeypatch.setattr(bo_directory, "_TEAM_LOOKUP_BUDGET", 0.2)
+    assert await bo_directory.team_names(["fast", "slow"]) == {"fast": "n"}

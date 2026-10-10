@@ -51,7 +51,15 @@ _DOWN = object()
 def _env(monkeypatch):
     monkeypatch.setattr(settings, "gitea_admin_token", "ADMIN")
     monkeypatch.setattr(skill_authz, "get_user_db", lambda: SimpleNamespace(get_provider_sub=lambda uid: f"sub-{uid}"))
-    monkeypatch.setattr(api, "get_user_db", lambda: SimpleNamespace(usernames_by_ids=lambda ids: {i: f"name-{i}" for i in ids}))
+    monkeypatch.setattr(api, "get_user_db", lambda: SimpleNamespace(
+        usernames_by_ids=lambda ids: {i: f"name-{i}" for i in ids},
+        subs_by_user_ids=lambda ids: {i: f"sub-{i}" for i in ids},
+    ))
+
+    async def _no_display_names(subs):  # bo 没给显示名：退回用户名
+        return {}
+
+    monkeypatch.setattr(api.bo_directory, "display_names", _no_display_names)
     _dir.clear()
     _dir["sub-u1"] = _member()
 
@@ -561,3 +569,31 @@ async def test_manage_list_reports_locked(session):
     c = _Client()
     c.add(_repo(9, POOL, "skill--hello", topics=["preset", "locked"]))
     assert (await api.list_featured(_access(c), session)).items[0].locked
+
+
+async def test_new_company_preset_clears_that_companys_preset_throttle(session):
+    """设了公司预装，本公司的人下一个请求就补装（不等十分钟节流）；别家公司的节流不动。"""
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--hello"))
+    admin = _org_admin(c)
+    gitea_provisioning._preset_sync_at.clear()
+    gitea_provisioning._preset_sync_at.update({"u7:p1:o28": 1.0, "u8:p1:O28": 1.0, "u9:p1:o99": 1.0, "u10:p1:": 1.0})
+    await api.add_company_preset(api.CompanyPresetRequest(skill_id=f"{POOL}/hello"), admin, session)
+    assert set(gitea_provisioning._preset_sync_at) == {"u9:p1:o99", "u10:p1:"}
+    gitea_provisioning._preset_sync_at.clear()
+
+
+async def test_curator_shown_by_bo_display_name(session, monkeypatch):
+    """收录人显示 bo 里的显示名，取不到的退回用户名。"""
+    async def _names(subs):
+        return {"sub-u1": "甲-渠道管理员"}
+
+    monkeypatch.setattr(api.bo_directory, "display_names", _names)
+    c = _Client()
+    c.add(_repo(10, POOL, "skill--mine"))
+    c.add(_repo(11, POOL, "skill--theirs"))
+    session.add(PoolFeaturedItem(repo_id=10, pool_org=POOL, skill_name="mine", curated_by="u1"))
+    session.add(PoolFeaturedItem(repo_id=11, pool_org=POOL, skill_name="theirs", curated_by="u5"))
+    await session.commit()
+    got = {i.name: i.curated_by for i in (await api.list_featured(_access(c), session)).items}
+    assert got == {"mine": "甲-渠道管理员", "theirs": "name-u5"}

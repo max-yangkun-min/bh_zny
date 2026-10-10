@@ -274,3 +274,71 @@ def invalidate(sub: str | None = None) -> None:
         _cache.pop(sub, None)
         _inflight.pop(sub, None)  # 失效前开始的请求不再给后来者共用，后来者重新取
     _gen += 1
+
+
+async def _get_json(method: str, path: str, **kw) -> Any | None:
+    """打一次 bo 内部目录接口，失败（不可达 / 非 200 / 坏 JSON）一律 None。只给展示用。"""
+    if not directory_enabled():
+        return None
+    url = f"{optional_service_url('oauth')}/api/v1/internal{path}"
+    try:
+        async with _client() as cli:
+            resp = await cli.request(
+                method, url, headers={"Authorization": f"Bearer {settings.license_service_token.strip()}"}, **kw
+            )
+        if resp.status_code != 200:
+            logger.warning("bo 目录 %s %s → %s", method, path, resp.status_code)
+            return None
+        data = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("bo 目录 %s %s 失败: %s", method, path, exc)
+        return None
+    return data
+
+
+def _items(data: Any) -> list[dict]:
+    """``{"items": [...]}`` 里的对象项；形状不对（版本错配等）按空处理，展示退回本地名字，不 500。"""
+    items = data.get("items") if isinstance(data, dict) else None
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+async def display_names(subs: list[str]) -> dict[str, str]:
+    """一批 sub → 显示名（bo /users/resolve，每次最多 200 个）。取不到的不在返回里，调用方退回用户名。
+
+    ponytail: 不缓存，只给管理页展示用；访问量上来再按 sub 缓存。"""
+    out: dict[str, str] = {}
+    uniq = list(dict.fromkeys(s for s in subs if s))
+    for i in range(0, len(uniq), 200):
+        data = await _get_json("POST", "/users/resolve", json={"subs": uniq[i:i + 200]})
+        for item in _items(data):
+            if item.get("id") and item.get("display_name"):
+                out[str(item["id"])] = str(item["display_name"])
+    return out
+
+
+_TEAM_LOOKUP_CONCURRENCY = 4
+_TEAM_LOOKUP_BUDGET = 5.0  # 秒
+
+
+async def team_names(team_ids: list[str]) -> dict[str, str]:
+    """一批 Team id → 名字（逐个 bo /teams/:id，只查这一页审计里出现的）。取不到的不在返回里，调用方退回 id。"""
+    uniq = list(dict.fromkeys(t.lower() for t in team_ids if t))
+    if not uniq:
+        return {}
+
+    gate = asyncio.Semaphore(_TEAM_LOOKUP_CONCURRENCY)
+
+    async def one(tid: str) -> tuple[str, str]:
+        async with gate:
+            data = await _get_json("GET", f"/teams/{quote(tid, safe='')}")
+        team = data.get("team") if isinstance(data, dict) else None
+        name = team.get("name") if isinstance(team, dict) else None
+        return tid, name if isinstance(name, str) else ""
+
+    # ponytail: 一页审计里不同的 Team 通常就几个，限 4 个并发逐个查；量大了再让 bo 出批量接口
+    # 总共最多等 _TEAM_LOOKUP_BUDGET 秒：bo 卡住时审计页照样出来，没查到的退回 id
+    tasks = [asyncio.create_task(one(t)) for t in uniq]
+    done, pending = await asyncio.wait(tasks, timeout=_TEAM_LOOKUP_BUDGET)
+    for t in pending:
+        t.cancel()
+    return {tid: name for tid, name in (t.result() for t in done if not t.exception()) if name}

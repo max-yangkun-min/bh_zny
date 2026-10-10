@@ -342,3 +342,23 @@ async def test_sqlite_upgrade_swaps_the_audit_index(tmp_path, monkeypatch):
     names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='skill_audit'")}
     con.close()
     assert "idx_skill_audit_org_id" in names and "idx_skill_audit_org_at" not in names
+
+
+async def test_audit_shows_team_name_when_bo_knows_it(session, monkeypatch):
+    """分享到 Team 的记录带上 Team 名；bo 不认识的 Team 只留 id。"""
+    monkeypatch.setattr(api, "get_user_db", lambda: SimpleNamespace(usernames_by_ids=lambda ids: {}))
+    asked: list[str] = []
+
+    async def _teams(ids):
+        asked.extend(ids)
+        return {"t-1": "验证小组"}
+
+    monkeypatch.setattr(api.bo_directory, "team_names", _teams)
+    await skill_audit.record("skill.scope.grant", session=session, actor="u1", org="org-o28", skill_name="a",
+                             scope_type="team", scope_id="T-1")
+    await skill_audit.record("skill.scope.grant", session=session, actor="u1", org="org-o28", skill_name="b",
+                             scope_type="team", scope_id="t-gone")
+    _dir["sub-u2"] = _member(admin_of="o28")
+    page = await api.list_audit(None, None, 50, _access(uid="u2", org_admin=True), session)
+    got = {e.skill_name: e.detail.get("scope_name") for e in page.entries}
+    assert got == {"a": "验证小组", "b": None} and sorted(asked) == ["T-1", "t-gone"]  # 只查这一页出现的

@@ -31,6 +31,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.db import get_user_db
+from ..auth.gitea_provisioning import invalidate_preset_sync
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
@@ -1721,6 +1722,8 @@ async def set_preinstalled(
         if (gitea_service.TOPIC_PRESET in topics) != body.preinstalled:
             if body.preinstalled:
                 await access.client.add_repo_topic(org, repo_name, gitea_service.TOPIC_PRESET, token=writer.token)
+                # 所有人下一个请求就补装，不等预装同步的十分钟节流
+                invalidate_preset_sync()
             else:
                 try:
                     await access.client.remove_repo_topic(org, repo_name, gitea_service.TOPIC_PRESET, token=writer.token)

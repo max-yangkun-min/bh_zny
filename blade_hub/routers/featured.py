@@ -20,7 +20,9 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import pool_featured, skill_audit, skill_authz, skill_scopes
+from ..auth import bo_directory
 from ..auth.db import get_user_db
+from ..auth.gitea_provisioning import invalidate_preset_sync
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
@@ -67,6 +69,15 @@ class FeaturedListResponse(BaseModel):
 class CurateRequest(BaseModel):
     source_id: str  # org/name
     name: str | None = None  # 精选里的对外名；缺省同来源。重名时换一个
+
+
+async def _people(user_ids: list[str]) -> dict[str, str]:
+    """bh user_id → 给人看的名字：bo 里的显示名，取不到退回 bh 用户名，再不行就是 id 本身。"""
+    udb = get_user_db()
+    names = udb.usernames_by_ids(user_ids)
+    subs = udb.subs_by_user_ids(user_ids)
+    shown = await bo_directory.display_names(list(subs.values()))
+    return {uid: shown.get(subs.get(uid, ""), names.get(uid, uid)) for uid in {u for u in user_ids if u}}
 
 
 def _split_id(skill_id: str) -> tuple[str, str]:
@@ -148,7 +159,7 @@ async def list_featured(
             select(PoolFeaturedItem).where(PoolFeaturedItem.repo_id.in_([r.id for r in repos]))
         )).all()
     } if repos else {}
-    names = get_user_db().usernames_by_ids([r.curated_by for r in rows.values()])
+    names = await _people([r.curated_by for r in rows.values()])
     items = []
     for repo in repos:
         name = gitea_service.public_skill_name(repo.name)
@@ -250,7 +261,7 @@ async def curate(
     return FeaturedItem(
         id=f"{pool_org}/{name}", name=name, display_name=display, description=blurb,
         category=src.website or "", preinstalled=False, locked=False, source_id=src_id,
-        curated_by=access.user.username, curated_at=row.curated_at, recurated_at=None, can_recurate=True,
+        curated_by=(await _people([access.user.id])).get(access.user.id), curated_at=row.curated_at, recurated_at=None, can_recurate=True,
     )
 
 
@@ -333,7 +344,7 @@ async def list_company_presets(
     rows = (await session.exec(
         select(CompanyPreset).where(CompanyPreset.company_org == company.lower()).order_by(CompanyPreset.id)
     )).all()
-    names = get_user_db().usernames_by_ids([r.set_by for r in rows])
+    names = await _people([r.set_by for r in rows])
     items = []
     for r in rows:
         repo = None
@@ -402,6 +413,8 @@ async def add_company_preset(
     except IntegrityError:
         await session.rollback()
         return  # 已经是公司预装了
+    # 公司里的人下一个请求就补装（不等预装同步的十分钟节流）
+    invalidate_preset_sync(org_id=access.tenant.org_id or "")
     # 记在公司名下，组织管理员的审计页才看得到（来源可能是渠道精选）
     await skill_audit.record(
         "preset.company.add", session=session, actor=access.user.id, org=company, skill_name=name,

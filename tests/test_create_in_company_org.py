@@ -179,7 +179,8 @@ async def test_listing_includes_company_org_repos_visible_to_me():
             self.orgs_listed.append(org)
             if org.startswith("org-") and not self.company_exists:
                 raise GiteaNotFound(404, "nope")
-            return [SimpleNamespace(id=hash(org) % 1000, name="skill--x")] if page == 1 else []
+            # 固定 id：hash(str) 每个进程随机，偶尔 %1000 == 1 会和 skill--mine 撞 id 被去重
+            return [SimpleNamespace(id=100 + len(self.orgs_listed), name="skill--x")] if page == 1 else []
 
         async def list_my_repos(self, *, token, page, limit):
             return [SimpleNamespace(id=1, name="skill--mine")] if page == 1 else []

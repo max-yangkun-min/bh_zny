@@ -194,6 +194,17 @@ class UserDB:
             rows = s.execute(select(AuthUser.id, AuthUser.username).where(AuthUser.id.in_(ids))).all()
         return {uid: name for uid, name in rows}
 
+    def subs_by_user_ids(self, user_ids: list[str]) -> dict[str, str]:
+        """一批 bh user_id → bo sub（oauth_accounts.provider_user_id）。没绑 bo 的不在返回里。"""
+        ids = list({u for u in user_ids if u})
+        if not ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(select(OAuthAccount.user_id, OAuthAccount.provider_user_id).where(
+                OAuthAccount.user_id.in_(ids), OAuthAccount.provider == self.BO_PROVIDER,
+            )).all()
+        return {uid: sub for uid, sub in rows}
+
     def find_user_id_by_username(self, username: str) -> str | None:
         """按 bh 用户名（users.username，UNIQUE）反查 user_id。"""
         with self._session() as s:

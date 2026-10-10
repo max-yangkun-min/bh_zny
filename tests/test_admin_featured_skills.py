@@ -88,13 +88,19 @@ def test_elevation_scope():
 async def test_set_preinstalled_toggles_preset_topic_only():
     c = _FakeClient({"skill--a": ["has-tools"]})
     body = skills.PreinstalledRequest
+    gitea_provisioning._preset_sync_at["u1:p:o"] = 1.0
     await skills.set_preinstalled("featured", "a", body(preinstalled=True), _access(c, is_admin=True))
     assert c.topics["skill--a"] == ["has-tools", "preset"]
+    # 打开预装：清掉节流，所有人下一个请求就补装
+    assert gitea_provisioning._preset_sync_at == {}
+    gitea_provisioning._preset_sync_at["u1:p:o"] = 1.0
     # 单 topic 端点，不整份替换——否则会盖掉发布路径同时写的 has-flow
     assert c.calls == [("add", "skill--a", "ADMIN")]
     await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
     assert c.topics["skill--a"] == ["has-tools"]
     assert c.calls[-1] == ("remove", "skill--a", "ADMIN")
+    assert "u1:p:o" in gitea_provisioning._preset_sync_at  # 关预装不用补装
+    gitea_provisioning._preset_sync_at.clear()
     # 已经是目标状态：不写
     await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
     assert c.calls[-1] == ("remove", "skill--a", "ADMIN") and len(c.calls) == 2
