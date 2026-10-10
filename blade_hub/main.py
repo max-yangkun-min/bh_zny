@@ -36,6 +36,7 @@ from .routers.orgs import router as orgs_router
 from .routers.resources import router as resources_router
 from .routers.featured import router as featured_router
 from .routers.skill_sharing import router as skill_sharing_router
+from .routers.skill_archive import router as skill_archive_router
 from .routers.skill_stats_router import router as skill_stats_router
 from .routers.skills import router as gitea_skills_router
 from .software_factory.router import router as software_factory_router
@@ -136,19 +137,27 @@ async def lifespan(app: FastAPI):
         logger.warning("gitea 模式但 auth 未启用:注册表(插件/工作流/Hook)所有请求共用 owner=local")
     # 知识库索引后台协程（docs/knowledge-base-design.md §4）
     await get_indexer().start()
-    lifecycle_task = None
+    background: list[asyncio.Task] = []
     if mode == "gitea" and settings.auth_enabled() and settings.skill_lifecycle_interval > 0:
         from .skill_lifecycle import run_reconciler
 
-        lifecycle_task = asyncio.create_task(run_reconciler(settings.skill_lifecycle_interval))
+        background.append(asyncio.create_task(run_reconciler(settings.skill_lifecycle_interval)))
+    if mode == "gitea" and settings.skill_archive_interval > 0:
+        from .skill_archive import run_archive_sweeper
+
+        background.append(asyncio.create_task(run_archive_sweeper(settings.skill_archive_interval)))
+    if mode == "gitea" and settings.star_cleanup_interval > 0:
+        from .star_cleanup import run_star_cleanup
+
+        background.append(asyncio.create_task(run_star_cleanup(settings.star_cleanup_interval)))
     logger.info("Startup complete: mode=%s auth_enabled=%s", mode, settings.auth_enabled())
 
     yield
 
-    if lifecycle_task is not None:
-        lifecycle_task.cancel()
+    for task in background:
+        task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await lifecycle_task
+            await task
     await get_indexer().stop()
     await close_auth_runtime()
     if mode == "gitea":
@@ -177,6 +186,7 @@ app.include_router(build_auth_router())
 if settings.runtime_mode() == "gitea":
     app.include_router(skill_stats_router, prefix="/api")
     app.include_router(skill_sharing_router, prefix="/api")
+    app.include_router(skill_archive_router, prefix="/api")
     app.include_router(featured_router, prefix="/api")
     app.include_router(gitea_skills_router, prefix="/api")
     app.include_router(gitea_solutions_router, prefix="/api")
@@ -224,6 +234,12 @@ def _auth_mock() -> bool:
         return False
 
 
+def _archive_days() -> float:
+    from . import skill_archive
+
+    return settings.skill_archive_days if settings.runtime_mode() == "gitea" and skill_archive.enabled() else 0.0
+
+
 @app.get("/api/runtime")
 async def runtime_info():
     """前端启动时拿来判断 UI 该露哪些入口。"""
@@ -238,6 +254,8 @@ async def runtime_info():
         "app_version": _app_version(),
         # mock 鉴权：前端登出时不跳外部 SSO（mock 没有真 casdoor，跳了就 404）。
         "auth_mock": _auth_mock(),
+        # 删除进归档区保留几天（0 = 删除即真删）。前端删除确认框据此说清楚能不能恢复
+        "skill_archive_days": _archive_days(),
         # 知识库可上传的扩展名——由后端 SUPPORTED_EXT 直出，前端 <input accept> 直接用。
         # 两边各维护一份手写清单必然跑偏（前端漏了 .py/.go/.sql 等，用户在选择框里
         # 根本选不中这些其实支持的文件），所以这里定单一真值来源。

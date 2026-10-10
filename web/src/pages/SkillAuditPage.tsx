@@ -23,6 +23,9 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.leave.pending": "离开公司·留公司待处理",
   "skill.leave.copy": "离开公司·送副本",
   "skill.scope.team_dissolved": "Team 解散·收回分享",
+  "skill.archive": "删除（归档）",
+  "skill.restore": "恢复",
+  "skill.purge": "彻底删除",
 };
 
 const RESULT_LABEL: Record<SkillAuditEntry["result"], { text: string; cls: string }> = {

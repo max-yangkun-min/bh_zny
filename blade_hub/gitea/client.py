@@ -77,6 +77,7 @@ class GiteaClient:
         params: dict[str, Any] | None = None,
         json_body: Any | None = None,
         expect_json: bool = True,
+        sudo: str | None = None,
     ) -> Any:
         """统一请求入口。`token` 走 `Authorization: token X`；`basic_auth`
         走 HTTP Basic（Gitea 的 `/users/{name}/tokens` 端点强制要求）。"""
@@ -91,6 +92,8 @@ class GiteaClient:
             headers["Authorization"] = f"token {token}"
         else:
             auth = basic_auth
+        if sudo:
+            headers["Sudo"] = sudo  # 站点管理员 token 以该用户身份调用
 
         try:
             resp = await self._http.request(
@@ -348,6 +351,14 @@ class GiteaClient:
             data = await self._request(
                 "GET", f"/repos/{_q(owner)}/{_q(name)}", token=token
             )
+        except GiteaNotFound:
+            return None
+        return GiteaRepo.model_validate(data)
+
+    async def get_repo_by_id(self, repo_id: int, *, token: str) -> GiteaRepo | None:
+        """按仓库 id 找，不管它现在在谁名下、叫什么（改名 / 转移都不影响 id）。"""
+        try:
+            data = await self._request("GET", f"/repositories/{int(repo_id)}", token=token)
         except GiteaNotFound:
             return None
         return GiteaRepo.model_validate(data)
@@ -940,12 +951,14 @@ class GiteaClient:
             expect_json=False,
         )
 
-    async def unstar_repo(self, owner: str, repo: str, *, token: str) -> None:
+    async def unstar_repo(self, owner: str, repo: str, *, token: str, sudo: str | None = None) -> None:
+        """sudo：用站点管理员 token 替这个用户取消 star（清理读不到的 star 时用）。"""
         await self._request(
             "DELETE",
             f"/user/starred/{_q(owner)}/{_q(repo)}",
             token=token,
             expect_json=False,
+            sudo=sudo,
         )
 
     # ---- 协作者（点对点分享：给被分享方 read 权）--------------------------

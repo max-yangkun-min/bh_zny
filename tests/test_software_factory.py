@@ -301,7 +301,7 @@ def test_reserved_orgs_cover_both_declared_and_fallback(presets):
     三处共用它。分开算已经错过三次。"""
     from blade_hub.reserved_orgs import is_reserved_org, reserved_org_names
 
-    assert reserved_org_names() == {"featured", "software-factory"}
+    assert reserved_org_names() == {"featured", "software-factory", "bh-archive", "bh-departure-staging"}
     assert is_reserved_org("featured")          # skill 的预置 org
     assert is_reserved_org("software-factory")  # 模板的预置 org
     assert not is_reserved_org("alice")

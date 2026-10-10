@@ -161,18 +161,19 @@ async def init_db() -> None:
         await conn.run_sync(SQLModel.metadata.create_all)
         # create_all 不会给已存在的表加列。给老 resources.db 补 3 个测试状态列。
         # 先 PRAGMA 查现有列只补缺的——避免「列已存在」的报错污染事务连接。
-        rows = await conn.exec_driver_sql("PRAGMA table_info(resources)")
-        have = {r[1] for r in rows}
-        for col, decl in (
-            ("last_tested_at", "TEXT"),
-            ("last_test_ok", "BOOLEAN"),
-            ("last_test_level", "TEXT"),
-            ("last_test_msg", "TEXT"),
+        # 老 skill_departures 补 copy_error（迁移 6c8d0e2f4a31 管 PG / 达梦）
+        for table, col, decl in (
+            ("resources", "last_tested_at", "TEXT"),
+            ("resources", "last_test_ok", "BOOLEAN"),
+            ("resources", "last_test_level", "TEXT"),
+            ("resources", "last_test_msg", "TEXT"),
+            ("skill_departures", "copy_error", "TEXT"),
         ):
-            if col in have:
+            rows = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+            if col in {r[1] for r in rows}:
                 continue
             try:
-                await conn.exec_driver_sql(f"ALTER TABLE resources ADD COLUMN {col} {decl}")
+                await conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             except OperationalError:
                 # 多 worker 同时首启同一旧库：另一个 worker 先 ADD 了这列，这里
                 # 撞 "duplicate column name"。SQLite 下失败的 DDL 不污染事务，吞掉即可。

@@ -50,9 +50,9 @@ from ..gitea.models import GiteaPermissions, GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import pool_featured, skill_aliases, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
+from .. import pool_featured, skill_aliases, skill_archive, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
-from ..skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillDeparture
+from ..skill_acl_models import PoolFeaturedItem
 from ..models import (
     DiffEntry,
     DirListResponse,
@@ -1478,7 +1478,7 @@ async def _audit_create_failure(session: AsyncSession, actor: str, org: str, slu
 
 
 async def _delete_company_repo(
-    access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str, still_allowed=None
+    access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str, still_allowed=None, session=None
 ) -> None:
     """用 admin token 删掉刚判过权限的那个公司仓库。
 
@@ -1503,7 +1503,10 @@ async def _delete_company_repo(
                 or (still_allowed is not None and not await still_allowed())
             ):
                 raise HTTPException(status_code=409, detail="这个 skill 刚刚发生了变化，请刷新后重试")
-            await access.client.delete_repo(org, repo_name, token=token)
+            if session is not None:
+                await skill_archive.archive(session, access.client, token, now, actor=access.user.id)
+            else:
+                await access.client.delete_repo(org, repo_name, token=token)
         except GiteaError as exc:
             _admin_token_refused(exc, org, skill_name)
             raise
@@ -1548,6 +1551,8 @@ async def delete_skill(
             detail="该 skill 在 presets.yaml 种子清单里，删除后下次启动/重灌会被重建；"
             "请先从清单移除，或改为关闭「预装」",
         )
+    # 删除默认进归档区（期限内可恢复）；没配 admin token 或期限设成 0 时照旧真删
+    archiving = skill_archive.enabled()
     try:
         # 先记下仓库 id：删完之后的清理按它来，不按名字（见下）
         repo = await access.client.get_repo(org, repo_name, token=access.token)
@@ -1569,6 +1574,7 @@ async def delete_skill(
                 await _delete_company_repo(
                     access, repo, org, repo_name, skill_name,
                     still_allowed=lambda: skill_authz.still_allowed(session, access, grant, repo),
+                    session=session if archiving else None,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 失败也留痕：超时之类的失败仓库可能已经没了，这行是唯一的记录
@@ -1579,62 +1585,65 @@ async def delete_skill(
                 )
                 raise
             await skill_audit.record(
-                "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=grant.on_behalf, owner=owner,
+                "skill.archive" if archiving else "skill.delete", session=session, actor=access.user.id, repo=repo,
+                on_behalf=grant.on_behalf, owner=owner, **({"days": int(settings.skill_archive_days)} if archiving else {}),
             )
         else:
-            # 个人 / 老自建 org / 精选：Gitea 判权限。仓库删了就没了，成没成都留痕
+            # 个人 / 老自建 org / 精选：删除由 Gitea 判权限。归档要动用 admin token，得先自己判：
+            # 他对这个仓库有 admin（Gitea 删仓库要的就是这一档），或是提权过的渠道 / 平台管理员
+            if archiving and access.token != settings.gitea_admin_token and not (repo.permissions and repo.permissions.admin):
+                await skill_audit.record(
+                    "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator,
+                    result=skill_audit.DENIED, reason="not_admin",
+                )
+                raise HTTPException(status_code=403, detail="无权删除该 skill")
             try:
-                await access.client.delete_repo(org, repo_name, token=access.token)
+                if archiving:
+                    async with skill_scopes.name_lock(org, repo_name):
+                        now = await access.client.get_repo(org, repo_name, token=settings.gitea_admin_token)
+                        if now is None or now.id != repo.id:
+                            raise HTTPException(status_code=409, detail="这个 skill 刚刚发生了变化，请刷新后重试")
+                        # 锁里按他自己的身份再判一次：拿到锁之前 admin 可能刚被撤（原来真删走的是他的 PAT，
+                        # Gitea 在执行那一刻判权限；归档用 admin token，得自己补上这一判）
+                        if access.token != settings.gitea_admin_token:
+                            mine = await access.client.get_repo(org, repo_name, token=access.token)
+                            if mine is None or mine.id != repo.id or not (mine.permissions and mine.permissions.admin):
+                                raise HTTPException(status_code=403, detail="无权删除该 skill")
+                        elif by_curator and not await pool_featured.is_curator(caller, org, fresh=True):
+                            # 渠道管理员提权是在锁外判的：排队期间授权可能被撤
+                            raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
+                        await skill_archive.archive(
+                            session, access.client, settings.gitea_admin_token, now, actor=access.user.id,
+                        )
+                else:
+                    await access.client.delete_repo(org, repo_name, token=access.token)
             except Exception as exc:  # noqa: BLE001
                 await skill_audit.record(
                     "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator,
-                    result=skill_audit.FAILED, error=str(exc)[:200],
+                    result=skill_audit.DENIED if isinstance(exc, HTTPException) and exc.status_code < 500 else skill_audit.FAILED,
+                    error=str(getattr(exc, "detail", exc))[:200],
                 )
                 raise
-            await skill_audit.record("skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator)
+            await skill_audit.record(
+                "skill.archive" if archiving else "skill.delete", session=session, actor=access.user.id, repo=repo,
+                on_behalf=by_curator, **({"days": int(settings.skill_archive_days)} if archiving else {}),
+            )
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     except GiteaError as exc:
         if exc.status_code == 403:
             raise HTTPException(status_code=403, detail="无权删除该 skill")
+        if exc.status_code == 503:  # 归档区不可用（被抢注 / 建不了）：什么都没动
+            raise HTTPException(status_code=503, detail="删除功能暂不可用")
         logger.exception("删除 repo 失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
 
-    # 预装登记（preset_installs）不用清：按 Gitea repo id 记，同名重建是新 id。
-    # 连带清掉该 skill 的分享记录——否则同名 repo 重建会继承旧分享 + 错误徽标。
-    # 不分大小写：Gitea 按 ORG-O28/Demo 也能解析到 org-o28/demo，表里存的是分享时的写法
-    rows = (
-        await session.exec(
-            select(SkillShare).where(
-                sa.func.lower(SkillShare.skill_org) == org.lower(),
-                sa.func.lower(SkillShare.skill_name) == skill_name.lower(),
-            )
-        )
-    ).all()
-    for r in rows:
-        await session.delete(r)
-    if rows:
-        await session.commit()
-    # owner 登记、分享范围也清掉，都按刚删的那个仓库 id 清：删除和清理之间有人同名
-    # 重建了，那是新仓库的记录，不能动。清失败不算删除失败（仓库已经没了）——留下的
-    # 旧行按 id 对不上任何现存仓库，不会错判。
-    for what, forget in (
-        ("owner 登记", skill_owners.forget), ("分享范围", skill_scopes.forget_repo),
-        ("精选来历 / 公司预装 / 待处理", _forget_featured),
-    ):
-        try:
-            await forget(session, repo.id)
-        except Exception:  # noqa: BLE001
-            await session.rollback()
-            logger.exception("清 skill %s失败 %s/%s", what, org, skill_name)
+    if not archiving:
+        # 真删了：登记按刚删的那个仓库 id 清（删除和清理之间有人同名重建，那是新仓库的记录，不能动）；
+        # 老点对点分享按名字清，否则同名 repo 重建会继承旧分享。预装登记（preset_installs）按 id 记，不用清。
+        # 归档的不清：恢复时要原样回来，到期真删时再清
+        await skill_archive.forget_records(session, repo.id, org, skill_name)
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
-
-
-async def _forget_featured(session: AsyncSession, repo_id: int) -> None:
-    """仓库删了：它的精选来历、指向它的公司预装、待处理标记都没用了。"""
-    for model in (PoolFeaturedItem, CompanyPreset, SkillDeparture):
-        await session.exec(sa.delete(model).where(model.repo_id == repo_id))
-    await session.commit()
 
 
 class CategoryRequest(BaseModel):

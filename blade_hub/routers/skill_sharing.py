@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
+from .. import skill_archive, skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
 from ..auth import bo_directory
 from ..auth.bo_directory import DirectoryUnavailable, Memberships
 from ..auth.db import get_user_db
@@ -253,6 +253,7 @@ class PendingEntry(BaseModel):
     former_owner: str  # bh 用户名；用户已注销时是 user_id
     since: str  # 什么时候转成待处理的
     copied: bool  # 他的副本送到了没有
+    copy_error: str | None = None  # 送不了的原因（no_gitea_account）；仍算没送到
 
 
 class PendingListResponse(BaseModel):
@@ -275,12 +276,15 @@ async def list_pending(
     owners = dict((await session.exec(
         select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_([d.repo_id for d in deps] or [-1]))
     )).all())
-    live = [d for d in deps if owners.get(d.repo_id) == skill_lifecycle.departed(d.former_owner_user_id)]
+    archived = await skill_archive.archived_repo_ids(session, [d.repo_id for d in deps])
+    live = [d for d in deps if owners.get(d.repo_id) == skill_lifecycle.departed(d.former_owner_user_id)
+            and d.repo_id not in archived]  # 删进归档区的不列：详情页打不开，恢复后自然回来
     names = get_user_db().usernames_by_ids([d.former_owner_user_id for d in live])
     return PendingListResponse(entries=[
         PendingEntry(
             skill_id=f"{company}/{d.skill_name}", skill_name=d.skill_name,
             former_owner=names.get(d.former_owner_user_id, d.former_owner_user_id), since=d.created_at, copied=d.copied,
+            copy_error=d.copy_error,
         )
         for d in live
     ])

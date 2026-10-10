@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from blade_hub import pool_featured, skill_authz
+from blade_hub import pool_featured, skill_archive, skill_authz
 from blade_hub.auth import gitea_provisioning
 from blade_hub.auth.bo_directory import DirectoryUnavailable, Memberships
 from blade_hub.config import settings
@@ -343,7 +343,7 @@ async def test_forget_featured_clears_rows_for_deleted_repo(session):
     session.add(CompanyPreset(company_org="org-o28", repo_id=9, skill_org=POOL, skill_name="x", set_by="u1"))
     session.add(CompanyPreset(company_org="org-o28", repo_id=10, skill_org=POOL, skill_name="y", set_by="u1"))
     await session.commit()
-    await skills_api._forget_featured(session, 9)
+    await skill_archive.forget_featured(session, 9)
     assert (await session.exec(select(PoolFeaturedItem))).first() is None
     assert [r.repo_id for r in (await session.exec(select(CompanyPreset))).all()] == [10]
 

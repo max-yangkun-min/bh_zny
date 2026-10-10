@@ -78,7 +78,7 @@ export default function SkillDetailPage() {
   const { org, name } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isLocal, bladeAgentUrl } = useRuntime();
+  const { isLocal, bladeAgentUrl, archiveDays } = useRuntime();
   const installApi = useInstallState();
   const skillId = org && name ? `${org}/${name}` : "";
   const ctxInstalled = skillId ? installApi.isInstalled(skillId) : false;
@@ -284,8 +284,13 @@ export default function SkillDetailPage() {
 
   const handleDelete = async () => {
     if (!org || !name || deleting) return;
+    // 用户看到的展示名；和地址里的标识不同时括号里带上标识，免得同名的分不清
+    const shown = skill?.display_name || name;
+    const deleteLabel = shown === name ? shown : `${shown}（${name}）`;
     const confirmed = window.confirm(
-      `确认删除技能 "${skill?.name || name}" 吗？此操作会一并删除全部历史，且不可恢复。`,
+      archiveDays > 0 && !isLocal
+        ? `确认删除技能「${deleteLabel}」吗？删除后进入「已归档」，${archiveDays} 天内可以恢复，之后彻底删除。`
+        : `确认删除技能「${deleteLabel}」吗？此操作会一并删除全部历史，且不可恢复。`,
     );
     if (!confirmed) return;
     setDeleting(true);

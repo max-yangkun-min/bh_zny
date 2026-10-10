@@ -29,9 +29,14 @@ from .gitea import service as gitea_service
 from .software_factory import preset_orgs as _template_preset_orgs
 
 
+# bh 自己用的私有 org：删除的归档区（skill_archive.ARCHIVE_ORG）、离职副本的中转区
+# （skill_lifecycle.STAGING_ORG）。被用户抢注了，归档 / 送副本就一直用不了
+INFRA_ORGS = frozenset({"bh-archive", "bh-departure-staging"})
+
+
 def reserved_org_names() -> set[str]:
     """平台保留的 org 名集合（原样大小写，供展示/日志）。"""
-    return set(gitea_service.all_preset_orgs()) | set(_template_preset_orgs())
+    return set(gitea_service.all_preset_orgs()) | set(_template_preset_orgs()) | set(INFRA_ORGS)
 
 
 def is_reserved_org(name: str) -> bool:

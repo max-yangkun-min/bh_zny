@@ -79,7 +79,7 @@ export default function SkillPendingPage() {
                   </td>
                   <td className="px-4 py-2 whitespace-nowrap">{e.former_owner}</td>
                   <td className="px-4 py-2 whitespace-nowrap text-gray-400" title={e.since}>{localTime(e.since)}</td>
-                  <td className="px-4 py-2 whitespace-nowrap text-gray-400">{e.copied ? "已送到" : "送达中"}</td>
+                  <td className="px-4 py-2 whitespace-nowrap text-gray-400">{e.copied ? "已送到" : e.copy_error === "no_gitea_account" ? "未送到：他没有 Gitea 账号" : "送达中"}</td>
                 </tr>
               );
             })}

@@ -32,3 +32,12 @@ def bypass_license_gate(request, monkeypatch):
 
     monkeypatch.setattr(license_module.LicenseClient, "require_valid_license", _allow)
     license_module.reset_license_client()
+
+
+@pytest.fixture(autouse=True)
+def hard_delete_by_default(monkeypatch):
+    """删除默认进归档区（skill_archive）。老的删除用例测的是权限与清理，按真删跑；
+    归档自己的用例（tests/test_skill_archive.py）再把期限打开。"""
+    from blade_hub.config import settings
+
+    monkeypatch.setattr(settings, "skill_archive_days", 0.0)

@@ -118,6 +118,14 @@ class Settings(BaseSettings):
     bo_directory_cache_ttl: float = 60.0
     # 生命周期对账（skill_lifecycle）：多久问一次 bo「登记了公司 skill 的人还在不在」、清解散的 Team。0 = 关
     skill_lifecycle_interval: float = 600.0
+    # 删除进归档区保留几天，期间可恢复；0 = 不归档、删除即真删（老行为）
+    skill_archive_days: float = 30.0
+    # 多久扫一次归档区：到期的真删，做到一半的（归档 / 恢复中断）续完。0 = 关
+    skill_archive_interval: float = 3600.0
+    # 清读不到的 star（让安装计数准确）：多久跑一轮，0 = 关（默认关）
+    star_cleanup_interval: float = 0.0
+    star_cleanup_batch: int = 100  # 每轮最多看多少个仓库，下一轮接着往后
+    star_cleanup_delay: float = 0.2  # 每次 Gitea 调用之间歇多久（秒），别压垮 Gitea
 
     def license_base_url(self) -> str:
         return optional_service_url("oauth") or ""

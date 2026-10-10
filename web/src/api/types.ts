@@ -261,4 +261,17 @@ export interface PendingSkillEntry {
   former_owner: string;
   since: string;
   copied: boolean;
+  /** 副本送不了的原因（如 no_gitea_account）；仍算没送到，条件满足后接着送 */
+  copy_error?: string | null;
+}
+
+/** 已归档（删除后期限内可恢复）的 skill */
+export interface ArchivedSkillEntry {
+  repo_id: number;
+  skill_id: string;
+  skill_name: string;
+  archived_by: string;
+  archived_at: string;
+  purge_at: string;
+  state: "archiving" | "archived" | "restoring";
 }

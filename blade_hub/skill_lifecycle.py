@@ -30,13 +30,14 @@ from .config import settings
 from .gitea import service as gitea_service
 from .gitea.errors import GiteaError, GiteaNotFound
 from .gitea.models import GiteaRepo
-from .skill_acl_models import SkillAlias, SkillAudit, SkillDeparture, SkillOwner, SkillScope
+from .skill_acl_models import SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope
 from .skill_share_models import SkillShare, _utcnow_iso
 
 logger = logging.getLogger(__name__)
 
 DEPARTED = "departed:"  # owner 登记的占位：前任 owner 已离开公司，等组织管理员处理
 SYSTEM_ACTOR = "system"  # 审计里的执行者：不是哪个人的请求触发的
+NO_GITEA_ACCOUNT = "no_gitea_account"  # 副本送不了：前任没有 Gitea 账号
 _UNKNOWN = object()
 
 _user_locks: dict[str, asyncio.Lock] = {}
@@ -141,7 +142,8 @@ async def handle_departure(user_id: str, left_orgs: Iterable[str]) -> None:
             for repo_id in pending:
                 try:
                     dep = await session.get(SkillDeparture, repo_id)
-                    if dep is not None:
+                    # 原件删进了归档区：没得 fork，恢复后再送
+                    if dep is not None and await session.get(SkillArchive, repo_id) is None:
                         await _deliver_copy(session, client, token, user_id, username, dep)
                 except Exception:  # noqa: BLE001
                     with contextlib.suppress(Exception):
@@ -160,6 +162,9 @@ async def handle_departure(user_id: str, left_orgs: Iterable[str]) -> None:
 async def _leave_one(session: AsyncSession, client, token: str, user_id: str, username: str | None, repo_id: int) -> None:
     row = (await session.exec(select(SkillOwner).where(SkillOwner.repo_id == repo_id))).first()
     if row is None or row.owner_user_id != user_id:
+        return
+    if await session.get(SkillArchive, repo_id) is not None:
+        # 删了在归档区：原名下找不到仓库，但登记要留着等恢复；恢复之后下一轮对账再按离开处理
         return
     repo_name = gitea_service.to_gitea_repo(row.skill_name)
     async with skill_scopes.name_lock(row.skill_org, repo_name):
@@ -277,6 +282,7 @@ async def _mark_pending(session, client, token, user_id: str, username: str | No
         # 这是新的一次离开——改记这个人、按现在的内容重新送副本。（标记和登记同一次提交，
         # 登记还是他本人就说明不是上一次做到一半）
         dep.former_owner_user_id, dep.copy_name, dep.copy_temp, dep.copied = user_id, None, None, False
+        dep.copy_error = None
         dep.company_org, dep.skill_name, dep.created_at = row.skill_org, row.skill_name, _utcnow_iso()
     session.add(dep)
     row.owner_user_id = departed(user_id)
@@ -298,12 +304,25 @@ async def _deliver_copy(session, client, token, user_id: str, username: str | No
     if dep.copied:
         return
     if not username:
-        await _copy_done(session, dep, user_id, None, error="no_gitea_account")
+        # 他没有 Gitea 账号：送不了，但不算送到——账号映射恢复后下一轮接着送。审计只记第一次
+        if dep.copy_error != NO_GITEA_ACCOUNT:
+            dep.copy_error = NO_GITEA_ACCOUNT
+            session.add(dep)
+            await session.commit()
+            await skill_audit.record(
+                "skill.leave.copy", session=session, actor=SYSTEM_ACTOR, org=dep.company_org, skill_name=dep.skill_name,
+                repo_id=dep.repo_id, owner=user_id, result=skill_audit.FAILED, error=NO_GITEA_ACCOUNT,
+            )
         return
+    if dep.copy_error == NO_GITEA_ACCOUNT:
+        # 账号映射回来了：这条原因已经不成立，先清掉，后面别的步骤暂时失败时页面不再误报
+        dep.copy_error = None
+        session.add(dep)
+        await session.commit()
     base = gitea_service.to_gitea_repo(dep.skill_name)
     if dep.copy_temp is None:
         # 临时名记在账上：断在哪一步，下次都按它找得到
-        dep.copy_temp = f"{base}-leave-{dep.repo_id}"
+        dep.copy_temp = _fit(base, f"-leave-{dep.repo_id}")
         session.add(dep)
         await session.commit()
     temp = dep.copy_temp
@@ -355,7 +374,7 @@ async def _deliver_copy(session, client, token, user_id: str, username: str | No
 
 async def _new_temp(session, dep: SkillDeparture, base: str) -> None:
     logger.warning("离开公司：临时名 %s 被别的仓库占了，换一个", dep.copy_temp)
-    dep.copy_temp = f"{base}-leave-{dep.repo_id}-{secrets.token_hex(3)}"
+    dep.copy_temp = _fit(base, f"-leave-{dep.repo_id}-{secrets.token_hex(3)}")
     session.add(dep)
     await session.commit()
 
@@ -366,41 +385,58 @@ async def _reset_name(session, dep: SkillDeparture) -> None:
     await session.commit()
 
 
-async def _copy_done(session, dep: SkillDeparture, user_id: str, where: str | None, *, error: str = "") -> None:
-    dep.copied = True
+async def _copy_done(session, dep: SkillDeparture, user_id: str, where: str) -> None:
+    dep.copied, dep.copy_error = True, None
     session.add(dep)
     await session.commit()
-    extra = {"error": error, "result": skill_audit.FAILED} if error else {}
     await skill_audit.record(
         "skill.leave.copy", session=session, actor=SYSTEM_ACTOR, org=dep.company_org, skill_name=dep.skill_name,
-        repo_id=dep.repo_id, owner=user_id, **({"copy": where} if where else {}), **extra,
+        repo_id=dep.repo_id, owner=user_id, copy=where,
     )
 
 
 STAGING_ORG = "bh-departure-staging"
-_staging_ok = False
 
 
 async def _staging_org(client, token) -> str | None:
     """送副本的中转 org：没有就用 admin token 建（私有）。已存在的必须 Owners 全是站点管理员——
-    别人抢注的同名 org 不能用，否则公司的私有 skill 会 fork 到他手里。核对不了就不送（fail closed）。"""
-    global _staging_ok
-    if _staging_ok:
-        return STAGING_ORG
+    别人抢注的同名 org 不能用，否则公司的私有 skill 会 fork 到他手里。核对不了就不送（fail closed）。
+    每次用之前都重新核对，不缓存结论（org 可能被删后抢注、Owners 里可能被加了人）。"""
     try:
         if await client.get_org(STAGING_ORG, token=token) is None:
             await client.create_org(STAGING_ORG, token=token, visibility="private",
                                     description="bh 送离职副本用的中转区，仓库只停留片刻")
-        team = await client.find_team_id(STAGING_ORG, "Owners", token=token)
-        owners = await client.list_team_members(team, token=token) if team else []
+        ok = await admin_only_org(client, token, STAGING_ORG)
     except GiteaError:
         logger.warning("离开公司：准备中转 org 失败", exc_info=True)
         return None
-    if not owners or not all(o.is_admin for o in owners):
-        logger.error("离开公司：中转 org %s 的 Owners 里有非站点管理员，不用它送副本", STAGING_ORG)
+    if not ok:
+        logger.error("离开公司：中转 org %s 里有非站点管理员的团队成员，不用它送副本", STAGING_ORG)
         return None
-    _staging_ok = True
     return STAGING_ORG
+
+
+async def admin_only_org(client, token: str, org: str) -> bool:
+    """bh 自用的私有 org 里只能有站点管理员：每个团队（不只 Owners——别的团队可能开了「所有仓库」）
+    的成员都得是站点管理员，且 Owners 不能是空的。"""
+    teams = await client.list_org_teams(org, token=token)
+    if not any(str(t.get("name", "")).casefold() == "owners" for t in teams):
+        return False
+    for t in teams:
+        members = await client.list_team_members(int(t["id"]), token=token)
+        if str(t.get("name", "")).casefold() == "owners" and not members:
+            return False
+        if not all(m.is_admin for m in members):
+            return False
+    return True
+
+
+GITEA_NAME_MAX = 100  # Gitea 仓库名长度上限
+
+
+def _fit(base: str, suffix: str) -> str:
+    """base 加后缀，总长不超过 Gitea 上限：超了就截 base，后缀（区分用的）保留。"""
+    return base[: GITEA_NAME_MAX - len(suffix)] + suffix
 
 
 def _is_copy_of(repo: GiteaRepo, original_id: int) -> bool:
@@ -419,8 +455,8 @@ async def _get(client, token, owner: str, name: str):
 
 async def _free_name(client, token, username: str, base: str, *, avoid: str, repo_id: int) -> str | None:
     """他名下空着的名字：原名，不行就加 -copy / -copy-2…，都占了再用带仓库 id、随机后缀的。问不到返回 None。"""
-    cands = [base, f"{base}-copy", *(f"{base}-copy-{i}" for i in range(2, 10)),
-             f"{base}-copy-r{repo_id}", *(f"{base}-copy-{secrets.token_hex(3)}" for _ in range(3))]
+    cands = [_fit(base, ""), _fit(base, "-copy"), *(_fit(base, f"-copy-{i}") for i in range(2, 10)),
+             _fit(base, f"-copy-r{repo_id}"), *(_fit(base, f"-copy-{secrets.token_hex(3)}") for _ in range(3))]
     for cand in cands:
         if cand == avoid:
             continue
@@ -566,6 +602,49 @@ async def _revoke_direct_grants(user_id: str, skills: set[tuple[str, str]]) -> N
         except GiteaError:
             # 登记里的记录不动，下一轮照样会再收
             logger.warning("离开公司：收 %s 在 %s/%s 的直接授权失败", username, org, name, exc_info=True)
+            continue
+        # 收掉了：登记里划掉他，下一轮不再为他问 bo、再收一次
+        await _forget_grantee(org, name, user_id)
+
+
+def _strip_grantee(origin: str, user_id: str) -> str:
+    """转让登记 origin（``transfer:<前任>[;pending:..][;write:..]``）里划掉这个人。
+    和 skill_sharing._transfer_origin 同一口径：前任、待降、可写都没人了就是 ``transfer``（收尾完），
+    不能留成 ``transfer:``——那表示转让中断，修复时会去重新找老 admin 协作者。"""
+    former, pending, writers = "", [], []
+    for part in origin.split(";"):
+        key, _, val = part.partition(":")
+        if key == "transfer":
+            former = "" if val == user_id else val
+        elif key == "pending":
+            pending = [u for u in val.split(",") if u and u != user_id]
+        elif key == "write":
+            writers = [u for u in val.split(",") if u and u != user_id]
+    if not former and not pending and not writers:
+        return "transfer"
+    out = f"transfer:{former}"
+    if pending:
+        out += f";pending:{','.join(pending)}"
+    if writers:
+        out += f";write:{','.join(writers)}"
+    return out
+
+
+async def _forget_grantee(org: str, name: str, user_id: str) -> None:
+    try:
+        async with skill_scopes.name_lock(org, gitea_service.to_gitea_repo(name)):
+            async with database.async_session_factory() as session:
+                rows = (await session.exec(select(SkillOwner).where(
+                    SkillOwner.skill_org == org, SkillOwner.skill_name == name, SkillOwner.origin.like("transfer%"),
+                ))).all()
+                for row in rows:
+                    new = _strip_grantee(row.origin, user_id)
+                    if new != row.origin:
+                        row.origin = new
+                        session.add(row)
+                await session.commit()
+    except Exception:  # noqa: BLE001
+        logger.warning("离开公司：登记里划掉 %s 失败 %s/%s，下一轮再试", user_id, org, name, exc_info=True)
 
 
 async def run_reconciler(interval: float) -> None:

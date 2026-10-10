@@ -20,6 +20,7 @@ import type {
   VersionDiffResponse,
   VersionListResponse,
   PendingSkillEntry,
+  ArchivedSkillEntry,
   SkillAuditResponse,
 } from "./types";
 import {
@@ -447,6 +448,16 @@ export function fetchSkillAudit(params: { skill_name?: string; before?: number |
 /** 本公司待处理的 skill（owner 已离开公司）。仅组织管理员。 */
 export async function fetchPendingSkills(): Promise<PendingSkillEntry[]> {
   return (await scopeRequest<{ entries: PendingSkillEntry[] }>("pending")).entries;
+}
+
+/** 我能恢复的已归档 skill，以及保留期限（天）。 */
+export function fetchArchivedSkills(): Promise<{ days: number; entries: ArchivedSkillEntry[] }> {
+  return scopeRequest<{ days: number; entries: ArchivedSkillEntry[] }>("archived");
+}
+
+/** 恢复到原来的名字，返回 skill id。原名被占了 409。 */
+export async function restoreArchivedSkill(repoId: number): Promise<string> {
+  return (await scopeRequest<{ skill_id: string }>(`archived/${repoId}/restore`, { method: "POST" })).skill_id;
 }
 
 /** 把公司名下的 skill 转让给同公司的同事（bh 用户名）。仅 owner；组织管理员可代行。 */

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import { useRuntime } from "../RuntimeContext";
 import SkillChooser from "../components/SkillChooser";
 import { useConfirm } from "../components/useConfirm";
 import { usePrompt } from "../components/usePrompt";
@@ -23,6 +24,7 @@ const skillLink = (id: string) => {
 
 /** 本渠道精选的管理页：收录、重新收录、开关渠道预装、删除。只有渠道管理员能进，接口再判一次。 */
 export default function FeaturedManagePage() {
+  const { archiveDays } = useRuntime();
   const [poolOrg, setPoolOrg] = useState("");
   const [ready, setReady] = useState(false); // 精选库已由 bo 投影：没有时收录、新建都做不了
   const [items, setItems] = useState<FeaturedItem[]>([]);
@@ -121,7 +123,9 @@ export default function FeaturedManagePage() {
   const remove = async (it: FeaturedItem) => {
     const go = await confirm({
       title: "删除精选",
-      message: `从本渠道精选里删除「${it.display_name}」（${it.name}）？来源 skill 不受影响；已经装上的用户之后也看不到它了。`,
+      message: `从本渠道精选里删除「${it.display_name}」（${it.name}）？来源 skill 不受影响；已经装上的用户之后也看不到它了。${
+        archiveDays > 0 ? `删除后进入「已归档」，${archiveDays} 天内可以恢复。` : ""
+      }`,
       confirmText: "删除",
       danger: true,
     });

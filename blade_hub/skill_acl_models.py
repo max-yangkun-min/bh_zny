@@ -197,4 +197,33 @@ class SkillDeparture(SQLModel, table=True):
     # 送副本过程中用的临时仓库名（先 fork 进公司、transfer 给他、再改成 copy_name）；被占了就换
     copy_temp: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     copied: bool = Field(default=False, sa_column=sa.Column(sa.Boolean(), nullable=False, server_default=sa.false()))
+    # 副本送不了的原因（如 ``no_gitea_account``）：仍算没送到，条件满足后下一轮接着送
+    copy_error: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
     created_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+
+
+class SkillArchive(SQLModel, table=True):
+    """删除进归档区（设计稿 §16）：仓库改名 ``archived-<id>`` 转进 bh 的私有归档 org，谁都读不到；
+    owner / 组织管理员 / 渠道管理员在期限内能恢复，过期由定时任务真删。
+
+    一行 = 一个被删的仓库。owner 登记、分享范围、精选来历、公司预装、待处理、调用量、star
+    归档期间都原样留着（star 跟着仓库 id 走），恢复时把仓库搬回原名、按快照加回直接协作者、按分享
+    范围重新加进团队；彻底删除时才清。state：archiving / archived / restoring——每一步按仓库 id
+    找到它现在在哪接着做，中途断掉由定时任务续完。
+    """
+
+    __tablename__ = "skill_archives"
+
+    repo_id: int = Field(sa_column=sa.Column(sa.BigInteger(), primary_key=True, autoincrement=False))
+    org: str = Field(sa_column=sa.Column(sa.Text(), nullable=False, index=True))  # 原来的 owner（org 或用户），原样大小写
+    # 原 owner 在 Gitea 里的 id：期间那个用户 / org 被删、名字被别人重新注册了，恢复时据此拒绝，不能把私有内容转给新主人
+    owner_gitea_id: Optional[int] = Field(default=None, sa_column=sa.Column(sa.BigInteger(), nullable=True))
+    skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 对外名
+    repo_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 原 Gitea 仓库名
+    state: str = Field(default="archiving", sa_column=sa.Column(sa.Text(), nullable=False))
+    # 删除时的直接协作者快照：[{"login":..,"permission":..}]，恢复时加回
+    collaborators: str = Field(default="[]", sa_column=sa.Column(sa.Text(), nullable=False))
+    owner_user_id: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))  # 删除时的 owner 登记
+    archived_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
+    archived_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
+

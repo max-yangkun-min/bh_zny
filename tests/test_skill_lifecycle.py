@@ -18,7 +18,7 @@ from blade_hub.config import settings
 from blade_hub.gitea.errors import GiteaError, GiteaNotFound
 from blade_hub.gitea.models import GiteaRepo
 from blade_hub.routers import skill_sharing as sharing_api
-from blade_hub.skill_acl_models import SkillAlias, SkillAudit, SkillDeparture, SkillOwner, SkillScope
+from blade_hub.skill_acl_models import SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope
 from blade_hub.skill_share_models import SkillShare
 from blade_hub.skill_stats_models import SkillCallDaily, SkillUserRecent
 
@@ -86,6 +86,9 @@ class _Gitea:
     async def find_team_id(self, org, name, *, token):
         return 1 if org in self.orgs else None
 
+    async def list_org_teams(self, org, *, token):
+        return [{"id": 1, "name": "Owners"}] if org in self.orgs else []
+
     async def list_team_members(self, team_id, *, token):
         return [SimpleNamespace(is_admin=self.stage_owner_is_admin)]
 
@@ -111,7 +114,7 @@ async def env(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[
-            t.__table__ for t in (SkillAlias, SkillAudit, SkillDeparture, SkillOwner, SkillScope, SkillShare,
+            t.__table__ for t in (SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope, SkillShare,
                                   SkillCallDaily, SkillUserRecent)
         ])
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -128,7 +131,6 @@ async def env(monkeypatch):
     monkeypatch.setattr(sharing_api, "get_user_db", lambda: udb)
     skill_aliases._cache.clear()
     skill_aliases._occupied.clear()
-    monkeypatch.setattr(lc, "_staging_ok", False)
     async with factory() as s:
         yield SimpleNamespace(session=s, gitea=g, factory=factory)
     await engine.dispose()

@@ -251,7 +251,7 @@ export default function SkillListPage() {
   const moreRef = useRef<HTMLDivElement | null>(null);
   const advRef = useRef<HTMLDivElement | null>(null);
   const { user } = useAuth();
-  const { isLocal, bladeAgentUrl } = useRuntime();
+  const { isLocal, bladeAgentUrl, archiveDays } = useRuntime();
   const newSkillUrl = buildBaSkillNewUrl(bladeAgentUrl);
   const { isInstalled } = useInstallState();
   const { isHidden } = useHiddenOrgs(user?.id ?? null);
@@ -576,6 +576,15 @@ export default function SkillListPage() {
                 title="原 owner 已离开公司、等你转让或删除的 skill"
               >
                 待处理
+              </Link>
+            )}
+            {user && !isLocal && archiveDays > 0 && (
+              <Link
+                to="/skills/archived"
+                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
+                title="删除的 skill 在这里保留一段时间，可以恢复"
+              >
+                已归档
               </Link>
             )}
             {tenantMode && isPoolCurator && (
