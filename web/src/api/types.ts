@@ -12,6 +12,7 @@ export interface SkillSummary {
   is_preset?: boolean;
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
+  has_flow?: boolean; // flows/main.yaml 存在 = 主体是固定流程（⚡）
   category?: string | null;
   shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
   updated_at?: string | null; // Gitea repo 最后更新时间
@@ -109,6 +110,7 @@ export interface SearchResult {
   is_preset?: boolean;
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
+  has_flow?: boolean; // 主体是固定流程（⚡）
   category?: string | null;
   install_count?: number;
   call_count?: number;
@@ -136,6 +138,7 @@ export interface SkillDetail {
   is_installed?: boolean | null;
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
+  has_flow?: boolean; // flows/main.yaml 存在 = 主体是固定流程（⚡）
   category?: string | null;
   can_manage?: boolean;
   can_share?: boolean; // 能否打开点对点分享弹窗（需 repo admin；公司 skill 只在有存量分享时为真）

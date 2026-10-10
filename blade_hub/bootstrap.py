@@ -47,7 +47,9 @@ from .software_factory import TEMPLATE_REPO_PREFIX
 from .gitea.service import (
     SKILL_FILENAME,
     SKILL_REPO_PREFIX,
+    FLOW_MAIN_PATH,
     TOOLS_FILENAME,
+    TOPIC_HAS_FLOW,
     TOPIC_HAS_TOOLS,
     pinyin_slug,
     preset_org_prefix,
@@ -180,6 +182,14 @@ def _seed_validator(org_prefix: str) -> Callable[[dict[str, bytes]], None] | Non
             parse_upload(files)  # 不合格抛 ManifestError
 
         return _check
+    if org_prefix == SKILL_REPO_PREFIX:
+        from .skill_flows import validate_skill_flows
+
+        def _check_flows(files: dict[str, bytes]) -> None:
+            # 坏流程一旦建进仓库,之后的启动会在"已存在跳过"处掠过它,永远修不好
+            validate_skill_flows(files)
+
+        return _check_flows
     return None
 
 
@@ -245,6 +255,7 @@ async def _ensure_repo_with_seed(
     # 建仓之前先把种子读齐并校验
     files: list[dict[str, str]] = []
     has_tools_file = False
+    has_flow_file = False
     if source_dir is not None:
         raw_files: dict[str, bytes] = {}
         total = 0
@@ -275,6 +286,7 @@ async def _ensure_repo_with_seed(
                 logger.error("preset repo %s/%s 种子内容不合格，不创建：%s", org, name, exc)
                 return False
         has_tools_file = TOOLS_FILENAME in raw_files
+        has_flow_file = FLOW_MAIN_PATH in raw_files
         files = [
             {
                 "operation": "create",
@@ -330,10 +342,12 @@ async def _ensure_repo_with_seed(
             )
         return False
 
-    # 自动追加 has-tools topic
+    # 自动追加 has-tools / has-flow topic
     final_topics = list(topics)
     if has_tools_file and TOPIC_HAS_TOOLS not in final_topics:
         final_topics.append(TOPIC_HAS_TOOLS)
+    if has_flow_file and TOPIC_HAS_FLOW not in final_topics:
+        final_topics.append(TOPIC_HAS_FLOW)
     if final_topics:
         try:
             await client.replace_repo_topics(

@@ -504,6 +504,20 @@ class GiteaClient:
             return []
         return list((data or {}).get("topics") or [])
 
+    async def add_repo_topic(self, owner: str, name: str, topic: str, *, token: str) -> None:
+        """单个 topic 的追加——Gitea 原子端点，不与别人的整份替换互相覆盖。"""
+        await self._request(
+            "PUT", f"/repos/{_q(owner)}/{_q(name)}/topics/{_q(topic)}",
+            token=token, expect_json=False,
+        )
+
+    async def remove_repo_topic(self, owner: str, name: str, topic: str, *, token: str) -> None:
+        """单个 topic 的移除（原子端点）；topic 本就不在时 Gitea 回 404，由调用方决定是否忽略。"""
+        await self._request(
+            "DELETE", f"/repos/{_q(owner)}/{_q(name)}/topics/{_q(topic)}",
+            token=token, expect_json=False,
+        )
+
     async def replace_repo_topics(
         self,
         owner: str,

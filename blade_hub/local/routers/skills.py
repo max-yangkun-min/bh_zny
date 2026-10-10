@@ -109,6 +109,7 @@ async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10
                     is_preset=s.is_preset,
                     preinstalled=s.preinstalled,
                     uninstall_disabled=s.uninstall_disabled,
+                    has_flow=s.has_flow,
                     category=s.category,
                     install_count=s.install_count,
                     call_count=s.call_count,

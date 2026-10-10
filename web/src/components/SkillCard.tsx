@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Activity, Package } from "lucide-react";
+import { Activity, Package, Zap } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
@@ -39,6 +39,10 @@ interface Props {
   listView?: boolean;
 }
 
+/** ⚡ 固定流程 徽标的悬停说明——卡片与详情页共用同一句话 */
+export const FLOW_HINT =
+  "这个技能按固定流程执行：步骤事先编排好，运行中不会即兴发挥，也不会中途问你";
+
 export default function SkillCard({ skill, query = "", rank, listView }: Props) {
   const [org, ...nameParts] = skill.id.split("/");
   const name = nameParts.join("/");
@@ -58,6 +62,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
   const orgLabel = skill.org_display_name || org;
   const orgIsMine = Boolean(skill.org_is_mine);
   const sharedBy = skill.shared_by?.trim() || "";
+  const hasFlow = Boolean(skill.has_flow);
   // 标题显示中文名（不露拼音 slug），副标题显示一句话简介（来自 repo.description
   // 次行）。后端已拆分：display_name=首行，description=简介。
   const displayName = skill.display_name?.trim() || skill.name;
@@ -105,6 +110,15 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 bg-amber-500/15 text-amber-200 border border-amber-400/30 light:bg-amber-100 light:text-amber-700 light:border-amber-200"
           >
             分享
+          </span>
+        )}
+        {hasFlow && (
+          <span
+            title={FLOW_HINT}
+            className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 bg-violet-500/15 text-violet-200 border border-violet-400/30 light:bg-violet-100 light:text-violet-700 light:border-violet-200"
+          >
+            <Zap className="w-3 h-3" />
+            固定流程
           </span>
         )}
         {/* org pill hoisted out of the title row so it aligns with the install
@@ -160,6 +174,15 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
                   className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-200 light:bg-amber-100 light:text-amber-700"
                 >
                   分享
+                </span>
+              )}
+              {hasFlow && (
+                <span
+                  title={FLOW_HINT}
+                  className="shrink-0 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-violet-500/15 text-violet-200 light:bg-violet-100 light:text-violet-700"
+                >
+                  <Zap className="w-2.5 h-2.5" />
+                  固定流程
                 </span>
               )}
             </div>

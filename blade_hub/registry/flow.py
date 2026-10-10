@@ -56,13 +56,21 @@ def parse_flow(raw: bytes | str) -> dict:
         data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except Exception as exc:
         raise FlowError(f"flow.json 不是合法 JSON: {exc}") from exc
+    return validate_flow_dict(data)
+
+
+def validate_flow_dict(data: Any) -> dict:
+    """已反序列化的流程(JSON 或 YAML 都到这)→ 校验过的 dict;非法抛 FlowError。
+
+    唯一一份节点规则:flow.json 与 skill 目录里的 flows/*.yaml 共用,别再复制一份。
+    """
     if not isinstance(data, dict):
-        raise FlowError("flow.json 顶层必须是对象")
+        raise FlowError("流程顶层必须是对象")
     if type(data.get("version")) is not int or data["version"] != FLOW_VERSION:
-        raise FlowError(f"flow.json 的 version 必须是 {FLOW_VERSION}")
+        raise FlowError(f"流程的 version 必须是 {FLOW_VERSION}")
     steps = data.get("steps")
     if not isinstance(steps, list) or not steps:
-        raise FlowError("flow.json 必须包含非空 steps 数组")
+        raise FlowError("流程必须包含非空 steps 数组")
     seen: set[str] = set()
     total = _validate_steps(steps, seen, nested=False)
     if total > LIMITS.flow_steps:

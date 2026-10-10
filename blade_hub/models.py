@@ -26,6 +26,7 @@ class SkillDetail(BaseModel):
     is_installed: bool | None = None
     preinstalled: bool = False
     uninstall_disabled: bool = False
+    has_flow: bool = False  # flows/main.yaml 存在 = 主体是固定流程（⚡）；topic 或文件二者其一为真
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     can_manage: bool = False  # 当前用户能否管理此 skill（改分类/发版等），按 Gitea 权限判
     can_share: bool = False  # 能否打开点对点分享弹窗（需 repo admin；公司名下的 skill 只在有存量分享时为真）
@@ -56,6 +57,7 @@ class SearchResult(BaseModel):
     is_preset: bool = False
     preinstalled: bool = False
     uninstall_disabled: bool = False
+    has_flow: bool = False  # 主体是固定流程（⚡）
     category: str | None = None
     install_count: int = 0
     call_count: int = 0
@@ -81,6 +83,7 @@ class SkillSummary(BaseModel):
     preinstalled: bool = False
     uninstall_disabled: bool = False
     has_tools: bool = False
+    has_flow: bool = False  # flows/main.yaml 存在 = 主体是固定流程（⚡）；列表只看 has-flow topic
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     shared_by: str | None = None  # 非空 = 别人点对点分享给我的，值为分享者 bh 用户名
     updated_at: str | None = None  # Gitea repo 最后更新时间（卡片「更新 X 天前」用）

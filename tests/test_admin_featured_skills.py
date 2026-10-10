@@ -43,6 +43,14 @@ class _FakeClient:
         self.calls.append(("replace", name, token))
         self.topics[name] = list(topics)
 
+    async def add_repo_topic(self, org, name, topic, *, token):
+        self.calls.append(("add", name, token))
+        self.topics[name].append(topic)
+
+    async def remove_repo_topic(self, org, name, topic, *, token):
+        self.calls.append(("remove", name, token))
+        self.topics[name].remove(topic)
+
     async def list_repos_in_org(self, org, *, token, page, limit):
         if page > 1:
             return []
@@ -82,9 +90,14 @@ async def test_set_preinstalled_toggles_preset_topic_only():
     body = skills.PreinstalledRequest
     await skills.set_preinstalled("featured", "a", body(preinstalled=True), _access(c, is_admin=True))
     assert c.topics["skill--a"] == ["has-tools", "preset"]
-    assert c.calls == [("replace", "skill--a", "ADMIN")]
+    # 单 topic 端点，不整份替换——否则会盖掉发布路径同时写的 has-flow
+    assert c.calls == [("add", "skill--a", "ADMIN")]
     await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
     assert c.topics["skill--a"] == ["has-tools"]
+    assert c.calls[-1] == ("remove", "skill--a", "ADMIN")
+    # 已经是目标状态：不写
+    await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
+    assert c.calls[-1] == ("remove", "skill--a", "ADMIN") and len(c.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -435,3 +448,21 @@ async def test_preset_sync_recreated_repo_gets_installed_again(_preset_env):
     c.list_repos_in_org = _list
     await _sync(c, udb)
     assert c.starred == ["skill--a", "skill--a"]
+
+
+@pytest.mark.asyncio
+async def test_disabling_preinstall_that_another_admin_just_removed_is_fine():
+    from blade_hub.gitea.errors import GiteaNotFound
+
+    c = _FakeClient({"skill--a": ["preset"]})
+
+    async def already_gone(org, name, topic, *, token):
+        c.topics[name] = []
+        raise GiteaNotFound(404, "topic not found")
+
+    c.remove_repo_topic = already_gone
+    # 两个管理员同时关预装:后到的 DELETE 拿到 404,目标状态已达成,不是 skill 不存在
+    await skills.set_preinstalled(
+        "featured", "a", skills.PreinstalledRequest(preinstalled=False), _access(c, is_admin=True)
+    )
+    assert c.topics["skill--a"] == []

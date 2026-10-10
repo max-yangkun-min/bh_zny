@@ -48,7 +48,7 @@ from ..gitea.models import GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
 from .. import skill_stats
-from .. import skill_aliases, skill_audit, skill_authz, skill_owners, skill_scopes
+from .. import skill_aliases, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
 from ..models import (
     DiffEntry,
@@ -162,11 +162,65 @@ async def _sync_skill_to_branch(
     # 坏数据）。
     if "SKILL.md" not in new_files:
         raise HTTPException(status_code=400, detail="zip 里缺 SKILL.md")
+    # flows/*.yaml 是固定流程（设计「工作流并入 Skill」§3）：三条写路径都经这里，
+    # 坏流程在这一处拦住，不让它进仓库再在 ba 运行时炸。
+    try:
+        skill_flows.validate_skill_flows(new_files)
+    except skill_flows.FlowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    return await sync_files_to_branch(
+    sha = await sync_files_to_branch(
         access, owner=org, repo_name=repo_name, files=new_files,
         branch=branch, message=message,
     )
+    # 三条写路径都只写 default branch（检索/展示也只读它）。内容没变（sha None）也要
+    # 对一次 topic——可能上次没写上
+    await _sync_flow_topic(access, org, repo_name, branch)
+    return sha
+
+
+async def _sync_flow_topic(access: SkillsAccess, org: str, repo_name: str, branch: str) -> None:
+    """按分支上 ``flows/main.yaml`` 的现状设/清 ``has-flow`` topic（列表页 ⚡ 徽标的数据源）。
+
+    看分支而不是看本次 zip：同一仓库两次发布交错时（A 提交了流程、B 接着提交了没流程
+    的内容、A 才走到这里），按 zip 会把 A 的旧结论写回去；按分支拿到的是最新提交的事实。
+
+    与 ``has-tools`` 同款约定。best-effort：topic 写不上只 log——内容已经同步成功，
+    详情页有 flows/main.yaml 的文件兜底，列表最多少个徽标到下次发布。
+    设与清走同一条路，不会出现"设得上、清不掉"。
+
+    只动 ``has-flow`` 这一个 topic（Gitea 的单 topic PUT/DELETE 端点），不整份替换——
+    否则与管理员开关预装（只动 ``preset``）撞上时会互相盖掉对方的改动。
+    """
+    # 读分支与写 topic 之间串行:否则 A 读到"有流程"、B 发布无流程并对完 topic、A 才写回
+    # 旧结论。独立的锁键,不与创建路径已持有的 name_lock 嵌套。
+    # ponytail: 进程内锁,bh 单 uvicorn 足够;多 worker 时改成按 HEAD sha 比对重试
+    async with skill_scopes.name_lock(org, f"{repo_name}#has-flow"):
+        await _sync_flow_topic_locked(access, org, repo_name, branch)
+
+
+async def _sync_flow_topic_locked(access: SkillsAccess, org: str, repo_name: str, branch: str) -> None:
+    topic = gitea_service.TOPIC_HAS_FLOW
+    try:
+        flow_file = await access.client.get_file(
+            org, repo_name, gitea_service.FLOW_MAIN_PATH, ref=branch, token=access.token
+        )
+        has_main_flow = flow_file is not None
+        topics = await access.client.get_repo_topics(org, repo_name, token=access.token)
+        if (topic in {t.lower() for t in topics}) == has_main_flow:
+            return
+        op = access.client.add_repo_topic if has_main_flow else access.client.remove_repo_topic
+        try:
+            await op(org, repo_name, topic, token=access.token)
+        except GiteaNotFound:
+            return  # 要删的 topic 已经不在了——目标状态已达成
+        except GiteaError as exc:
+            # 用户 PAT 对 org 仓库可能只有 push 没有 admin（Gitea 改 topics 要 admin 位）
+            if exc.status_code != 403 or not settings.gitea_admin_token:
+                raise
+            await op(org, repo_name, topic, token=settings.gitea_admin_token)
+    except GiteaError:
+        logger.warning("同步 has-flow topic 失败 %s/%s", org, repo_name, exc_info=True)
 
 
 async def _upload_version(
@@ -758,9 +812,11 @@ async def create_skill(
         raise HTTPException(status_code=400, detail="上传文件过大")
 
     # 先校验 zip，避免建了 repo 才发现内容非法 → 在空间里留下用不了的孤儿 repo。
+    # flows/*.yaml 同理：坏流程要在建仓之前就拦住，不能靠建完再回滚。
     try:
         unpacked = gitea_service.unpack_skill_zip(zip_bytes)
-    except gitea_service.UploadError as exc:
+        skill_flows.validate_skill_flows(unpacked)
+    except (gitea_service.UploadError, skill_flows.FlowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
     # 从 SKILL.md frontmatter 拿 description 作简介，与 display_name 拼成
@@ -991,6 +1047,7 @@ async def search_skills(
             is_preset=summary.is_preset,
             preinstalled=summary.preinstalled,
             uninstall_disabled=summary.uninstall_disabled,
+            has_flow=summary.has_flow,
             category=summary.category,
             install_count=summary.install_count,
             call_count=summary.call_count,
@@ -1508,23 +1565,25 @@ async def set_preinstalled(
         raise HTTPException(status_code=403, detail="仅平台管理员可设置预装")
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
-    # ponytail: 读-改-写整份 topics，两个管理员同时改同一 skill 会互相覆盖；
-    # 真撞上了再换 Gitea 的单 topic PUT/DELETE 端点。
+    # 只动 preset 这一个 topic（Gitea 单 topic PUT/DELETE 端点）：整份读-改-写会和
+    # 发布路径写 has-flow（_sync_flow_topic）撞车，后写的一方把对方的改动盖掉。
     try:
         # get_repo_topics 把 404 吞成 []，存在性得单独问——否则对不存在的 skill「关预装」会静默 204
         if await access.client.get_repo(org, repo_name, token=writer.token) is None:
             raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
-        topics = await access.client.get_repo_topics(org, repo_name, token=writer.token)
+        topics = {t.lower() for t in await access.client.get_repo_topics(org, repo_name, token=writer.token)}
         # locked = 前端恒显「已安装」且禁卸载；不预装的话新用户实际没 star，
         # 就成了「显示已装、其实没装、还装不了」。
-        if not body.preinstalled and gitea_service.TOPIC_LOCKED in {t.lower() for t in topics}:
+        if not body.preinstalled and gitea_service.TOPIC_LOCKED in topics:
             raise HTTPException(status_code=400, detail="锁定（禁止卸载）的 skill 必须保持预装")
-        kept = [t for t in topics if t.lower() != gitea_service.TOPIC_PRESET]
-        new_topics = kept + [gitea_service.TOPIC_PRESET] if body.preinstalled else kept
-        if new_topics != topics:
-            await access.client.replace_repo_topics(
-                org, repo_name, new_topics, token=writer.token
-            )
+        if (gitea_service.TOPIC_PRESET in topics) != body.preinstalled:
+            if body.preinstalled:
+                await access.client.add_repo_topic(org, repo_name, gitea_service.TOPIC_PRESET, token=writer.token)
+            else:
+                try:
+                    await access.client.remove_repo_topic(org, repo_name, gitea_service.TOPIC_PRESET, token=writer.token)
+                except GiteaNotFound:
+                    pass  # 另一个管理员刚关掉:目标状态已达成,不是 skill 不存在
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
     except GiteaError:

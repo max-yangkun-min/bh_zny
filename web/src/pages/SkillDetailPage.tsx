@@ -19,6 +19,7 @@ import {
   Tag,
   Trash2,
   UploadCloud,
+  Zap,
 } from "lucide-react";
 import {
   deleteSkill,
@@ -45,6 +46,7 @@ import FileViewer from "../components/FileViewer";
 import ForkDialog from "../components/ForkDialog";
 import ScopeDialog from "../components/ScopeDialog";
 import ShareDialog from "../components/ShareDialog";
+import { FLOW_HINT } from "../components/SkillCard";
 import MarkdownRenderer from "../components/MarkdownRenderer";
 import WaveInstallButton from "../components/WaveInstallButton";
 import { useAuth } from "../AuthContext";
@@ -368,6 +370,15 @@ export default function SkillDetailPage() {
                 未安装
               </span>
             ))}
+            {skill.has_flow && (
+              <span
+                title={FLOW_HINT}
+                className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-200 border border-violet-400/30 light:bg-violet-100 light:text-violet-700 light:border-violet-200"
+              >
+                <Zap className="w-3 h-3" />
+                固定流程
+              </span>
+            )}
             {/* 分类：展示 + owner 可改（owner 才显示编辑铅笔/编辑态）。
                 本地模式无分类概念，整段隐藏。 */}
             {!isLocal && (editingCategory ? (

@@ -153,6 +153,7 @@ class LocalScanner:
             logger.exception("解析 SKILL.md 失败 %s", skill_md)
             return None
         has_tools = _safe_regular_file(d / TOOLS_FILENAME, d)
+        has_flow = _safe_regular_file(d / "flows" / "main.yaml", d)
         return SkillSummary(
             id=f"{LOCAL_ORG}/{d.name}",
             name=d.name,
@@ -168,6 +169,7 @@ class LocalScanner:
             preinstalled=False,
             uninstall_disabled=False,
             has_tools=has_tools,
+            has_flow=has_flow,
             category=None,
         )
 
@@ -181,6 +183,7 @@ class LocalScanner:
         text = skill_md.read_text(encoding="utf-8", errors="replace")
         parsed = parse_skill_md_text(text, fallback_id=skill_id)
         has_tools = _safe_regular_file(d / TOOLS_FILENAME, d)
+        has_flow = _safe_regular_file(d / "flows" / "main.yaml", d)
         return SkillDetail(
             id=f"{LOCAL_ORG}/{skill_id}",
             name=skill_id,
@@ -198,6 +201,7 @@ class LocalScanner:
             preinstalled=False,
             uninstall_disabled=False,
             has_tools=has_tools,
+            has_flow=has_flow,
             can_manage=True,
             category=None,
         )
@@ -586,6 +590,15 @@ def _atomic_extract(target: Path, zip_bytes: bytes, *, require_filename: str) ->
         raise ValueError(str(exc)) from exc
     if require_filename not in extracted:
         raise ValueError(f"zip 里缺 {require_filename}")
+    # 与 Gitea 模式的写入路径同一道闸:坏流程不落盘。只管 skill——解决方案包的 flows/
+    # 不是固定流程,不按它校验
+    if require_filename == "SKILL.md":
+        from ..skill_flows import FlowError, validate_skill_flows
+
+        try:
+            validate_skill_flows(extracted)
+        except FlowError as exc:
+            raise ValueError(str(exc)) from exc
 
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)

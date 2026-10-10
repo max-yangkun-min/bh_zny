@@ -46,6 +46,8 @@ TOOLS_FILENAME = "tools.py"
 TOPIC_PRESET = "preset"
 TOPIC_LOCKED = "locked"
 TOPIC_HAS_TOOLS = "has-tools"
+TOPIC_HAS_FLOW = "has-flow"  # flows/main.yaml 存在（主体是固定流程）；写入路径同步设/清
+FLOW_MAIN_PATH = "flows/main.yaml"
 
 # 内容文件大小上限（与旧 settings.max_skill_md_bytes 同源）
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*\n(.*)", re.DOTALL)
@@ -493,13 +495,14 @@ def normalize_category_input(value: str) -> str:
     return v
 
 
-def _flags_from_topics(topics: list[str]) -> tuple[bool, bool, bool]:
-    """topics → (preinstalled, uninstall_disabled, has_tools)。"""
+def _flags_from_topics(topics: list[str]) -> tuple[bool, bool, bool, bool]:
+    """topics → (preinstalled, uninstall_disabled, has_tools, has_flow)。"""
     topic_set = {t.lower() for t in topics}
     preinstalled = TOPIC_PRESET in topic_set
     uninstall_disabled = TOPIC_LOCKED in topic_set
     has_tools = TOPIC_HAS_TOOLS in topic_set
-    return preinstalled, uninstall_disabled, has_tools
+    has_flow = TOPIC_HAS_FLOW in topic_set
+    return preinstalled, uninstall_disabled, has_tools, has_flow
 
 
 # ---------------------------------------------------------------------------
@@ -647,7 +650,7 @@ def repo_to_summary(
     # 对外名 = 剥掉 skill-- 前缀；非 skill repo 不该走到这（调用方已过滤），
     # fail-closed：真漏过来宁可 500 也不把原始 Gitea 名泄漏给前端/ba
     skill_name = public_skill_name(repo.name)
-    preinstalled, uninstall_disabled, has_tools = _flags_from_topics(topics)
+    preinstalled, uninstall_disabled, has_tools, has_flow = _flags_from_topics(topics)
 
     is_owner = _is_owner(repo, gitea_username, owners)
     is_installed: bool | None = None
@@ -678,6 +681,7 @@ def repo_to_summary(
         preinstalled=preinstalled,
         uninstall_disabled=uninstall_disabled,
         has_tools=has_tools,
+        has_flow=has_flow,
         category=repo_category(repo),
         updated_at=repo.updated_at.isoformat() if repo.updated_at else None,
         install_count=repo.stars_count,
@@ -699,6 +703,7 @@ class SkillView:
     skill_md_text: str
     skill_md_ref: str  # 实际读取所用的 ref（release tag 或 default branch）
     has_tools_file: bool
+    has_flow_file: bool = False  # flows/main.yaml 在该 ref 下存在
 
 
 async def fetch_skill_view(
@@ -740,8 +745,9 @@ async def fetch_skill_view(
     else:
         skill_md_text = decode_file_text(skill_md) or ""
 
-    # tools.py 存在性检查——便宜的单次 contents 调用
+    # tools.py / flows/main.yaml 存在性检查——各一次便宜的 contents 调用
     tools_file = await client.get_file(owner, name, TOOLS_FILENAME, ref=ref, token=token)
+    flow_file = await client.get_file(owner, name, FLOW_MAIN_PATH, ref=ref, token=token)
 
     return SkillView(
         repo=repo,
@@ -750,6 +756,7 @@ async def fetch_skill_view(
         skill_md_text=skill_md_text,
         skill_md_ref=ref,
         has_tools_file=tools_file is not None,
+        has_flow_file=flow_file is not None,
     )
 
 
@@ -767,9 +774,12 @@ def view_to_detail(
     skill_id = f"{owner_login}/{skill_name}"
     parsed = parse_skill_md_text(view.skill_md_text, fallback_id=skill_id)
 
-    preinstalled, uninstall_disabled, has_tools_topic = _flags_from_topics(view.topics)
-    # 优先信文件实际存在性——topic 是约定，但 SKILL.md/tools.py 是事实
+    preinstalled, uninstall_disabled, has_tools_topic, _has_flow_topic = _flags_from_topics(view.topics)
+    # 优先信文件实际存在性——topic 是约定，但 SKILL.md/tools.py/flows/main.yaml 是事实
     has_tools = has_tools_topic or view.has_tools_file
+    # 详情页刚读过这个 ref 下的文件：只信文件。topic 只给列表/搜索用——它是尽力同步的，
+    # 删流程后 topic 没撤掉也不该让详情页继续挂 ⚡；看历史版本时同理
+    has_flow = view.has_flow_file
 
     is_installed: bool | None = None
     is_owner = _is_owner(view.repo, gitea_username, owners)
@@ -818,6 +828,7 @@ def view_to_detail(
         is_installed=is_installed,
         preinstalled=preinstalled,
         uninstall_disabled=uninstall_disabled,
+        has_flow=has_flow,
         category=repo_category(view.repo),
         can_manage=can_manage,
         can_share=can_share,
