@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .skill_acl_models import SkillAlias
 from .skill_stats_models import SkillCallDaily, SkillUserRecent
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,44 @@ def summary_windows(window: int, base: datetime | None = None) -> dict:
     }
 
 
-async def record_call(session: AsyncSession, skill_id: str, category: str = "") -> None:
+async def _current_id(session: AsyncSession, skill_id: str, repo_id: int | None) -> str:
+    """这次取用的仓库要是刚迁走了（请求在迁移前读到的旧路径，写统计时别名已经落下），记到新 id 上——
+    不然迁移收尾把旧 id 的行并走之后，这一笔又在旧 id 上冒出来，新 id 的总数永远读不到它。
+    只认别名指向的正是这个仓库（target_repo_id），旧路径被别的仓库重新占用时不串账。"""
+    if repo_id is None:
+        return skill_id
+    org, _, name = skill_id.partition("/")
+    row = await session.get(SkillAlias, (org.lower(), name.lower()))
+    if row is not None and row.target_repo_id == repo_id:
+        return f"{row.new_org}/{row.new_name}"
+    return skill_id
+
+
+async def _label_for(session: AsyncSession, skill_id: str) -> str:
+    """改道到新 id 的「最近使用」该显示的归属：新 id 上已有的行（迁移收尾搬过去时写的是公司名）沿用；
+    一行都没有就退回新 org 名。请求带来的是迁移前读到的个人空间名，不能用。"""
+    known = (await session.execute(
+        select(SkillUserRecent.org_display)
+        .where(SkillUserRecent.skill_id == skill_id, SkillUserRecent.org_display != "")
+        .limit(1)
+    )).scalar_one_or_none()
+    return known or skill_id.partition("/")[0]
+
+
+async def _relocate_if_moved(session: AsyncSession, written_id: str, repo_id: int | None) -> None:
+    """写完再查一次别名：查别名和写之间迁移整个跑完了（别名落下、旧行已被并走），这一笔就落在了旧 id
+    上——现在别名指向的正是这个仓库，用同一个 DELETE … RETURNING 把它并过去。两种先后都盖住：
+    迁移的并行发生在这次写之后 → 它把这一笔一起带走；发生在之前 → 这里看得到别名，自己搬。"""
+    if repo_id is None:
+        return
+    current = await _current_id(session, written_id, repo_id)
+    if current != written_id:
+        await move_skill_id(session, written_id, current, await _label_for(session, current))
+
+
+async def record_call(session: AsyncSession, skill_id: str, category: str = "", *, repo_id: int | None = None) -> None:
     """getcontent 命中 +1。失败只记日志、绝不让计数拖垮主请求（调用方已 try 包裹）。"""
+    skill_id = await _current_id(session, skill_id, repo_id)
     stmt = _dialect_insert(session)(SkillCallDaily).values(
         skill_id=skill_id, day=_today(), category=category or "", count=1
     )
@@ -67,6 +104,7 @@ async def record_call(session: AsyncSession, skill_id: str, category: str = "") 
     )
     await session.execute(stmt)
     await session.commit()
+    await _relocate_if_moved(session, skill_id, repo_id)
 
 
 async def call_counts(session: AsyncSession, skill_ids: list[str]) -> dict[str, int]:
@@ -161,9 +199,15 @@ async def record_recent(
     skill_id: str,
     display_name: str = "",
     org_display: str = "",
+    *,
+    repo_id: int | None = None,
 ) -> None:
     """记一次「最近使用」（getcontent/download 命中时调）：(user, skill) upsert last_at=now。
     失败只记日志、绝不拖垮主请求（调用方已 try 包裹）。"""
+    routed = await _current_id(session, skill_id, repo_id)
+    if routed != skill_id:
+        org_display = await _label_for(session, routed)
+        skill_id = routed
     stmt = _dialect_insert(session)(SkillUserRecent).values(
         user_id=user_id,
         skill_id=skill_id,
@@ -181,6 +225,7 @@ async def record_recent(
     )
     await session.execute(stmt)
     await session.commit()
+    await _relocate_if_moved(session, skill_id, repo_id)
 
 
 async def recent_skills(session: AsyncSession, user_id: str, limit: int) -> list[dict]:
@@ -200,3 +245,45 @@ async def recent_skills(session: AsyncSession, user_id: str, limit: int) -> list
         {"skill_id": sid, "display_name": dn, "org_display": org, "last_at": at}
         for sid, dn, org, at in (await session.execute(q)).all()
     ]
+
+
+async def move_skill_id(session: AsyncSession, old_id: str, new_id: str, new_org_display: str = "") -> None:
+    """skill 换了路径（迁入公司）：两张统计表里旧 id 的行并到新 id 上。一个事务，可重跑——跑完旧 id
+    没有行了，再跑什么也不做。新 id 已有的行合并：日计数相加，最近使用取较晚的时间。旧 id 按不区分
+    大小写匹配（路由里写进来的 org 大小写不一定和 Gitea 一致）。
+
+    旧行用 DELETE … RETURNING 一步取走：先读后删的话，读完到删之间进来的 +1 会跟着旧行一起被删掉。
+    删完之后才到的写（迁移前读到旧路径的请求）由 record_call 按别名记到新 id（_current_id）。
+    new_org_display：搬过去的「最近使用」行显示的归属（公司名），不再显示个人空间。"""
+    if old_id.casefold() == new_id.casefold():
+        return
+    taken_days = (await session.execute(
+        _TBL.delete().where(func.lower(_TBL.c.skill_id) == old_id.lower())
+        .returning(_TBL.c.day, _TBL.c.category, _TBL.c.count)
+    )).all()
+    for day, category, count in taken_days:
+        stmt = _dialect_insert(session)(SkillCallDaily).values(
+            skill_id=new_id, day=day, category=category or "", count=int(count or 0)
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["skill_id", "day"], set_={"count": _TBL.c.count + stmt.excluded.count}
+        )
+        await session.execute(stmt)
+    taken_recent = (await session.execute(
+        _RECENT_TBL.delete().where(func.lower(_RECENT_TBL.c.skill_id) == old_id.lower())
+        .returning(_RECENT_TBL.c.user_id, _RECENT_TBL.c.display_name, _RECENT_TBL.c.org_display, _RECENT_TBL.c.last_at)
+    )).all()
+    later = func.greatest if session.bind.dialect.name == "postgresql" else func.max
+    for user_id, display_name, org_display, last_at in taken_recent:
+        stmt = _dialect_insert(session)(SkillUserRecent).values(
+            user_id=user_id, skill_id=new_id, display_name=display_name or "",
+            org_display=new_org_display or org_display or "", last_at=last_at,
+        )
+        # ISO8601 UTC 字符串按字典序比就是按时间比；新 id 上已有更晚的就保留它
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["user_id", "skill_id"],
+            set_={"last_at": later(_RECENT_TBL.c.last_at, stmt.excluded.last_at)},
+        )
+        await session.execute(stmt)
+    if taken_days or taken_recent:
+        await session.commit()

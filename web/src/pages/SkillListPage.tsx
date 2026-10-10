@@ -103,6 +103,8 @@ function searchResultToSkillSummary(result: SearchResult): SkillSummary {
     category: result.category,
     install_count: result.install_count,
     call_count: result.call_count,
+    has_flow: result.has_flow,
+    admin_view: result.admin_view,
   };
 }
 

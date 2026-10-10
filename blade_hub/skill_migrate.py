@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from . import skill_aliases, skill_audit, skill_authz, skill_owners, skill_scopes
+from . import skill_aliases, skill_audit, skill_authz, skill_owners, skill_scopes, skill_stats
 from .auth.db import get_user_db
 from .gitea import service as gitea_service
 from .gitea.access import SkillsAccess
@@ -38,19 +38,26 @@ def is_my_personal_skill(access: SkillsAccess, repo: GiteaRepo) -> bool:
 
 
 # owner 登记的 origin：``migrate:pending:<旧 org>`` = 正在迁（transfer 之前就落下，之后不管断在哪都能接着做），
-# ``migrate`` = 收尾做完
+# ``migrate`` = 收尾做完。迁之前创建者装着它（star）就带 ``;star`` 后缀，收尾时替他装回去——
+# transfer + 改私有之后 Gitea 上的 star 没了
 PENDING = "migrate:pending"
 DONE = "migrate"
+RESTAR = ";star"
 
 
-def _pending_origin(old_org: str) -> str:
-    return f"{PENDING}:{old_org}"
+def _pending_origin(old_org: str, restar: bool = False) -> str:
+    return f"{PENDING}:{old_org}{RESTAR if restar else ''}"
 
 
 def _pending_old_org(row: SkillOwner | None) -> str | None:
     if row is None or not row.origin.startswith(PENDING):
         return None
-    return row.origin.split(":", 2)[2] if row.origin.count(":") >= 2 else ""
+    rest = row.origin.split(":", 2)[2] if row.origin.count(":") >= 2 else ""
+    return rest.removesuffix(RESTAR)
+
+
+def _pending_restar(row: SkillOwner | None) -> bool:
+    return _pending_old_org(row) is not None and row.origin.endswith(RESTAR)
 
 
 async def into_company(
@@ -72,7 +79,8 @@ async def into_company(
                 row = (await session.exec(select(SkillOwner).where(SkillOwner.repo_id == repo.id))).first()
                 old = _pending_old_org(row)
                 if old is not None:
-                    await _settle(session, access, admin_token, old, existing, company, row.skill_name)
+                    await _settle(session, access, admin_token, old, existing, company, row.skill_name,
+                                  restar=_pending_restar(row), owner_uid=row.owner_user_id)
                 return existing
             raise HTTPException(status_code=409, detail=f"公司里已有同名 skill：{name}，请先改名")
         # 目的地以前住过别的仓库（删了）：指向它的老别名要先清掉，不然那些老链接会落到这次搬来的仓库上
@@ -85,10 +93,18 @@ async def into_company(
         ))).all():
             await session.delete(stale)
         await session.commit()
+        # 迁走前他自己装着没有（transfer + 改私有后 star 会丢）：问不到按装着算——自己建的 skill
+        # 新建时就自动装上了，多装回一次无害，漏装回来他在助手里就看不到了
+        try:
+            was_starred = await access.client.is_starred(repo.owner_login, repo.name, token=access.token)
+        except GiteaError:
+            was_starred = True
         # transfer 之前先落"正在迁"的标记（按仓库 id 记，带着旧 org）：transfer 之后不管断在哪，
         # 下次在公司路径上分享都能从这里接着做。标记落不下就什么都还没发生
         try:
-            await skill_owners.record(session, repo.id, company, name, access.user.id, _pending_origin(repo.owner_login))
+            await skill_owners.record(
+                session, repo.id, company, name, access.user.id, _pending_origin(repo.owner_login, was_starred)
+            )
         except Exception:  # noqa: BLE001
             with contextlib.suppress(Exception):
                 await session.rollback()
@@ -119,7 +135,8 @@ async def into_company(
                 raise HTTPException(status_code=500, detail="后端调用失败")
         if moved is None or moved.id != repo.id:
             raise HTTPException(status_code=500, detail="后端调用失败")
-        await _settle(session, access, admin_token, repo.owner_login, moved, company, name)
+        await _settle(session, access, admin_token, repo.owner_login, moved, company, name,
+                      restar=was_starred, owner_uid=access.user.id)
     return moved
 
 
@@ -162,7 +179,8 @@ async def recover_pending(
                 at_old = None
             if at_old is not None and at_old.id != row.repo_id:
                 return None
-        await _settle(session, access, admin_token, old, moved, company, row.skill_name)
+        await _settle(session, access, admin_token, old, moved, company, row.skill_name,
+                      restar=_pending_restar(row), owner_uid=row.owner_user_id)
     return moved
 
 
@@ -175,7 +193,9 @@ async def resettle_if_pending(session: AsyncSession, access: SkillsAccess, admin
     # 旧路径的锁也拿（先旧后新，和 into_company / recover_pending 一致）：排在旧路径锁上的点对点
     # 分享 / 撤销不能在收尾扫旧路径分享行的时候改它
     async with skill_scopes.name_lock(old or repo.owner_login, repo.name), skill_scopes.name_lock(repo.owner_login, repo.name):
-        await _settle(session, access, admin_token, old, repo, repo.owner_login, row.skill_name)
+        # 可能是代行的组织管理员触发的：owner 照登记的记，装回留给 owner 自己（_settle 里判）
+        await _settle(session, access, admin_token, old, repo, repo.owner_login, row.skill_name,
+                      restar=_pending_restar(row), owner_uid=row.owner_user_id)
 
 
 async def _twice(what: str, coro_factory) -> bool:
@@ -189,12 +209,19 @@ async def _twice(what: str, coro_factory) -> bool:
     return False
 
 
-async def _settle(session, access: SkillsAccess, token: str, old_org: str, moved: GiteaRepo, company: str, name: str):
+async def _settle(
+    session, access: SkillsAccess, token: str, old_org: str, moved: GiteaRepo, company: str, name: str,
+    *, restar: bool = False, owner_uid: str | None = None,
+):
     """仓库已经在公司里：把收尾做完。每一步都幂等，可以反复跑。
 
     必须做成的：别名（旧 id 唯一的对照）、改私有（否则分享范围形同虚设）——做不成就 503，
-    标记留着，下次分享时接着做。其余（创建者 admin 位、老分享行、被分享方的协作者位）尽力，
-    没成的记进审计。
+    标记留着，下次分享时接着做。其余（创建者 admin 位、老分享行、被分享方的协作者位、调用量
+    并到新 id、替创建者装回）尽力，没成的记进审计。
+
+    owner_uid：登记的 owner（创建者）。收尾可能是代行的组织管理员的请求触发的，登记不能换成他。
+    restar：迁之前创建者装着它。star 只能用创建者自己的 PAT 点——触发者不是他时不装，标记留成
+    「没收尾完（要装回）」，他下次分享 / 看分享范围时 recover_pending 接着做（其余步骤都幂等）。
     """
     assert access.user is not None
     if old_org:
@@ -208,9 +235,14 @@ async def _settle(session, access: SkillsAccess, token: str, old_org: str, moved
     # 个人空间的仓库是公开的；进了公司要变私有，分享范围才真的管用
     if not await _twice("改私有", lambda: access.client.update_repo(company, moved.name, token=token, private=True)):
         raise HTTPException(status_code=503, detail="分享暂时没做成，请稍后再试")
-    # 创建者的 admin 位也必须做成：仓库已经私有，没有它创建者自己都打不开这个 skill
+    # 创建者的 admin 位也必须做成：仓库已经私有，没有它创建者自己都打不开这个 skill。
+    # 给的是创建者，不是触发这次收尾的人（可能是代行的组织管理员）
+    owner_uid = owner_uid or access.user.id
+    creator = access.gitea_username if owner_uid == access.user.id else get_user_db().get_gitea_username(owner_uid)
+    if not creator:
+        raise HTTPException(status_code=503, detail="分享暂时没做成，请稍后再试")
     if not await _twice("创建者 admin 位", lambda: access.client.add_collaborator(
-        company, moved.name, access.gitea_username or "", permission="admin", token=token
+        company, moved.name, creator, permission="admin", token=token
     )):
         raise HTTPException(status_code=503, detail="分享暂时没做成，请稍后再试")
     problems: list[str] = []
@@ -238,6 +270,17 @@ async def _settle(session, access: SkillsAccess, token: str, old_org: str, moved
             session.add(r)
         if rows:
             await session.commit()
+        # 调用量 / 最近使用按 "org/名字" 记：旧 id 的行并到新 id，不然详情页的调用量从 0 起算
+        try:
+            # 新 id 和列表 / 详情里的 SkillSummary.id 同一个写法（Gitea 的 owner 大小写 + 对外名）
+            new_id = f"{moved.owner_login}/{gitea_service.public_skill_name(moved.name)}"
+            company_display = getattr(moved, "owner_display_name", None) or company
+            await skill_stats.move_skill_id(session, f"{old_org}/{name}", new_id, company_display)
+        except Exception:  # noqa: BLE001
+            with contextlib.suppress(Exception):
+                await session.rollback()
+            logger.warning("迁入收尾：调用量并到新 id 失败 %s/%s", old_org, name, exc_info=True)
+            problems.append("stats_not_moved")
     for r in (await session.exec(select(SkillShare).where(
         sa.func.lower(SkillShare.skill_org) == company.lower(), sa.func.lower(SkillShare.skill_name) == name.lower(),
     ))).all():
@@ -275,7 +318,15 @@ async def _settle(session, access: SkillsAccess, token: str, old_org: str, moved
                 company, moved.name, who, permission="read", token=token
             )):
                 raise HTTPException(status_code=503, detail="分享暂时没做成，请稍后再试")
-    await skill_owners.record(session, moved.id, company, name, access.user.id, DONE)
+    origin = DONE
+    if restar and owner_uid != access.user.id:
+        origin = _pending_origin(old_org, True)  # 装回还欠着，留给创建者自己的请求
+        problems.append("restar_deferred")
+    # 替他装回去：仓库已私有，他刚补上 admin 位，用他自己的 PAT 点得动。PUT star 幂等
+    elif restar and not await _twice("替创建者装回", lambda: access.client.star_repo(company, moved.name, token=access.token)):
+        origin = _pending_origin(old_org, True)  # 没装上也留着，下次接着装；这次分享照常完成
+        problems.append("restar_failed")
+    await skill_owners.record(session, moved.id, company, name, owner_uid, origin)
     await skill_audit.record(
         "skill.migrate", session=session, actor=access.user.id, repo=moved,
         **{"from": old_org}, **({"problems": problems} if problems else {}),

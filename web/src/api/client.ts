@@ -116,6 +116,8 @@ export function searchSkills(query: string, limit = 20, type?: string): Promise<
   const params = new URLSearchParams({
     q: query,
     limit: String(limit),
+    // 组织管理员在页面上也搜得到本公司没分享给他的（和列表「组织」页签一致）；ba 召回不带这个
+    include_admin_view: "true",
   });
   if (type !== undefined) {
     params.set("type", type);

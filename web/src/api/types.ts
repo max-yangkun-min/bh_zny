@@ -15,6 +15,7 @@ export interface SkillSummary {
   has_flow?: boolean; // flows/main.yaml 存在 = 主体是固定流程（⚡）
   category?: string | null;
   shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
+  admin_view?: boolean; // 组织管理员靠 admin token 才看得到的本公司 skill（没分享给他）：不亮安装
   updated_at?: string | null; // Gitea repo 最后更新时间
   install_count?: number; // = Gitea stars（star==安装），「安装数」
   call_count?: number; // 累计调用量（getcontent 命中数）
@@ -114,6 +115,7 @@ export interface SearchResult {
   category?: string | null;
   install_count?: number;
   call_count?: number;
+  admin_view?: boolean; // 组织管理员靠 admin token 才看得到的本公司 skill：不亮安装
 }
 
 export interface SearchResponse {

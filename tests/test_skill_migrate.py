@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import httpx
+import sqlalchemy as sa
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -22,6 +23,7 @@ from blade_hub.routers import skill_sharing as api
 from blade_hub.routers import skills as skills_api
 from blade_hub.skill_acl_models import SkillAlias, SkillAudit, SkillOwner, SkillScope
 from blade_hub.skill_share_models import SkillShare
+from blade_hub.skill_stats_models import SkillCallDaily, SkillUserRecent
 
 T1 = "3f2a9c1e-7b44-4d10-9a6e-0c5d8e2b1f77"
 
@@ -32,6 +34,7 @@ async def session(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[
             SkillAlias.__table__, SkillAudit.__table__, SkillOwner.__table__, SkillScope.__table__, SkillShare.__table__,
+            SkillCallDaily.__table__, SkillUserRecent.__table__,
         ])
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(database, "async_session_factory", factory)
@@ -71,6 +74,16 @@ class _Gitea:
         self.moved = False
         self.fail_transfer: Exception | None = None
         self.fail_private = False
+        self.starred = False  # 迁之前创建者装着没有
+        self.fail_star = False
+
+    async def is_starred(self, owner, name, *, token):
+        return self.starred
+
+    async def star_repo(self, owner, name, *, token):
+        if self.fail_star:
+            raise GiteaError(500, "boom")
+        self.calls.append(("star", owner, name, token))
 
     async def get_org(self, name, *, token):
         return SimpleNamespace(username=name, full_name="28所") if name == "org-o28" else None
@@ -79,7 +92,8 @@ class _Gitea:
         if org == "org-o28":
             if self.taken:
                 return SimpleNamespace(id=99, owner_login="org-o28", name=name, permissions=SimpleNamespace(admin=False))
-            return SimpleNamespace(id=1, owner_login="org-o28", name=name, permissions=SimpleNamespace(admin=True)) if self.moved else None
+            return SimpleNamespace(id=1, owner_login="org-o28", owner_display_name="28所", name=name,
+                                   permissions=SimpleNamespace(admin=True)) if self.moved else None
         if self.moved:
             raise GiteaNotFound(307, "moved")  # Gitea 给旧路径留的跳转，bh 当没有
         return SimpleNamespace(id=1, owner_login="alice", name=name, permissions=SimpleNamespace(admin=True))
@@ -645,3 +659,148 @@ async def test_concurrent_first_share_finishes_the_other_ones_settlement(session
     assert moved.owner_login == "org-o28" and [c[0] for c in g.calls] == ["update", "collab"]
     assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate.DONE
     assert await skill_aliases.resolve("alice", "demo") == ("org-o28", "demo")
+
+
+async def test_call_stats_follow_the_skill_to_its_company_path(session):
+    # #317：调用量 / 最近使用按 "org/名字" 记——迁完旧 id 的行要并到新 id，新 id 已有的同日行累加
+    session.add(SkillCallDaily(skill_id="alice/demo", day="2026-09-29", count=3))
+    session.add(SkillCallDaily(skill_id="Alice/demo", day="2026-09-30", count=1))  # 路由写进来的大小写不一定一致
+    session.add(SkillCallDaily(skill_id="org-o28/demo", day="2026-09-29", count=2))
+    session.add(SkillUserRecent(user_id="u2", skill_id="alice/demo", org_display="我的", last_at="2026-09-30T01:00:00+00:00"))
+    session.add(SkillUserRecent(user_id="u3", skill_id="alice/demo", last_at="2026-09-20T01:00:00+00:00"))
+    session.add(SkillUserRecent(user_id="u3", skill_id="org-o28/demo", last_at="2026-09-25T01:00:00+00:00"))
+    session.add(SkillCallDaily(skill_id="alice/other", day="2026-09-29", count=7))  # 别的 skill 不动
+    await session.commit()
+    g = _Gitea()
+    moved = await skill_migrate.into_company(session, _access(g), "ADMIN", _repo())
+
+    async def snapshot():
+        days = {(r.skill_id, r.day): r.count for r in (await session.exec(select(SkillCallDaily))).all()}
+        recent = {(r.user_id, r.skill_id): r.last_at for r in (await session.exec(select(SkillUserRecent))).all()}
+        return days, recent
+
+    days, recent = await snapshot()
+    assert days == {("org-o28/demo", "2026-09-29"): 5, ("org-o28/demo", "2026-09-30"): 1, ("alice/other", "2026-09-29"): 7}
+    assert recent == {
+        ("u2", "org-o28/demo"): "2026-09-30T01:00:00+00:00",
+        ("u3", "org-o28/demo"): "2026-09-25T01:00:00+00:00",  # 新 id 上更晚的那条留着
+    }
+    # 搬过去的「最近使用」显示公司，不再是个人空间
+    row = (await session.exec(select(SkillUserRecent).where(SkillUserRecent.user_id == "u2"))).one()
+    assert row.org_display == "28所"
+    # 迁移前读到旧路径、迁完才来写的请求：按别名记到新 id（只认同一个仓库）
+    from blade_hub import skill_stats
+    await skill_stats.record_call(session, "alice/demo", repo_id=1)
+    await skill_stats.record_recent(session, "u4", "alice/demo", "演示", "我的", repo_id=1)
+    await skill_stats.record_call(session, "alice/demo", repo_id=2)  # 旧路径上住进来的另一个仓库：不串账
+    days, recent = await snapshot()
+    assert days[("org-o28/demo", skill_stats._today())] == 1
+    assert ("u4", "org-o28/demo") in recent and ("u4", "alice/demo") not in recent
+    assert any(k[0] == "alice/demo" for k in days)  # repo_id=2 那笔留在旧 id
+    # 收尾可能重跑：再跑一遍计数不能翻倍
+    await session.exec(sa.delete(SkillCallDaily).where(SkillCallDaily.skill_id == "alice/demo"))
+    await session.commit()
+    days, recent = await snapshot()
+    await skill_migrate._settle(session, _access(g), "ADMIN", "alice", moved, "org-o28", "demo")
+    assert await snapshot() == (days, recent)
+
+
+async def test_creator_gets_the_skill_reinstalled_after_the_move(session):
+    # #317：transfer + 改私有后 star 没了。迁之前装着的，收尾用他自己的 PAT 装回去
+    g = _Gitea()
+    g.starred = True
+    await skill_migrate.into_company(session, _access(g), "ADMIN", _repo())
+    assert g.calls[-1] == ("star", "org-o28", "skill--demo", "PAT")
+
+
+
+async def test_creator_who_had_uninstalled_it_is_not_reinstalled(session):
+    g = _Gitea()  # starred=False：迁之前自己卸了
+    await skill_migrate.into_company(session, _access(g), "ADMIN", _repo())
+    assert not [c for c in g.calls if c[0] == "star"]
+    assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate.DONE
+
+
+async def test_reinstall_survives_a_crash_and_is_never_done_with_an_admins_pat(session):
+    # 标记上带着 ;star：进程死在收尾前，下次从公司路径接着做时照样装回
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", skill_migrate._pending_origin("alice", True))
+    g = _Gitea()
+    g.moved = True
+    await api.grant_scope("org-o28", "demo", _body(), _access(g), session)
+    assert ("star", "org-o28", "skill--demo", "PAT") in g.calls
+    assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate.DONE
+    # 旧格式的标记（没有后缀）照旧能读出旧 org，且不装
+    row = SimpleNamespace(origin="migrate:pending:alice")
+    assert skill_migrate._pending_old_org(row) == "alice" and skill_migrate._pending_restar(row) is False
+    row = SimpleNamespace(origin="migrate:pending:alice;star")
+    assert skill_migrate._pending_old_org(row) == "alice" and skill_migrate._pending_restar(row) is True
+    # 收尾是别人的请求触发的（代行的组织管理员）：不用他的 PAT 去点 star
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", skill_migrate._pending_origin("alice", True))
+    g = _Gitea()
+    g.moved = True
+    admin = SkillsAccess(g, "ADMIN-PAT", SimpleNamespace(id="u9"), "boss", False, Tenant(pool_id="p1", org_id="o28"))
+    await skill_migrate.resettle_if_pending(session, admin, "ADMIN", SimpleNamespace(id=1, owner_login="org-o28", name="skill--demo"))
+    assert not [c for c in g.calls if c[0] == "star"]  # 欠着的装回见下一条测试
+
+
+async def test_reinstall_failure_does_not_block_the_share(session):
+    g = _Gitea()
+    g.starred = True
+    g.fail_star = True
+    await skill_migrate.into_company(session, _access(g), "ADMIN", _repo())
+    audit = (await session.exec(select(SkillAudit))).one()
+    assert "restar_failed" in (audit.detail or "")
+    # 装回欠着，下次接着装
+    assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate._pending_origin("alice", True)
+    g.fail_star = False
+    g.calls.clear()
+    await skill_migrate.recover_pending(session, _access(g), "ADMIN", "org-o28", "demo")
+    assert ("star", "org-o28", "skill--demo", "PAT") in g.calls
+    assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate.DONE
+
+
+async def test_a_write_that_resolved_before_the_alias_is_relocated_after_writing(session, monkeypatch):
+    # 查别名时还没有别名、写之前迁移整个跑完了（别名落下、旧行已并走）：写完的复查把这一笔搬到新 id
+    from blade_hub import skill_stats
+    g = _Gitea()
+    await skill_migrate.into_company(session, _access(g), "ADMIN", _repo())  # 别名已在：alice/demo → org-o28/demo（repo 1）
+    real = skill_stats._current_id
+    calls = {"n": 0}
+
+    async def stale_first(sess, sid, rid):
+        calls["n"] += 1
+        return sid if calls["n"] == 1 else await real(sess, sid, rid)  # 第一次查：模拟别名还没落下
+
+    monkeypatch.setattr(skill_stats, "_current_id", stale_first)
+    await skill_stats.record_call(session, "alice/demo", repo_id=1)
+    calls["n"] = 0
+    await skill_stats.record_recent(session, "u5", "alice/demo", "演示", "我的", repo_id=1)
+    days = {r.skill_id for r in (await session.exec(select(SkillCallDaily))).all()}
+    recent = {(r.user_id, r.skill_id) for r in (await session.exec(select(SkillUserRecent))).all()}
+    assert days == {"org-o28/demo"} and recent == {("u5", "org-o28/demo")}
+    # 改道写进来的「最近使用」显示公司（新 id 上还没别的行时退回公司 org 名），不是请求带来的「我的」
+    row = (await session.exec(select(SkillUserRecent))).one()
+    assert row.org_display == "org-o28"
+    monkeypatch.setattr(skill_stats, "_current_id", real)
+    await skill_stats.record_recent(session, "u6", "alice/demo", "演示", "我的", repo_id=1)
+    labels = {r.user_id: r.org_display for r in (await session.exec(select(SkillUserRecent))).all()}
+    assert labels["u6"] == "org-o28"
+
+
+async def test_an_admin_finishing_a_migration_keeps_the_creator_as_owner_and_defers_the_reinstall(session):
+    # 代行的组织管理员的请求把没收尾完的迁移做完：owner 还是创建者、admin 位给创建者、
+    # 装回欠着（标记留着），创建者下次自己的请求再补上
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", skill_migrate._pending_origin("alice", True))
+    g = _Gitea()
+    g.moved = True
+    admin = SkillsAccess(g, "ADMIN-PAT", SimpleNamespace(id="u9"), "boss", False, Tenant(pool_id="p1", org_id="o28"))
+    await skill_migrate.resettle_if_pending(session, admin, "ADMIN", SimpleNamespace(id=1, owner_login="org-o28", name="skill--demo"))
+    row = (await session.exec(select(SkillOwner))).one()
+    assert row.owner_user_id == "u1" and row.origin == skill_migrate._pending_origin("alice", True)
+    assert ("collab", "org-o28", "g-u1", "admin", "ADMIN") in g.calls
+    assert not [c for c in g.calls if c[0] == "star" or (c[0] == "collab" and c[2] == "boss")]
+    # 创建者自己来（分享面板打开先拉范围）：接着做完、装回
+    g.calls.clear()
+    await skill_migrate.recover_pending(session, _access(g), "ADMIN", "org-o28", "demo")
+    assert ("star", "org-o28", "skill--demo", "PAT") in g.calls
+    assert (await session.exec(select(SkillOwner))).one().origin == skill_migrate.DONE

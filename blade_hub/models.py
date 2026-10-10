@@ -62,6 +62,7 @@ class SearchResult(BaseModel):
     category: str | None = None
     install_count: int = 0
     call_count: int = 0
+    admin_view: bool = False  # 只在 include_admin_view 时可能为真：组织管理员靠 admin token 才看得到的
 
 
 class SearchResponse(BaseModel):
@@ -87,6 +88,7 @@ class SkillSummary(BaseModel):
     has_flow: bool = False  # flows/main.yaml 存在 = 主体是固定流程（⚡）；列表只看 has-flow topic
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
     shared_by: str | None = None  # 非空 = 别人点对点分享给我的，值为分享者 bh 用户名
+    admin_view: bool = False  # 组织管理员靠 admin token 才看得到的本公司 skill（没分享给他）：装 / fork 不亮
     updated_at: str | None = None  # Gitea repo 最后更新时间（卡片「更新 X 天前」用）
     install_count: int = 0  # = Gitea stars_count（star==安装），卡片「安装数」读这个
     call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填

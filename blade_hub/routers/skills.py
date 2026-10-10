@@ -38,6 +38,7 @@ from ..gitea.access import (
     SkillsAccess,
     fetch_repos_for_listing,
     get_skills_access,
+    paginate,
     repos_from_shares,
     require_skills_write,
     rollback_repo as _rollback_repo,
@@ -659,6 +660,37 @@ async def _shared_to_me_repos(access: SkillsAccess, session: AsyncSession) -> li
     return out
 
 
+async def _company_repos_for_org_admin(access: SkillsAccess, org: str | None, repos: list) -> set[int]:
+    """组织管理员看「组织」页签：用 admin token 扫本公司 org，把他自己 PAT 看不到的 skill 补进 repos，
+    返回补进来的仓库 id（这些只读：装 / fork 走他自己的 PAT 必失败，前端不亮）。不是组织管理员、
+    bo 没确认、按别的 org 筛、Gitea 出错，都什么也不补——列表照旧。"""
+    if not access.tenant.org_id:
+        return set()
+    company = gitea_service.company_org_slug(access.tenant.org_id)
+    if org is not None and org.casefold() != company.casefold():
+        return set()
+    admin_token = await skill_authz.admin_read_token(access, company)
+    if not admin_token:
+        return set()
+    try:
+        extra = await paginate(
+            lambda p, n: access.client.list_repos_in_org(company, token=admin_token, page=p, limit=n)
+        )
+    except GiteaError:
+        logger.warning("组织管理员列公司 org %s 失败", company, exc_info=True)
+        return set()
+    seen = {r.id for r in repos}
+    added: set[int] = set()
+    for r in extra:
+        if r.id not in seen and gitea_service.is_skill_repo(r.name):
+            # admin token 读回来的权限是 admin 的：没登记 owner 的老 skill 会按 admin 位兜底被当成
+            # 「我的」。他自己对这个仓库什么权限都没有，按只读算
+            repos.append(r.model_copy(update={"permissions": GiteaPermissions(pull=True)}))
+            seen.add(r.id)
+            added.add(r.id)
+    return added
+
+
 @router.get("", response_model=SkillListResponse)
 async def list_skills(
     response: Response,
@@ -693,6 +725,11 @@ async def list_skills(
                 all_repos.append(repo)
                 existing_ids.add(repo.id)
                 shared_by_id[repo.id] = sharer
+
+    # 组织管理员：本公司没分享给他的 skill 也列出来（只读，代行转让 / 删除的入口在详情页）。
+    # 放在点对点分享之后：分享给他的他自己读得到、能装，不能被当成只读的。
+    # 要在按页签筛之前拼进来，服务端 tab= 和前端自己分的结果才一致——它们不是他的、不是精选，归「组织」
+    admin_view_ids = await _company_repos_for_org_admin(access, org, all_repos)
 
     # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
     # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
@@ -748,6 +785,8 @@ async def list_skills(
         )
         if repo.id in shared_by_id:
             summary.shared_by = shared_by_id[repo.id]
+        if repo.id in admin_view_ids:
+            summary.admin_view = True
         summaries.append(summary)
 
     # 批量回填调用量（一条 group-by 查询），卡片「调用量」用。统计失败不能拖垮列表。
@@ -938,6 +977,10 @@ async def search_skills(
     limit: int = Query(10, ge=1, le=100),
     installed_only: bool = Query(False),
     candidates: list[str] | None = Query(None),
+    include_admin_view: bool = Query(
+        False, description="bh 页面用：组织管理员也搜得到本公司没分享给他的 skill（结果带 admin_view）。"
+        "ba 召回不要传——这些他装不了、读不到正文",
+    ),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
 ):
@@ -970,6 +1013,10 @@ async def search_skills(
             if repo.id not in seen_ids:
                 repos.append(repo)
                 seen_ids.add(repo.id)
+    # 和列表「组织」页签同一套补法，否则组织管理员一搜，列表里看得到的就没了
+    admin_view_ids = (
+        await _company_repos_for_org_admin(access, None, repos) if include_admin_view and not installed_only else set()
+    )
 
     candidate_set = {c for c in candidates if c} if candidates else None
 
@@ -1051,6 +1098,7 @@ async def search_skills(
             category=summary.category,
             install_count=summary.install_count,
             call_count=summary.call_count,
+            admin_view=repo.id in admin_view_ids,
         ))
     # total = 命中总数（截断前），供"共 N 个"/分页消费者；results 仍按 limit 截断。
     return SearchResponse(results=results, total=total)
@@ -1136,7 +1184,7 @@ async def get_skill(
     # 调用量统计整段失败都不能影响取 skill（Gitea 已成功返回）——record + 读取都吞掉。
     try:
         if not serving_placeholder:
-            await skill_stats.record_call(session, detail.id, detail.category or "")
+            await skill_stats.record_call(session, detail.id, detail.category or "", repo_id=view.repo.id)
             # 登录用户取真内容 → 记一次「最近使用」（首页个人化用）
             if access.user is not None:
                 await skill_stats.record_recent(
@@ -1145,6 +1193,7 @@ async def get_skill(
                     detail.id,
                     detail.display_name or detail.name,
                     detail.org_display_name or org,
+                    repo_id=view.repo.id,
                 )
         detail.call_count = (await skill_stats.call_counts(session, [detail.id])).get(detail.id, 0)
     except Exception:  # noqa: BLE001
@@ -2254,14 +2303,14 @@ async def download_skill(
     # 统计失败绝不影响下载（zip 已生成）：吞掉 + rollback。
     try:
         skill_id = f"{repo.owner_login}/{gitea_service.public_skill_name(repo.name)}"
-        await skill_stats.record_call(session, skill_id, gitea_service.repo_category(repo) or "")
+        await skill_stats.record_call(session, skill_id, gitea_service.repo_category(repo) or "", repo_id=repo.id)
         # 登录用户（含 BA 用其 PAT 代取）→ 记一次「最近使用」
         if access.user is not None:
             display, _ = gitea_service.split_repo_description(
                 repo.description, fallback=skill_name
             )
             await skill_stats.record_recent(
-                session, access.user.id, skill_id, display, repo.owner_display_name
+                session, access.user.id, skill_id, display, repo.owner_display_name, repo_id=repo.id
             )
     except Exception:  # noqa: BLE001
         await session.rollback()

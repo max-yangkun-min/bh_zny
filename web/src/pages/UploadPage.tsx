@@ -18,6 +18,10 @@ export default function UploadPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // 归属选择："" = 个人空间；否则是某个 org slug
   const [authorOrgs, setAuthorOrgs] = useState<OrgOption[]>([]);
+  // 组织用户不选（""）时后端落到本公司 org（create_skill 自动），不是个人空间——这一项要显示公司名
+  const [company, setCompany] = useState<OrgOption | null>(null);
+  // 归属还没拿到（或拿失败）时不能先显示「我的」：组织用户不选也会落到公司
+  const [orgsState, setOrgsState] = useState<"loading" | "ok" | "failed">("loading");
   const [targetOrg, setTargetOrg] = useState("");
 
   useEffect(() => {
@@ -25,18 +29,28 @@ export default function UploadPage() {
     const load = () => {
       fetchOrgs()
         .then((res) => {
-          setAuthorOrgs(
-            orgOptionsFromResponse(res).filter((o) => o.can_author || o.can_author_preset_skill),
-          );
+          const options = orgOptionsFromResponse(res);
+          setAuthorOrgs(options.filter((o) => o.can_author || o.can_author_preset_skill));
+          setCompany(options.find((o) => o.kind === "company") ?? null);
+          setOrgsState("ok");
         })
-        .catch(() => setAuthorOrgs([]));
+        .catch(() => {
+          setAuthorOrgs([]);
+          setCompany(null);
+          setOrgsState("failed");
+        });
     };
     load();
     window.addEventListener(ORG_MUTATION_EVENT, load);
     return () => window.removeEventListener(ORG_MUTATION_EVENT, load);
   }, [isLocal]);
 
-  const canSubmit = displayName.trim() && file && !saving;
+  const canSubmit = displayName.trim() && file && !saving && (isLocal || orgsState !== "loading");
+  const defaultTargetLabel =
+    orgsState === "loading" ? "加载中…"
+    : company ? `${company.display_name}（公司）`
+    : orgsState === "failed" ? "默认位置"
+    : "我的";
 
   function pickFile(f: File | null | undefined) {
     if (f && /\.zip$/i.test(f.name)) {
@@ -101,11 +115,21 @@ export default function UploadPage() {
               onChange={(e) => setTargetOrg(e.target.value)}
               className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
             >
-              <option value="">我的</option>
+              <option value="">{defaultTargetLabel}</option>
               {authorOrgs.filter((o) => !o.is_mine).map((o) => (
                 <option key={o.id} value={o.id}>{o.display_name}</option>
               ))}
             </select>
+            {orgsState === "failed" && targetOrg === "" && (
+              <p className="mt-1.5 text-xs text-gray-500">
+                归属信息没加载出来：组织用户的 skill 会归公司管理，个人用户的在你自己名下。
+              </p>
+            )}
+            {company && targetOrg === "" && (
+              <p className="mt-1.5 text-xs text-gray-500">
+                上传后归公司管理，先只有你自己能看到；要给同事用，在详情页「分享」给 Team 或全公司。
+              </p>
+            )}
           </div>
         )}
 
