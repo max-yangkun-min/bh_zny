@@ -412,11 +412,17 @@ export async function fetchSkillScopes(org: string, name: string): Promise<Skill
   return (await scopeRequest<{ scopes: SkillScope[] }>(`${skillPath(org, name)}/scopes`)).scopes;
 }
 
-export function grantSkillScope(org: string, name: string, target: ShareTarget): Promise<void> {
+/** 分享到一个范围，或改已分享范围的档位（同一个接口，幂等）。 */
+export function grantSkillScope(
+  org: string,
+  name: string,
+  target: ShareTarget,
+  permission: "read" | "write" = "read",
+): Promise<void> {
   return scopeRequest<void>(`${skillPath(org, name)}/scopes`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scope_type: target.scope_type, scope_id: target.scope_id, permission: "read" }),
+    body: JSON.stringify({ scope_type: target.scope_type, scope_id: target.scope_id, permission }),
   });
 }
 

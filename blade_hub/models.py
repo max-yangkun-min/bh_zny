@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -39,6 +41,9 @@ class SkillDetail(BaseModel):
     # can_manage 仍为真，不能拿它亮删除按钮。None = 沿用 can_manage（个人空间等）
     can_delete: bool | None = None
     can_set_preinstalled: bool = False  # 平台管理员 + 精选 org：可开关「预装」
+    # 我对它是哪一档：owner（能删、能改分享范围、能转让）/ write（分享给我可写：能改、能发新版本）
+    # / read。只描述关系，具体按钮仍按上面各 can_* 判
+    access_level: Literal["owner", "write", "read"] | None = None
     updated_at: str | None = None  # Gitea repo 最后更新时间（详情页「更新 X 天前」用）
     install_count: int = 0  # = Gitea stars_count（star==安装），图里「安装数」读这个
     call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填

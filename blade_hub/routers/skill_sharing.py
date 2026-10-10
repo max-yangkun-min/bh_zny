@@ -15,6 +15,7 @@ Team、自己的公司——和飞书云文档一样，只能发到自己在的�
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -50,6 +51,9 @@ class ShareTarget(BaseModel):
     scope_type: str  # team | org
     scope_id: str
     name: str | None  # 已不在的 Team 取不到名字
+    # 能不能给「可写」：bo 投影了这个范围的写团队才行（老 bo 没有）。列表 / 范围行上的值
+    # 只给前端决定亮不亮「可写」，接口授权时会再查一次
+    writable: bool = False
 
 
 class ShareTargetsResponse(BaseModel):
@@ -78,6 +82,20 @@ def _admin_token() -> str:
 
 def _teams_of(m: Memberships | None) -> dict[str, str]:
     return {t.id.lower(): t.name for t in m.teams if t.kind == "team"} if m else {}
+
+
+async def _writable(access: SkillsAccess, scope_type: str, scope_id: str) -> bool:
+    """bo 有没有为这个范围投影写团队。查不了（没配 admin token / Gitea 出错）按没有算。"""
+    token = settings.gitea_admin_token
+    if not token:
+        return False
+    org = gitea_service.company_org_slug(access.tenant.org_id or "")
+    team = gitea_service.COMPANY_ALL_TEAM if scope_type == "org" else gitea_service.team_slug(scope_id)
+    try:
+        return await access.client.find_team_id(org, skill_scopes.write_team(team), token=token) is not None
+    except GiteaError:
+        logger.warning("查写团队失败 %s/%s", org, team, exc_info=True)
+        return False
 
 
 async def _company_name(access: SkillsAccess) -> str | None:
@@ -142,9 +160,10 @@ async def _migrate_first(
     my_org = (access.tenant.org_id or "").lower()
     if m is not None and (m.org_id or "").lower() != my_org:
         raise HTTPException(status_code=403, detail="你已不在令牌里的这家公司，请重新登录")
-    if body.permission != "read":
-        raise HTTPException(status_code=400, detail="暂时只支持「可读」分享")
     sid = body.scope_id.strip().lower()
+    if body.permission == "write" and not await _writable(access, body.scope_type, sid):
+        # 搬过去就不搬回来：可写做不成要在搬之前说
+        raise HTTPException(status_code=400, detail=skill_scopes.NO_WRITE_TEAM)
     if body.scope_type == "org" and sid != my_org:
         raise HTTPException(status_code=400, detail="不能分享到别的公司")
     if body.scope_type == "team":
@@ -233,7 +252,10 @@ async def share_targets(access: SkillsAccess = Depends(require_skills_write)):
         ShareTarget(scope_type="team", scope_id=tid, name=name)
         for tid, name in sorted(_teams_of(m).items(), key=lambda kv: kv[1])
     ]
-    return ShareTargetsResponse(targets=targets)
+    flags = await asyncio.gather(*(_writable(access, t.scope_type, t.scope_id) for t in targets))
+    return ShareTargetsResponse(
+        targets=[t.model_copy(update={"writable": w}) for t, w in zip(targets, flags, strict=True)]
+    )
 
 
 @router.get("/{org}/{skill_name}/scopes", response_model=ScopeListResponse)
@@ -252,12 +274,13 @@ async def list_scopes(
     rows = await skill_scopes.list_for(session, repo.id)
     teams = _teams_of(m)
     company = await _company_name(access) if any(r.scope_type == "org" for r in rows) else None
+    flags = await asyncio.gather(*(_writable(access, r.scope_type, r.scope_id) for r in rows))
     return ScopeListResponse(scopes=[
         ScopeInfo(
             scope_type=r.scope_type, scope_id=r.scope_id, permission=r.permission,
-            name=company if r.scope_type == "org" else teams.get(r.scope_id),
+            name=company if r.scope_type == "org" else teams.get(r.scope_id), writable=w,
         )
-        for r in rows
+        for r, w in zip(rows, flags, strict=True)
     ])
 
 
@@ -269,7 +292,7 @@ async def grant_scope(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
 ):
-    """分享到一个 Team 或公司。幂等。"""
+    """分享到一个 Team 或公司，或改已分享范围的档位（可读 / 可写）。幂等。"""
     org = await _recovered_org(session, access, org, skill_name)
     repo = await _load_repo(access, org, skill_name)
     if skill_migrate.is_my_personal_skill(access, repo):
@@ -290,9 +313,10 @@ async def grant_scope(
                 reason="not_in_team", **target,
             )
             raise HTTPException(status_code=403, detail="只能分享到你所在的 Team")
+    before: str | None = None
     try:
         token = _admin_token()  # 没配也算一次失败的尝试，要留痕
-        await skill_scopes.grant(
+        before = await skill_scopes.grant(
             session, access.client, token, repo,
             scope_type=body.scope_type, scope_id=body.scope_id,
             permission=body.permission, granted_by=access.user.id,
@@ -308,7 +332,14 @@ async def grant_scope(
             error=str(exc)[:200], **target,
         )
         await _fail(session, exc, "分享", org, skill_name)
-    await skill_audit.record("skill.scope.grant", session=session, actor=access.user.id, repo=repo, **target)
+    if before is not None and before != body.permission:
+        # 改档位（可读 ↔ 可写）单独一类，审计页一眼能看出是谁把谁升成了可写
+        await skill_audit.record(
+            "skill.scope.permission", session=session, actor=access.user.id, repo=repo,
+            previous_permission=before, **target,
+        )
+    else:
+        await skill_audit.record("skill.scope.grant", session=session, actor=access.user.id, repo=repo, **target)
 
 
 @router.delete("/{org}/{skill_name}/scopes/{scope_type}/{scope_id}", status_code=204)

@@ -176,6 +176,7 @@ export interface SkillDetail {
   admin_view?: boolean; // 组织管理员靠 admin token 才读到的（没分享给他）：装 / fork 用他自己的 PAT 会失败，不亮
   can_delete?: boolean | null; // 公司 skill 才有：只有 owner / 组织管理员能删；空则沿用 can_manage
   can_set_preinstalled?: boolean; // 平台管理员 + 精选 org：可开关「预装」
+  access_level?: "owner" | "write" | "read" | null; // 我对它是哪一档；write = 分享给我可写
   updated_at?: string | null; // Gitea repo 最后更新时间
   install_count?: number; // = Gitea stars（star==安装），「安装数」
   call_count?: number; // 累计调用量（getcontent 命中数）
@@ -246,6 +247,7 @@ export interface ShareTarget {
   scope_type: "team" | "org";
   scope_id: string;
   name: string | null; // 我已不在的 Team 取不到名字
+  writable?: boolean; // 统一登录服务投影了这个范围的写团队，才能选「可写」
 }
 
 export interface SkillScope extends ShareTarget {

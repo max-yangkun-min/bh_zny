@@ -357,3 +357,160 @@ async def test_alignment_retries_when_the_name_is_replaced_again(session):
     c = _SwapsMidway({"t-3f2a9c1e7b44": 7}, ids=(1, *range(10, 40)))
     with pytest.raises(GiteaError):
         await _grant(session, c)
+
+
+# ---- 可写（bo 写团队 t-<id>-rw / all-rw）----
+
+def _rw():
+    return _Client({"t-3f2a9c1e7b44": 7, "t-3f2a9c1e7b44-rw": 17, "all": 9, "all-rw": 19})
+
+
+async def test_write_grant_adds_both_teams_and_downgrade_removes_only_the_write_team(session):
+    c = _rw()
+    assert await skill_scopes.grant(
+        session, c, "ADMIN", _repo(), scope_type="team", scope_id=TEAM, permission="write", granted_by="u1"
+    ) is None
+    assert c.calls == [("add", 7, "org-o28", "skill--demo", "ADMIN"), ("add", 17, "org-o28", "skill--demo", "ADMIN")]
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["write"]
+
+    c.calls.clear()
+    before = await skill_scopes.grant(
+        session, c, "ADMIN", _repo(), scope_type="team", scope_id=TEAM, permission="read", granted_by="u1"
+    )
+    assert before == "write"
+    # 降级：先撤写团队，读不断
+    assert c.calls[0] == ("remove", 17, "org-o28", "skill--demo", "ADMIN")
+    assert ("remove", 7, "org-o28", "skill--demo", "ADMIN") not in c.calls
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["read"]
+
+    c.calls.clear()
+    assert await skill_scopes.grant(
+        session, c, "ADMIN", _repo(), scope_type="team", scope_id=TEAM, permission="write", granted_by="u1"
+    ) == "read"
+    assert ("add", 17, "org-o28", "skill--demo", "ADMIN") in c.calls
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["write"]
+
+
+async def test_company_read_plus_team_write_is_a_legal_combination(session):
+    c = _rw()
+    await _grant(session, c, scope_type="org", scope_id="o28")
+    await _grant(session, c, permission="write")
+    rows = await skill_scopes.list_for(session, 1)
+    assert [(r.scope_type, r.permission) for r in rows] == [("org", "read"), ("team", "write")]
+    assert ("add", 19, "org-o28", "skill--demo", "ADMIN") not in c.calls  # 全公司没给写
+
+
+async def test_revoke_of_a_write_scope_removes_the_write_team_first(session):
+    c = _rw()
+    await _grant(session, c, permission="write")
+    c.calls.clear()
+    await _revoke(session, c)
+    assert [x[:2] for x in c.calls] == [("remove", 17), ("remove", 7)]
+    assert await skill_scopes.list_for(session, 1) == []
+
+
+async def test_write_needs_the_bo_write_team(session):
+    c = _teams()  # 老 bo：没有 -rw 团队
+    with pytest.raises(ScopeError, match="可写"):
+        await _grant(session, c, permission="write")
+    assert c.calls == [] and await skill_scopes.list_for(session, 1) == []
+    await _grant(session, c)  # 可读照常
+    with pytest.raises(ScopeError, match="可写"):  # 已有的可读行升级也拦住，档位不变
+        await _grant(session, c, permission="write")
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["read"]
+
+
+async def test_failed_upgrade_reverts_the_books_only_when_gitea_is_known_clean(session):
+    c = _rw()
+    await _grant(session, c)
+
+    class WriteAddFails(_Client):
+        async def add_team_repo(self, team_id, org, repo, *, token):
+            if team_id == 17:
+                raise GiteaError(0, "timeout")
+            self.calls.append(("add", team_id, org, repo, token))
+
+    wf = WriteAddFails(c.teams)
+    with pytest.raises(GiteaError):
+        await _grant(session, wf, permission="write")
+    assert ("remove", 17, "org-o28", "skill--demo", "ADMIN") in wf.calls
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["read"]
+
+    class AllFail(_Client):
+        async def add_team_repo(self, team_id, org, repo, *, token):
+            if team_id == 17:
+                raise GiteaError(0, "timeout")
+
+        async def remove_team_repo(self, *a, **kw):
+            raise GiteaError(500, "down")
+
+    with pytest.raises(GiteaError):  # 撤也撤不掉：账上保留可写（只比 Gitea 高）
+        await _grant(session, AllFail(c.teams), permission="write")
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["write"]
+
+
+async def test_failed_new_write_grant_undoes_both_teams_before_dropping_the_row(session):
+    class WriteAddFails(_Client):
+        async def add_team_repo(self, team_id, org, repo, *, token):
+            self.calls.append(("add", team_id, org, repo, token))
+            if team_id == 17:
+                raise GiteaError(0, "timeout")
+
+    c = WriteAddFails(_rw().teams)
+    with pytest.raises(GiteaError):
+        await _grant(session, c, permission="write")
+    removed = [x[1] for x in c.calls if x[0] == "remove"]
+    assert removed == [17, 7]
+    assert await skill_scopes.list_for(session, 1) == []
+
+
+async def test_downgrade_keeps_write_in_the_books_when_the_write_team_cannot_be_cleared(session):
+    c = _rw()
+    await _grant(session, c, permission="write")
+    c.fail = GiteaError(500, "down")
+    with pytest.raises(GiteaError):
+        await _grant(session, c, permission="read")
+    assert [r.permission for r in await skill_scopes.list_for(session, 1)] == ["write"]
+
+
+async def test_replacement_is_aligned_with_its_own_write_level(session):
+    c = _rw()
+    c.now_id["skill--demo"] = 2
+    await _grant(session, c, _repo(rid=2))  # 替身自己账上只有可读
+    c.now_id["skill--demo"] = 1
+
+    class Swap(_Client):
+        async def add_team_repo(self, team_id, org, repo, *, token):
+            self.calls.append(("add", team_id, org, repo, token))
+            if team_id == 17:
+                self.now_id["skill--demo"] = 2  # 授完写团队那一刻，名字下换成了替身
+
+    s = Swap(c.teams)
+    with pytest.raises(ScopeError):
+        await _grant(session, s, permission="write")
+    # 替身只有可读：写团队要撤掉，读团队保留
+    assert s.calls[-1][:2] == ("remove", 17)
+    assert await skill_scopes.list_for(session, 1) == []
+
+
+async def test_failed_write_grant_realigns_a_replacement_it_touched(session):
+    c = _rw()
+    c.now_id["skill--demo"] = 2
+    await _grant(session, c, _repo(rid=2), permission="write")  # 替身自己是可写
+    c.now_id["skill--demo"] = 1
+    c.calls.clear()
+
+    class SwapThenFail(_Client):
+        async def add_team_repo(self, team_id, org, repo, *, token):
+            self.calls.append(("add", team_id, org, repo, token))
+            if team_id == 17 and self.now_id.get("skill--demo", 1) == 1:
+                self.now_id["skill--demo"] = 2  # 加写团队时名字下换成了替身，这一下还失败了
+                raise GiteaError(0, "timeout")
+
+    s = SwapThenFail(c.teams)
+    with pytest.raises(GiteaError):
+        await _grant(session, s, permission="write")
+    # 补救撤掉了替身的两个团队，随后按替身的账（可写）重新授上
+    assert [x[:2] for x in s.calls[-2:]] == [("add", 7), ("add", 17)]
+    assert await skill_scopes.list_for(session, 1) == []
+    assert [r.permission for r in await skill_scopes.list_for(session, 2)] == ["write"]

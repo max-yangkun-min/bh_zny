@@ -1,6 +1,9 @@
 """skill 分享范围：记账（skill_scopes）+ 同步到 Gitea 团队。
 
 分享 = 把公司 org 里的仓库加进 bo 投影的团队：Team → ``t-<id>``，公司 → ``all``。
+可写再多加进对应的写团队（``t-<id>-rw`` / ``all-rw``，bo 投影，成员与只读团队相同）——
+Gitea 的团队权限是团队级的，同一个范围要一读一写两个团队，仓库加进哪个决定这个范围对它
+是只读还是可写。可写的仓库两个团队都在：降级只撤写团队，读不断。
 仓库不动、id 不变、owner 不变。全程用 bh 的 admin token——owner 只是仓库的协作者，
 动不了 org 的团队。
 
@@ -14,6 +17,9 @@
   授权：先记账并提交，再动 Gitea；Gitea 失败时先撤掉 Gitea 那边（响应丢了不代表没
         生效），撤成功才把刚记的那行删掉，撤不掉就留着。
   撤回：先动 Gitea，再销账。
+  升级（可读→可写）：先把账改成可写，再加写团队；失败时撤写团队成功才把账改回可读。
+  降级（可写→可读）：先撤写团队，再改账。
+  —— 账上的档位只会比 Gitea 高，不会比 Gitea 低。
 账上多出来的行用户看得见、能再撤一次；Gitea 里多出来的授权没人知道，所以不允许。
 """
 
@@ -37,6 +43,7 @@ from .skill_acl_models import SkillScope
 logger = logging.getLogger(__name__)
 
 SCOPE_TYPES = ("team", "org")
+PERMISSIONS = ("read", "write")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -81,6 +88,12 @@ class _Replaced(ScopeError):
 
 
 _CHANGED = "这个 skill 刚刚发生了变化，请刷新后重试"
+NO_WRITE_TEAM = "这个范围还不支持「可写」：统一登录服务还没投影可写团队（需升级统一登录服务），先用「可读」"
+
+
+def write_team(read_team: str) -> str:
+    """只读团队对应的写团队名，与 bo 的 GiteaWriteTeam 一致。"""
+    return read_team + "-rw"
 
 
 def _normalize(repo: GiteaRepo, scope_type: str, scope_id: str) -> tuple[str, str, str]:
@@ -129,11 +142,12 @@ async def _is_current(client: GiteaClient, admin_token: str, repo: GiteaRepo) ->
 
 async def _align_with_books(
     session: AsyncSession, client: GiteaClient, admin_token: str,
-    team_id: int, repo: GiteaRepo, scope_type: str, sid: str,
+    team_id: int, write_id: int | None, repo: GiteaRepo, scope_type: str, sid: str,
 ) -> None:
     """名字在操作途中被别的仓库顶替了：我们按名字动的那一下落在了替身上。
 
-    让 Gitea 回到替身自己的账：替身账上有这个范围就保证授着，没有就保证没授。
+    让 Gitea 回到替身自己的账：替身账上有这个范围就保证授着（可写的连写团队一起），
+    没有就保证两个团队都没授。
     """
     org = repo.owner_login
     # 对齐这一下也是按名字动的，动完要确认名字下还是刚才对照的那个仓库；又换了就重来。
@@ -142,26 +156,46 @@ async def _align_with_books(
         now = await client.get_repo(org, repo.name, token=admin_token)
         if now is None:
             return  # 名字下已经没有仓库，不可能授着权
-        if (await session.exec(_target(now.id, scope_type, sid))).first() is not None:
+        row = (await session.exec(_target(now.id, scope_type, sid))).first()
+        if row is not None:
             await client.add_team_repo(team_id, org, repo.name, token=admin_token)
         else:
             await client.remove_team_repo(team_id, org, repo.name, token=admin_token)
+        if write_id is not None:
+            if row is not None and row.permission == "write":
+                await client.add_team_repo(write_id, org, repo.name, token=admin_token)
+            else:
+                await client.remove_team_repo(write_id, org, repo.name, token=admin_token)
         after = await client.get_repo(org, repo.name, token=admin_token)
         if after is None or after.id == now.id:
             return
     raise GiteaError(0, f"{org}/{repo.name} 在分享操作期间被反复重建，无法确认授权状态")
 
 
+async def _set_permission(session: AsyncSession, row: SkillScope, permission: str) -> None:
+    row.permission = permission
+    session.add(row)
+    await session.commit()
+
+
+async def _remove_quietly(client: GiteaClient, team_id: int, org: str, name: str, token: str) -> None:
+    """撤掉；仓库 / 团队已经没了算撤成功。"""
+    try:
+        await client.remove_team_repo(team_id, org, name, token=token)
+    except GiteaNotFound:
+        pass
+
+
 async def grant(
     session: AsyncSession, client: GiteaClient, admin_token: str, repo: GiteaRepo, *,
     scope_type: str, scope_id: str, permission: str, granted_by: str,
     still_allowed=None,
-) -> None:
-    """分享到一个 Team 或公司。重复分享、并发分享都幂等。Gitea 调用失败原样抛出。"""
+) -> str | None:
+    """分享到一个 Team 或公司，或改已有范围的档位（可读 / 可写）。重复分享、并发分享都幂等。
+    Gitea 调用失败原样抛出。返回改之前的档位（新分享为 None），审计用。"""
     name, sid, team = _normalize(repo, scope_type, scope_id)
-    if permission != "read":
-        # ponytail: 可写要 bo 先投影写团队（t-xxx-rw / all-rw），那之前只开可读
-        raise ScopeError("暂时只支持「可读」分享")
+    if permission not in PERMISSIONS:
+        raise ScopeError(f"不支持的权限：{permission}")
     org = repo.owner_login
     async with _serialized(repo):
         if not await _is_current(client, admin_token, repo):
@@ -172,44 +206,124 @@ async def grant(
         team_id = await client.find_team_id(org, team, token=admin_token)
         if team_id is None:
             raise ScopeError("这个 Team 还没同步过来，请稍后再试")
+        write_id = await client.find_team_id(org, write_team(team), token=admin_token)
 
         target = _target(repo.id, scope_type, sid)
-        created = False
-        if (await session.exec(target)).first() is None:
-            session.add(SkillScope(
+        row = (await session.exec(target)).first()
+        before = row.permission if row is not None else None
+        if permission == "write" and write_id is None:
+            raise ScopeError(NO_WRITE_TEAM)
+        if row is None:
+            row = SkillScope(
                 repo_id=repo.id, skill_org=org.lower(), skill_name=name.lower(),
                 scope_type=scope_type, scope_id=sid, permission=permission, granted_by=granted_by,
-            ))
+            )
+            session.add(row)
             try:
                 await session.commit()
-                created = True
             except IntegrityError:  # 并发的另一个请求先记上了，当作已有
                 await session.rollback()
-        try:
-            await client.add_team_repo(team_id, org, repo.name, token=admin_token)
-        except Exception:
-            # 重复授权（行是以前记的）失败时不撤：那行对应的授权本来就该在
-            if created:
-                # 失败不等于没生效：请求到了、响应丢了（超时 / 断线）时 Gitea 里已经授上了。
-                # 所以先把 Gitea 那边撤掉（本就没授上时是空操作），撤成功才销账；
-                # 撤也失败就留着这行——账上多一行用户看得见、能再撤，反过来不行。
-                try:
-                    await client.remove_team_repo(team_id, org, repo.name, token=admin_token)
-                except GiteaNotFound:
-                    pass  # 仓库 / 团队没了，不可能授着权
-                except Exception:  # noqa: BLE001
-                    logger.warning(
-                        "分享失败且无法确认 Gitea 状态，保留范围记录 %s/%s → %s:%s",
-                        org, name, scope_type, sid, exc_info=True,
-                    )
-                    raise
-                await _delete(session, target)
-            raise
+                row = (await session.exec(target)).first()
+                if row is None:  # 记上那行的请求又被撤回了：这次没授出去，别报成功
+                    raise _Replaced(_CHANGED)
+                before = row.permission
+            else:
+                await _realign_on_failure(
+                    _grant_new(session, client, admin_token, repo, target, team_id, write_id, permission),
+                    session, client, admin_token, team_id, write_id, repo, scope_type, sid, target,
+                )
+                before = None
+                row = None  # 已处理完
+        if row is not None:
+            await _realign_on_failure(
+                _regrant(session, client, admin_token, repo, row, team_id, write_id, permission),
+                session, client, admin_token, team_id, write_id, repo, scope_type, sid, target,
+            )
         # 开头核对过，但仓库的删除 / 新建不走这把锁：核对之后仍可能被顶替，再对一次
         if not await _is_current(client, admin_token, repo):
-            await _align_with_books(session, client, admin_token, team_id, repo, scope_type, sid)
+            await _align_with_books(session, client, admin_token, team_id, write_id, repo, scope_type, sid)
             await _delete(session, target)  # 原仓库已不在，它的行没有意义了
             raise _Replaced(_CHANGED)
+        return before
+
+
+async def _realign_on_failure(
+    step, session: AsyncSession, client: GiteaClient, admin_token: str,
+    team_id: int, write_id: int | None, repo: GiteaRepo, scope_type: str, sid: str, target,
+) -> None:
+    """失败路径上的补救（撤 Gitea、回账）也是按名字动的：途中名字被顶替的话，动到的是替身。
+    失败后再核对一次，被顶替了就让替身按它自己的账对齐，原仓库的行销掉。补救本身再失败
+    不盖掉原来的错误。"""
+    try:
+        await step
+    except Exception:
+        with contextlib.suppress(Exception):
+            if not await _is_current(client, admin_token, repo):
+                await _align_with_books(session, client, admin_token, team_id, write_id, repo, scope_type, sid)
+                await _delete(session, target)
+        raise
+
+
+async def _grant_new(
+    session: AsyncSession, client: GiteaClient, admin_token: str, repo: GiteaRepo,
+    target, team_id: int, write_id: int | None, permission: str,
+) -> None:
+    """刚记上一行：按它授 Gitea。失败时撤回 Gitea 那边，撤成功才销账。"""
+    org = repo.owner_login
+    try:
+        await client.add_team_repo(team_id, org, repo.name, token=admin_token)
+        if permission == "write":
+            assert write_id is not None
+            await client.add_team_repo(write_id, org, repo.name, token=admin_token)
+    except Exception:
+        # 失败不等于没生效：请求到了、响应丢了（超时 / 断线）时 Gitea 里已经授上了。
+        # 所以先把 Gitea 那边撤掉（本就没授上时是空操作），撤成功才销账；
+        # 撤也失败就留着这行——账上多一行用户看得见、能再撤，反过来不行。
+        try:
+            if permission == "write":
+                assert write_id is not None
+                await _remove_quietly(client, write_id, org, repo.name, admin_token)
+            await _remove_quietly(client, team_id, org, repo.name, admin_token)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "分享失败且无法确认 Gitea 状态，保留范围记录 %s/%s", org, repo.name, exc_info=True,
+            )
+            raise
+        await _delete(session, target)
+        raise
+
+
+async def _regrant(
+    session: AsyncSession, client: GiteaClient, admin_token: str, repo: GiteaRepo,
+    row: SkillScope, team_id: int, write_id: int | None, permission: str,
+) -> None:
+    """已有这一行：补授（幂等）并按需升 / 降档。账上的档位只会比 Gitea 高。"""
+    org = repo.owner_login
+    if permission == "write" and row.permission != "write":
+        assert write_id is not None
+        await _set_permission(session, row, "write")  # 先记账
+        try:
+            await client.add_team_repo(team_id, org, repo.name, token=admin_token)
+            await client.add_team_repo(write_id, org, repo.name, token=admin_token)
+        except Exception:
+            try:
+                await _remove_quietly(client, write_id, org, repo.name, admin_token)
+            except Exception:  # noqa: BLE001
+                logger.warning("升为可写失败且无法确认 Gitea 状态，账上保留可写 %s/%s", org, repo.name, exc_info=True)
+                raise
+            await _set_permission(session, row, "read")
+            raise
+        return
+    if permission == "read" and row.permission == "write":
+        if write_id is not None:  # 写团队都没了（bo 退回老版本）：不可能授着写
+            await _remove_quietly(client, write_id, org, repo.name, admin_token)  # 先撤 Gitea
+        await client.add_team_repo(team_id, org, repo.name, token=admin_token)
+        await _set_permission(session, row, "read")
+        return
+    # 档位不变：重复授权。失败时不撤——那行对应的授权本来就该在
+    await client.add_team_repo(team_id, org, repo.name, token=admin_token)
+    if row.permission == "write" and write_id is not None:
+        await client.add_team_repo(write_id, org, repo.name, token=admin_token)
 
 
 async def revoke(
@@ -228,13 +342,14 @@ async def revoke(
         if still_allowed is not None and not await still_allowed():
             raise _Replaced(_CHANGED)
         team_id = await client.find_team_id(org, team, token=admin_token)
+        write_id = await client.find_team_id(org, write_team(team), token=admin_token)
+        # 写团队先撤：中途失败时留下的是"只读还在"，不会是"可写还在、账却要销"
+        if write_id is not None:
+            await _remove_quietly(client, write_id, org, repo.name, admin_token)
         if team_id is not None:
-            try:
-                await client.remove_team_repo(team_id, org, repo.name, token=admin_token)
-            except GiteaNotFound:
-                pass
-            if not await _is_current(client, admin_token, repo):
-                await _align_with_books(session, client, admin_token, team_id, repo, scope_type, sid)
+            await _remove_quietly(client, team_id, org, repo.name, admin_token)
+        if team_id is not None and not await _is_current(client, admin_token, repo):
+            await _align_with_books(session, client, admin_token, team_id, write_id, repo, scope_type, sid)
         await _delete(session, target)
 
 

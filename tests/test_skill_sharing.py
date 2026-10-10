@@ -1358,3 +1358,72 @@ def _org_admin_down(client):
     access = _org_admin(client)
     _dir["sub-u7"] = _DOWN
     return access
+
+
+# ---- 可写分享 ----
+
+class _RwClient(_Client):
+    async def find_team_id(self, org, name, *, token):
+        return {"t-3f2a9c1e7b44": 7, "t-3f2a9c1e7b44-rw": 17, "all": 9, "all-rw": 19}.get(name)
+
+
+async def test_owner_grants_write_then_changes_level_and_each_change_is_audited(session):
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+    c = _RwClient()
+    await api.grant_scope("org-o28", "demo", _body("org", "o28"), _access(c), session)  # 全公司可读
+    await api.grant_scope("org-o28", "demo", _body(permission="write"), _access(c), session)  # Team 可写
+    assert c.calls == [("add", 9, "ADMIN"), ("add", 7, "ADMIN"), ("add", 17, "ADMIN")]
+    got = (await api.list_scopes("org-o28", "demo", _access(c), session)).scopes
+    assert [(s.scope_type, s.permission, s.writable) for s in got] == [("org", "read", True), ("team", "write", True)]
+
+    await api.grant_scope("org-o28", "demo", _body(permission="read"), _access(c), session)  # 降回可读
+    assert c.calls[-2:] == [("remove", 17, "ADMIN"), ("add", 7, "ADMIN")]
+    rows = (await session.exec(select(SkillAudit).order_by(SkillAudit.id))).all()
+    assert [r.action for r in rows] == ["skill.scope.grant", "skill.scope.grant", "skill.scope.permission"]
+    assert '"previous_permission": "write"' in rows[-1].detail and '"permission": "read"' in rows[-1].detail
+
+    await api.revoke_scope("org-o28", "demo", "team", T1, _access(c), session)
+    assert c.calls[-2:] == [("remove", 17, "ADMIN"), ("remove", 7, "ADMIN")]
+
+
+async def test_write_is_refused_with_a_clear_reason_on_an_old_bo(session):
+    await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
+    c = _Client()  # 没有 -rw 团队
+    with pytest.raises(HTTPException) as exc:
+        await api.grant_scope("org-o28", "demo", _body(permission="write"), _access(c), session)
+    assert exc.value.status_code == 400 and "可写" in exc.value.detail
+    assert c.calls == []
+    assert [(t.scope_type, t.writable) for t in (await api.share_targets(_access(c))).targets] == [
+        ("org", False), ("team", False),
+    ]
+    assert [t.writable for t in (await api.share_targets(_access(_RwClient()))).targets] == [True, True]
+
+
+async def test_personal_skill_is_not_moved_when_write_cannot_be_granted(session, monkeypatch):
+    moved: list[int] = []
+
+    async def _into(*a, **kw):
+        moved.append(1)
+        raise AssertionError("不该迁移")
+
+    monkeypatch.setattr(api.skill_migrate, "into_company", _into)
+    monkeypatch.setattr(api.skill_migrate, "is_my_personal_skill", lambda access, repo: True)
+    with pytest.raises(HTTPException) as exc:
+        await api.grant_scope("alice", "demo", _body("org", "o28", permission="write"), _access(_Client()), session)
+    assert exc.value.status_code == 400 and "可写" in exc.value.detail and moved == []
+
+
+def test_detail_tells_owner_writer_and_reader_apart(monkeypatch):
+    from blade_hub.models import SkillDetail
+
+    def _d(**kw):
+        return SkillDetail(id="org-o28/demo", name="demo", description="", content="", **kw)
+
+    a = _access(_Client())
+    assert skills_api._limit_scope_panel(_d(is_owner=True, can_manage=True), a).access_level == "owner"
+    w = skills_api._limit_scope_panel(_d(is_owner=False, can_manage=True), a)
+    assert w.access_level == "write" and not w.can_manage_scopes and not w.can_transfer and w.can_delete is False
+    assert skills_api._limit_scope_panel(_d(is_owner=False, can_manage=False), a).access_level == "read"
+    # 精选上平台管理员的 can_manage 是提权来的，不是「分享给我可写」
+    preset = SkillDetail(id="pool-p1/demo", name="demo", description="", content="", is_owner=False, can_manage=True)
+    assert skills_api._limit_scope_panel(preset, a).access_level == "read"

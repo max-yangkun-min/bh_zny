@@ -72,6 +72,7 @@ export default function ScopeDialog({
   }, [skillOrg, skillName, transferOnly]);
 
   const shared = new Set(scopes.map(keyOf));
+  const levelOf = new Map(scopes.map((s) => [keyOf(s), s.permission]));
   const offered = new Set(targets.map(keyOf));
   // 公司在前、Team 在后；分享过但我已不在的 Team 排最后
   const rows: (ShareTarget & { left: boolean })[] = [
@@ -79,13 +80,15 @@ export default function ScopeDialog({
     ...scopes.filter((s) => !offered.has(keyOf(s))).map((s) => ({ ...s, left: true })),
   ];
 
-  const toggle = async (row: ShareTarget, on: boolean) => {
+  // on：勾上 / 取消；permission：只改已分享范围的档位
+  const toggle = async (row: ShareTarget, on: boolean, permission: "read" | "write" = "read") => {
     setBusy(keyOf(row));
     opSeq.current++;
     setError(null);
     let failed = false;
     try {
-      await (on ? grantSkillScope : revokeSkillScope)(skillOrg, skillName, row);
+      if (on) await grantSkillScope(skillOrg, skillName, row, permission);
+      else await revokeSkillScope(skillOrg, skillName, row);
     } catch (err) {
       failed = true;
       setError(err instanceof Error ? err.message : on ? "分享失败" : "撤回失败");
@@ -126,7 +129,7 @@ export default function ScopeDialog({
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-gray-50">{transferOnly ? "转让 owner" : "分享范围"}</h2>
             <p className="text-xs text-gray-500 truncate">
-              {transferOnly ? "以组织管理员身份代行：把这个 Skill 交给公司里的另一个人" : "勾选的 Team 或公司里的人可以查看、安装这个 Skill"}
+              {transferOnly ? "以组织管理员身份代行：把这个 Skill 交给公司里的另一个人" : "勾选的 Team 或公司里的人可以查看、安装；设为「可写」的还能修改、发新版本"}
             </p>
           </div>
           <button onClick={onClose} aria-label="关闭" className="p-1 text-gray-400 hover:text-gray-200 transition-colors">
@@ -171,7 +174,26 @@ export default function ScopeDialog({
                         </span>
                         {row.left && <span className="block text-xs text-gray-500">你已不在这个 Team，只能撤回</span>}
                       </span>
-                      {on && <span className="text-xs text-gray-500">可读</span>}
+                      {on && (
+                        // 可写 = 对方能改、能发新版本；删除、改分享范围、转让仍只有 owner
+                        <select
+                          aria-label={`${row.scope_type === "org" ? "全公司" : (row.name ?? "Team")}的权限`}
+                          value={levelOf.get(k) ?? "read"}
+                          disabled={busy !== null || row.left}
+                          title={row.left ? "你已不在这个 Team，只能撤回" : undefined}
+                          onChange={(e) => void toggle(row, true, e.target.value as "read" | "write")}
+                          className="bg-gray-800 border border-gray-700 rounded-md px-1.5 py-0.5 text-xs text-gray-200"
+                        >
+                          <option value="read">可读</option>
+                          <option
+                            value="write"
+                            disabled={!row.writable && levelOf.get(k) !== "write"}
+                            title={row.writable ? undefined : "统一登录服务还不支持可写分享，需升级后才能选"}
+                          >
+                            可写{!row.writable && levelOf.get(k) !== "write" ? "（暂不可用）" : ""}
+                          </option>
+                        </select>
+                      )}
                       {/* 处理中也保留勾选框（禁用），转圈图标放旁边：换掉它会丢键盘焦点，
                           列表里勾选框的个数和顺序也跟着变 */}
                       {busy === k && <Loader2 className="w-4 h-4 animate-spin text-gray-400" aria-hidden />}
@@ -194,7 +216,7 @@ export default function ScopeDialog({
 
         {!transferOnly && (
         <p className="px-5 py-3 border-t border-gray-800 text-xs text-gray-500">
-          都不勾就不对 Team 和公司开放。Team 和全公司互不包含，可以同时勾。分享后此 Skill 由公司管理，你离开公司后公司仍保留一份。
+          都不勾就不对 Team 和公司开放。Team 和全公司互不包含，可以同时勾（比如全公司可读、某个 Team 可写）。删除、改分享范围和转让只有 owner 能做。分享后此 Skill 由公司管理，你离开公司后公司仍保留一份。
         </p>
         )}
 

@@ -58,7 +58,7 @@ class SkillScope(SQLModel, table=True):
     skill_name: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # 小写，对外名
     scope_type: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # team | org
     scope_id: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bo 的 team id / org id
-    permission: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # read（write 待 bo 写团队）
+    permission: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # read / write（write = 再加进 bo 的写团队 -rw）
     granted_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
     created_at: str = Field(
         default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False)

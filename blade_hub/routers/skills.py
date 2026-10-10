@@ -397,7 +397,7 @@ def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail
         and settings.gitea_admin_token
     ):
         # 组织用户自己名下的 skill：也能分享——第一次分享时会迁进公司（skill_migrate）
-        return detail.model_copy(update={"can_manage_scopes": True})
+        return detail.model_copy(update={"can_manage_scopes": True, "access_level": "owner"})
     mine = gitea_service.company_org_slug(access.tenant.org_id or "")
     in_my_company = (
         bool(access.tenant.org_id)
@@ -411,7 +411,12 @@ def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail
     can_transfer = in_my_company and gitea_service.is_company_org(org) and (
         (detail.can_manage_scopes and detail.owner_recorded) or access.tenant.is_org_admin
     )
-    update = {"can_manage_scopes": detail.can_manage_scopes and in_my_company, "can_transfer": can_transfer}
+    update = {
+        "can_manage_scopes": detail.can_manage_scopes and in_my_company, "can_transfer": can_transfer,
+        # write 只指「公司 skill 分享给我可写」：精选上平台管理员的 can_manage 是提权来的，不算
+        "access_level": "owner" if detail.is_owner is True
+        else "write" if detail.can_manage and gitea_service.is_company_org(org) else "read",
+    }
     if gitea_service.is_company_org(org):
         # 删除和转让同一批人：owner，或本公司的组织管理员。原 owner 转让后还有可写权限，别再亮删除
         update["can_delete"] = can_transfer

@@ -10,6 +10,7 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.delete": "删除",
   "skill.scope.grant": "分享",
   "skill.scope.revoke": "撤回分享",
+  "skill.scope.permission": "改分享权限",
   "skill.scope.list": "查看分享范围",
   "skill.transfer": "转让",
   "skill.migrate": "迁入公司",
@@ -38,6 +39,10 @@ function describe(e: SkillAuditEntry): string {
   const parts: string[] = [];
   if (d.scope_type === "org") parts.push("到全公司");
   if (d.scope_type === "team") parts.push(`到 Team ${String(d.scope_id).slice(0, 8)}`);
+  const level = (p: unknown) => (p === "write" ? "可写" : p === "read" ? "可读" : null);
+  if (typeof d.previous_permission === "string" && level(d.permission))
+    parts.push(`${level(d.previous_permission)} → ${level(d.permission)}`);
+  else if (level(d.permission) && e.action === "skill.scope.grant") parts.push(level(d.permission)!);
   if (typeof d.to === "string") parts.push(`给 ${d.to}`);
   if (typeof d.owner === "string") parts.push(`原 owner ${d.owner}`);
   if (typeof d.reason === "string") parts.push(`原因 ${d.reason}`);

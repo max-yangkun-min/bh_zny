@@ -370,6 +370,14 @@ export default function SkillDetailPage() {
                 未安装
               </span>
             ))}
+            {!isLocal && skill.access_level === "write" && (
+              <span
+                title="这个 Skill 分享给你「可写」：你能修改、发新版本；删除、改分享范围和转让只有 owner 能做"
+                className="flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/30 light:bg-sky-100 light:text-sky-700 light:border-sky-200"
+              >
+                可编辑
+              </span>
+            )}
             {skill.has_flow && (
               <span
                 title={FLOW_HINT}
@@ -414,7 +422,8 @@ export default function SkillDetailPage() {
                     <span className="text-xs text-gray-500">未分类</span>
                   )
                 )}
-                {skill.can_manage === true && (
+                {/* 改分类 = 改仓库设置，Gitea 要 admin；可写的人（含转让后降成可写的前任）只有 push，点了也是 403 */}
+                {skill.can_manage === true && skill.access_level !== "write" && (
                   <button
                     onClick={() => {
                       setCategoryInput(skill.category ?? "");
