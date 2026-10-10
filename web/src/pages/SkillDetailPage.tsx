@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
@@ -198,8 +198,11 @@ export default function SkillDetailPage() {
     }
   }
 
+  // 只认最后一次加载：先发的请求晚回来时不能覆盖页面，更不能把人跳回上一个 skill
+  const loadSeq = useRef(0);
   const loadData = () => {
     if (!org || !name) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     // 清掉旧 skill 的状态，避免 fetch 失败时还显示前一条 skill 的内容
@@ -217,6 +220,17 @@ export default function SkillDetailPage() {
       })),
     ])
       .then(([detail, versionData]) => {
+        if (seq !== loadSeq.current) return;
+        // 旧路径（迁入公司前的 id）经别名表转发到新 id：换成新地址再加载，
+        // 否则安装状态、分享等都按旧 id 算错。
+        const [canonOrg, canonName] = detail.id.split("/");
+        if (canonOrg && canonName && (canonOrg !== org || canonName !== name)) {
+          navigate(
+            `/skills/${encodeURIComponent(canonOrg)}/${encodeURIComponent(canonName)}${window.location.search}`,
+            { replace: true }
+          );
+          return;
+        }
         setSkill(detail);
         setVersions(versionData.versions);
         setReleaseVersion(versionData.release);
@@ -227,11 +241,23 @@ export default function SkillDetailPage() {
         setDefaultRef(initialVersion);
         setSelectedVersion(initialVersion);
       })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (seq === loadSeq.current) setError(err.message);
+      })
+      .finally(() => {
+        if (seq === loadSeq.current) setLoading(false);
+      });
   };
 
-  useEffect(loadData, [org, name]);
+  useEffect(() => {
+    loadData();
+    // 离开页面或换 skill 时作废还没回来的加载，晚到的响应不会再跳转
+    const seqRef = loadSeq;
+    return () => {
+      seqRef.current++;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [org, name, navigate]);
 
   const handleVersionChange = (version: string) => {
     if (!org || !name || version === selectedVersion) return;
@@ -809,7 +835,23 @@ export default function SkillDetailPage() {
           skillName={name}
           transferOnly={skill?.can_manage_scopes !== true}
           canTransfer={skill?.can_transfer === true}
-          onClose={() => setShowScopeDialog(false)}
+          onClose={() => {
+            setShowScopeDialog(false);
+            // 第一次分享可能把个人 skill 迁入公司（换了 id）：只查一次 id，变了才跳到
+            // 新地址（跳转会重新加载）；没变就不动页面，保留正在看的版本。
+            // 已安装集合按新 id 重拉，否则跳过去后安装状态仍按旧 id 显示
+            if (org && name) {
+              const seq = loadSeq.current;
+              fetchSkillDetail(org, name)
+                .then((d) => {
+                  if (seq === loadSeq.current && d.id !== `${org}/${name}`) {
+                    void installApi.refresh();
+                    navigate(`/skills/${d.id.split("/").map(encodeURIComponent).join("/")}`, { replace: true });
+                  }
+                })
+                .catch(() => {});
+            }
+          }}
           onTransferred={loadData}
         />
       )}
