@@ -15,12 +15,14 @@ from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .skill_acl_models import SkillAlias
+from .skill_acl_models import SkillAlias, SkillArchive
 from .skill_stats_models import SkillCallDaily, SkillUserRecent
 
 logger = logging.getLogger(__name__)
 
 _TBL = SkillCallDaily.__table__
+# 已归档的 skill 的统计挪到这个前缀下（skill_archive.parked_id）：排行和最近使用都不列
+PARKED_PREFIX = "bh-archive/"
 
 
 def _dialect_insert(session: AsyncSession):
@@ -57,12 +59,21 @@ def summary_windows(window: int, base: datetime | None = None) -> dict:
     }
 
 
+async def _archived(session: AsyncSession, repo_id: int) -> bool:
+    # 发 SQL 查，不用 session.get：会话 expire_on_commit=False，身份映射里可能还留着已删的归档行
+    return (await session.execute(select(SkillArchive.repo_id).where(SkillArchive.repo_id == repo_id))).first() is not None
+
+
 async def _current_id(session: AsyncSession, skill_id: str, repo_id: int | None) -> str:
     """这次取用的仓库要是刚迁走了（请求在迁移前读到的旧路径，写统计时别名已经落下），记到新 id 上——
     不然迁移收尾把旧 id 的行并走之后，这一笔又在旧 id 上冒出来，新 id 的总数永远读不到它。
     只认别名指向的正是这个仓库（target_repo_id），旧路径被别的仓库重新占用时不串账。"""
     if repo_id is None:
         return skill_id
+    # 这个仓库已经进了归档区：归档前读到它、归档后才写统计的请求，记到归档键上（skill_archive.parked_id），
+    # 不然这笔落在原名下，之后同名新建的 skill 会继承它
+    if await _archived(session, repo_id):
+        return f"{PARKED_PREFIX}archived-{repo_id}"
     org, _, name = skill_id.partition("/")
     row = await session.get(SkillAlias, (org.lower(), name.lower()))
     if row is not None and row.target_repo_id == repo_id:
@@ -81,11 +92,18 @@ async def _label_for(session: AsyncSession, skill_id: str) -> str:
     return known or skill_id.partition("/")[0]
 
 
-async def _relocate_if_moved(session: AsyncSession, written_id: str, repo_id: int | None) -> None:
+async def _relocate_if_moved(
+    session: AsyncSession, written_id: str, repo_id: int | None, requested_id: str | None = None,
+) -> None:
     """写完再查一次别名：查别名和写之间迁移整个跑完了（别名落下、旧行已被并走），这一笔就落在了旧 id
     上——现在别名指向的正是这个仓库，用同一个 DELETE … RETURNING 把它并过去。两种先后都盖住：
     迁移的并行发生在这次写之后 → 它把这一笔一起带走；发生在之前 → 这里看得到别名，自己搬。"""
     if repo_id is None:
+        return
+    if written_id.startswith(PARKED_PREFIX):
+        # 写的时候还在归档区，写完它已经恢复了（恢复最后那次挪回早于这笔）：挪回原 id
+        if requested_id and not await _archived(session, repo_id):
+            await move_skill_id(session, written_id, await _current_id(session, requested_id, repo_id))
         return
     current = await _current_id(session, written_id, repo_id)
     if current != written_id:
@@ -94,7 +112,7 @@ async def _relocate_if_moved(session: AsyncSession, written_id: str, repo_id: in
 
 async def record_call(session: AsyncSession, skill_id: str, category: str = "", *, repo_id: int | None = None) -> None:
     """getcontent 命中 +1。失败只记日志、绝不让计数拖垮主请求（调用方已 try 包裹）。"""
-    skill_id = await _current_id(session, skill_id, repo_id)
+    requested, skill_id = skill_id, await _current_id(session, skill_id, repo_id)
     stmt = _dialect_insert(session)(SkillCallDaily).values(
         skill_id=skill_id, day=_today(), category=category or "", count=1
     )
@@ -104,7 +122,7 @@ async def record_call(session: AsyncSession, skill_id: str, category: str = "", 
     )
     await session.execute(stmt)
     await session.commit()
-    await _relocate_if_moved(session, skill_id, repo_id)
+    await _relocate_if_moved(session, skill_id, repo_id, requested)
 
 
 async def call_counts(session: AsyncSession, skill_ids: list[str]) -> dict[str, int]:
@@ -179,6 +197,7 @@ async def top_skills(session: AsyncSession, days: int, limit: int) -> list[dict]
         .where(
             SkillCallDaily.day >= _day_n_ago(days - 1, base),
             SkillCallDaily.day <= _today(base),
+            SkillCallDaily.skill_id.not_like(f"{PARKED_PREFIX}%"),
         )
         .group_by(SkillCallDaily.skill_id)
         .order_by(func.sum(SkillCallDaily.count).desc())
@@ -204,9 +223,11 @@ async def record_recent(
 ) -> None:
     """记一次「最近使用」（getcontent/download 命中时调）：(user, skill) upsert last_at=now。
     失败只记日志、绝不拖垮主请求（调用方已 try 包裹）。"""
+    requested = skill_id
     routed = await _current_id(session, skill_id, repo_id)
-    if routed != skill_id:
+    if routed != skill_id and not routed.startswith(PARKED_PREFIX):
         org_display = await _label_for(session, routed)
+    if routed != skill_id:
         skill_id = routed
     stmt = _dialect_insert(session)(SkillUserRecent).values(
         user_id=user_id,
@@ -225,7 +246,7 @@ async def record_recent(
     )
     await session.execute(stmt)
     await session.commit()
-    await _relocate_if_moved(session, skill_id, repo_id)
+    await _relocate_if_moved(session, skill_id, repo_id, requested)
 
 
 async def recent_skills(session: AsyncSession, user_id: str, limit: int) -> list[dict]:
@@ -237,7 +258,7 @@ async def recent_skills(session: AsyncSession, user_id: str, limit: int) -> list
             SkillUserRecent.org_display,
             SkillUserRecent.last_at,
         )
-        .where(SkillUserRecent.user_id == user_id)
+        .where(SkillUserRecent.user_id == user_id, SkillUserRecent.skill_id.not_like(f"{PARKED_PREFIX}%"))
         .order_by(SkillUserRecent.last_at.desc())
         .limit(limit)
     )
@@ -287,3 +308,10 @@ async def move_skill_id(session: AsyncSession, old_id: str, new_id: str, new_org
         await session.execute(stmt)
     if taken_days or taken_recent:
         await session.commit()
+
+
+async def forget_skill_id(session: AsyncSession, skill_id: str) -> None:
+    """skill 真删了：它的调用量 / 最近使用一起清，同名重建的新 skill 不继承。"""
+    await session.execute(_TBL.delete().where(func.lower(_TBL.c.skill_id) == skill_id.lower()))
+    await session.execute(_RECENT_TBL.delete().where(func.lower(_RECENT_TBL.c.skill_id) == skill_id.lower()))
+    await session.commit()

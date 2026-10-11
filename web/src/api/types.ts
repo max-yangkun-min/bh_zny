@@ -270,6 +270,7 @@ export interface ArchivedSkillEntry {
   repo_id: number;
   skill_id: string;
   skill_name: string;
+  display_name: string;
   archived_by: string;
   archived_at: string;
   purge_at: string;

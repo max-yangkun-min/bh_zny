@@ -29,7 +29,7 @@ from ..gitea import service as gitea_service
 from ..gitea.access import SkillsAccess, require_skills_write
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.models import GiteaRepo
-from ..skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillScope
+from ..skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillArchive, SkillScope
 from ..skill_share_models import _utcnow_iso
 from .skills import (
     _download_filtered_archive,
@@ -342,7 +342,11 @@ async def list_company_presets(
 ):
     company = await skill_authz.require_org_admin(access, fresh=False)
     rows = (await session.exec(
-        select(CompanyPreset).where(CompanyPreset.company_org == company.lower()).order_by(CompanyPreset.id)
+        select(CompanyPreset).where(
+            CompanyPreset.company_org == company.lower(),
+            # 来源在归档区里的不列（恢复后回来）：否则和同名新 skill 的那行撞成两个一样的 id
+            CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
+        ).order_by(CompanyPreset.id)
     )).all()
     names = await _people([r.set_by for r in rows])
     items = []
@@ -403,6 +407,8 @@ async def add_company_preset(
     await session.exec(sa.delete(CompanyPreset).where(
         CompanyPreset.company_org == company.lower(), CompanyPreset.skill_org == org.lower(),
         CompanyPreset.skill_name == name.lower(), CompanyPreset.repo_id != repo.id,
+        # 同名的旧仓库还在归档区里的不算：恢复时它的公司预装要回来
+        CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
     ))
     session.add(CompanyPreset(
         company_org=company.lower(), repo_id=repo.id, skill_org=org.lower(), skill_name=name.lower(),
@@ -437,6 +443,8 @@ async def remove_company_preset(
     result = await session.exec(sa.delete(CompanyPreset).where(
         CompanyPreset.company_org == company.lower(),
         CompanyPreset.skill_org == org.lower(), CompanyPreset.skill_name == name.lower(),
+        # 取消的是现在这个路径上的 skill；同名的旧仓库在归档区里的那行留给它恢复
+        CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
     ))
     await session.commit()
     if result.rowcount:

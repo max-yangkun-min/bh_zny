@@ -21,7 +21,7 @@ from blade_hub.gitea.client import GiteaClient
 from blade_hub.gitea.errors import GiteaError, GiteaNotFound
 from blade_hub.routers import skill_sharing as api
 from blade_hub.routers import skills as skills_api
-from blade_hub.skill_acl_models import SkillAlias, SkillAudit, SkillOwner, SkillScope
+from blade_hub.skill_acl_models import SkillAlias, SkillArchive, SkillAudit, SkillOwner, SkillScope
 from blade_hub.skill_share_models import SkillShare
 from blade_hub.skill_stats_models import SkillCallDaily, SkillUserRecent
 
@@ -33,7 +33,7 @@ async def session(monkeypatch):
     engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[
-            SkillAlias.__table__, SkillAudit.__table__, SkillOwner.__table__, SkillScope.__table__, SkillShare.__table__,
+            SkillAlias.__table__, SkillArchive.__table__, SkillAudit.__table__, SkillOwner.__table__, SkillScope.__table__, SkillShare.__table__,
             SkillCallDaily.__table__, SkillUserRecent.__table__,
         ])
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)

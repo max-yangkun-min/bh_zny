@@ -1477,8 +1477,19 @@ async def _audit_create_failure(session: AsyncSession, actor: str, org: str, slu
         raise
 
 
+async def _forget_stats(session: AsyncSession, org: str, skill_name: str) -> None:
+    """真删后清这个 skill id 的调用量 / 最近使用（按名字记，不清的话同名重建的继承它）。要在删除的那把
+    名字锁里做：锁一放，排队的同名新建就开始记它自己的统计了，再按名字清会连带删掉。"""
+    try:
+        await skill_stats.forget_skill_id(session, f"{org}/{skill_name}")
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("清 skill 统计失败 %s/%s", org, skill_name, exc_info=True)
+
+
 async def _delete_company_repo(
-    access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str, still_allowed=None, session=None
+    access: SkillsAccess, repo, org: str, repo_name: str, skill_name: str, still_allowed=None, session=None,
+    stats_session=None,
 ) -> None:
     """用 admin token 删掉刚判过权限的那个公司仓库。
 
@@ -1507,6 +1518,8 @@ async def _delete_company_repo(
                 await skill_archive.archive(session, access.client, token, now, actor=access.user.id)
             else:
                 await access.client.delete_repo(org, repo_name, token=token)
+                if stats_session is not None:
+                    await _forget_stats(stats_session, org, skill_name)
         except GiteaError as exc:
             _admin_token_refused(exc, org, skill_name)
             raise
@@ -1575,6 +1588,7 @@ async def delete_skill(
                     access, repo, org, repo_name, skill_name,
                     still_allowed=lambda: skill_authz.still_allowed(session, access, grant, repo),
                     session=session if archiving else None,
+                    stats_session=None if archiving else session,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 失败也留痕：超时之类的失败仓库可能已经没了，这行是唯一的记录
@@ -1616,7 +1630,9 @@ async def delete_skill(
                             session, access.client, settings.gitea_admin_token, now, actor=access.user.id,
                         )
                 else:
-                    await access.client.delete_repo(org, repo_name, token=access.token)
+                    async with skill_scopes.name_lock(org, repo_name):
+                        await access.client.delete_repo(org, repo_name, token=access.token)
+                        await _forget_stats(session, org, skill_name)
             except Exception as exc:  # noqa: BLE001
                 await skill_audit.record(
                     "skill.delete", session=session, actor=access.user.id, repo=repo, on_behalf=by_curator,
@@ -1643,6 +1659,7 @@ async def delete_skill(
         # 老点对点分享按名字清，否则同名 repo 重建会继承旧分享。预装登记（preset_installs）按 id 记，不用清。
         # 归档的不清：恢复时要原样回来，到期真删时再清
         await skill_archive.forget_records(session, repo.id, org, skill_name)
+        # 调用量 / 最近使用已在删除的名字锁里清过（_forget_stats）
     logger.info("Deleted skill: %s/%s by %s", org, skill_name, access.user.id if access.user else "?")
 
 

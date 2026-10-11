@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from blade_hub import database, skill_archive as arc, skill_authz, skill_lifecycle as lc, skill_owners, star_cleanup
+from blade_hub import database, skill_archive as arc, skill_authz, skill_lifecycle as lc, skill_owners, skill_stats, star_cleanup
 from blade_hub.auth.bo_directory import Assignment, Memberships
 from blade_hub.config import settings
 from blade_hub.gitea.access import SkillsAccess, Tenant
@@ -26,6 +26,7 @@ from blade_hub.skill_acl_models import (
     CompanyPreset, PoolFeaturedItem, SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope,
 )
 from blade_hub.skill_share_models import SkillShare
+from blade_hub.skill_stats_models import SkillCallDaily, SkillUserRecent
 
 CO = "org-o28"
 TEAM = "3f2a9c1e-7b44-4d10-9a6e-0c5d8e2b1f77"
@@ -200,7 +201,7 @@ async def env(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[
             t.__table__ for t in (SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope,
-                                  SkillShare, PoolFeaturedItem, CompanyPreset)
+                                  SkillShare, PoolFeaturedItem, CompanyPreset, SkillCallDaily, SkillUserRecent)
         ])
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(database, "async_session_factory", factory)
@@ -816,3 +817,219 @@ async def test_revoked_writer_is_struck_from_origin(env):
         row = (await fresh.exec(select(SkillOwner).where(SkillOwner.repo_id == 7))).first()
         assert row.origin == "transfer"
         assert await lc._direct_grants(fresh) == {}  # 下一轮不再为他问 bo
+
+
+# ---- 归档期间同名新建（#333 / #332）------------------------------------------------------
+
+
+async def _delete_then_recreate(env):
+    """u1 的 memo 被删进归档，u2 又建了同名的新 skill（新仓库 99，owner 登记按名字唯一被改成它的）。"""
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    s.add(SkillShare(skill_org=CO, skill_name="memo", sharer_user_id="u1", recipient_user_id="u4"))
+    await s.commit()
+    await skill_stats.record_call(s, f"{CO}/memo")
+    await skill_stats.record_recent(s, "u1", f"{CO}/memo", "备忘")
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    g.add(_repo(99, CO, "skill--memo"))
+    await skill_owners.record(s, 99, CO, "memo", "u2", "org")
+
+
+async def test_same_name_new_skill_does_not_hide_the_old_archive(env):
+    s, g = env.session, env.gitea
+    await _delete_then_recreate(env)
+    # 原 owner 仍看得到（以前按现在的 owner 登记判，登记被新建改走后就看不到了）
+    assert [r.repo_id for r in await arc.visible_to(s, _access(g))] == [7]
+    listed = await arc_api.list_archived(_access(g), s)
+    assert [e.repo_id for e in listed.entries] == [7]
+    assert listed.entries[0].display_name  # 展示名快照
+    _dir["sub-u3"] = _member(admin_of="o28")
+    assert [r.repo_id for r in await arc.visible_to(s, _access(g, uid="u3", login="wang", org_admin=True))] == [7]
+    # 新 skill 的 owner 看不到别人的归档
+    assert await arc.visible_to(s, _access(g, uid="u2", login="li")) == []
+    # 名字被占：恢复返回 409，归档原样留着
+    _where.update({"u1": CO, "u2": CO, "u3": CO})
+    with pytest.raises(HTTPException) as exc:
+        await arc_api.restore_archived(7, _access(g), s)
+    assert exc.value.status_code == 409
+    assert (await s.get(SkillArchive, 7)).state == arc.ARCHIVED
+
+
+async def test_same_name_new_skill_does_not_inherit_name_keyed_records(env):
+    s = env.session
+    await _delete_then_recreate(env)
+    # 老点对点分享、调用量、最近使用都不挂在原名下了：新 skill 拿不到，首页最近使用也不再显示归档的
+    assert (await s.exec(select(SkillShare).where(SkillShare.skill_name == "memo"))).all() == []
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"])).get(f"{CO}/memo", 0) == 0
+    assert await skill_stats.recent_skills(s, "u1", 10) == []
+
+
+async def test_restore_after_same_name_skill_is_gone_brings_back_owner_and_records(env):
+    s, g = env.session, env.gitea
+    await _delete_then_recreate(env)
+    del g.repos[99]  # 同名的新 skill 后来没了（名字让出来了），登记还指着它
+    _where.update({"u1": CO, "u2": CO, "u3": CO})
+    await arc_api.restore_archived(7, _access(g), s)
+    owner = (await s.exec(select(SkillOwner).where(SkillOwner.repo_id == 7))).first()
+    assert owner is not None and owner.owner_user_id == "u1"
+    assert owner.origin == "transfer:;write:u2"  # 按快照原样登记回来
+    shares = (await s.exec(select(SkillShare))).all()
+    assert [(sh.skill_name, sh.recipient_user_id) for sh in shares] == [("memo", "u4")]
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"]))[f"{CO}/memo"] == 1
+    assert [r["skill_id"] for r in await skill_stats.recent_skills(s, "u1", 10)] == [f"{CO}/memo"]
+
+
+async def test_cancelling_preset_of_new_same_name_skill_keeps_archived_ones(env, monkeypatch):
+    from blade_hub.routers import featured as featured_api
+
+    s, g = env.session, env.gitea
+    await _delete_then_recreate(env)
+    s.add(CompanyPreset(company_org=CO, repo_id=7, skill_org=CO, skill_name="memo", set_by="u3"))
+    s.add(CompanyPreset(company_org=CO, repo_id=99, skill_org=CO, skill_name="memo", set_by="u3"))
+    await s.commit()
+
+    async def _admin(access, fresh=False):
+        return CO
+
+    monkeypatch.setattr(featured_api.skill_authz, "require_org_admin", _admin)
+    await featured_api.remove_company_preset(CO, "memo", _access(g, uid="u3", login="wang", org_admin=True), s)
+    # 取消的是现在这个路径上的新 skill；归档里的旧仓库那行留给它恢复
+    assert [p.repo_id for p in (await s.exec(select(CompanyPreset))).all()] == [7]
+
+
+async def test_late_stats_for_an_archived_repo_go_to_the_parked_key(env):
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    # 归档前读到仓库、归档后才写统计的请求
+    await skill_stats.record_call(s, f"{CO}/memo", repo_id=7)
+    await skill_stats.record_recent(s, "u1", f"{CO}/memo", "备忘", repo_id=7)
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"])).get(f"{CO}/memo", 0) == 0
+    assert await skill_stats.recent_skills(s, "u1", 10) == []
+    _where.update({"u1": CO, "u2": CO, "u3": CO})
+    await arc_api.restore_archived(7, _access(g), s)
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"]))[f"{CO}/memo"] == 1
+
+
+async def _legacy_archive(env):
+    """修复之前归档的：账还在原名下。"""
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    s.add(SkillShare(skill_org=CO, skill_name="memo", sharer_user_id="u1", recipient_user_id="u4"))
+    await s.commit()
+    await skill_stats.record_call(s, f"{CO}/memo")
+
+
+async def test_sweeper_parks_records_of_legacy_archives_when_name_is_free(env):
+    s = env.session
+    await _legacy_archive(env)
+    await arc.sweep_once()
+    async with database.async_session_factory() as fresh:
+        assert [sh.skill_org for sh in (await fresh.exec(select(SkillShare))).all()] == [arc.ARCHIVE_ORG]
+        assert (await skill_stats.call_counts(fresh, [f"{CO}/memo"])).get(f"{CO}/memo", 0) == 0
+    assert s is not None
+
+
+async def test_sweeper_leaves_legacy_records_when_name_is_already_taken(env):
+    g = env.gitea
+    await _legacy_archive(env)
+    g.add(_repo(99, CO, "skill--memo"))  # 升级前就同名新建了：原名下的账分不清是谁的，不动
+    await arc.sweep_once()
+    async with database.async_session_factory() as fresh:
+        assert [sh.skill_org for sh in (await fresh.exec(select(SkillShare))).all()] == [CO]
+
+
+async def test_parked_write_landing_after_restore_is_moved_back(env, monkeypatch):
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    _where.update({"u1": CO, "u2": CO, "u3": CO})
+    # 这个请求改道时仓库还在归档区，写进去时恢复已经做完
+    real = skill_stats._current_id
+    stale = [True]
+
+    async def _stale_route(session, skill_id, repo_id):
+        if stale and repo_id == 7 and skill_id == f"{CO}/memo":
+            stale.clear()  # 只有改道那一次是旧结果
+            return f"{skill_stats.PARKED_PREFIX}archived-7"
+        return await real(session, skill_id, repo_id)
+
+    await arc_api.restore_archived(7, _access(g), s)
+    monkeypatch.setattr(skill_stats, "_current_id", _stale_route)
+    await skill_stats.record_call(s, f"{CO}/memo", repo_id=7)
+    monkeypatch.setattr(skill_stats, "_current_id", real)
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"]))[f"{CO}/memo"] == 1
+
+
+async def test_hard_delete_clears_name_keyed_stats(env, monkeypatch):
+    s, g = env.session, env.gitea
+    monkeypatch.setattr(settings, "skill_archive_days", 0.0)
+    await _company_skill(env)
+    await skill_stats.record_call(s, f"{CO}/memo")
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    assert (await skill_stats.call_counts(s, [f"{CO}/memo"])).get(f"{CO}/memo", 0) == 0
+
+
+async def test_sqlite_upgrade_backfills_archive_owner_origin(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine as _cae
+
+    url = f"sqlite+aiosqlite:///{tmp_path}/old.db"
+    eng = _cae(url)
+    async with eng.begin() as conn:
+        await conn.exec_driver_sql(
+            "CREATE TABLE skill_archives (repo_id BIGINT PRIMARY KEY, org TEXT NOT NULL, owner_gitea_id BIGINT, "
+            "skill_name TEXT NOT NULL, repo_name TEXT NOT NULL, state TEXT NOT NULL, collaborators TEXT NOT NULL, "
+            "owner_user_id TEXT, archived_by TEXT NOT NULL, archived_at TEXT NOT NULL)"
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO skill_archives VALUES (7, 'org-o28', 1, 'memo', 'skill--memo', 'archived', '[]', 'u1', 'u1', 'x')"
+        )
+        await conn.exec_driver_sql(
+            "CREATE TABLE skill_owners (id INTEGER PRIMARY KEY, repo_id BIGINT NOT NULL, skill_org TEXT NOT NULL, "
+            "skill_name TEXT NOT NULL, owner_user_id TEXT NOT NULL, origin TEXT NOT NULL, created_at TEXT NOT NULL, "
+            "UNIQUE (skill_org, skill_name))"
+        )
+        await conn.exec_driver_sql(
+            "INSERT INTO skill_owners VALUES (1, 7, 'org-o28', 'memo', 'u1', 'transfer:;write:u2', 'x')"
+        )
+    monkeypatch.setattr(database, "engine", eng)
+    monkeypatch.setattr(database, "database_url", url)
+    await database.init_db()
+    async with eng.connect() as conn:
+        origin = (await conn.exec_driver_sql("SELECT owner_origin FROM skill_archives WHERE repo_id = 7")).scalar()
+    await eng.dispose()
+    assert origin == "transfer:;write:u2"
+
+
+async def test_parked_recent_keeps_the_real_org_label(env):
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    await skill_stats.record_recent(s, "u1", f"{CO}/memo", "备忘", "验证公司甲", repo_id=7)
+    _where.update({"u1": CO, "u2": CO, "u3": CO})
+    await arc_api.restore_archived(7, _access(g), s)
+    assert [r["org_display"] for r in await skill_stats.recent_skills(s, "u1", 10)] == ["验证公司甲"]
+
+
+async def test_purge_drops_parked_stats(env):
+    s, g = env.session, env.gitea
+    await _company_skill(env)
+    await skill_stats.record_call(s, f"{CO}/memo")
+    await skills_api.delete_skill(CO, "memo", _access(g), s)
+    await _age(s, 7, 31)
+    await arc.sweep_once()
+    async with database.async_session_factory() as fresh:
+        assert await skill_stats.total_calls(fresh) == 0
+
+
+async def test_sweeper_leaves_legacy_records_when_several_archives_share_the_path(env):
+    s = env.session
+    await _legacy_archive(env)
+    # 升级前同名删了重建又删：同一原路径两条归档
+    s.add(SkillArchive(repo_id=55, org=CO, skill_name="memo", repo_name="skill--memo", state=arc.ARCHIVED,
+                       collaborators="[]", owner_user_id="u2", archived_by="u2"))
+    await s.commit()
+    await arc.sweep_once()
+    async with database.async_session_factory() as fresh:
+        assert [sh.skill_org for sh in (await fresh.exec(select(SkillShare))).all()] == [CO]

@@ -224,6 +224,9 @@ class SkillArchive(SQLModel, table=True):
     # 删除时的直接协作者快照：[{"login":..,"permission":..}]，恢复时加回
     collaborators: str = Field(default="[]", sa_column=sa.Column(sa.Text(), nullable=False))
     owner_user_id: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))  # 删除时的 owner 登记
+    # owner 登记按名字唯一，同名新建会把它改成新仓库的；看 / 恢复归档只认这里的快照，恢复时按它重登
+    owner_origin: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
+    display_name: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))  # 删除时的展示名
     archived_by: str = Field(sa_column=sa.Column(sa.Text(), nullable=False))  # bh user_id
     archived_at: str = Field(default_factory=_utcnow_iso, sa_column=sa.Column(sa.Text(), nullable=False))
 

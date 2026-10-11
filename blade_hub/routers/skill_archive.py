@@ -25,6 +25,7 @@ class ArchivedEntry(BaseModel):
     repo_id: int
     skill_id: str  # 原来的 org/对外名（恢复后回到这里）
     skill_name: str
+    display_name: str  # 删除时的展示名；这个字段加之前归档的退回对外名
     archived_by: str  # bh 用户名；已注销时是 user_id
     archived_at: str
     purge_at: str  # 到这个时间彻底删除
@@ -56,7 +57,7 @@ async def list_archived(
         entries=[
             ArchivedEntry(
                 repo_id=r.repo_id, skill_id=f"{r.org}/{r.skill_name}", skill_name=r.skill_name,
-                archived_by=names.get(r.archived_by, r.archived_by), archived_at=r.archived_at,
+                display_name=r.display_name or r.skill_name, archived_by=names.get(r.archived_by, r.archived_by), archived_at=r.archived_at,
                 purge_at=skill_archive.purge_at(r).isoformat(), state=r.state,
             )
             for r in rows

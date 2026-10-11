@@ -27,7 +27,7 @@ from fastapi import HTTPException
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from . import database, skill_audit, skill_lifecycle, skill_owners, skill_scopes
+from . import database, skill_audit, skill_lifecycle, skill_owners, skill_scopes, skill_stats
 from .auth.db import get_user_db
 from .config import settings
 from .gitea import service as gitea_service
@@ -129,19 +129,66 @@ async def archive(session: AsyncSession, client, token: str, repo: GiteaRepo, *,
         name = gitea_service.from_gitea_repo(repo.name)
         if name is None:
             raise HTTPException(status_code=400, detail="不是 skill 仓库")
+        owner = (await session.exec(select(SkillOwner).where(SkillOwner.repo_id == repo.id))).first()
         row = SkillArchive(
             repo_id=repo.id, org=repo.owner_login, skill_name=name, repo_name=repo.name,
             owner_gitea_id=getattr(repo.owner, "id", None),
             collaborators=json.dumps(await _snapshot_collaborators(session, client, token, repo)),
-            owner_user_id=await skill_owners.owner_of(session, repo.id), archived_by=actor,
+            owner_user_id=owner.owner_user_id if owner else None,
+            owner_origin=owner.origin if owner else None,
+            display_name=gitea_service.split_repo_description(repo.description, fallback=name)[0],
+            archived_by=actor,
         )
         session.add(row)
         await session.commit()  # 快照先落账：后面断在哪，恢复时都知道该加回谁
     await _archive_steps(session, client, token, row)
 
 
+assert skill_stats.PARKED_PREFIX == f"{ARCHIVE_ORG}/"
+
+
+def parked_id(row: SkillArchive) -> tuple[str, str]:
+    """按名字记的账（老点对点分享、调用量 / 最近使用）归档期间挪到这个键下：原名可能被同名新 skill 占用，
+    不挪的话这些账会挂到新 skill 上，恢复时也拿不回来。"""
+    return ARCHIVE_ORG, archived_name(row.repo_id)
+
+
+def _same_name(model, org: str, name: str):
+    return sa.and_(sa.func.lower(model.skill_org) == org.lower(), sa.func.lower(model.skill_name) == name.lower())
+
+
+async def _park(session: AsyncSession, row: SkillArchive) -> None:
+    """原名下的按名字记的账挪到归档键。只在仓库还占着原名时调（名字没让出来，原名下的账只可能是它的）；可重跑。"""
+    po, pn = parked_id(row)
+    await session.exec(sa.update(SkillShare).where(_same_name(SkillShare, row.org, row.skill_name)).values(
+        skill_org=po, skill_name=pn,
+    ))
+    await session.commit()
+    await skill_stats.move_skill_id(session, f"{row.org}/{row.skill_name}", f"{po}/{pn}")
+
+
+async def _unpark(session: AsyncSession, row: SkillArchive) -> None:
+    """恢复：归档键下的账挪回原名。原名下已有同一接收人的分享（名字空着时留下的孤行）就丢掉归档键那份。"""
+    po, pn = parked_id(row)
+    parked = (await session.exec(select(SkillShare).where(_same_name(SkillShare, po, pn)))).all()
+    for sh in parked:
+        dup = (await session.exec(select(SkillShare.id).where(
+            _same_name(SkillShare, row.org, row.skill_name), SkillShare.recipient_user_id == sh.recipient_user_id,
+        ))).first()
+        if dup is not None:
+            await session.delete(sh)
+        else:
+            sh.skill_org, sh.skill_name = row.org.lower(), row.skill_name.lower()
+            session.add(sh)
+    await session.commit()
+    await skill_stats.move_skill_id(session, f"{po}/{pn}", f"{row.org}/{row.skill_name}")
+
+
 async def _archive_steps(session: AsyncSession, client, token: str, row: SkillArchive) -> None:
     repo = await client.get_repo_by_id(row.repo_id, token=token)
+    if (repo is not None and repo.owner_login.casefold() == row.org.casefold()
+            and repo.name.casefold() == row.repo_name.casefold()):
+        await _park(session, row)
     if repo is not None and repo.owner_login.casefold() != ARCHIVE_ORG:
         # 先确认归档区能用，再动仓库：不然收了协作者、改了名才发现放不进去，skill 半藏不藏
         await _ensure_archive_org(client, token)
@@ -191,7 +238,8 @@ async def can_manage(session: AsyncSession, access, row: SkillArchive, *, fresh:
             return False
         if m is not None and not (m.org_id and gitea_service.company_org_slug(m.org_id).casefold() == org.casefold()):
             return False
-        if await skill_owners.owner_of(session, row.repo_id) == access.user.id:
+        # 看删除时的快照，不看现在的 owner 登记：登记按名字唯一，同名新建会把它改成新仓库的
+        if row.owner_user_id == access.user.id:
             return True
         return skill_authz.is_org_admin_of(access, m, org)
     if gitea_service.is_pool_org(org):
@@ -230,11 +278,12 @@ async def _keep_logins(session: AsyncSession, row: SkillArchive) -> list[dict] |
     if not gitea_service.is_company_org(row.org):
         return snap
     udb = get_user_db()
+    po, pn = parked_id(row)
     recipients = set((await session.exec(
-        select(SkillShare.recipient_user_id).where(
-            sa.func.lower(SkillShare.skill_org) == row.org.lower(),
-            sa.func.lower(SkillShare.skill_name) == row.skill_name.lower(),
-        )
+        select(SkillShare.recipient_user_id).where(sa.or_(
+            _same_name(SkillShare, po, pn),
+            _same_name(SkillShare, row.org, row.skill_name),  # 这个修复之前归档的，账还在原名下
+        ))
     )).all())
     keep: list[dict] = []
     for c in snap:
@@ -308,8 +357,20 @@ async def _restore_steps(session: AsyncSession, client, token: str, row: SkillAr
         except GiteaNotFound:
             logger.warning("恢复：协作者 %s 已不存在，跳过", c["login"])
     await _regrant_scopes(session, client, token, row)
+    await _unpark(session, row)
+    if row.owner_user_id and await skill_owners.owner_of(session, row.repo_id) is None:
+        # 归档期间同名新建把按名字唯一的 owner 登记改成了别的仓库（那个已经不占原名了，否则过不了名字检查）
+        await skill_owners.record(
+            session, row.repo_id, row.org, row.skill_name, row.owner_user_id, row.owner_origin or "org",
+        )
     await session.delete(row)
     await session.commit()
+    # 挪回之后、删行之前写进来的统计仍按归档键记（skill_stats 看归档行改道）：行删了再收一次，可重跑
+    try:
+        await _unpark(session, row)
+    except Exception:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("恢复：补挪统计失败 %s", row.repo_id, exc_info=True)
 
 
 async def _regrant_scopes(session: AsyncSession, client, token: str, row: SkillArchive) -> None:
@@ -376,6 +437,10 @@ async def purge(session: AsyncSession, client, token: str, row: SkillArchive) ->
     # 原名下现在要是有别的仓库，按名字记的老点对点分享是它的，不清
     now = await client.get_repo(row.org, row.repo_name, token=token)
     await forget_records(session, row.repo_id, row.org, row.skill_name, shares=now is None)
+    po, pn = parked_id(row)
+    await session.exec(sa.delete(SkillShare).where(_same_name(SkillShare, po, pn)))
+    await session.commit()
+    await skill_stats.forget_skill_id(session, f"{po}/{pn}")
     await session.delete(row)
     await session.commit()
     await skill_audit.record(
@@ -404,6 +469,16 @@ async def sweep_once() -> None:
                         row = await session.get(SkillArchive, rid, populate_existing=True)
                         if row is not None and row.state == ARCHIVING:
                             await _archive_steps(session, client, token, row)
+                elif row.state == ARCHIVED and purge_at(row) > now:
+                    # 这个修复之前归档的，按名字记的账还在原名下：原名还空着（没被同名新建占用）就挪开，
+                    # 原名下的账只可能是它的。挪过的再挪是空操作
+                    # ponytail: 每轮每条问一次 Gitea；归档行多了给行加个「已挪」标记
+                    async with skill_scopes.name_lock(row.org, row.repo_name):
+                        row = await session.get(SkillArchive, rid, populate_existing=True)
+                        if (row is not None and row.state == ARCHIVED
+                                and await _only_archive_for_path(session, row)
+                                and await client.get_repo(row.org, row.repo_name, token=token) is None):
+                            await _park(session, row)
                 elif row.state in (ARCHIVED, RESTORING) and purge_at(row) <= now:
                     # 恢复失败停在 restoring 的也到期照删——purge 只删还停在归档区里的那个仓库；
                     # 已经搬回原处的（恢复做到一半）不删，留给再点一次恢复
@@ -416,13 +491,23 @@ async def sweep_once() -> None:
                 logger.exception("归档区处理 %s 失败，下一轮再试", rid)
 
 
+async def _only_archive_for_path(session: AsyncSession, row: SkillArchive) -> bool:
+    """原路径只有这一条归档：同名删了重建又删（升级前）会有好几条，原名下的老账分不清是谁的，谁都不挪。"""
+    n = (await session.exec(select(sa.func.count()).select_from(SkillArchive).where(
+        sa.func.lower(SkillArchive.org) == row.org.lower(),
+        sa.func.lower(SkillArchive.repo_name) == row.repo_name.lower(),
+    ))).one()
+    return n == 1
+
+
 async def run_archive_sweeper(interval: float) -> None:
+    # 启动先扫一轮：升级上来时老归档的按名字记的账要尽早挪开，不等一个间隔
     while True:
-        await asyncio.sleep(interval)
         try:
             await sweep_once()
         except Exception:  # noqa: BLE001
             logger.exception("归档区扫描失败")
+        await asyncio.sleep(interval)
 
 
 async def archived_repo_ids(session: AsyncSession, repo_ids) -> set[int]:

@@ -20,7 +20,7 @@ from blade_hub.gitea.access import SkillsAccess, Tenant
 from blade_hub.gitea.errors import GiteaError
 from blade_hub.routers import featured as api
 from blade_hub.routers import skills as skills_api
-from blade_hub.skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillAudit, SkillDeparture, SkillScope
+from blade_hub.skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillArchive, SkillAudit, SkillDeparture, SkillScope
 
 POOL = "pool-p1"
 
@@ -28,7 +28,7 @@ POOL = "pool-p1"
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
-    tables = [t.__table__ for t in (SkillAudit, PoolFeaturedItem, CompanyPreset, SkillScope, SkillDeparture)]
+    tables = [t.__table__ for t in (SkillAudit, PoolFeaturedItem, CompanyPreset, SkillScope, SkillDeparture, SkillArchive)]
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=tables)
     async with AsyncSession(engine, expire_on_commit=False) as s:

@@ -161,13 +161,15 @@ async def init_db() -> None:
         await conn.run_sync(SQLModel.metadata.create_all)
         # create_all 不会给已存在的表加列。给老 resources.db 补 3 个测试状态列。
         # 先 PRAGMA 查现有列只补缺的——避免「列已存在」的报错污染事务连接。
-        # 老 skill_departures 补 copy_error（迁移 6c8d0e2f4a31 管 PG / 达梦）
+        # 老 skill_departures 补 copy_error（迁移 6c8d0e2f4a31 管 PG / 达梦）；skill_archives 补快照列（7d9e1f3a5b42）
         for table, col, decl in (
             ("resources", "last_tested_at", "TEXT"),
             ("resources", "last_test_ok", "BOOLEAN"),
             ("resources", "last_test_level", "TEXT"),
             ("resources", "last_test_msg", "TEXT"),
             ("skill_departures", "copy_error", "TEXT"),
+            ("skill_archives", "owner_origin", "TEXT"),
+            ("skill_archives", "display_name", "TEXT"),
         ):
             rows = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
             if col in {r[1] for r in rows}:
@@ -178,6 +180,15 @@ async def init_db() -> None:
                 # 多 worker 同时首启同一旧库：另一个 worker 先 ADD 了这列，这里
                 # 撞 "duplicate column name"。SQLite 下失败的 DDL 不污染事务，吞掉即可。
                 pass
+        # skill_archives 新补的 owner_origin：趁 owner 登记还指着归档的仓库，把 origin 补进快照（同 7d9e1f3a5b42）
+        try:
+            await conn.exec_driver_sql(
+                "UPDATE skill_archives SET owner_origin = "
+                "(SELECT o.origin FROM skill_owners o WHERE o.repo_id = skill_archives.repo_id) "
+                "WHERE owner_origin IS NULL"
+            )
+        except OperationalError:
+            pass
         # create_all 也不会改已有表的索引。skill_audit 的翻页索引换成 (skill_org, id)
         # （迁移 d0e1f2a3b4c5 管 PG / 达梦，这里管老的 sqlite 库）。IF EXISTS 幂等，多 worker 同启也没事
         for ddl in (

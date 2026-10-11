@@ -46,7 +46,7 @@ export default function SkillArchivePage() {
   };
 
   async function restore(e: ArchivedSkillEntry) {
-    if (!window.confirm(`恢复「${e.skill_name}」到 ${e.skill_id}？分享范围、owner、安装都会回来。`)) return;
+    if (!window.confirm(`恢复「${e.display_name}」到 ${e.skill_id}？分享范围、owner、安装都会回来。`)) return;
     setBusy(e.repo_id);
     setError(null);
     try {
@@ -100,7 +100,8 @@ export default function SkillArchivePage() {
             {entries.map((e) => (
               <tr key={e.repo_id} className="text-gray-200">
                 <td className="px-4 py-2 whitespace-nowrap">
-                  {e.skill_name}
+                  {e.display_name}
+                  {e.display_name !== e.skill_name && <span className="ml-2 text-xs text-gray-500">{e.skill_name}</span>}
                   {STATE_LABEL[e.state] && <span className="ml-2 text-xs text-amber-400">{STATE_LABEL[e.state]}</span>}
                 </td>
                 <td className="px-4 py-2 whitespace-nowrap text-gray-400">{e.skill_id}</td>
