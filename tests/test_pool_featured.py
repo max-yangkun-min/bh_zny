@@ -44,6 +44,7 @@ def _member(pool_id="p1", org_id="o28", roles=(("pool_admin", "pool", "p1"),)):
 
 
 _dir: dict[str, object] = {}
+_platform_roles: dict[str, str | None] = {}
 _DOWN = object()
 
 
@@ -60,6 +61,7 @@ def _env(monkeypatch):
         return {}
 
     monkeypatch.setattr(api.bo_directory, "display_names", _no_display_names)
+    _platform_roles.clear()
     _dir.clear()
     _dir["sub-u1"] = _member()
 
@@ -70,6 +72,12 @@ def _env(monkeypatch):
 
     monkeypatch.setattr(skill_authz.bo_directory, "directory_enabled", lambda: True)
     monkeypatch.setattr(skill_authz.bo_directory, "get_memberships_checked", _checked)
+    async def _platform_check(sub, pool_id):
+        m = await _checked(sub, force=True, stale_ok=False)
+        return bool(m and m.status == "active" and m.pool_id.casefold() == pool_id.casefold()
+                    and _platform_roles.get(sub) == "superadmin")
+
+    monkeypatch.setattr(skill_authz.bo_directory, "is_platform_admin", _platform_check)
     gitea_service._pool_org_seen.clear()
     pool_featured._projected.clear()
 
@@ -597,3 +605,315 @@ async def test_curator_shown_by_bo_display_name(session, monkeypatch):
     await session.commit()
     got = {i.name: i.curated_by for i in (await api.list_featured(_access(c), session)).items}
     assert got == {"mine": "甲-渠道管理员", "theirs": "name-u5"}
+
+
+# --- 平台管理员切换渠道 -----------------------------------------------------
+
+OTHER = "pool-p2"
+
+
+def _platform(c, **kw):
+    """平台管理员：在 p1 渠道，不是任何渠道的渠道管理员。"""
+    _dir["sub-u1"] = _member(roles=())
+    _platform_roles["sub-u1"] = "superadmin"
+    return _access(c, pool_admin=False, is_admin=True, **kw)
+
+
+async def test_platform_admin_manages_another_pool_and_channel_admin_cannot(session, copies):
+    c = _Client()
+    c.add(_repo(7, "org-o28", "skill--demo"))
+    admin = _platform(c)
+    assert await pool_featured.is_curator(admin, OTHER, fresh=True)
+    assert (await skills_api._elevate_featured(admin, OTHER)).token == "ADMIN"
+    item = await api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org=OTHER), admin, session)
+    assert item.id == f"{OTHER}/demo"
+    assert ("create", OTHER, "skill--demo", "ADMIN", True) in c.calls
+    # 来源仍按他自己的 PAT 读，只有写别的渠道才用 admin token
+    assert copies == [("read", "org-o28", "skill--demo", "PAT"), ("write", OTHER, "skill--demo", "ADMIN", "收录自 org-o28/demo")]
+    # 审计记在被操作的渠道名下，actor 是这个管理员
+    audit = (await session.exec(select(SkillAudit))).one()
+    assert (audit.action, audit.skill_org, audit.actor_user_id, audit.on_behalf) == ("featured.curate", OTHER, "u1", True)
+    listed = await api.list_featured(admin, session, OTHER)
+    assert listed.pool_org == OTHER and listed.ready and [i.name for i in listed.items] == ["demo"]
+    assert (await api.list_featured(admin, session)).items == []  # 不带参数还是自己渠道的
+    await api.recurate("demo", admin, session, OTHER)
+    assert copies[-1] == ("write", OTHER, "skill--demo", "ADMIN", "重新收录自 org-o28/demo")
+
+    # 渠道管理员（p1）指定别的渠道：一律 403，提权也不给
+    _dir["sub-u1"] = _member()
+    curator = _access(c)
+    assert not await pool_featured.is_curator(curator, OTHER, fresh=True)
+    assert (await skills_api._elevate_featured(curator, OTHER)).token == "PAT"
+    assert await _status(api.list_featured(curator, session, OTHER)) == 403
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", name="x", pool_org=OTHER), curator, session)) == 403
+    assert await _status(api.recurate("demo", curator, session, OTHER)) == 403
+    assert await pool_featured.admin_read_token(curator, OTHER) is None
+
+
+async def test_platform_admin_source_must_still_be_readable_by_himself(session, copies):
+    c = _Client()
+    c.add(_repo(7, "org-o99", "skill--secret"), visible=False)  # 别家公司的私有 skill：他的 PAT 读不到
+    c.add(_repo(8, OTHER, "skill--theirs"), visible=False)       # 别的渠道的精选：他的 PAT 也读不到
+    admin = _platform(c)
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o99/secret", pool_org=OTHER), admin, session)) == 404
+    # 切了渠道也不能把 A 渠道的精选当来源复制去 B 渠道（来源不借 admin token 读）
+    assert await _status(api.curate(api.CurateRequest(source_id=f"{OTHER}/theirs", pool_org="pool-p3"), admin, session)) == 404
+    assert not [x for x in c.calls if x[0] == "create"]
+
+
+async def test_other_pool_must_be_a_bo_projected_pool_org(session, copies):
+    c = _Client()
+    c.add(_repo(7, "org-o28", "skill--demo"))
+    c.add(_repo(8, OTHER, "skill--theirs"), visible=False)
+    admin = _platform(c)
+
+    async def _get_org(name, *, token):
+        if name.lower() == OTHER:  # 有人自建的同名 org（public）
+            return SimpleNamespace(username=name, visibility="public", full_name=name)
+        return SimpleNamespace(username=name, visibility="private", full_name=name)
+
+    c.get_org = _get_org
+    assert (await skills_api._elevate_featured(admin, OTHER)).token == "PAT"
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+    listed = await api.list_featured(admin, session, OTHER)
+    assert (listed.ready, listed.items) == (False, [])  # 不列它的仓库
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org=OTHER), admin, session)) == 409
+
+    # private 但 Owners 里有普通用户：也是自建的
+    async def _private(name, *, token):
+        return SimpleNamespace(username=name, visibility="private", full_name=name)
+
+    c.get_org, c.owners_admin = _private, False
+    pool_featured._projected.clear()
+    assert (await skills_api._elevate_featured(admin, OTHER)).token == "PAT"
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+
+    # 不存在的渠道
+    async def _none(name, *, token):
+        return None
+
+    c.get_org, c.owners_admin = _none, True
+    pool_featured._projected.clear()
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org="pool-nope"), admin, session)) == 409
+    # 名字不是渠道 org 的：直接 400，不拿它去查、更不会拿 admin token 写公司 org
+    for bad in ("org-o28", "alice", "bh-archive"):
+        assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org=bad), admin, session)) == 400
+        assert await _status(api.list_featured(admin, session, bad)) == 400
+        assert not await pool_featured.is_curator(admin, bad, fresh=True)
+    assert not [x for x in c.calls if x[0] == "create"]
+
+
+async def test_platform_admin_other_pool_still_asks_bo(session, copies):
+    c = _Client()
+    c.add(_repo(7, "org-o28", "skill--demo"))
+    admin = _platform(c)
+    _dir["sub-u1"] = _DOWN  # bo 问不到：改动 503，不按令牌放行
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org=OTHER), admin, session)) == 503
+    assert await _status(skills_api._elevate_featured(admin, OTHER)) == 503
+    assert await pool_featured.admin_read_token(admin, OTHER) is None  # 只读：不拿故障期的旧答复提权读
+    assert await _status(pool_featured.admin_read_token(admin, OTHER, fresh=True)) == 503
+    _dir["sub-u1"] = _member(pool_id="p9", roles=())  # 账号已挪去别的渠道，令牌没过期
+    assert not await pool_featured.is_curator(admin, OTHER, fresh=True)
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+    _dir["sub-u1"] = Memberships(sub="s", pool_id="p1", org_id="o28", user_type="org", status="disabled", teams=(), assignments=())
+    assert not await pool_featured.is_curator(admin, OTHER, fresh=True)
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+    # 没有渠道身份的令牌（老 bo / 关认证时 is_admin 恒真）：不算平台管理员，切不了渠道
+    legacy = SkillsAccess(c, "PAT", SimpleNamespace(id="u1", username="n"), "alice", True, Tenant())
+    assert not pool_featured.is_platform_curator(legacy)
+    assert not await pool_featured.is_curator(legacy, OTHER, fresh=False)
+    assert not [x for x in c.calls if x[0] == "create"]
+
+
+async def test_platform_admin_reads_other_pool_detail_with_admin_token(copies):
+    c = _Client()
+    c.add(_repo(8, OTHER, "skill--theirs"), visible=False)
+    c.add(_repo(9, POOL, "skill--ours"))
+    admin = _platform(c)
+    repo, token = await skills_api._resolve_readable(admin, OTHER, "theirs")
+    assert (repo.id, token) == (8, "ADMIN")
+    assert (await skills_api._resolve_readable(admin, POOL, "ours"))[1] == "PAT"  # 自己渠道的照旧用 PAT
+    assert await pool_featured.admin_read_token(admin, POOL) is None
+    assert await pool_featured.admin_read_token(admin, "org-o99") is None  # 只管渠道 org，公司 org 不碰
+    _dir["sub-u1"] = _member()
+    assert await _status(skills_api._resolve_readable(_access(c), OTHER, "theirs")) == 404  # 渠道管理员读不到
+
+
+async def test_pools_endpoint_lists_all_for_platform_admin_only():
+    c = _Client()
+    orgs = [
+        SimpleNamespace(username="pool-p1", visibility="private", full_name="军工"),
+        SimpleNamespace(username="pool-p2", visibility="private", full_name="电力"),
+        SimpleNamespace(username="pool-fake", visibility="public", full_name="自建的"),
+        SimpleNamespace(username="org-o28", visibility="private", full_name="28 所"),
+    ]
+
+    async def _get_org(name, *, token):
+        return next((o for o in orgs if o.username == name.lower()), None)
+
+    async def _page(*, token, page=1, limit=50):
+        assert token == "ADMIN"
+        return orgs if page == 1 else []
+
+    c.get_org, c.list_all_orgs_page = _get_org, _page
+    got = await api.list_pools(_platform(c))
+    assert got.can_switch
+    assert [(p.pool_org, p.pool_id, p.display_name, p.ready, p.own) for p in got.pools] == [
+        ("pool-p1", "p1", "军工", True, True), ("pool-p2", "p2", "电力", True, False),
+    ]
+    _dir["sub-u1"] = _member()
+    mine = await api.list_pools(_access(c))  # 渠道管理员：只有自己所在的
+    assert not mine.can_switch and [p.pool_org for p in mine.pools] == ["pool-p1"]
+    assert await _status(api.list_pools(_access(c, pool_admin=False))) == 403
+
+
+async def test_archived_featured_of_another_pool_needs_projection():
+    """恢复用 admin token 把仓库转回去：别的渠道的归档，只有 bo 投影的渠道 org 才给平台管理员看 / 恢复。"""
+    c = _Client()
+    admin = _platform(c)
+    row = SkillArchive(repo_id=8, org=OTHER, skill_name="theirs", repo_name="skill--theirs", archived_by="u9")
+    assert await skill_archive.can_manage(None, admin, row, fresh=True)
+    _dir["sub-u1"] = _member()
+    assert not await skill_archive.can_manage(None, _access(c), row, fresh=True)  # 渠道管理员管不到别的渠道
+
+    async def _public(name, *, token):
+        return SimpleNamespace(username=name, visibility="public", full_name=name)
+
+    c.get_org = _public  # 有人自建的同名 pool-* org 留下的归档
+    pool_featured._projected.clear()
+    assert not await skill_archive.can_manage(None, _platform(c), row, fresh=True)
+
+
+async def test_cross_pool_listing_needs_a_live_bo_answer(session):
+    """别的渠道是拿 admin token 列的：bo 故障时不能像自己渠道那样按令牌放行。"""
+    c = _Client()
+    c.add(_repo(8, OTHER, "skill--theirs"), visible=False)
+
+    async def _page(*, token, page=1, limit=50):
+        return [SimpleNamespace(username=OTHER, visibility="private", full_name="电力")] if page == 1 else []
+
+    c.list_all_orgs_page = _page
+    admin = _platform(c)
+    assert [i.name for i in (await api.list_featured(admin, session, OTHER)).items] == ["theirs"]
+    assert (await api.list_pools(admin)).can_switch
+    _dir["sub-u1"] = _DOWN
+    assert await _status(api.list_featured(admin, session, OTHER)) == 503
+    assert (await api.list_featured(admin, session)).pool_org == POOL  # 自己渠道的照旧能看
+    pools = await api.list_pools(admin)
+    assert not pools.can_switch and [p.pool_org for p in pools.pools] == [POOL]
+
+
+async def test_content_writes_elevate_platform_admin_and_keep_channel_curator_pat():
+    """平台管理员在本渠道和别的渠道都可写；本渠道的渠道管理员保留自己的 PAT。"""
+    c = _Client()
+    admin = _platform(c)
+    assert (await skills_api._elevate_content(admin, OTHER)).token == "ADMIN"
+    assert (await skills_api._elevate_content(admin, POOL)).token == "ADMIN"
+    # 旧令牌还带渠道管理员位，但 curators 授权已撤：当前仍是超管，就不能保留写不了的 PAT。
+    stale_curator_claim = _access(c, pool_admin=True, is_admin=True)
+    assert (await skills_api._elevate_content(stale_curator_claim, POOL)).token == "ADMIN"
+    assert (await skills_api._elevate_content(admin, "org-o28")).token == "PAT"
+    _dir["sub-u1"] = _member()
+    assert (await skills_api._elevate_content(_access(c), OTHER)).token == "PAT"  # 渠道管理员
+    assert (await skills_api._elevate_content(_access(c), POOL)).token == "PAT"
+    c.owners_admin = False  # 不是 bo 投影的
+    pool_featured._projected.clear()
+    assert (await skills_api._elevate_content(_platform(c), OTHER)).token == "PAT"
+
+
+@pytest.mark.parametrize("current_role", ["user", None])
+async def test_demoted_or_legacy_platform_admin_cannot_cross_pools(current_role, session, copies):
+    c = _Client()
+    c.add(_repo(8, OTHER, "skill--theirs"), visible=False)
+    c.add(_repo(7, "org-o28", "skill--demo"))
+    admin = _platform(c)  # 旧令牌仍声称自己是平台管理员
+    _platform_roles["sub-u1"] = current_role
+    _dir["sub-u1"] = _member()  # 降权后仍是有效用户，甚至是本渠道管理员
+    row = SkillArchive(repo_id=8, org=OTHER, skill_name="theirs", repo_name="skill--theirs", archived_by="u9")
+    assert not await pool_featured.is_curator(admin, OTHER, fresh=True)
+    assert not await pool_featured.is_curator(admin, OTHER, fresh=False)
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+    assert not await skill_archive.can_manage(None, admin, row, fresh=False)
+    assert (await skills_api._elevate_content(admin, OTHER)).token == "PAT"
+    assert (await skills_api._elevate_content(admin, POOL)).token == "PAT"  # 降权后不能凭旧超管声明提权写自己渠道
+    assert await _status(api.list_featured(admin, session, OTHER)) == 403
+    assert await _status(api.curate(api.CurateRequest(source_id="org-o28/demo", pool_org=OTHER), admin, session)) == 403
+    pools = await api.list_pools(admin)
+    assert not pools.can_switch and [p.pool_org for p in pools.pools] == [POOL]
+    assert not [x for x in c.calls if x[0] == "create"]
+
+
+async def test_cross_pool_role_checks_always_refresh(monkeypatch):
+    c = _Client()
+    admin = _platform(c)
+    calls = []
+
+    async def checked(sub, pool_id):
+        calls.append((sub, pool_id))
+        return len(calls) == 1
+
+    monkeypatch.setattr(skill_authz.bo_directory, "is_platform_admin", checked)
+    assert await pool_featured.admin_read_token(admin, OTHER) == "ADMIN"
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+
+    assert calls == [("sub-u1", "p1"), ("sub-u1", "p1")]
+
+    async def unavailable(sub, pool_id):
+        raise DirectoryUnavailable
+
+    monkeypatch.setattr(skill_authz.bo_directory, "is_platform_admin", unavailable)
+    assert await _status(pool_featured.is_curator(admin, OTHER, fresh=True)) == 503
+    assert await pool_featured.admin_read_token(admin, OTHER) is None
+
+
+async def test_archive_listing_checks_platform_role_once_per_request(session, monkeypatch):
+    c = _Client()
+    admin = _platform(c)
+    rows = [SkillArchive(repo_id=i, org=OTHER, skill_name=f"s{i}", repo_name=f"skill--s{i}", archived_by="u9")
+            for i in range(20, 40)]
+    session.add_all(rows)
+    await session.commit()
+    calls = []
+    real = skill_authz.bo_directory.is_platform_admin
+
+    async def checked(sub, pool_id):
+        calls.append(sub)
+        return await real(sub, pool_id)
+
+    monkeypatch.setattr(skill_authz.bo_directory, "is_platform_admin", checked)
+    assert len(await skill_archive.visible_to(session, admin)) == 20
+    assert len(calls) == 1
+    _platform_roles["sub-u1"] = "user"
+    assert await skill_archive.visible_to(session, admin) == []
+    assert len(calls) == 2  # 下一次请求不得复用上次的角色
+    assert not await skill_archive.can_manage(session, admin, rows[0], fresh=True)
+    assert len(calls) == 3  # 真恢复单独重新检查
+    _dir["sub-u1"] = _DOWN
+    assert await skill_archive.visible_to(session, admin) == []
+    assert len(calls) == 4  # outage 也只查一次，不逐条等超时
+
+
+async def test_channel_projection_checks_are_concurrent_and_bounded(monkeypatch):
+    import asyncio
+
+    c = _Client()
+    orgs = [SimpleNamespace(username=f"pool-p{i}", visibility="private", full_name=f"P{i}") for i in range(2, 14)]
+
+    async def page(*, token, page=1, limit=50):
+        return orgs if page == 1 else []
+
+    running = peak = 0
+
+    async def checked(access, org):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return org != "pool-p13"  # 并发校验仍拒绝非投影的 org
+
+    c.list_all_orgs_page = page
+    monkeypatch.setattr(pool_featured, "_owned_by_site_admins", checked)
+    options = await pool_featured.manageable_pools(_platform(c))
+    assert 1 < peak <= 4
+    assert len(options) == 12 and "pool-p13" not in [o.pool_org for o in options]

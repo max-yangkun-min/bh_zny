@@ -80,6 +80,15 @@ export interface FeaturedItem {
   can_recurate: boolean;
 }
 
+/** 能管的渠道（精选管理页的渠道下拉）。 */
+export interface FeaturedPool {
+  pool_org: string; // pool-<渠道 id>
+  pool_id: string;
+  display_name: string;
+  ready: boolean; // 精选库已建好
+  own: boolean; // 我自己所在的渠道
+}
+
 export interface CompanyPresetItem {
   id: string;
   display_name: string;

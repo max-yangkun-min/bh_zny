@@ -126,6 +126,12 @@ class GiteaClient:
         data = await self._request("GET", "/orgs", token=token)
         return [GiteaOrg.model_validate(item) for item in (data or [])]
 
+    async def list_all_orgs_page(self, *, token: str, page: int = 1, limit: int = 50) -> list[GiteaOrg]:
+        """站点上全部 org（含 private），分页。走 ``/admin/orgs``，token 必须是站点管理员的——
+        ``/orgs`` 按文档只保证返回公开的，私有 org 列不列得出来看 Gitea 版本。"""
+        data = await self._request("GET", "/admin/orgs", token=token, params={"page": page, "limit": limit})
+        return [GiteaOrg.model_validate(item) for item in (data or [])]
+
     async def get_org(self, name: str, *, token: str) -> GiteaOrg | None:
         try:
             data = await self._request("GET", f"/orgs/{_q(name)}", token=token)

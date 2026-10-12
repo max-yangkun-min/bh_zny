@@ -501,7 +501,7 @@ def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
 
 async def _elevate_featured(access: SkillsAccess, org: str) -> SkillsAccess:
     """精选的建仓、删仓、开关预装：平台管理员管 presets.yaml 的精选 org（_elevate_for_preset），
-    渠道管理员管本渠道的 ``pool-<id>``（bo 此刻确认后换 admin token）。其余原样返回。
+    渠道管理员管本渠道的 ``pool-<id>``、平台管理员管任意渠道的（bo 此刻确认后换 admin token）。其余原样返回。
 
     和 _elevate_for_preset 一样，提权后的 access 只能用来写仓库，star 之类按人记的不能用。
     """
@@ -509,10 +509,26 @@ async def _elevate_featured(access: SkillsAccess, org: str) -> SkillsAccess:
     if writer is not access or not gitea_service.is_pool_org(org):
         return writer
     # 名字对上还不够：bo 投影之前同名的 org 可能被人自建过（public），不能拿 admin token 去改它
-    if await pool_featured.is_curator(access, org, fresh=True) and await pool_featured.projected_pool_org(access):
+    # 平台管理员可以管别的渠道的：是不是 bo 投影的按 org 本身查，不按调用者自己的渠道
+    if await pool_featured.is_curator(access, org, fresh=True) and await pool_featured.projected_pool_org(access, org):
         logger.info("渠道管理员提权写精选 org=%s user=%s", org, access.user.id if access.user else "?")
         return replace(access, token=settings.gitea_admin_token)
     return access
+
+
+async def _elevate_content(access: SkillsAccess, org: str) -> SkillsAccess:
+    """改 skill 内容（同步 main、上传版本、设正式版）用的 token。presets.yaml 的精选 org 同
+    _elevate_for_preset；**别的渠道**的精选由平台管理员管，他不在那个渠道里、自己的 PAT 写不了，
+    走 _elevate_featured（bo 此刻确认 + 确是 bo 投影的渠道 org）。自己渠道的渠道管理员
+    在 curators 团队里，照旧用自己的 PAT；单独的平台管理员须实时确认角色后代写。"""
+    writer = _elevate_for_preset(access, org)
+    if writer is not access or not gitea_service.is_pool_org(org):
+        return writer
+    if pool_featured.is_own_pool(access, org):
+        # 渠道管理员的 PAT 有 curators 写权限；单独的超管没有，须实时确认平台角色后代写。
+        if not await pool_featured.current_platform_curator(access):
+            return writer
+    return await _elevate_featured(access, org)
 
 
 def _by_curator(access: SkillsAccess, writer: SkillsAccess, org: str) -> bool:
@@ -1163,11 +1179,18 @@ async def _resolve_readable(access: SkillsAccess, org: str, skill_name: str) -> 
     repo = await gitea_service.resolve_owner_name(access.client, org, repo_name, token=access.token)
     if repo is not None:
         return repo, access.token
-    if admin_token := await skill_authz.admin_read_token(access, org):
+    if admin_token := await _admin_read_token(access, org):
         repo = await gitea_service.resolve_owner_name(access.client, org, repo_name, token=admin_token)
         if repo is not None and _same_path(repo, org, repo_name):
             return repo, admin_token
     raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
+
+
+async def _admin_read_token(access: SkillsAccess, org: str, *, fresh: bool = False) -> str | None:
+    """自己的 PAT 读不到时能不能换 admin token 读：本公司的组织管理员读本公司的 skill，
+    平台管理员读别的渠道的精选。两者互斥（公司 org / 渠道 org 前缀不同）。"""
+    return await skill_authz.admin_read_token(access, org, fresh=fresh) or await pool_featured.admin_read_token(
+        access, org, fresh=fresh)
 
 
 def _same_path(repo: GiteaRepo, org: str, repo_name: str) -> bool:
@@ -1184,7 +1207,7 @@ async def _fetch_view(access: SkillsAccess, org: str, skill_name: str, *, versio
     view = await gitea_service.fetch_skill_view(access.client, token=access.token, owner=org, name=repo_name, version=version)
     if view is not None:
         return view, False
-    if admin_token := await skill_authz.admin_read_token(access, org):
+    if admin_token := await _admin_read_token(access, org):
         view = await gitea_service.fetch_skill_view(access.client, token=admin_token, owner=org, name=repo_name, version=version)
         if view is not None and _same_path(view.repo, org, repo_name):
             return replace(view, repo=view.repo.model_copy(update={"permissions": GiteaPermissions(pull=True)})), True
@@ -1294,7 +1317,7 @@ async def upload_version(
     """上传新版本：zip 同步进 main + 打版本 tag。写权限由 Gitea 判。"""
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    access = _elevate_for_preset(access, org)
+    access = await _elevate_content(access, org)
     _validate_version(version)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)
@@ -1328,7 +1351,7 @@ async def sync_skill_content(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    access = _elevate_for_preset(access, org)
+    access = await _elevate_content(access, org)
     repo_name = gitea_service.to_gitea_repo(skill_name)
     repo = await gitea_service.resolve_owner_name(
         access.client, org, repo_name, token=access.token
@@ -1784,7 +1807,7 @@ async def set_release(
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
-    access = _elevate_for_preset(access, org)
+    access = await _elevate_content(access, org)
     _validate_version(body.version)
 
     repo_name = gitea_service.to_gitea_repo(skill_name)

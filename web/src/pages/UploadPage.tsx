@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, Loader2, Upload, UploadCloud, FileArchive, X } from "lucide-react";
-import { createSkill, fetchOrgs } from "../api/client";
+import { createSkill, fetchFeaturedPools, fetchOrgs } from "../api/client";
 import { orgOptionsFromResponse } from "../lib/org-display";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 import { useRuntime } from "../RuntimeContext";
 import type { OrgOption } from "../api/types";
+
+const INVALID_TARGET = "__invalid_target__";
 
 export default function UploadPage() {
   const navigate = useNavigate();
@@ -24,7 +26,8 @@ export default function UploadPage() {
   const [orgsState, setOrgsState] = useState<"loading" | "ok" | "failed">("loading");
   // ?org= 预选归属（精选管理页「在精选里新建」带过来）；选项里没有它时提交会被后端拒
   const [searchParams] = useSearchParams();
-  const [targetOrg, setTargetOrg] = useState(searchParams.get("org") ?? "");
+  const wantOrg = searchParams.get("org") ?? "";
+  const [targetOrg, setTargetOrg] = useState(wantOrg);
 
   useEffect(() => {
     if (isLocal) return; // 本地模式无 org/团队概念，不调 /api/skills/orgs
@@ -32,11 +35,37 @@ export default function UploadPage() {
       fetchOrgs()
         .then((res) => {
           const options = orgOptionsFromResponse(res);
-          setAuthorOrgs(options.filter((o) => o.can_author || o.can_author_preset_skill));
+          const authorable = options.filter((o) => o.can_author || o.can_author_preset_skill);
           setCompany(options.find((o) => o.kind === "company") ?? null);
-          setOrgsState("ok");
+          // ?org= 指向别的渠道的精选（平台管理员从精选管理页切了渠道再点「在精选里新建」）：
+          // 那个渠道不在他的 org 列表里，单独问一次能不能管，能管才加进选项
+          const want = wantOrg.toLowerCase();
+          if (!want.startsWith("pool-") || authorable.some((o) => o.id.toLowerCase() === want)) {
+            setAuthorOrgs(authorable);
+            setOrgsState("ok");
+            return;
+          }
+          return fetchFeaturedPools()
+            .then((r) => r.pools.find((p) => p.ready && p.pool_org.toLowerCase() === want))
+            .catch(() => undefined)
+            .then((pool) => {
+              if (!pool) {
+                setTargetOrg(INVALID_TARGET);
+                setError("无法确认所选渠道，请重新选择归属后创建。");
+              }
+              setAuthorOrgs(
+                pool
+                  ? [...authorable, { id: pool.pool_org, display_name: pool.display_name, kind: "preset", is_mine: false, can_author: false, can_author_preset_skill: true }]
+                  : authorable,
+              );
+              setOrgsState("ok");
+            });
         })
         .catch(() => {
+          if (wantOrg.toLowerCase().startsWith("pool-")) {
+            setTargetOrg(INVALID_TARGET);
+            setError("无法确认所选渠道，请重新选择归属后创建。");
+          }
           setAuthorOrgs([]);
           setCompany(null);
           setOrgsState("failed");
@@ -45,9 +74,10 @@ export default function UploadPage() {
     load();
     window.addEventListener(ORG_MUTATION_EVENT, load);
     return () => window.removeEventListener(ORG_MUTATION_EVENT, load);
-  }, [isLocal]);
+  }, [isLocal, wantOrg]);
 
-  const canSubmit = displayName.trim() && file && !saving && (isLocal || orgsState !== "loading");
+  const canSubmit = displayName.trim() && file && !saving && targetOrg !== INVALID_TARGET
+    && (isLocal || orgsState !== "loading");
   const defaultTargetLabel =
     orgsState === "loading" ? "加载中…"
     : company ? `${company.display_name}（公司）`
@@ -64,7 +94,7 @@ export default function UploadPage() {
   }
 
   async function handleSubmit() {
-    if (!file || !displayName.trim()) return;
+    if (!canSubmit || !file || !displayName.trim()) return;
     setSaving(true);
     setError(null);
     try {
@@ -114,10 +144,13 @@ export default function UploadPage() {
             <label className="mb-1.5 block text-sm font-medium text-gray-200">归属</label>
             <select
               value={targetOrg}
-              onChange={(e) => setTargetOrg(e.target.value)}
+              onChange={(e) => { setTargetOrg(e.target.value); setError(null); }}
               className="w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2.5 text-sm text-gray-100 focus:border-blue-500 focus:outline-none"
             >
               <option value="">{defaultTargetLabel}</option>
+              {targetOrg === INVALID_TARGET && (
+                <option value={INVALID_TARGET} disabled>所选渠道暂不可用，请重新选择归属</option>
+              )}
               {authorOrgs.filter((o) => !o.is_mine).map((o) => (
                 <option key={o.id} value={o.id}>{o.display_name}</option>
               ))}

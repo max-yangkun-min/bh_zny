@@ -296,6 +296,29 @@ async def _get_json(method: str, path: str, **kw) -> Any | None:
     return data
 
 
+async def is_platform_admin(sub: str, pool_id: str) -> bool:
+    """每次从 bo 当前数据库确认平台角色，不缓存、不信旧令牌。
+
+    /users/resolve 现有协议已返回 role/status/pool_id；错误或坏响应抛出不可用，
+    明确不存在、降权、停用或换渠道返回 False。
+    """
+    if not sub or not pool_id:
+        return False
+    data = await _get_json("POST", "/users/resolve", json={"subs": [sub]})
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise DirectoryUnavailable
+    items = data["items"]
+    if not items:
+        return False
+    if len(items) != 1 or not isinstance(items[0], dict) or items[0].get("id") != sub:
+        raise DirectoryUnavailable
+    item = items[0]
+    if not all(isinstance(item.get(key), str) and item[key] for key in ("role", "status", "pool_id")):
+        raise DirectoryUnavailable
+    return (item["role"] == "superadmin" and item["status"] == "active"
+            and item["pool_id"].casefold() == pool_id.casefold())
+
+
 def _items(data: Any) -> list[dict]:
     """``{"items": [...]}`` 里的对象项；形状不对（版本错配等）按空处理，展示退回本地名字，不 500。"""
     items = data.get("items") if isinstance(data, dict) else None

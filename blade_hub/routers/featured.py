@@ -1,8 +1,9 @@
 """渠道精选管理与公司预装（设计稿 §7）。
 
-- 渠道管理员（含超管）：看本渠道精选的来历、把看得到的 skill **收录**进来（复制一份，原件不动、
+- 渠道管理员：看本渠道精选的来历、把看得到的 skill **收录**进来（复制一份，原件不动、
   不自动同步）、照原来源**重新收录**拉最新。编辑、删除、开关渠道预装走 skill 详情页那几个接口
   （routers/skills 里按渠道管理员提权）。
+- 平台管理员：同渠道管理员，但可以切换渠道（``pool_org`` 参数），管任意渠道的精选。
 - 组织管理员：设**公司预装**——本渠道精选，或本公司已分享到全公司的 skill。
 
 每个改动都写审计。
@@ -69,6 +70,31 @@ class FeaturedListResponse(BaseModel):
 class CurateRequest(BaseModel):
     source_id: str  # org/name
     name: str | None = None  # 精选里的对外名；缺省同来源。重名时换一个
+    pool_org: str | None = None  # 收录进哪个渠道的精选；缺省 = 自己渠道。别的渠道只有平台管理员能指定
+
+
+class PoolOption(BaseModel):
+    pool_org: str
+    pool_id: str
+    display_name: str
+    ready: bool
+    own: bool
+
+
+class PoolListResponse(BaseModel):
+    pools: list[PoolOption]
+    can_switch: bool  # 平台管理员：页面上给渠道下拉
+
+
+def _target_pool(pool_org: str | None) -> str | None:
+    """请求里指定的渠道精选 org：空 = 自己渠道。名字不像渠道 org 的直接 400（别拿它去查 Gitea）。"""
+    target = (pool_org or "").strip()
+    if not target:
+        return None
+    _validate_path_component(target, "org")
+    if not gitea_service.is_pool_org(target):
+        raise HTTPException(status_code=400, detail="pool_org 应是渠道精选组织（pool-<渠道>）")
+    return target
 
 
 async def _people(user_ids: list[str]) -> dict[str, str]:
@@ -140,19 +166,48 @@ async def _sync_has_tools(access: SkillsAccess, src: GiteaRepo, pool_org: str, r
             pass
 
 
+@router.get("/pools", response_model=PoolListResponse)
+async def list_pools(access: SkillsAccess = Depends(require_skills_write)):
+    """能管哪些渠道的精选：渠道管理员只有自己所在的；平台管理员是全部（页面上据此给下拉）。"""
+    if not await pool_featured.is_curator(access, fresh=False):
+        raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
+    # 别的渠道是拿 admin token 列出来的：同 /manage，要 bo 此刻的答复；问不到就只给自己的、不给下拉
+    can_switch = pool_featured.is_platform_curator(access)
+    if can_switch:
+        try:
+            can_switch = await pool_featured.current_platform_curator(access)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            can_switch = False
+    pools = await pool_featured.manageable_pools(access, others=can_switch)
+    return PoolListResponse(
+        pools=[PoolOption(pool_org=p.pool_org, pool_id=p.pool_id, display_name=p.display_name, ready=p.ready, own=p.own)
+               for p in pools],
+        can_switch=can_switch,
+    )
+
+
 @router.get("/manage", response_model=FeaturedListResponse)
 async def list_featured(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
+    pool_org: str | None = None,  # 查询参数：看哪个渠道的精选；缺省 = 自己渠道。别的渠道只有平台管理员能看
 ):
-    """本渠道精选，带收录人和来源。只有本渠道的渠道管理员能看。"""
-    if not await pool_featured.is_curator(access, fresh=False):
+    """渠道精选，带收录人和来源。本渠道的渠道管理员看自己渠道的；平台管理员可以指定渠道。"""
+    target = _target_pool(pool_org)
+    # 别的渠道的精选要拿 admin token 去列，他自己本来看不到：必须是 bo 此刻的答复（问不到 503），
+    # 不能像自己渠道那样 bo 故障时按令牌放行——撤了身份、令牌没过期的人会借故障期读到别的渠道
+    other = not pool_featured.is_own_pool(access, target)
+    if not await pool_featured.is_curator(access, target, fresh=other):
         raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
-    pool_org = pool_featured.own_pool_org(access)
-    assert pool_org is not None
     # 要用 admin token 列它：先确认是 bo 投影的，不能借此读到同名自建 org 的私有仓库
-    if await pool_featured.projected_pool_org(access) is None:
-        return FeaturedListResponse(pool_org=pool_org, ready=False, items=[])
+    projected = await pool_featured.projected_pool_org(access, target)
+    if projected is None:
+        shown = target or pool_featured.own_pool_org(access)
+        assert shown is not None
+        return FeaturedListResponse(pool_org=shown, ready=False, items=[])
+    pool_org = projected
     repos = [r for r in await _all_repos(access, pool_org) if gitea_service.is_skill_repo(r.name)]
     rows = {
         r.repo_id: r for r in (await session.exec(
@@ -203,12 +258,13 @@ async def curate(
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
 ):
-    """收录：把一个看得到的 skill 复制一份进本渠道精选。原件不动、以后也不自动同步。"""
+    """收录：把一个看得到的 skill 复制一份进渠道精选（缺省本渠道；平台管理员可指定渠道）。
+    原件不动、以后也不自动同步。来源始终按调用者自己的 PAT 读——切了渠道也读不到别人没给他看的。"""
     assert access.user is not None
-    pool_org = await pool_featured.require_curator(access)
+    pool_org = await pool_featured.require_curator(access, _target_pool(body.pool_org))
     src_org, src_name = _split_id(body.source_id)
     if src_org.casefold() == pool_org.casefold():
-        raise HTTPException(status_code=400, detail="它已经在本渠道精选里了")
+        raise HTTPException(status_code=400, detail="它已经在这个渠道的精选里了")
     name = (body.name or src_name).strip()
     _validate_path_component(name, "skill_name")
     src = await _read_source(access, src_org, src_name)
@@ -270,11 +326,12 @@ async def recurate(
     name: str,
     access: SkillsAccess = Depends(require_skills_write),
     session: AsyncSession = Depends(get_session),
+    pool_org: str | None = None,  # 查询参数：哪个渠道的精选；缺省 = 自己渠道
 ):
     """重新收录：照原来源再复制一次内容（覆盖精选里的改动；展示名、分类、预装不动）。"""
     assert access.user is not None
     _validate_path_component(name, "skill_name")
-    pool_org = await pool_featured.require_curator(access)
+    pool_org = await pool_featured.require_curator(access, _target_pool(pool_org))
     repo_name = gitea_service.to_gitea_repo(name)
     admin = settings.gitea_admin_token
     async with skill_scopes.name_lock(pool_org, repo_name):

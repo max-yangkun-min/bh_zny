@@ -243,19 +243,32 @@ async def can_manage(session: AsyncSession, access, row: SkillArchive, *, fresh:
             return True
         return skill_authz.is_org_admin_of(access, m, org)
     if gitea_service.is_pool_org(org):
-        return await pool_featured.is_curator(access, org, fresh=fresh)
+        return await pool_featured.can_manage_archived(access, org, fresh=fresh)
     if access.gitea_username and access.gitea_username.casefold() == org.casefold():
         return True
     return row.archived_by == access.user.id or bool(access.is_admin)
 
 
 async def visible_to(session: AsyncSession, access) -> list[SkillArchive]:
+    from . import pool_featured
+
     # ponytail: 全表逐行判权限；归档行多了改成按 org 先筛（公司 / 渠道 / 本人名下）再判
     # 恢复中断的（restoring）也列出来：再点一次恢复就接着做
     rows = (await session.exec(select(SkillArchive).order_by(SkillArchive.archived_at.desc()))).all()
     out = []
+    # 只在这次列表请求内复用；真正恢复仍走 can_manage(fresh=True)，重新确认当前身份。
+    platform_role: bool | None = None
     for r in rows:
         try:
+            if gitea_service.is_pool_org(r.org) and not pool_featured.is_own_pool(access, r.org):
+                if platform_role is None:
+                    try:
+                        platform_role = await pool_featured.current_platform_curator(access)
+                    except HTTPException:
+                        platform_role = False
+                if platform_role and await pool_featured.projected_pool_org(access, r.org):
+                    out.append(r)
+                continue
             if await can_manage(session, access, r, fresh=False):
                 out.append(r)
         except HTTPException:

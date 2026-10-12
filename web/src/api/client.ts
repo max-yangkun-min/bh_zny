@@ -2,6 +2,7 @@ import type {
   CategoryCount,
   CompanyPresetItem,
   FeaturedItem,
+  FeaturedPool,
   DirListResponse,
   FileContentResponse,
   FileListResponse,
@@ -594,18 +595,26 @@ const jsonBody = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export function fetchFeaturedManage(): Promise<{ pool_org: string; ready: boolean; items: FeaturedItem[] }> {
-  return featuredRequest("manage");
+// pool_org：平台管理员切到别的渠道时带上；不带 = 自己所在的渠道
+const poolQuery = (poolOrg?: string) => (poolOrg ? `?pool_org=${encodeURIComponent(poolOrg)}` : "");
+
+/** 能管哪些渠道的精选。can_switch = 平台管理员，页面上给渠道下拉。 */
+export function fetchFeaturedPools(): Promise<{ pools: FeaturedPool[]; can_switch: boolean }> {
+  return featuredRequest("pools");
 }
 
-/** 收录：把一个看得到的 skill 复制一份进本渠道精选。name 给了就用它作精选里的名字（重名时）。 */
-export function curateSkill(sourceId: string, name?: string): Promise<FeaturedItem> {
-  return featuredRequest("curate", jsonBody("POST", { source_id: sourceId, name: name || null }));
+export function fetchFeaturedManage(poolOrg?: string): Promise<{ pool_org: string; ready: boolean; items: FeaturedItem[] }> {
+  return featuredRequest(`manage${poolQuery(poolOrg)}`);
+}
+
+/** 收录：把一个看得到的 skill 复制一份进渠道精选。name 给了就用它作精选里的名字（重名时）。 */
+export function curateSkill(sourceId: string, name?: string, poolOrg?: string): Promise<FeaturedItem> {
+  return featuredRequest("curate", jsonBody("POST", { source_id: sourceId, name: name || null, pool_org: poolOrg || null }));
 }
 
 /** 重新收录：照原来源再复制一次内容。 */
-export function recurateSkill(name: string): Promise<void> {
-  return featuredRequest(`${encodeURIComponent(name)}/recurate`, { method: "POST" });
+export function recurateSkill(name: string, poolOrg?: string): Promise<void> {
+  return featuredRequest(`${encodeURIComponent(name)}/recurate${poolQuery(poolOrg)}`, { method: "POST" });
 }
 
 export async function fetchCompanyPresets(): Promise<CompanyPresetItem[]> {

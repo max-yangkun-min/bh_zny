@@ -62,6 +62,36 @@ async def test_404_is_cached_as_none(directory):
     assert len(calls) == 1
 
 
+async def test_platform_role_uses_live_resolve_not_membership_cache(directory):
+    calls, state = directory
+    item = {"id": "u1", "role": "superadmin", "status": "active", "pool_id": "p1"}
+    state["payload"] = {"items": [item]}
+    assert await bo_directory.is_platform_admin("u1", "p1")
+    state["payload"] = {"items": [{**item, "role": "user"}]}
+    assert not await bo_directory.is_platform_admin("u1", "p1")
+    assert len(calls) == 2
+    assert calls[0].method == "POST" and calls[0].url.path.endswith("/users/resolve")
+    assert calls[0].content == b'{"subs":["u1"]}'
+    for change in ({"status": "disabled"}, {"pool_id": "p2"}, {"role": "admin"}):
+        state["payload"] = {"items": [{**item, **change}]}
+        assert not await bo_directory.is_platform_admin("u1", "p1")
+    state["payload"] = {"items": []}
+    assert not await bo_directory.is_platform_admin("u1", "p1")
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"items": "bad"}, {"items": [{}]},
+                                     {"items": [{"id": "other"}]},
+                                     {"items": [{"id": "u1", "role": True, "status": "active", "pool_id": "p1"}]}])
+async def test_platform_role_rejects_malformed_or_unavailable_resolve(directory, payload):
+    calls, state = directory
+    state["payload"] = payload
+    with pytest.raises(bo_directory.DirectoryUnavailable):
+        await bo_directory.is_platform_admin("u1", "p1")
+    state["status"] = 503
+    with pytest.raises(bo_directory.DirectoryUnavailable):
+        await bo_directory.is_platform_admin("u1", "p1")
+
+
 async def test_unreachable_keeps_last_good_value(directory):
     calls, state = directory
     assert (await bo_directory.get_memberships("u1")).org_id == "o28"
