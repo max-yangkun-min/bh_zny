@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import settings
-from .models import AuthBase, AuthUser, OAuthAccount, PresetInstall
+from .models import AUTOMATIC_INSTALL_SOURCES, AUTOMATIC_REMOVED_SOURCES, AuthBase, AuthUser, OAuthAccount, PresetInstall, SkillInstallIntent
 
 
 logger = logging.getLogger(__name__)
@@ -555,6 +555,31 @@ class UserDB:
                 select(PresetInstall.repo).where(PresetInstall.user_id == user_id)
             ).all()
         return set(rows)
+
+    def skill_install_intents(self, user_id: str) -> dict[str, dict]:
+        with self._session() as s:
+            return {r.repo: {"source": r.source, "skill_org": r.skill_org, "repo_name": r.repo_name}
+                    for r in s.scalars(select(SkillInstallIntent).where(SkillInstallIntent.user_id == user_id)).all()}
+
+    def set_skill_install_intent(self, user_id: str, repo: str, source: str, org: str, name: str) -> None:
+        """个人明确意图先登记再调用 Gitea；自动流程不得覆盖个人选择。"""
+        with self._session() as s:
+            for _ in range(2):
+                row = s.get(SkillInstallIntent, (user_id, repo))
+                if row is None:
+                    s.add(SkillInstallIntent(user_id=user_id, repo=repo, source=source, skill_org=org, repo_name=name))
+                elif source in ("manual", "manual_removed") or row.source in AUTOMATIC_INSTALL_SOURCES + AUTOMATIC_REMOVED_SOURCES:
+                    s.execute(update(SkillInstallIntent).where(
+                        SkillInstallIntent.user_id == user_id, SkillInstallIntent.repo == repo,
+                        *([] if source in ("manual", "manual_removed") else
+                          [SkillInstallIntent.source.in_(AUTOMATIC_INSTALL_SOURCES + AUTOMATIC_REMOVED_SOURCES)]),
+                    ).values(source=source, skill_org=org, repo_name=name))
+                try:
+                    s.commit()
+                    return
+                except IntegrityError:
+                    s.rollback()
+            raise RuntimeError("无法登记 Skill 安装来源")
 
     def mark_preset_installs(
         self, user_id: str, repos: list[str], *, set_legacy_flag: bool = False

@@ -1,6 +1,6 @@
 import type {
   CategoryCount,
-  CompanyPresetItem,
+  CompanyPresetList,
   FeaturedItem,
   FeaturedPool,
   DirListResponse,
@@ -617,15 +617,16 @@ export function recurateSkill(name: string, poolOrg?: string): Promise<void> {
   return featuredRequest(`${encodeURIComponent(name)}/recurate${poolQuery(poolOrg)}`, { method: "POST" });
 }
 
-export async function fetchCompanyPresets(): Promise<CompanyPresetItem[]> {
-  return (await featuredRequest<{ items: CompanyPresetItem[] }>("company-presets")).items;
+export function fetchCompanyPresets(): Promise<CompanyPresetList> {
+  return featuredRequest("company-presets");
 }
 
-export function addCompanyPreset(skillId: string): Promise<void> {
-  return featuredRequest("company-presets", jsonBody("PUT", { skill_id: skillId }));
+export function addCompanyPreset(skillId: string, baseline?: { id: string; repo_id: number }[], expectedRevision?: number): Promise<void> {
+  return featuredRequest("company-presets", jsonBody("PUT", { skill_id: skillId, baseline, expected_revision: expectedRevision }));
 }
 
-export function removeCompanyPreset(skillId: string): Promise<void> {
+export function removeCompanyPreset(skillId: string, baseline?: { id: string; repo_id: number }[], expectedRevision?: number): Promise<void> {
   const [org, name] = skillId.split("/", 2);
-  return featuredRequest(`company-presets/${encodeURIComponent(org)}/${encodeURIComponent(name)}`, { method: "DELETE" });
+  return featuredRequest(`company-presets/${encodeURIComponent(org)}/${encodeURIComponent(name)}`,
+    jsonBody("DELETE", { baseline, expected_revision: expectedRevision }));
 }

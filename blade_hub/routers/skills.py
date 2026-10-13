@@ -67,6 +67,8 @@ from ..models import (
     VersionListResponse,
 )
 
+from .. import company_presets
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/skills", tags=["skills"])
@@ -850,6 +852,8 @@ async def list_skills(
         await session.rollback()
         logger.warning("批量回填调用量失败", exc_info=True)
 
+    await company_presets.apply_company_locks(session, summaries, page_repos,
+        org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
 
 
@@ -1131,7 +1135,7 @@ async def search_skills(
         logger.warning("搜索结果回填调用量失败", exc_info=True)
 
     owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
-    results: list[SearchResult] = []
+    summaries = []
     for skill_id, score in ordered:
         repo = repo_by_id[skill_id]
         topics = await gitea_service.topics_for_listing(
@@ -1146,6 +1150,12 @@ async def search_skills(
             owners=owners,
         )
         summary.call_count = counts.get(skill_id, 0)
+        summaries.append(summary)
+    await company_presets.apply_company_locks(session, summaries, [repo_by_id[sid] for sid, _ in ordered],
+        org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
+    results: list[SearchResult] = []
+    for (skill_id, score), summary in zip(ordered, summaries, strict=True):
+        repo = repo_by_id[skill_id]
         results.append(SearchResult(
             id=skill_id,
             name=summary.name,
@@ -1242,6 +1252,8 @@ async def get_skill(
         pool_orgs=presets,
         owners=await _owners_for(access, session, [view.repo]),
     )
+    await company_presets.apply_company_locks(session, [detail], [view.repo],
+        org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
     detail = await _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
@@ -1456,6 +1468,8 @@ async def get_skill_version(
         pool_orgs=presets,
         owners=await _owners_for(access, session, [view.repo]),
     )
+    await company_presets.apply_company_locks(session, [detail], [view.repo],
+        org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
     detail = await _mark_admin_manageable(detail, access, org)
     detail = _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
@@ -1746,7 +1760,7 @@ async def set_preinstalled(
     渠道精选上的这个开关就是**渠道预装**（公司预装另有 company_presets 表，见 routers/featured）。
 
     开 = 所有用户下次访问时自动安装（每人每 skill 只装一次，用户之后卸载不重装，
-    见 _maybe_install_presets）；关 = 之后不再替任何人装，已装的不回收。
+    见 _maybe_install_presets）；继承渠道的公司也同步减法，只收回来源明确的自动安装。
     """
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
@@ -1783,6 +1797,7 @@ async def set_preinstalled(
     except GiteaError:
         logger.exception("设预装失败 %s/%s", org, skill_name)
         raise HTTPException(status_code=500, detail="后端调用失败")
+    invalidate_preset_sync()  # 继承渠道的公司也要及时同步渠道的减法
     assert access.user is not None
     await skill_audit.record(
         "featured.preinstall", session=session, actor=access.user.id, org=org, skill_name=skill_name,

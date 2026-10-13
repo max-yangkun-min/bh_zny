@@ -20,7 +20,7 @@ from blade_hub.gitea.access import SkillsAccess, Tenant
 from blade_hub.gitea.errors import GiteaError
 from blade_hub.routers import featured as api
 from blade_hub.routers import skills as skills_api
-from blade_hub.skill_acl_models import CompanyPreset, PoolFeaturedItem, SkillArchive, SkillAudit, SkillDeparture, SkillScope
+from blade_hub.skill_acl_models import CompanyPreset, CompanyPresetPolicy, PoolFeaturedItem, SkillArchive, SkillAudit, SkillDeparture, SkillScope
 
 POOL = "pool-p1"
 
@@ -28,7 +28,7 @@ POOL = "pool-p1"
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
-    tables = [t.__table__ for t in (SkillAudit, PoolFeaturedItem, CompanyPreset, SkillScope, SkillDeparture, SkillArchive)]
+    tables = [t.__table__ for t in (SkillAudit, PoolFeaturedItem, CompanyPreset, SkillScope, SkillDeparture, SkillArchive, CompanyPresetPolicy)]
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=tables)
     async with AsyncSession(engine, expire_on_commit=False) as s:
@@ -388,14 +388,42 @@ async def test_company_preset_sources_featured_or_org_wide_shared(session):
     assert actions.count("preset.company.add") == 2 and actions.count("preset.company.remove") == 1
 
 
+async def test_company_admin_sees_inherited_channel_defaults_before_any_changes(session):
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--default", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--optional", topics=[]))
+    admin = _org_admin(c)
+    got = (await api.list_company_presets(admin, session)).items
+    assert [i.id for i in got] == [f"{POOL}/default"]
+    assert got[0].inherited and got[0].enabled
+    assert (await session.exec(select(CompanyPreset))).first() is None  # 查看不产生公司决策
+
+
+async def test_company_effective_list_merges_existing_additions_without_duplicates(session):
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--default", topics=["preset"]))
+    c.add(_repo(11, "org-o28", "skill--company"))
+    admin = _org_admin(c)
+    for rid, org, name in [(9, POOL, "default"), (11, "org-o28", "company")]:
+        session.add(CompanyPreset(company_org="org-o28", repo_id=rid, skill_org=org, skill_name=name, set_by="u2"))
+    await session.commit()
+    got = (await api.list_company_presets(admin, session)).items
+    assert sorted(i.id for i in got) == ["org-o28/company", f"{POOL}/default"]
+    assert all(i.enabled for i in got)
+    assert not any(i.inherited for i in got)  # 已有的显式公司添加保留
+
+
 async def test_login_installs_company_presets_the_user_can_see(session, monkeypatch):
+    async def no_policy(org_id):
+        return False, 0
+    monkeypatch.setattr("blade_hub.company_presets.install_policy", no_policy)
     c = _Client()
     c.add(_repo(9, POOL, "skill--hello"))
     c.add(_repo(11, "org-o28", "skill--demo"))
     c.add(_repo(12, "org-o28", "skill--hidden"), visible=False)
     c.add(_repo(13, "org-o28", "skill--moved"))
 
-    async def _presets(org_id):
+    async def _presets(org_id, **kw):
         assert org_id == "o28"
         return [(POOL, "skill--hello", 9), ("org-o28", "skill--demo", 11), ("org-o28", "skill--hidden", 12),
                 ("org-o28", "skill--moved", 99)]
@@ -917,3 +945,380 @@ async def test_channel_projection_checks_are_concurrent_and_bounded(monkeypatch)
     options = await pool_featured.manageable_pools(_platform(c))
     assert 1 < peak <= 4
     assert len(options) == 12 and "pool-p13" not in [o.pool_org for o in options]
+
+
+async def test_first_removal_freezes_exact_company_list_and_channel_changes_do_not_follow(session):
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--a", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--b", topics=["preset"]))
+    admin = _org_admin(c)
+    await api.remove_company_preset(POOL, "a", admin, session)
+    assert (await api.list_company_presets(admin, session)).customized
+    c.repos[(POOL, "skill--b")].topics = []
+    c.add(_repo(12, POOL, "skill--d", topics=["preset"]))
+    assert [i.id for i in (await api.list_company_presets(admin, session)).items] == [f"{POOL}/b"]
+    await api.remove_company_preset(POOL, "b", admin, session)
+    got = await api.list_company_presets(admin, session)
+    assert got.customized and got.items == []  # 空公司清单不恢复继承
+
+
+async def test_company_preinstall_edits_reject_stale_revision(session):
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--a", topics=["preset"]))
+    admin = _org_admin(c)
+    await api.remove_company_preset(POOL, "a", admin, session)
+    assert await _status(api.add_company_preset(
+        api.CompanyPresetRequest(skill_id=f"{POOL}/a", expected_revision=0), admin, session)) == 409
+    assert (await api.list_company_presets(admin, session)).items == []
+
+
+async def _new_install_environment(session, monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+    from blade_hub.auth.db import UserDB
+
+    @asynccontextmanager
+    async def factory():
+        yield session
+
+    monkeypatch.setattr("blade_hub.database.async_session_factory", factory)
+    monkeypatch.setattr(gitea_provisioning, "decrypt_pat", lambda _: "PAT")
+    monkeypatch.setattr(gitea_service, "preset_org_names", lambda _: [])
+    async def seeded(_):
+        return False
+    monkeypatch.setattr("blade_hub.featured_seed.is_pending", seeded)
+    monkeypatch.setattr("blade_hub.featured_seed.seed_in_background", lambda *a, **kw: None)
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--a", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--b", topics=["preset"]))
+    stars = set()
+    async def is_starred(org, name, **kw):
+        return (org, name) in stars
+    async def star(org, name, **kw):
+        stars.add((org, name))
+    async def unstar(org, name, **kw):
+        stars.discard((org, name))
+    c.is_starred, c.star_repo, c.unstar_repo = is_starred, star, unstar
+    monkeypatch.setattr(gitea_provisioning, "get_gitea_client", lambda: c)
+    gitea_provisioning._preset_sync_at.clear()
+    udb = UserDB(tmp_path / "auth.db")
+    user = udb.ensure_casdoor_user("member-sub", "member", None)
+    _dir["member-sub"] = _member(roles=())
+    udb.set_gitea_identity(user.id, "alice", "enc", 2)
+    return c, stars, udb, user
+
+
+async def test_company_retracts_only_automatic_installs_and_retains_manual(session, monkeypatch, tmp_path):
+    from blade_hub.routers import me
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert stars == {(POOL, "skill--a"), (POOL, "skill--b")}
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic"
+        monkeypatch.setattr(me, "get_user_db", lambda: udb)
+        await me.install_skill(POOL, "b", session=SimpleNamespace(user=user, client=c, token="PAT"))
+        admin = _org_admin(c)
+        await api.remove_company_preset(POOL, "a", admin, session)
+        await api.remove_company_preset(POOL, "b", admin, session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert stars == {(POOL, "skill--b")}
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic_removed"
+        assert udb.skill_install_intents(user.id)["10"]["source"] == "manual"
+        c.add(_repo(12, POOL, "skill--d", topics=["preset"]))
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--d") not in stars
+        assert "12" not in udb.skill_install_intents(user.id)
+    finally:
+        udb.close()
+
+
+async def test_unknown_legacy_install_is_not_retracted(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        stars.add((POOL, "skill--a"))
+        udb.mark_preset_installs(user.id, ["9", gitea_provisioning.LEGACY_CUTOVER_DONE])
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") in stars
+        assert "9" not in udb.skill_install_intents(user.id)
+    finally:
+        udb.close()
+
+
+async def test_removed_system_install_is_restored_when_company_adds_it_back(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        admin = _org_admin(c)
+        await api.remove_company_preset(POOL, "a", admin, session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") not in stars
+        await api.add_company_preset(api.CompanyPresetRequest(skill_id=f"{POOL}/a"), admin, session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") in stars
+    finally:
+        udb.close()
+
+
+async def test_company_exclusion_overrides_locked_display_without_changing_other_companies(session):
+    from blade_hub import company_presets
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--a", topics=["preset", "locked"]))
+    await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+    summary = SimpleNamespace(uninstall_disabled=True)
+    await company_presets.apply_company_locks(session, [summary], [c.repos[(POOL, "skill--a")]], org_id="o28", pool_id="p1")
+    assert not summary.uninstall_disabled
+    summary.uninstall_disabled = True
+    await company_presets.apply_company_locks(session, [summary], [c.repos[(POOL, "skill--a")]], org_id="o99", pool_id="p1")
+    assert summary.uninstall_disabled
+
+
+async def test_company_snapshot_uses_displayed_baseline_not_later_channel_additions(session):
+    c = _Client()
+    c.add(_repo(9, POOL, "skill--a", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--b", topics=["preset"]))
+    admin = _org_admin(c)
+    c.add(_repo(12, POOL, "skill--d", topics=["preset"]))  # 页面显示 A、B 后渠道新增 D
+    body = api.CompanyPresetBaseline(baseline=[{"id": f"{POOL}/a", "repo_id": 9}, {"id": f"{POOL}/b", "repo_id": 10}], expected_revision=0)
+    await api.remove_company_preset(POOL, "a", admin, session, body)
+    assert [i.id for i in (await api.list_company_presets(admin, session)).items] == [f"{POOL}/b"]
+
+
+async def test_snapshot_rejects_same_name_replacement_and_cross_company_baseline(session):
+    c = _Client()
+    c.add(_repo(19, POOL, "skill--a", topics=["preset"]))
+    admin = _org_admin(c)
+    req = api.CompanyPresetBaseline(baseline=[{"id": f"{POOL}/a", "repo_id": 9}], expected_revision=0)
+    assert await _status(api.remove_company_preset(POOL, "a", admin, session, req)) == 409
+    assert not (await api.list_company_presets(admin, session)).customized
+    bad = api.CompanyPresetRequest(skill_id=f"{POOL}/a", baseline=[{"id": "org-o99/secret", "repo_id": 90}], expected_revision=0)
+    assert await _status(api.add_company_preset(bad, admin, session)) == 400
+    assert not (await api.list_company_presets(admin, session)).customized
+
+
+async def test_manual_uninstall_is_not_undone_by_later_company_edits(session, monkeypatch, tmp_path):
+    from blade_hub.routers import me
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        monkeypatch.setattr(me, "get_user_db", lambda: udb)
+        await me.uninstall_skill(POOL, "a", session=SimpleNamespace(user=user, client=c, token="PAT", org_id="o28", pool_id="p1"))
+        await api.remove_company_preset(POOL, "b", _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") not in stars
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "manual_removed"
+    finally:
+        udb.close()
+
+
+async def test_manual_install_during_system_retraction_wins(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        async def concurrent_manual(org, name, **kw):
+            udb.set_skill_install_intent(user.id, "9", "manual", org, name)
+            stars.discard((org, name))
+        c.unstar_repo = concurrent_manual
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") in stars
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "manual"
+    finally:
+        udb.close()
+
+
+async def test_moved_member_does_not_apply_former_company_policy(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        _dir["member-sub"] = _member(org_id="o99", roles=())
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert (POOL, "skill--a") in stars  # 新公司仍继承 A，不能套旧令牌中的公司排除规则
+    finally:
+        udb.close()
+
+
+async def test_stale_company_claim_cannot_bypass_locked_uninstall(session, monkeypatch, tmp_path):
+    from blade_hub.routers import me
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        c.repos[(POOL, "skill--a")].topics = ["preset", "locked"]
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        monkeypatch.setattr(me, "get_user_db", lambda: udb)
+        _dir[f"sub-{user.id}"] = _member(org_id="o99", roles=())
+        gsession = SimpleNamespace(user=user, client=c, token="PAT", username="alice", org_id="o28", pool_id="p1")
+        assert await _status(me.uninstall_skill(POOL, "a", session=gsession)) == 403
+        assert (POOL, "skill--a") in stars
+    finally:
+        udb.close()
+
+
+async def test_untouched_company_follows_channel_removal_for_known_system_installs(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        c.repos[(POOL, "skill--a")].topics = []
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert stars == {(POOL, "skill--b")}
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic_removed"
+    finally:
+        udb.close()
+
+
+async def test_preset_sync_forces_membership_only_when_sync_due(session, monkeypatch, tmp_path):
+    from blade_hub.auth import bo_directory
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    calls = []
+    real = bo_directory.get_memberships_checked
+    async def checked(sub, *, force=False, stale_ok=True):
+        calls.append((force, stale_ok))
+        return await real(sub, force=force, stale_ok=stale_ok)
+    monkeypatch.setattr(bo_directory, "get_memberships_checked", checked)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False), (True, False)]
+        calls.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False)]
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        calls.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False), (True, False)]
+        assert (POOL, "skill--a") not in stars
+    finally:
+        udb.close()
+
+
+@pytest.mark.parametrize("kept_original", [True, False])
+async def test_customized_company_carries_legacy_platform_choice(session, monkeypatch, tmp_path, kept_original):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        parent = _repo(1, "featured", "skill--a", topics=["preset"])
+        c.add(parent)
+        c.repos[(POOL, "skill--a")].fork = True
+        c.repos[(POOL, "skill--a")].parent = parent
+        monkeypatch.setattr(gitea_service, "preset_org_names", lambda _: ["featured"])
+        udb.mark_preset_installs(user.id, [], set_legacy_flag=True)
+        if kept_original:
+            stars.add(("featured", "skill--a"))
+        await api.remove_company_preset(POOL, "b", _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert stars == ({(POOL, "skill--a")} if kept_original else set())
+        assert "9" in udb.preset_installs_seen(user.id)
+        assert "9" not in udb.skill_install_intents(user.id)  # 延续旧选择，不能记成可收回自动安装
+    finally:
+        udb.close()
+
+
+@pytest.mark.parametrize("manual_install_race", [True, False])
+async def test_manual_removal_during_retraction_compensation_wins(session, monkeypatch, tmp_path, manual_install_race):
+    from blade_hub import company_presets
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        stars.add((POOL, "skill--a"))
+        udb.set_skill_install_intent(user.id, "9", "automatic", POOL, "skill--a")
+        reads = 0
+        async def changing_policy(org_id):
+            nonlocal reads
+            reads += 1
+            return (True, 1 if reads == 1 else 2)
+        monkeypatch.setattr(company_presets, "install_policy", changing_policy)
+        first = True
+        async def concurrent_unstar(org, name, **kw):
+            nonlocal first
+            if first and manual_install_race:
+                udb.set_skill_install_intent(user.id, "9", "manual", org, name)
+            first = False
+            stars.discard((org, name))
+        async def concurrent_star(org, name, **kw):
+            # 用户卸载发生在补偿 star 已发出但尚未完成期间。
+            udb.set_skill_install_intent(user.id, "9", "manual_removed", org, name)
+            stars.discard((org, name))
+            stars.add((org, name))
+        c.unstar_repo, c.star_repo = concurrent_unstar, concurrent_star
+        await gitea_provisioning._remove_automatic_not_selected(c, udb, user.id, "PAT", set(), "o28", 1, True)
+        assert (POOL, "skill--a") not in stars
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "manual_removed"
+    finally:
+        udb.close()
+
+
+async def test_recreated_inherited_default_suppresses_stale_company_row_and_freezes_once(session):
+    c = _Client()
+    c.add(_repo(19, POOL, "skill--a", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--b", topics=["preset"]))
+    session.add(CompanyPreset(company_org="org-o28", repo_id=9, skill_org=POOL, skill_name="a", set_by="u2"))
+    await session.commit()
+    admin = _org_admin(c)
+    got = await api.list_company_presets(admin, session)
+    assert [(i.id, i.repo_id) for i in got.items] == [(f"{POOL}/a", 19), (f"{POOL}/b", 10)]
+    await api.remove_company_preset(POOL, "b", admin, session)
+    got = await api.list_company_presets(admin, session)
+    assert [(i.id, i.repo_id) for i in got.items] == [(f"{POOL}/a", 19)]
+
+
+async def test_automatic_retraction_follows_repository_id_after_move(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        moved = c.repos.pop((POOL, "skill--a"))
+        moved.owner_login, moved.name = "org-o28", "skill--moved"
+        c.add(moved)
+        stars.discard((POOL, "skill--a"))
+        stars.add(("org-o28", "skill--moved"))
+        async def by_id(rid, **kw):
+            return next((r for r in c.repos.values() if r.id == rid), None)
+        c.get_repo_by_id = by_id
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ("org-o28", "skill--moved") not in stars
+        intent = udb.skill_install_intents(user.id)["9"]
+        assert intent["source"] == "automatic_removed" and intent["repo_name"] == "skill--moved"
+    finally:
+        udb.close()
+
+
+async def test_individual_retracts_former_company_automatic_items_but_preserves_channel_semantics(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        for rid, name, source in [(11, "auto", "automatic"), (12, "manual", "manual")]:
+            c.add(_repo(rid, "org-o28", "skill--"+name))
+            stars.add(("org-o28", "skill--"+name))
+            udb.set_skill_install_intent(user.id, str(rid), source, "org-o28", "skill--"+name)
+        _dir["member-sub"] = _member(org_id="", roles=())
+        c.repos[(POOL, "skill--b")].topics = []
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ("org-o28", "skill--auto") not in stars
+        assert ("org-o28", "skill--manual") in stars
+        assert (POOL, "skill--b") in stars  # 个人用户的渠道取消行为保持原样
+    finally:
+        udb.close()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_company_only_pool_install_is_retracted_after_becoming_individual(session, monkeypatch, tmp_path, manual):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        c.add(_repo(20, POOL, "skill--extra", topics=[]))
+        await api.add_company_preset(api.CompanyPresetRequest(skill_id=f"{POOL}/extra"), _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert udb.skill_install_intents(user.id)["20"]["source"] == "company_automatic"
+        if manual:
+            udb.set_skill_install_intent(user.id, "20", "manual", POOL, "skill--extra")
+        _dir["member-sub"] = _member(org_id="", roles=())
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ((POOL, "skill--extra") in stars) == manual
+        assert udb.skill_install_intents(user.id)["20"]["source"] == ("manual" if manual else "company_automatic_removed")
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic"
+        c.repos[(POOL, "skill--a")].topics = []
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1")
+        assert (POOL, "skill--a") in stars  # 已接续为渠道来源，个人用户取消不收回
+    finally:
+        udb.close()

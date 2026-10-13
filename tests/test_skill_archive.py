@@ -23,7 +23,7 @@ from blade_hub.routers import skill_archive as arc_api
 from blade_hub.routers import skill_sharing as sharing_api
 from blade_hub.routers import skills as skills_api
 from blade_hub.skill_acl_models import (
-    CompanyPreset, PoolFeaturedItem, SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope,
+    CompanyPreset, CompanyPresetPolicy, PoolFeaturedItem, SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope,
 )
 from blade_hub.skill_share_models import SkillShare
 from blade_hub.skill_stats_models import SkillCallDaily, SkillUserRecent
@@ -143,7 +143,7 @@ class _Gitea:
     user_ids: dict = {}
 
     async def get_org(self, name, *, token):
-        return SimpleNamespace(username=name) if name in self.orgs else None
+        return SimpleNamespace(username=name, visibility="private") if name in self.orgs else None
 
     async def create_org(self, name, *, token, **kw):
         self.calls.append(("create_org", name, kw.get("visibility")))
@@ -201,7 +201,7 @@ async def env(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[
             t.__table__ for t in (SkillAlias, SkillArchive, SkillAudit, SkillDeparture, SkillOwner, SkillScope,
-                                  SkillShare, PoolFeaturedItem, CompanyPreset, SkillCallDaily, SkillUserRecent)
+                                  SkillShare, PoolFeaturedItem, CompanyPreset, CompanyPresetPolicy, SkillCallDaily, SkillUserRecent)
         ])
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(database, "async_session_factory", factory)
@@ -883,6 +883,7 @@ async def test_cancelling_preset_of_new_same_name_skill_keeps_archived_ones(env,
     from blade_hub.routers import featured as featured_api
 
     s, g = env.session, env.gitea
+    g.orgs.add("pool-p1")
     await _delete_then_recreate(env)
     s.add(CompanyPreset(company_org=CO, repo_id=7, skill_org=CO, skill_name="memo", set_by="u3"))
     s.add(CompanyPreset(company_org=CO, repo_id=99, skill_org=CO, skill_name="memo", set_by="u3"))

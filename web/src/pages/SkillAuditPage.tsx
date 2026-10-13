@@ -17,6 +17,7 @@ const ACTION_LABEL: Record<string, string> = {
   "skill.p2p_share": "点对点分享",
   "skill.p2p_list": "查看点对点分享",
   "skill.p2p_revoke": "撤销点对点分享",
+  "preset.company.takeover": "公司接管预装清单",
   "preset.company.add": "设为公司预装",
   "preset.company.remove": "取消公司预装",
   "skill.leave.return": "离开公司·搬回个人",
