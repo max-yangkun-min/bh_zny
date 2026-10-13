@@ -1,6 +1,7 @@
 """公司最终预装策略：未调整时继承，首次调整后保持自己的快照。"""
 from __future__ import annotations
 
+import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlmodel import select
 
@@ -8,7 +9,7 @@ from . import pool_featured
 from .config import settings
 from .gitea import service as gitea_service
 from .gitea.errors import GiteaError
-from .skill_acl_models import CompanyPreset, CompanyPresetPolicy, SkillScope
+from .skill_acl_models import CompanyPreset, CompanyPresetPolicy, SkillArchive, SkillScope
 
 
 async def policy(session, company: str):
@@ -112,6 +113,13 @@ async def freeze(session, access, company: str, *, baseline: list | None, expect
                 raise HTTPException(409, "清单中的 Skill 已被替换，请刷新后重试")
             repos.append(repo)
     for repo in repos:
+        # 同名删后重建的继承默认优先；归档旧行保留供恢复，外部已删除的旧行不制造重复路径。
+        await session.exec(sa.delete(CompanyPreset).where(
+            CompanyPreset.company_org == company.lower(), CompanyPreset.repo_id != repo.id,
+            CompanyPreset.skill_org == repo.owner_login.lower(),
+            CompanyPreset.skill_name == gitea_service.public_skill_name(repo.name).lower(),
+            CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
+        ))
         if repo.id not in existing:
             session.add(CompanyPreset(
                 company_org=company.lower(), repo_id=repo.id, skill_org=repo.owner_login.lower(),
@@ -124,7 +132,9 @@ async def freeze(session, access, company: str, *, baseline: list | None, expect
     return current
 
 
-async def install_policy(org_id: str):
+async def install_policy(org_id: str | None):
+    if not org_id:
+        return False, 0
     from . import database
     async with database.async_session_factory() as session:
         row = await policy(session, gitea_service.company_org_slug(org_id))

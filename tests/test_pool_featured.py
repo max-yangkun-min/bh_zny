@@ -1244,3 +1244,57 @@ async def test_manual_removal_during_retraction_compensation_wins(session, monke
         assert udb.skill_install_intents(user.id)["9"]["source"] == "manual_removed"
     finally:
         udb.close()
+
+
+async def test_recreated_inherited_default_suppresses_stale_company_row_and_freezes_once(session):
+    c = _Client()
+    c.add(_repo(19, POOL, "skill--a", topics=["preset"]))
+    c.add(_repo(10, POOL, "skill--b", topics=["preset"]))
+    session.add(CompanyPreset(company_org="org-o28", repo_id=9, skill_org=POOL, skill_name="a", set_by="u2"))
+    await session.commit()
+    admin = _org_admin(c)
+    got = await api.list_company_presets(admin, session)
+    assert [(i.id, i.repo_id) for i in got.items] == [(f"{POOL}/a", 19), (f"{POOL}/b", 10)]
+    await api.remove_company_preset(POOL, "b", admin, session)
+    got = await api.list_company_presets(admin, session)
+    assert [(i.id, i.repo_id) for i in got.items] == [(f"{POOL}/a", 19)]
+
+
+async def test_automatic_retraction_follows_repository_id_after_move(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        moved = c.repos.pop((POOL, "skill--a"))
+        moved.owner_login, moved.name = "org-o28", "skill--moved"
+        c.add(moved)
+        stars.discard((POOL, "skill--a"))
+        stars.add(("org-o28", "skill--moved"))
+        async def by_id(rid, **kw):
+            return next((r for r in c.repos.values() if r.id == rid), None)
+        c.get_repo_by_id = by_id
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ("org-o28", "skill--moved") not in stars
+        intent = udb.skill_install_intents(user.id)["9"]
+        assert intent["source"] == "automatic_removed" and intent["repo_name"] == "skill--moved"
+    finally:
+        udb.close()
+
+
+async def test_individual_retracts_former_company_automatic_items_but_preserves_channel_semantics(session, monkeypatch, tmp_path):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        for rid, name, source in [(11, "auto", "automatic"), (12, "manual", "manual")]:
+            c.add(_repo(rid, "org-o28", "skill--"+name))
+            stars.add(("org-o28", "skill--"+name))
+            udb.set_skill_install_intent(user.id, str(rid), source, "org-o28", "skill--"+name)
+        _dir["member-sub"] = _member(org_id="", roles=())
+        c.repos[(POOL, "skill--b")].topics = []
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ("org-o28", "skill--auto") not in stars
+        assert ("org-o28", "skill--manual") in stars
+        assert (POOL, "skill--b") in stars  # 个人用户的渠道取消行为保持原样
+    finally:
+        udb.close()

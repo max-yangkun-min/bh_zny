@@ -679,8 +679,7 @@ async def _maybe_install_presets(
                     logger.warning("公司预装 star 失败 user=%s repo=%s/%s", user.id, org, repo_name)
                     continue
                 handled.append(key)
-        if org_id:
-            await _remove_automatic_not_selected(client, udb, user.id, token, desired_company_ids, org_id, revision, customized)
+        await _remove_automatic_not_selected(client, udb, user.id, token, desired_company_ids, org_id, revision, customized)
     except Exception:
         # 下个节流周期重试（不立刻重试：PAT 失效之类的持续失败会把每个请求都变成
         # 一次 Gitea 列表调用）
@@ -737,15 +736,19 @@ async def _remove_automatic_not_selected(client, udb, user_id, token, desired, o
     for key, intent in udb.skill_install_intents(user_id).items():
         if intent["source"] != "automatic" or key in desired:
             continue
+        if not org_id and not gitea_service.is_company_org(intent["skill_org"]):
+            continue  # 个人用户只清理已离开公司的自动预装，渠道默认仍沿用取消不收回。
         # 管理员在同步期间修改了清单：不继续执行旧版本的减法。
         if await install_policy(org_id) != (customized, revision):
             return
         from ..skill_scopes import name_lock
         async with name_lock(intent["skill_org"], intent["repo_name"]):
             org, name = intent["skill_org"], intent["repo_name"]
-            repo = await client.get_repo(org, name, token=token)
+            repo = (await client.get_repo_by_id(int(key), token=token) if hasattr(client, "get_repo_by_id")
+                    else await client.get_repo(org, name, token=token))
             if repo is None or str(repo.id) != key:
-                continue  # 同名替换/读不到：不能误卸载另一个仓库
+                continue  # 删除/读不到：不能误卸载另一个仓库
+            org, name = repo.owner_login, repo.name
             latest = udb.skill_install_intents(user_id).get(key)
             if not latest or latest["source"] != "automatic":
                 continue

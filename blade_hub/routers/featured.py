@@ -423,12 +423,14 @@ async def list_company_presets(
     )).all()
     names = await _people([r.set_by for r in rows])
     items = []
+    inherited_paths = set()
     current = await company_presets.policy(session, company)
     if current is None:
         for repo in await company_presets.channel_defaults(access):
             if repo.id in {r.repo_id for r in rows}:
                 continue
             name = gitea_service.public_skill_name(repo.name)
+            inherited_paths.add((repo.owner_login.casefold(), name.casefold()))
             display = gitea_service.split_repo_description(repo.description, fallback=name)[0]
             items.append(CompanyPresetItem(
                 id=f"{repo.owner_login}/{name}", repo_id=repo.id, display_name=display, source="featured", missing=False,
@@ -439,6 +441,8 @@ async def list_company_presets(
     ))).all())
     own_pool = pool_featured.own_pool_org(access)
     for r in rows:
+        if (r.skill_org.casefold(), r.skill_name.casefold()) in inherited_paths:
+            continue  # 活的渠道继承项已经占了这个路径，不再显示同名旧仓库的失效行。
         repo = None
         if settings.gitea_admin_token:
             try:
