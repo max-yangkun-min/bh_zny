@@ -89,10 +89,20 @@ export interface FeaturedPool {
   own: boolean; // 我自己所在的渠道
 }
 
+export interface CompanyPresetList {
+  items: CompanyPresetItem[];
+  customized: boolean;
+  revision: number;
+}
+
 export interface CompanyPresetItem {
   id: string;
+  repo_id: number;
+  unavailable_reason?: string | null;
   display_name: string;
   source: "featured" | "company";
+  inherited: boolean;
+  enabled: boolean;
   missing: boolean; // 仓库已经没了 / 换了
   set_by: string;
   created_at: string;

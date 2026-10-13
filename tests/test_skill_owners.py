@@ -12,7 +12,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from blade_hub import skill_owners
 from blade_hub.gitea import service as gitea_service
 from blade_hub.routers import skills
-from blade_hub.skill_acl_models import SkillOwner, SkillScope
+from blade_hub.gitea.access import Tenant
+from blade_hub.skill_acl_models import CompanyPresetPolicy, SkillOwner, SkillScope
 from blade_hub.skill_share_models import SkillShare
 
 
@@ -20,7 +21,7 @@ from blade_hub.skill_share_models import SkillShare
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillOwner.__table__, SkillShare.__table__, SkillScope.__table__])
+        await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillOwner.__table__, SkillShare.__table__, SkillScope.__table__, CompanyPresetPolicy.__table__])
     async with AsyncSession(engine, expire_on_commit=False) as s:
         yield s
     await engine.dispose()
@@ -106,7 +107,7 @@ async def test_delete_clears_the_record_and_survives_a_db_failure(session, monke
         async def delete_repo(self, org, name, *, token):
             deleted.append((org, name))
 
-    access = SimpleNamespace(client=Client(), token="PAT", user=SimpleNamespace(id="u1"))
+    access = SimpleNamespace(tenant=Tenant(), client=Client(), token="PAT", user=SimpleNamespace(id="u1"))
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
     await skills.delete_skill("Alice", "demo", access, session)
     assert deleted == [("Alice", "skill--demo")]
@@ -159,7 +160,7 @@ async def test_version_detail_route_passes_owners(session, monkeypatch):
     monkeypatch.setattr(skills, "_limit_legacy_share", _same)
     monkeypatch.setattr(skills, "_limit_scope_panel", lambda d, access: d)
 
-    access = SimpleNamespace(client=None, token="PAT", gitea_username="alice", user=SimpleNamespace(id="u1"))
+    access = SimpleNamespace(tenant=Tenant(), client=None, token="PAT", gitea_username="alice", user=SimpleNamespace(id="u1"))
     assert await skills.get_skill_version("org-o28", "demo", "v1", access, session) == "detail"
     assert seen["owners"] == {1: True}
 

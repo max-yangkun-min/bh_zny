@@ -158,13 +158,22 @@ class PoolFeaturedItem(SQLModel, table=True):
     recurated_at: Optional[str] = Field(default=None, sa_column=sa.Column(sa.Text(), nullable=True))
 
 
+class CompanyPresetPolicy(SQLModel, table=True):
+    """有记录即已由公司接管最终清单；空清单也不能退回渠道默认。"""
+    __tablename__ = "company_preset_policies"
+    company_org: str = Field(primary_key=True)
+    revision: int = Field(default=1)
+    updated_by: str
+    updated_at: str = Field(default_factory=_utcnow_iso)
+
+
 class CompanyPreset(SQLModel, table=True):
     """公司预装：组织管理员给本公司全员设的预装（设计稿 §7 第二层）。
 
     来源可以是本渠道精选，也可以是本公司已分享到全公司的 skill。渠道预装仍是渠道精选仓库上的
     ``preset`` topic——精选仓库本来就只属于这一个渠道，topic 就是那张表；公司这层的来源可能是
-    整个渠道共用的精选仓库，不能往仓库上打标记，所以单独一张表。首登装两层的并集，记账照旧
-    按「用户 × 仓库 id」（preset_installs）。
+    整个渠道共用的精选仓库，不能往仓库上打标记，所以单独一张表。未定制时继承渠道并合并历史额外项；首次定制后此表保存公司的最终清单。
+    旧处理记录仍按「用户 × 仓库 id」（preset_installs），来源明确的新安装另记 skill_install_intents。
     """
 
     __tablename__ = "company_presets"

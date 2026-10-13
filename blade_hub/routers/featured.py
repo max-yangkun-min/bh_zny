@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import pool_featured, skill_audit, skill_authz, skill_scopes
+from .. import company_presets, pool_featured, skill_audit, skill_authz, skill_scopes
 from ..auth import bo_directory
 from ..auth.db import get_user_db
 from ..auth.gitea_provisioning import invalidate_preset_sync
@@ -377,18 +377,34 @@ async def recurate(
 
 class CompanyPresetItem(BaseModel):
     id: str
+    repo_id: int
     display_name: str
     source: str  # featured | company
     missing: bool  # 仓库已经没了 / 换了（之后不会再替人装）
     set_by: str
     created_at: str
+    inherited: bool = False  # 没有公司决策，继承渠道默认预装
+    enabled: bool = True
+    unavailable_reason: str | None = None
 
 
 class CompanyPresetList(BaseModel):
     items: list[CompanyPresetItem]
+    customized: bool = False
+    revision: int = 0
 
 
-class CompanyPresetRequest(BaseModel):
+class CompanyPresetRef(BaseModel):
+    id: str
+    repo_id: int
+
+
+class CompanyPresetBaseline(BaseModel):
+    baseline: list[CompanyPresetRef] | None = None
+    expected_revision: int | None = None
+
+
+class CompanyPresetRequest(CompanyPresetBaseline):
     skill_id: str
 
 
@@ -407,6 +423,21 @@ async def list_company_presets(
     )).all()
     names = await _people([r.set_by for r in rows])
     items = []
+    current = await company_presets.policy(session, company)
+    if current is None:
+        for repo in await company_presets.channel_defaults(access):
+            if repo.id in {r.repo_id for r in rows}:
+                continue
+            name = gitea_service.public_skill_name(repo.name)
+            display = gitea_service.split_repo_description(repo.description, fallback=name)[0]
+            items.append(CompanyPresetItem(
+                id=f"{repo.owner_login}/{name}", repo_id=repo.id, display_name=display, source="featured", missing=False,
+                set_by="", created_at="", inherited=True,
+            ))
+    shared = set((await session.exec(select(SkillScope.repo_id).where(
+        SkillScope.scope_type == "org", SkillScope.scope_id == (access.tenant.org_id or "").lower(),
+    ))).all())
+    own_pool = pool_featured.own_pool_org(access)
     for r in rows:
         repo = None
         if settings.gitea_admin_token:
@@ -417,95 +448,103 @@ async def list_company_presets(
             except GiteaError:
                 repo = None
         missing = repo is None or repo.id != r.repo_id
+        reason = "这个 skill 已删除或被替换" if missing else None
+        if r.skill_org == company.lower() and r.repo_id not in shared:
+            missing, reason = True, "这个 skill 未分享到全公司，暂不预装"
+        elif gitea_service.is_pool_org(r.skill_org) and (not own_pool or r.skill_org.casefold() != own_pool.casefold()):
+            missing, reason = True, "这个 skill 不属于公司当前渠道，暂不预装"
         display = r.skill_name if missing else gitea_service.split_repo_description(repo.description, fallback=r.skill_name)[0]
         items.append(CompanyPresetItem(
-            id=f"{r.skill_org}/{r.skill_name}", display_name=display,
+            id=f"{r.skill_org}/{r.skill_name}", repo_id=r.repo_id, display_name=display,
             source="featured" if gitea_service.is_pool_org(r.skill_org) else "company",
-            missing=missing, set_by=names.get(r.set_by, r.set_by), created_at=r.created_at,
+            missing=missing, unavailable_reason=reason, set_by=names.get(r.set_by, r.set_by), created_at=r.created_at,
         ))
-    return CompanyPresetList(items=items)
+    return CompanyPresetList(items=items, customized=current is not None, revision=current.revision if current else 0)
 
 
-@router.put("/company-presets", status_code=204)
-async def add_company_preset(
-    body: CompanyPresetRequest,
-    access: SkillsAccess = Depends(require_skills_write),
-    session: AsyncSession = Depends(get_session),
-):
-    """来源只能是本渠道精选，或本公司已分享到全公司的 skill——预装是替全公司每个人装，
-    他们得本来就看得到它，否则装不上。"""
+async def _edit_company_preset(access, session, skill_id: str, enabled: bool, baseline: CompanyPresetBaseline):
     assert access.user is not None
     company = await skill_authz.require_org_admin(access, fresh=True)
     if not settings.gitea_admin_token:
-        raise HTTPException(status_code=503, detail="bh 未配置 admin token，无法设置公司预装")
-    org, name = _split_id(body.skill_id)
-    own_pool = pool_featured.own_pool_org(access)
-    # 公司换了渠道、令牌还没过期：令牌里的渠道是旧的，以 bo 此刻的为准
+        raise HTTPException(503, "bh 未配置 admin token，无法设置公司预装")
     m = await skill_authz.member(access, fresh=True)
     if m is not None and (m.pool_id or "").casefold() != (access.tenant.pool_id or "").casefold():
-        own_pool = None
-    is_featured = own_pool is not None and org.casefold() == own_pool.casefold()
-    if not is_featured and org.casefold() != company.casefold():
-        raise HTTPException(status_code=400, detail="公司预装只能选本渠道精选或本公司的 skill")
-    repo_name = gitea_service.to_gitea_repo(name)
-    repo = await access.client.get_repo(org, repo_name, token=settings.gitea_admin_token)
-    if repo is None or not _same_path(repo, org, repo_name):
-        raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{name}")
-    if is_featured and await pool_featured.projected_pool_org(access) is None:
-        raise HTTPException(status_code=409, detail="本渠道的精选库还没有建好")
-    if not is_featured:
-        shared_org_wide = (await session.exec(select(SkillScope.id).where(
-            SkillScope.repo_id == repo.id, SkillScope.scope_type == "org",
-            SkillScope.scope_id == (access.tenant.org_id or "").lower(),
-        ).limit(1))).first()
-        if shared_org_wide is None:
-            raise HTTPException(status_code=400, detail="先把这个 skill 分享到全公司，才能设为公司预装")
-    # 同一路径下之前设过的是另一个仓库（在 bh 之外删了重建）：旧行换掉，不然列表里同一个 id 出现两次、取消时一起删
-    await session.exec(sa.delete(CompanyPreset).where(
-        CompanyPreset.company_org == company.lower(), CompanyPreset.skill_org == org.lower(),
-        CompanyPreset.skill_name == name.lower(), CompanyPreset.repo_id != repo.id,
-        # 同名的旧仓库还在归档区里的不算：恢复时它的公司预装要回来
-        CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
-    ))
-    session.add(CompanyPreset(
-        company_org=company.lower(), repo_id=repo.id, skill_org=org.lower(), skill_name=name.lower(),
-        set_by=access.user.id,
-    ))
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        return  # 已经是公司预装了
-    # 公司里的人下一个请求就补装（不等预装同步的十分钟节流）
+        raise HTTPException(400, "公司渠道已变化，请重新登录后调整预装")
+    org, name = _split_id(skill_id)
+    async with skill_scopes.name_lock(company, "__company_preinstall__"):
+        previous = await company_presets.policy(session, company)
+        if enabled:
+            repo = await company_presets.validate_source(session, access, company, skill_id)
+        else:
+            # 删除失效的既有项也允许；没有这条项时不把无关 DELETE 当作首次定制。
+            existing = (await session.exec(select(CompanyPreset).where(
+                CompanyPreset.company_org == company.lower(), CompanyPreset.skill_org == org.lower(),
+                CompanyPreset.skill_name == name.lower(),
+                CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
+            ))).all()
+            inherited = [] if previous else await company_presets.channel_defaults(access)
+            if not existing and not any(r.owner_login.casefold() == org.casefold()
+                                        and gitea_service.public_skill_name(r.name).casefold() == name.casefold() for r in inherited):
+                return
+        try:
+            current = await company_presets.freeze(session, access, company,
+                baseline=baseline.baseline, expected_revision=baseline.expected_revision)
+            if enabled and previous is not None:
+                duplicate = (await session.exec(select(CompanyPreset.id).where(
+                    CompanyPreset.company_org == company.lower(), CompanyPreset.repo_id == repo.id,
+                ))).first()
+                if duplicate is not None:
+                    return
+            # CAS 串行化不同 worker 的编辑：陈旧页面不能覆盖另一管理员刚改过的清单。
+            result = await session.exec(sa.update(type(current)).where(
+                type(current).company_org == company.lower(), type(current).revision == current.revision,
+            ).values(revision=current.revision + 1, updated_by=access.user.id, updated_at=_utcnow_iso()))
+            if result.rowcount != 1:
+                raise HTTPException(409, "公司预装清单已被修改，请刷新后重试")
+            if enabled:
+                # 保留归档中的旧仓库记录，恢复后仍能找回原来的公司配置。
+                await session.exec(sa.delete(CompanyPreset).where(
+                    CompanyPreset.company_org == company.lower(), CompanyPreset.skill_org == org.lower(),
+                    CompanyPreset.skill_name == name.lower(), CompanyPreset.repo_id != repo.id,
+                    CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
+                ))
+                found = (await session.exec(select(CompanyPreset.id).where(
+                    CompanyPreset.company_org == company.lower(), CompanyPreset.repo_id == repo.id,
+                ))).first()
+                if found is None:
+                    session.add(CompanyPreset(company_org=company.lower(), repo_id=repo.id,
+                        skill_org=org.lower(), skill_name=name.lower(), set_by=access.user.id))
+            else:
+                await session.exec(sa.delete(CompanyPreset).where(
+                    CompanyPreset.company_org == company.lower(), CompanyPreset.skill_org == org.lower(),
+                    CompanyPreset.skill_name == name.lower(),
+                    CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
+                ))
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            raise HTTPException(409, "公司预装清单已被修改，请刷新后重试") from exc
+        except Exception:
+            await session.rollback()
+            raise
     invalidate_preset_sync(org_id=access.tenant.org_id or "")
-    # 记在公司名下，组织管理员的审计页才看得到（来源可能是渠道精选）
-    await skill_audit.record(
-        "preset.company.add", session=session, actor=access.user.id, org=company, skill_name=name,
-        repo_id=repo.id, source=f"{org}/{name}",
-    )
+    if previous is None:
+        await skill_audit.record("preset.company.takeover", session=session, actor=access.user.id, org=company,
+                                skill_name=name, source=skill_id)
+    await skill_audit.record("preset.company.add" if enabled else "preset.company.remove", session=session,
+                            actor=access.user.id, org=company, skill_name=name, source=skill_id)
+
+
+@router.put("/company-presets", status_code=204)
+async def add_company_preset(body: CompanyPresetRequest, access: SkillsAccess = Depends(require_skills_write),
+                             session: AsyncSession = Depends(get_session)):
+    await _edit_company_preset(access, session, body.skill_id, True, body)
 
 
 @router.delete("/company-presets/{org}/{name}", status_code=204)
-async def remove_company_preset(
-    org: str,
-    name: str,
-    access: SkillsAccess = Depends(require_skills_write),
-    session: AsyncSession = Depends(get_session),
-):
-    """取消公司预装：之后不再替人装，已经装上的不收回（和渠道预装一样）。"""
-    assert access.user is not None
+async def remove_company_preset(org: str, name: str, access: SkillsAccess = Depends(require_skills_write),
+                                session: AsyncSession = Depends(get_session),
+                                body: CompanyPresetBaseline | None = None):
     _validate_path_component(org, "org")
     _validate_path_component(name, "skill_name")
-    company = await skill_authz.require_org_admin(access, fresh=True)
-    result = await session.exec(sa.delete(CompanyPreset).where(
-        CompanyPreset.company_org == company.lower(),
-        CompanyPreset.skill_org == org.lower(), CompanyPreset.skill_name == name.lower(),
-        # 取消的是现在这个路径上的 skill；同名的旧仓库在归档区里的那行留给它恢复
-        CompanyPreset.repo_id.not_in(select(SkillArchive.repo_id)),
-    ))
-    await session.commit()
-    if result.rowcount:
-        await skill_audit.record(
-            "preset.company.remove", session=session, actor=access.user.id, org=company, skill_name=name,
-            source=f"{org}/{name}",
-        )
+    await _edit_company_preset(access, session, f"{org}/{name}", False, body or CompanyPresetBaseline())

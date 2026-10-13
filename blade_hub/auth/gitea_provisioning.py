@@ -28,6 +28,7 @@ from blade_auth_client import CasdoorClaims
 
 from ..config import settings
 from ..endpoints import service_url
+from ..gitea import service as gitea_service
 from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
@@ -419,11 +420,11 @@ def invalidate_preset_sync(*, org_id: str | None = None) -> None:
         _preset_sync_at.clear()
         return
     want = org_id.casefold()
-    for key in [k for k in _preset_sync_at if k.rsplit(":", 1)[-1].casefold() == want]:
+    for key in [k for k in _preset_sync_at if len(k.split(":")) >= 3 and k.split(":")[2].casefold() == want]:
         del _preset_sync_at[key]
 
 
-async def _company_presets(org_id: str) -> list[tuple[str, str, int]]:
+async def _company_presets(org_id: str, pool_id: str | None = None) -> list[tuple[str, str, int]]:
     """本公司的公司预装：(org, Gitea 仓库名, 仓库 id)。
 
     来源是本公司 skill 的，此刻还得分享在全公司（设的时候要求过，owner 之后可能撤了）：撤了就不再装，
@@ -443,7 +444,9 @@ async def _company_presets(org_id: str) -> list[tuple[str, str, int]]:
         ))).all()) if rows else set()
     return [
         (r.skill_org, to_gitea_repo(r.skill_name), r.repo_id)
-        for r in rows if r.skill_org != company or r.repo_id in shared
+        for r in rows if (r.skill_org != company or r.repo_id in shared)
+        and (not pool_id or not gitea_service.is_pool_org(r.skill_org)
+             or r.skill_org.casefold() == gitea_service.pool_org_slug(pool_id).casefold())
     ]
 
 
@@ -465,9 +468,29 @@ async def _maybe_install_presets(
       （登记一半就清标志位，下个周期会把没登记的那半 star 回来）。不阻断登录。
     - 用用户 PAT（非 admin token）列 + star，所以委托 bo 模式下 bh 没 admin token 也能跑。
     """
+    from ..company_presets import install_policy
+    from . import bo_directory
+    if bo_directory.directory_enabled() and hasattr(udb, "get_provider_sub"):
+        sub = udb.get_provider_sub(user.id)
+        if not sub:
+            return
+        try:
+            membership = await bo_directory.get_memberships_checked(sub, force=True, stale_ok=False)
+        except bo_directory.DirectoryUnavailable:
+            logger.warning("无法确认当前公司，暂缓预装同步 user=%s", user.id)
+            return
+        if membership is None or membership.status != "active":
+            return
+        pool_id = membership.pool_id or None
+        org_id = membership.org_id or None
+    try:
+        customized, revision = await install_policy(org_id) if org_id else (False, 0)
+    except Exception:
+        logger.warning("公司预装策略读取失败，暂缓安装同步", exc_info=True)
+        return
     now = time.monotonic()
     # 节流按 (用户, 渠道) 记：令牌里的渠道变了要立刻按新渠道补装，不能等旧计时器过期。
-    sync_key = f"{user.id}:{pool_id or ''}:{org_id or ''}"
+    sync_key = f"{user.id}:{pool_id or ''}:{org_id or ''}" + (f":{revision}" if revision else "")
     if now - _preset_sync_at.get(sync_key, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
         return
     creds = udb.get_gitea_credentials(user.id)
@@ -496,6 +519,9 @@ async def _maybe_install_presets(
     seen: set[str] | None = None  # None = 还没读到记录，此时什么都不能写
     try:
         seen = udb.preset_installs_seen(user.id)
+        intents = udb.skill_install_intents(user.id) if hasattr(udb, "skill_install_intents") else {}
+        restorable = {key for key, value in intents.items() if value["source"] == "automatic_removed"}
+        seen = seen - restorable
         # 老用户首次走新逻辑：只登记不 star
         legacy_cutover = LEGACY_CUTOVER_DONE not in seen and udb.has_installed_presets(user.id)
         token = decrypt_pat(creds[1])  # creds = (gitea_username, encrypted_pat)
@@ -536,7 +562,8 @@ async def _maybe_install_presets(
             # 这时写下"已切换"，之后灌进来的副本就会被当成新 skill 全装上——包括他卸载过的。
             # 这一轮照常处理扫得到的，只是不写哨兵，下一轮仍按老用户对待。
             defer_cutover = legacy_cutover and seeding
-        for org in orgs:
+        desired_company_ids = set()
+        for org in ([] if customized else orgs):
             # 老用户切换（只登记不 star）只针对旧的全局精选。渠道精选里管理员自己新建的
             # 照常补装；从平台精选复制来的副本沿用原件的安装状态（见下）。
             cutover_here = legacy_cutover and org in yaml_orgs
@@ -554,19 +581,15 @@ async def _maybe_install_presets(
                     # template--（万一混进 skill org）。
                     if not is_skill_repo(repo.name):
                         continue
-                    # 只按 Gitea repo id 记账：同名删了重建（delete_skill / 删仓后 bootstrap
-                    # 重灌）是新 id，老登记自然失配、照常补装；改名/转移 org 时 id 不变，
-                    # 用户卸载过的不会因为路径变了被重装。
                     key = str(repo.id)
-                    if key in seen:
-                        continue
-                    # 列表端点通常自带 topics；没带才回捞。回捞失败要抛（不能像展示路径
-                    # 那样吞成 []）——否则会当成"不预装"跳过，等于漏装。
                     topics = repo.topics
                     if topics is None:
                         topics = await client.get_repo_topics(org, repo.name, token=token)
                     if TOPIC_PRESET not in {t.lower() for t in topics}:
-                        continue  # 只上架不预装的不登记：之后被标成预装时还要能补装
+                        continue
+                    desired_company_ids.add(key)
+                    if key in seen:
+                        continue
                     # 渠道精选里从平台精选复制来的副本：这个人对原件已经有过结论（装过，
                     # 或装了又卸了），副本沿用那个结论，不当成新 skill 再装一遍。
                     # 老用户没有逐个 skill 的记录（只有"装过预装"的总标志），同样按原件
@@ -601,7 +624,7 @@ async def _maybe_install_presets(
                         continue
                     if not cutover_here:
                         try:
-                            await client.star_repo(org, repo.name, token=token)
+                            await _install_automatic(client, udb, user.id, org, repo, token)
                         except GiteaError:
                             failed += 1
                             logger.warning(
@@ -612,10 +635,11 @@ async def _maybe_install_presets(
                 if len(repos) < 50:
                     break
                 page += 1
-        # 第二层：公司预装（组织管理员设，company_presets）。和渠道预装取并集，同一个仓库 id 只装一次
+        # 公司未定制时补上历史额外项；已定制时只安装公司快照，同一个仓库 id 只处理一次
         if org_id:
-            for org, repo_name, repo_id in await _company_presets(org_id):
+            for org, repo_name, repo_id in await _company_presets(org_id, pool_id=pool_id):
                 key = str(repo_id)
+                desired_company_ids.add(key)
                 if key in seen or key in handled:
                     continue
                 try:
@@ -623,12 +647,14 @@ async def _maybe_install_presets(
                     repo = await client.get_repo(org, repo_name, token=token)
                     if repo is None or repo.id != repo_id:
                         continue
-                    await client.star_repo(org, repo_name, token=token)
+                    await _install_automatic(client, udb, user.id, org, repo, token)
                 except GiteaError:
                     failed += 1
                     logger.warning("公司预装 star 失败 user=%s repo=%s/%s", user.id, org, repo_name)
                     continue
                 handled.append(key)
+        if org_id:
+            await _remove_automatic_not_selected(client, udb, user.id, token, desired_company_ids, org_id, revision, customized)
     except Exception:
         # 下个节流周期重试（不立刻重试：PAT 失效之类的持续失败会把每个请求都变成
         # 一次 Gitea 列表调用）
@@ -653,3 +679,60 @@ async def _maybe_install_presets(
             "Preset 预装同步 user=%s 新登记=%d 失败=%d%s",
             user.id, len(handled), failed, "（老用户切换，仅登记）" if legacy_cutover else "",
         )
+
+
+async def _install_automatic(client, udb, user_id, org, repo, token):
+    """只给来源明确的新自动安装记账，未知旧安装与个人主动选择始终保留。"""
+    if not hasattr(udb, "skill_install_intents"):
+        await client.star_repo(org, repo.name, token=token)
+        return
+    key = str(repo.id)
+    intent = udb.skill_install_intents(user_id).get(key)
+    if intent and intent["source"] in ("manual", "manual_removed", "legacy"):
+        return
+    already = await client.is_starred(org, repo.name, token=token)
+    if already and (intent is None or intent["source"] == "automatic_removed"):
+        udb.set_skill_install_intent(user_id, key, "legacy", org, repo.name)
+        return
+    udb.set_skill_install_intent(user_id, key, "automatic", org, repo.name)
+    # 个人操作可能在上一步期间到达，不能用自动流程覆盖它的远程状态。
+    if udb.skill_install_intents(user_id)[key]["source"] != "automatic":
+        return
+    await client.star_repo(org, repo.name, token=token)
+    latest = udb.skill_install_intents(user_id)[key]
+    if latest["source"] == "manual_removed":
+        await client.unstar_repo(org, repo.name, token=token)
+
+
+async def _remove_automatic_not_selected(client, udb, user_id, token, desired, org_id, revision, customized):
+    from ..company_presets import install_policy
+    if not hasattr(udb, "skill_install_intents"):
+        return
+    for key, intent in udb.skill_install_intents(user_id).items():
+        if intent["source"] != "automatic" or key in desired:
+            continue
+        # 管理员在同步期间修改了清单：不继续执行旧版本的减法。
+        if await install_policy(org_id) != (customized, revision):
+            return
+        from ..skill_scopes import name_lock
+        async with name_lock(intent["skill_org"], intent["repo_name"]):
+            org, name = intent["skill_org"], intent["repo_name"]
+            repo = await client.get_repo(org, name, token=token)
+            if repo is None or str(repo.id) != key:
+                continue  # 同名替换/读不到：不能误卸载另一个仓库
+            latest = udb.skill_install_intents(user_id).get(key)
+            if not latest or latest["source"] != "automatic":
+                continue
+            await client.unstar_repo(org, name, token=token)
+            latest = udb.skill_install_intents(user_id).get(key)
+            if latest and latest["source"] == "manual":
+                await client.star_repo(org, name, token=token)
+                continue
+            if latest and latest["source"] == "manual_removed":
+                continue
+            if await install_policy(org_id) != (customized, revision):
+                # 新清单可能重新包含它，留作下一次同步判断；不把旧动作记成已收回。
+                await client.star_repo(org, name, token=token)
+                return
+            if latest and latest["source"] == "automatic":
+                udb.set_skill_install_intent(user_id, key, "automatic_removed", org, name)

@@ -9,6 +9,8 @@ import type { CompanyPresetItem, SkillSummary } from "../api/types";
 
 /** 公司预装：组织管理员给本公司全员设的预装。来源是本渠道精选，或本公司已分享到全公司的 skill。 */
 export default function CompanyPresetPage() {
+  const [customized, setCustomized] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [items, setItems] = useState<CompanyPresetItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +23,10 @@ export default function CompanyPresetPage() {
     setLoading(true);
     setError(null);
     try {
-      setItems(await fetchCompanyPresets());
+      const res = await fetchCompanyPresets();
+      setItems(res.items);
+      setCustomized(res.customized);
+      setRevision(res.revision);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载失败");
     }
@@ -77,18 +82,20 @@ export default function CompanyPresetPage() {
     }
   };
 
+  const baseline = customized ? undefined : items.filter((i) => !i.missing).map((i) => ({ id: i.id, repo_id: i.repo_id }));
+
   const add = async (s: SkillSummary) => {
-    if (await run(s.id, () => addCompanyPreset(s.id))) setPicking(false);
+    if (await run(s.id, () => addCompanyPreset(s.id, baseline, revision))) setPicking(false);
   };
 
   const remove = async (it: CompanyPresetItem) => {
     const go = await confirm({
       title: "取消公司预装",
-      message: `之后不再替同事装「${it.display_name}」。已经装上的不会被卸载。`,
+      message: `从本公司的最终清单移除「${it.display_name}」。员工下次访问时会收回来源明确的系统预装；员工主动安装、以及来源不明的旧安装保留。${customized ? "" : "这次修改后，公司将维护自己的最终清单，不再自动跟随渠道变化。"}`,
       confirmText: "取消预装",
       danger: true,
     });
-    if (go) await run(it.id, () => removeCompanyPreset(it.id));
+    if (go) await run(it.id, () => removeCompanyPreset(it.id, baseline, revision));
   };
 
   return (
@@ -96,7 +103,7 @@ export default function CompanyPresetPage() {
       {dialog}
       <PageHeader
         title="公司预装"
-        subtitle="本公司每个人首次登录（及之后新加的项在下次访问时）自动装上的 skill；用户自己卸载后不重装"
+        subtitle={customized ? "公司最终清单：由本公司维护，渠道后续增减不会自动改变；员工下次访问时同步，个人主动安装保留" : "当前跟随渠道默认预装；首次添加或移除后保存为公司的最终清单，后续由公司自行维护"}
         action={
           <div className="flex items-center gap-3">
             <Link to="/skills" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200">
@@ -104,6 +111,7 @@ export default function CompanyPresetPage() {
             </Link>
             <button
               onClick={() => void openPicker()}
+              disabled={loading || !!busy || !!error}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg bg-blue-600 hover:bg-blue-500 text-white"
             >
               <Plus className="w-4 h-4" /> 添加
@@ -136,6 +144,10 @@ export default function CompanyPresetPage() {
         </div>
       )}
 
+      <div className="mb-4 rounded-lg border border-gray-700 bg-gray-900 p-3 text-sm text-gray-300">
+        <b>{customized ? "公司已接管" : "跟随渠道默认"}</b> · 当前 {items.filter((i) => !i.missing).length} 项
+        <p className="mt-1 text-xs text-gray-400">调整默认安装清单不会撤销 Skill 的读取权限，员工仍可自行安装有权限的 Skill。</p>
+      </div>
       <div className="overflow-x-auto rounded-xl border border-gray-700">
         <table className="w-full text-sm">
           <thead className="bg-gray-800/60 text-left text-xs text-gray-400">
@@ -152,14 +164,14 @@ export default function CompanyPresetPage() {
                 <td className="px-4 py-2">
                   {it.display_name}
                   <div className="text-xs text-gray-500">{it.id}</div>
-                  {it.missing && <div className="text-xs text-amber-400">这个 skill 已删除或被替换，不会再替人装</div>}
+                  {it.missing && <div className="text-xs text-amber-400">{it.unavailable_reason ?? "这个 skill 已删除或被替换，不会再替人装"}</div>}
                 </td>
                 <td className="px-4 py-2 text-gray-400">{it.source === "featured" ? "渠道精选" : "本公司"}</td>
-                <td className="px-4 py-2 whitespace-nowrap">{it.set_by}</td>
+                <td className="px-4 py-2 whitespace-nowrap">{it.inherited ? "渠道默认" : it.set_by}</td>
                 <td className="px-4 py-2 text-right">
                   <button
                     onClick={() => void remove(it)}
-                    disabled={!!busy}
+                    disabled={!!busy || loading}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-lg text-red-400 hover:bg-red-500/10 disabled:opacity-50"
                   >
                     {busy === it.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
@@ -171,7 +183,7 @@ export default function CompanyPresetPage() {
             {!loading && items.length === 0 && (
               <tr>
                 <td colSpan={4} className="px-4 py-8 text-center text-gray-500">
-                  还没有公司预装
+                  {customized ? "公司最终清单为空：成员不会再自动收到渠道默认预装，可点击添加" : "渠道目前没有默认预装，可点击添加公司需要的 Skill"}
                 </td>
               </tr>
             )}

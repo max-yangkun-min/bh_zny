@@ -11,7 +11,9 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_stats
+from .. import company_presets, database, skill_authz, skill_stats
+from ..gitea.access import SkillsAccess, Tenant
+from ..auth.db import get_user_db
 from ..auth.deps import GiteaSession, require_gitea_session
 from ..database import get_session
 from ..gitea import service as gitea_service
@@ -64,6 +66,7 @@ async def list_my_skills(
             )
         )
 
+    await company_presets.apply_company_locks(db, summaries, starred, org_id=session.org_id, pool_id=session.pool_id)
     return SkillListResponse(
         skills=summaries,
         total=len(summaries),
@@ -93,6 +96,10 @@ async def install_skill(
     """Star = 安装订阅。Gitea 的 star 操作天然幂等。"""
     repo_name = gitea_service.to_gitea_repo(skill_name)
     try:
+        repo = await session.client.get_repo(org, repo_name, token=session.token)
+        if repo is None:
+            raise HTTPException(404, f"Skill not found: {org}/{skill_name}")
+        get_user_db().set_skill_install_intent(session.user.id, str(repo.id), "manual", org, repo_name)
         await session.client.star_repo(org, repo_name, token=session.token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")
@@ -132,7 +139,22 @@ async def uninstall_skill(
             detail="暂时无法核实卸载权限，请稍后重试",
         ) from exc
 
-    if gitea_service.TOPIC_LOCKED in {t.lower() for t in topics}:
+    locked = gitea_service.TOPIC_LOCKED in {t.lower() for t in topics}
+    repo = await session.client.get_repo(org, repo_name, token=session.token)
+    if repo is None:
+        raise HTTPException(404, f"Skill not found: {org}/{skill_name}")
+    if locked and session.org_id and session.pool_id:
+        # 允许公司覆盖 locked 前，确认调用者当前公司；旧令牌不能借旧公司的清单绕过限制。
+        member = await skill_authz.member(SkillsAccess(session.client, session.token, session.user,
+            session.username, False, Tenant(pool_id=session.pool_id, org_id=session.org_id)), fresh=True)
+        current_org = member.org_id if member is not None else None
+        current_pool = member.pool_id if member is not None else None
+        async with database.async_session_factory() as db:
+            from types import SimpleNamespace
+            flag = SimpleNamespace(uninstall_disabled=True)
+            await company_presets.apply_company_locks(db, [flag], [repo], org_id=current_org, pool_id=current_pool)
+            locked = flag.uninstall_disabled
+    if locked:
         logger.warning(
             "Uninstall rejected for locked skill user=%s skill=%s/%s",
             session.user.id, org, skill_name,
@@ -142,6 +164,7 @@ async def uninstall_skill(
         )
 
     try:
+        get_user_db().set_skill_install_intent(session.user.id, str(repo.id), "manual_removed", org, repo_name)
         await session.client.unstar_repo(org, repo_name, token=session.token)
     except GiteaNotFound:
         raise HTTPException(status_code=404, detail=f"Skill not found: {org}/{skill_name}")

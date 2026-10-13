@@ -99,7 +99,7 @@ async def test_set_preinstalled_toggles_preset_topic_only():
     await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
     assert c.topics["skill--a"] == ["has-tools"]
     assert c.calls[-1] == ("remove", "skill--a", "ADMIN")
-    assert "u1:p:o" in gitea_provisioning._preset_sync_at  # 关预装不用补装
+    assert "u1:p:o" not in gitea_provisioning._preset_sync_at  # 继承渠道的公司也要同步减法
     gitea_provisioning._preset_sync_at.clear()
     # 已经是目标状态：不写
     await skills.set_preinstalled("featured", "a", body(preinstalled=False), _access(c, is_admin=True))
