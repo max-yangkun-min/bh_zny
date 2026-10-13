@@ -752,13 +752,21 @@ async def _remove_automatic_not_selected(client, udb, user_id, token, desired, o
             await client.unstar_repo(org, name, token=token)
             latest = udb.skill_install_intents(user_id).get(key)
             if latest and latest["source"] == "manual":
-                await client.star_repo(org, name, token=token)
+                await _restore_unless_manually_removed(client, udb, user_id, key, org, name, token)
                 continue
             if latest and latest["source"] == "manual_removed":
                 continue
             if await install_policy(org_id) != (customized, revision):
                 # 新清单可能重新包含它，留作下一次同步判断；不把旧动作记成已收回。
-                await client.star_repo(org, name, token=token)
+                await _restore_unless_manually_removed(client, udb, user_id, key, org, name, token)
                 return
             if latest and latest["source"] == "automatic":
                 udb.set_skill_install_intent(user_id, key, "automatic_removed", org, name)
+
+
+async def _restore_unless_manually_removed(client, udb, user_id, key, org, name, token):
+    """补偿安装期间也可能出现个人卸载，补偿完成后必须再次让个人选择生效。"""
+    await client.star_repo(org, name, token=token)
+    latest = udb.skill_install_intents(user_id).get(key)
+    if latest and latest["source"] == "manual_removed":
+        await client.unstar_repo(org, name, token=token)

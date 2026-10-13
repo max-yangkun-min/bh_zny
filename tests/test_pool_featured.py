@@ -1211,3 +1211,36 @@ async def test_customized_company_carries_legacy_platform_choice(session, monkey
         assert "9" not in udb.skill_install_intents(user.id)  # 延续旧选择，不能记成可收回自动安装
     finally:
         udb.close()
+
+
+@pytest.mark.parametrize("manual_install_race", [True, False])
+async def test_manual_removal_during_retraction_compensation_wins(session, monkeypatch, tmp_path, manual_install_race):
+    from blade_hub import company_presets
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        stars.add((POOL, "skill--a"))
+        udb.set_skill_install_intent(user.id, "9", "automatic", POOL, "skill--a")
+        reads = 0
+        async def changing_policy(org_id):
+            nonlocal reads
+            reads += 1
+            return (True, 1 if reads == 1 else 2)
+        monkeypatch.setattr(company_presets, "install_policy", changing_policy)
+        first = True
+        async def concurrent_unstar(org, name, **kw):
+            nonlocal first
+            if first and manual_install_race:
+                udb.set_skill_install_intent(user.id, "9", "manual", org, name)
+            first = False
+            stars.discard((org, name))
+        async def concurrent_star(org, name, **kw):
+            # 用户卸载发生在补偿 star 已发出但尚未完成期间。
+            udb.set_skill_install_intent(user.id, "9", "manual_removed", org, name)
+            stars.discard((org, name))
+            stars.add((org, name))
+        c.unstar_repo, c.star_repo = concurrent_unstar, concurrent_star
+        await gitea_provisioning._remove_automatic_not_selected(c, udb, user.id, "PAT", set(), "o28", 1, True)
+        assert (POOL, "skill--a") not in stars
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "manual_removed"
+    finally:
+        udb.close()
