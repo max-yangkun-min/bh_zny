@@ -1,3 +1,5 @@
+export type ShareSource = "company" | "team" | "direct";
+
 export interface SkillSummary {
   id: string;
   name: string;
@@ -14,6 +16,7 @@ export interface SkillSummary {
   uninstall_disabled?: boolean;
   has_flow?: boolean; // flows/main.yaml 存在 = 主体是固定流程（⚡）
   category?: string | null;
+  share_sources?: ShareSource[];
   shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
   admin_view?: boolean; // 组织管理员靠 admin token 才看得到的本公司 skill（没分享给他）：不亮安装
   updated_at?: string | null; // Gitea repo 最后更新时间
@@ -148,6 +151,8 @@ export interface SearchResult {
   display_name?: string; // 中文展示名——卡片标题优先用它，回退 name
   description: string;
   score: number;
+  share_sources?: ShareSource[];
+  is_owner?: boolean | null;
   type?: string;
   health_status?: string | null;
   org_display_name?: string | null;

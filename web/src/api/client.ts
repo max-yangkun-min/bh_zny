@@ -68,8 +68,8 @@ export async function fetchAllSkills(tab: "mine" | "featured" | "shared"): Promi
 }
 
 /** tab 给了就由后端只返回那个页签的（先筛再截断），不给是全部的前 1000 条。 */
-export function fetchSkills(tab?: "mine" | "featured" | "shared"): Promise<SkillListResponse> {
-  return fetchJSON(`${BASE}/skills?limit=1000${tab ? `&tab=${tab}` : ""}`, true);
+export function fetchSkills(tab?: "mine" | "featured" | "shared", shareSource?: "company" | "team" | "direct"): Promise<SkillListResponse> {
+  return fetchJSON(`${BASE}/skills?limit=1000${tab ? `&tab=${tab}` : ""}${shareSource ? `&share_source=${shareSource}` : ""}`, true);
 }
 
 // ---- 成果墙调用量统计 ----
@@ -127,7 +127,7 @@ export function fetchRecentSkills(limit = 8): Promise<{ items: RecentSkill[] }> 
 }
 
 // #12: Use backend search API
-export function searchSkills(query: string, limit = 20, type?: string): Promise<SearchResponse> {
+export function searchSkills(query: string, limit = 20, type?: string, options?: { tab?: "shared"; shareSource?: "company" | "team" | "direct" }): Promise<SearchResponse> {
   const params = new URLSearchParams({
     q: query,
     limit: String(limit),
@@ -137,6 +137,8 @@ export function searchSkills(query: string, limit = 20, type?: string): Promise<
   if (type !== undefined) {
     params.set("type", type);
   }
+  if (options?.tab) params.set("tab", options.tab);
+  if (options?.shareSource) params.set("share_source", options.shareSource);
   return fetchJSON(`${BASE}/skills/search?${params.toString()}`);
 }
 
