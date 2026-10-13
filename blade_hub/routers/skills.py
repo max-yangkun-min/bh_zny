@@ -728,10 +728,12 @@ async def _share_sources(access: SkillsAccess, session: AsyncSession, repos: lis
     if teams:
         targets.append(sa.and_(SkillScope.scope_type == "team", SkillScope.scope_id.in_([t.lower() for t in teams])))
     if targets:
-        for row in (await session.exec(select(SkillScope).where(
-            SkillScope.repo_id.in_([r.id for r in repos]), sa.or_(*targets),
-        ))).all():
-            found.setdefault(row.repo_id, set()).add("company" if row.scope_type == "org" else "team")
+        repo_ids = list({r.id for r in repos})
+        for start in range(0, len(repo_ids), 500):
+            for row in (await session.exec(select(SkillScope).where(
+                SkillScope.repo_id.in_(repo_ids[start:start + 500]), sa.or_(*targets),
+            ))).all():
+                found.setdefault(row.repo_id, set()).add("company" if row.scope_type == "org" else "team")
     return {rid: [kind for kind in ("company", "team", "direct") if kind in values]
             for rid, values in found.items()}
 

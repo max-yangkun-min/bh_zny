@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import Response
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -92,3 +93,17 @@ async def test_source_filter_precedes_list_pagination_and_search_limit(env, monk
                                       access=access, session=session)
     assert found.total == 2 and len(found.results) == 1
     assert source in found.results[0].share_sources
+
+
+async def test_share_source_query_batches_large_catalog_before_paging(env):
+    session, access = env
+    session.add_all([scope(i, "org", "c1") for i in (1, 501, 1201)])
+    await session.commit()
+    sizes = []
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if "FROM skill_scopes" in statement:
+            sizes.append(len(parameters))
+    event.listen(session.bind.sync_engine, "before_cursor_execute", capture)
+    got = await skills._share_sources(access, session, [repo(i) for i in range(1, 1202)])
+    assert got == {1: ["company"], 501: ["company"], 1201: ["company"]}
+    assert len(sizes) == 3 and max(sizes) <= 504
