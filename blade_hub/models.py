@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SkillDetail(BaseModel):
@@ -49,12 +49,17 @@ class SkillDetail(BaseModel):
     call_count: int = 0  # 累计调用量（getcontent 命中数），路由层填
 
 
+ShareSource = Literal["company", "team", "direct"]
+
+
 class SearchResult(BaseModel):
     id: str  # org/拼音slug——稳定 ID，供精确搜 / 安装路由用
     name: str  # 拼音 slug（= id 去掉 org 前缀）
     display_name: str = ""  # 中文展示名（= repo.description 首行）；ba/前端主展示用它
     description: str  # 一句话简介（= repo.description 第二行起）；无简介时回退为中文名，不留空
     score: float
+    share_sources: list[ShareSource] = Field(default_factory=list)
+    is_owner: bool | None = None
     type: str = "skill"
     health_status: str | None = None
     org_display_name: str | None = None
@@ -92,6 +97,7 @@ class SkillSummary(BaseModel):
     has_tools: bool = False
     has_flow: bool = False  # flows/main.yaml 存在 = 主体是固定流程（⚡）；列表只看 has-flow topic
     category: str | None = None  # skill 分类（中文自由文本，存 Gitea repo website）
+    share_sources: list[ShareSource] = Field(default_factory=list)  # 当前用户通过哪些分享范围可见，可同时属于多个
     shared_by: str | None = None  # 非空 = 别人点对点分享给我的，值为分享者 bh 用户名
     admin_view: bool = False  # 组织管理员靠 admin token 才看得到的本公司 skill（没分享给他）：装 / fork 不亮
     updated_at: str | None = None  # Gitea repo 最后更新时间（卡片「更新 X 天前」用）

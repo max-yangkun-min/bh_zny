@@ -7,6 +7,7 @@ import { useRuntime } from "../RuntimeContext";
 import type { SkillSummary } from "../api/types";
 import WaterOverlay from "./WaterOverlay";
 import WaveInstallButton from "./WaveInstallButton";
+import SkillShareBadges from "./SkillShareBadges";
 
 function callsLabel(n: number): string {
   return n >= 10000 ? `${(n / 10000).toFixed(1)} 万次调用` : `${n} 次调用`;
@@ -37,6 +38,7 @@ interface Props {
   query?: string;
   rank?: number;
   listView?: boolean;
+  showShareSources?: boolean;
 }
 
 /** ⚡ 固定流程 徽标的悬停说明——卡片与详情页共用同一句话 */
@@ -54,7 +56,7 @@ function AdminViewTag() {
   );
 }
 
-export default function SkillCard({ skill, query = "", rank, listView }: Props) {
+export default function SkillCard({ skill, query = "", rank, listView, showShareSources = false }: Props) {
   const [org, ...nameParts] = skill.id.split("/");
   const name = nameParts.join("/");
   const skillPath = `/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`;
@@ -117,7 +119,8 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
             </p>
           </div>
         </Link>
-        {sharedBy && (
+        {showShareSources && <SkillShareBadges sources={skill.share_sources} />}
+        {sharedBy && !showShareSources && (
           <span
             title={`由 ${sharedBy} 分享给我`}
             className="text-xs font-medium px-2 py-0.5 rounded-full shrink-0 relative z-10 bg-amber-500/15 text-amber-200 border border-amber-400/30 light:bg-amber-100 light:text-amber-700 light:border-amber-200"
@@ -182,7 +185,7 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
               <h3 className="truncate text-sm font-semibold text-gray-50">
                 <HighlightText text={displayName} query={query} />
               </h3>
-              {sharedBy && (
+              {sharedBy && !showShareSources && (
                 <span
                   title={`由 ${sharedBy} 分享给我`}
                   className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/15 text-amber-200 light:bg-amber-100 light:text-amber-700"
@@ -237,6 +240,11 @@ export default function SkillCard({ skill, query = "", rank, listView }: Props) 
           <span className="text-xs text-gray-500">{installed ? "已安装" : "未安装"}</span>
         ) : null}
       </div>
+      {showShareSources && !!skill.share_sources?.length && (
+        <div className="relative z-10 -ml-[18px] -mb-[18px] pt-1">
+          <SkillShareBadges sources={skill.share_sources} ribbon />
+        </div>
+      )}
     </div>
   );
 }

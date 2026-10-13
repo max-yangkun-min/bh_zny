@@ -52,7 +52,7 @@ from ..search import bm25 as bm25_search
 from .. import skill_stats
 from .. import pool_featured, skill_aliases, skill_archive, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_share_models import SkillShare
-from ..skill_acl_models import PoolFeaturedItem
+from ..skill_acl_models import PoolFeaturedItem, SkillScope
 from ..models import (
     DiffEntry,
     DirListResponse,
@@ -714,6 +714,28 @@ async def _shared_to_me_repos(access: SkillsAccess, session: AsyncSession) -> li
     return out
 
 
+async def _share_sources(access: SkillsAccess, session: AsyncSession, repos: list, direct_ids=()) -> dict[int, list[str]]:
+    """只标记当前可见仓库的实际分享来源；小组按当前有效归属过滤，批量读一次范围表。"""
+    found = {r.id: {"direct"} for r in repos if r.id in direct_ids}
+    if session is None or not access.is_authenticated or access.user is None or not repos:
+        return {rid: sorted(values) for rid, values in found.items()}
+    member = await skill_authz.member(access, fresh=False, stale_ok=False)
+    company = member.org_id if member is not None else access.tenant.org_id
+    teams = member.team_ids if member is not None else frozenset()
+    targets = []
+    if company:
+        targets.append(sa.and_(SkillScope.scope_type == "org", SkillScope.scope_id == company.lower()))
+    if teams:
+        targets.append(sa.and_(SkillScope.scope_type == "team", SkillScope.scope_id.in_([t.lower() for t in teams])))
+    if targets:
+        for row in (await session.exec(select(SkillScope).where(
+            SkillScope.repo_id.in_([r.id for r in repos]), sa.or_(*targets),
+        ))).all():
+            found.setdefault(row.repo_id, set()).add("company" if row.scope_type == "org" else "team")
+    return {rid: [kind for kind in ("company", "team", "direct") if kind in values]
+            for rid, values in found.items()}
+
+
 async def _company_repos_for_org_admin(access: SkillsAccess, org: str | None, repos: list) -> set[int]:
     """组织管理员看「组织」页签：用 admin token 扫本公司 org，把他自己 PAT 看不到的 skill 补进 repos，
     返回补进来的仓库 id（这些只读：装 / fork 走他自己的 PAT 必失败，前端不亮）。不是组织管理员、
@@ -756,6 +778,7 @@ async def list_skills(
     ),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
+    share_source: Literal["company", "team", "direct"] | None = None,
 ):
     if access.is_authenticated:
         response.headers["Cache-Control"] = "private, no-store"
@@ -764,21 +787,23 @@ async def list_skills(
         _validate_path_component(org, "org")
         _enforce_anonymous_org_allowlist(org, access)
 
+    if share_source and tab != "shared":
+        raise HTTPException(400, "分享来源筛选只适用于组织页签")
     presets = await _skill_presets_for(access)
     all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
     # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
     all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
 
     # 把「分享给我的」skill 拼进总列表（仅"全部"视图，按 org 过滤时不注入别处的）。
-    # 去重：已因自有/org 可见的不重复加，也不打分享标。
+    # 已有可见性的也保留直接分享来源；同一仓库只展示一次。
     shared_by_id: dict[int, str | None] = {}
     if org is None:
         existing_ids = {r.id for r in all_repos}
         for repo, sharer in await _shared_to_me_repos(access, session):
+            shared_by_id[repo.id] = sharer
             if repo.id not in existing_ids:
                 all_repos.append(repo)
                 existing_ids.add(repo.id)
-                shared_by_id[repo.id] = sharer
 
     # 组织管理员：本公司没分享给他的 skill 也列出来（只读，代行转让 / 删除的入口在详情页）。
     # 放在点对点分享之后：分享给他的他自己读得到、能装，不能被当成只读的。
@@ -806,6 +831,7 @@ async def list_skills(
         all_repos.sort(key=_rank)
 
     starred_ids = await _maybe_starred_ids(access)
+    sources = None
 
     if tab is not None:
         # 先筛再分页：精选排在前、个人的在后、分享的追加在最后，让前端从前 N 条里自己切的话，
@@ -817,6 +843,9 @@ async def list_skills(
                 r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners
             ) == tab
         ]
+        if share_source:
+            sources = await _share_sources(access, session, all_repos, shared_by_id)
+            all_repos = [r for r in all_repos if share_source in sources.get(r.id, [])]
         total = len(all_repos)
         page_repos = all_repos[offset : offset + limit]
     else:
@@ -824,6 +853,8 @@ async def list_skills(
         page_repos = all_repos[offset : offset + limit]
         owners = await _owners_for(access, session, page_repos)
 
+    if sources is None:
+        sources = await _share_sources(access, session, page_repos, shared_by_id)
     summaries = []
     for repo in page_repos:
         topics = await gitea_service.topics_for_listing(
@@ -837,6 +868,7 @@ async def list_skills(
             pool_orgs=presets,
             owners=owners,
         )
+        summary.share_sources = sources.get(repo.id, [])
         if repo.id in shared_by_id:
             summary.shared_by = shared_by_id[repo.id]
         if repo.id in admin_view_ids:
@@ -1054,6 +1086,8 @@ async def search_skills(
     ),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
+    tab: Literal["mine", "featured", "shared"] | None = None,
+    share_source: Literal["company", "team", "direct"] | None = None,
 ):
     """本地 BM25 关键字搜索（jieba 分词），返回中文 display_name。
 
@@ -1069,7 +1103,10 @@ async def search_skills(
     candidates: 可选 skill_id（org/slug）白名单——ba 按场景收窄时传；提供时只在交集
     内搜。
     """
+    if share_source and tab != "shared":
+        raise HTTPException(400, "分享来源筛选只适用于组织页签")
     presets = await _skill_presets_for(access)
+    direct_ids = set()
     if installed_only:
         if not access.is_authenticated:
             return SearchResponse(results=[], total=0)
@@ -1081,6 +1118,7 @@ async def search_skills(
         # 分享给我的也纳入浏览搜索候选集
         seen_ids = {r.id for r in repos}
         for repo, _sharer in await _shared_to_me_repos(access, session):
+            direct_ids.add(repo.id)
             if repo.id not in seen_ids:
                 repos.append(repo)
                 seen_ids.add(repo.id)
@@ -1089,6 +1127,14 @@ async def search_skills(
         await _company_repos_for_org_admin(access, None, repos) if include_admin_view and not installed_only else set()
     )
 
+    owners = None
+    if tab is not None:
+        owners = await _owners_for(access, session, repos)
+        repos = [r for r in repos if gitea_service.repo_tab(
+            r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners) == tab]
+    sources = await _share_sources(access, session, repos, direct_ids)
+    if share_source:
+        repos = [r for r in repos if share_source in sources.get(r.id, [])]
     candidate_set = {c for c in candidates if c} if candidates else None
 
     # repo → (skill_id, display_name, blurb)，按 skill_id 去重；同时备索引文本。
@@ -1134,7 +1180,8 @@ async def search_skills(
         await session.rollback()
         logger.warning("搜索结果回填调用量失败", exc_info=True)
 
-    owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
+    if owners is None:
+        owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
     summaries = []
     for skill_id, score in ordered:
         repo = repo_by_id[skill_id]
@@ -1164,6 +1211,8 @@ async def search_skills(
             # 避免给 LLM/前端返回空 description。
             description=summary.description or summary.display_name,
             score=score,
+            share_sources=sources.get(repo.id, []),
+            is_owner=summary.is_owner,
             type="skill",
             org_display_name=summary.org_display_name,
             org_is_mine=summary.org_is_mine,
