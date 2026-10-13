@@ -475,7 +475,7 @@ async def _maybe_install_presets(
         if not sub:
             return
         try:
-            membership = await bo_directory.get_memberships_checked(sub, force=True, stale_ok=False)
+            membership = await bo_directory.get_memberships_checked(sub, stale_ok=False)
         except bo_directory.DirectoryUnavailable:
             logger.warning("无法确认当前公司，暂缓预装同步 user=%s", user.id)
             return
@@ -493,6 +493,23 @@ async def _maybe_install_presets(
     sync_key = f"{user.id}:{pool_id or ''}:{org_id or ''}" + (f":{revision}" if revision else "")
     if now - _preset_sync_at.get(sync_key, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
         return
+    # 普通请求复用 TTL 内的有效目录答复与失败退避；真正要同步时才重新确认归属。
+    # 不能把缓存中的旧公司用于安装/收回，也不能让每个请求都等待 BO 网络超时。
+    if bo_directory.directory_enabled() and hasattr(udb, "get_provider_sub"):
+        try:
+            membership = await bo_directory.get_memberships_checked(sub, force=True, stale_ok=False)
+            if membership is None or membership.status != "active":
+                return
+            pool_id, org_id = membership.pool_id or None, membership.org_id or None
+            customized, revision = await install_policy(org_id) if org_id else (False, 0)
+        except bo_directory.DirectoryUnavailable:
+            return
+        except Exception:
+            logger.warning("公司预装策略读取失败，暂缓安装同步", exc_info=True)
+            return
+        sync_key = f"{user.id}:{pool_id or ''}:{org_id or ''}" + (f":{revision}" if revision else "")
+        if now - _preset_sync_at.get(sync_key, -_PRESET_SYNC_INTERVAL) < _PRESET_SYNC_INTERVAL:
+            return
     creds = udb.get_gitea_credentials(user.id)
     if creds is None:
         return  # PAT 还没就位（provisioning 没成功）——下次再说
@@ -562,6 +579,43 @@ async def _maybe_install_presets(
             # 这时写下"已切换"，之后灌进来的副本就会被当成新 skill 全装上——包括他卸载过的。
             # 这一轮照常处理扫得到的，只是不写哨兵，下一轮仍按老用户对待。
             defer_cutover = legacy_cutover and seeding
+        async def carry_platform_copy(org, repo):
+            nonlocal failed, defer_cutover
+            key = str(repo.id)
+            # 渠道精选里从平台精选复制来的副本：这个人对原件已经有过结论（装过，
+            # 或装了又卸了），副本沿用那个结论，不当成新 skill 再装一遍。
+            # 老用户没有逐个 skill 的记录（只有"装过预装"的总标志），同样按原件
+            # 此刻装没装着来定。
+            parent = getattr(repo, "parent", None)
+            if org == pool_org and parent is None and getattr(repo, "fork", False):
+                # 列表里的 fork 不一定带 parent：单独取一次，否则副本会被当成新 skill
+                detail = await client.get_repo(org, repo.name, token=token)
+                parent = getattr(detail, "parent", None)
+            # 只有从平台精选来的副本才沿用：管理员从别处 fork 来当预装的，走正常安装
+            from_platform = parent is not None and parent.owner_login.casefold() in {
+                o.casefold() for o in yaml_orgs
+            }
+            if org == pool_org and from_platform and (str(parent.id) in seen or legacy_cutover):
+                moved = _moved_key(parent.id)
+                installed = await _carry_over_install(
+                    client, token, org, repo, parent, moved in seen,
+                    lambda moved=moved, pid=str(parent.id): udb.mark_preset_installs(
+                        user.id, [k for k in (moved, pid) if k not in seen]
+                    ),
+                )
+                if installed is None:
+                    failed += 1
+                    # 老用户只有总标志：这时写下"已切换"，下次就不再走这条路，原件永远卸不掉
+                    defer_cutover = defer_cutover or legacy_cutover
+                else:
+                    # 原件也登记上（老用户没有逐个记录）：以后换渠道，新渠道的副本
+                    # 还走这条路沿用结论，不当成新 skill 装
+                    handled.extend(k for k in (key, str(parent.id)) if k not in seen and k not in handled)
+                    if installed and moved not in seen and moved not in handled:
+                        handled.append(moved)
+                return True
+            return False
+
         desired_company_ids = set()
         for org in ([] if customized else orgs):
             # 老用户切换（只登记不 star）只针对旧的全局精选。渠道精选里管理员自己新建的
@@ -590,37 +644,7 @@ async def _maybe_install_presets(
                     desired_company_ids.add(key)
                     if key in seen:
                         continue
-                    # 渠道精选里从平台精选复制来的副本：这个人对原件已经有过结论（装过，
-                    # 或装了又卸了），副本沿用那个结论，不当成新 skill 再装一遍。
-                    # 老用户没有逐个 skill 的记录（只有"装过预装"的总标志），同样按原件
-                    # 此刻装没装着来定。
-                    parent = getattr(repo, "parent", None)
-                    if org == pool_org and parent is None and getattr(repo, "fork", False):
-                        # 列表里的 fork 不一定带 parent：单独取一次，否则副本会被当成新 skill
-                        detail = await client.get_repo(org, repo.name, token=token)
-                        parent = getattr(detail, "parent", None)
-                    # 只有从平台精选来的副本才沿用：管理员从别处 fork 来当预装的，走正常安装
-                    from_platform = parent is not None and parent.owner_login.casefold() in {
-                        o.casefold() for o in yaml_orgs
-                    }
-                    if org == pool_org and from_platform and (str(parent.id) in seen or legacy_cutover):
-                        moved = _moved_key(parent.id)
-                        installed = await _carry_over_install(
-                            client, token, org, repo, parent, moved in seen,
-                            lambda moved=moved, pid=str(parent.id): udb.mark_preset_installs(
-                                user.id, [k for k in (moved, pid) if k not in seen]
-                            ),
-                        )
-                        if installed is None:
-                            failed += 1
-                            # 老用户只有总标志：这时写下"已切换"，下次就不再走这条路，原件永远卸不掉
-                            defer_cutover = defer_cutover or legacy_cutover
-                        else:
-                            # 原件也登记上（老用户没有逐个记录）：以后换渠道，新渠道的副本
-                            # 还走这条路沿用结论，不当成新 skill 装
-                            handled += [k for k in (key, str(parent.id)) if k not in seen and k not in handled]
-                            if installed and moved not in seen and moved not in handled:
-                                handled.append(moved)
+                    if await carry_platform_copy(org, repo):
                         continue
                     if not cutover_here:
                         try:
@@ -646,6 +670,8 @@ async def _maybe_install_presets(
                     # 先按用户自己的 PAT 认一下：看不到（还没分享到他）、或名字下已换了仓库，都先不装
                     repo = await client.get_repo(org, repo_name, token=token)
                     if repo is None or repo.id != repo_id:
+                        continue
+                    if await carry_platform_copy(org, repo):
                         continue
                     await _install_automatic(client, udb, user.id, org, repo, token)
                 except GiteaError:

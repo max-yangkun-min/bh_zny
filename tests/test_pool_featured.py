@@ -1166,3 +1166,48 @@ async def test_untouched_company_follows_channel_removal_for_known_system_instal
         assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic_removed"
     finally:
         udb.close()
+
+
+async def test_preset_sync_forces_membership_only_when_sync_due(session, monkeypatch, tmp_path):
+    from blade_hub.auth import bo_directory
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    calls = []
+    real = bo_directory.get_memberships_checked
+    async def checked(sub, *, force=False, stale_ok=True):
+        calls.append((force, stale_ok))
+        return await real(sub, force=force, stale_ok=stale_ok)
+    monkeypatch.setattr(bo_directory, "get_memberships_checked", checked)
+    try:
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False), (True, False)]
+        calls.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False)]
+        await api.remove_company_preset(POOL, "a", _org_admin(c), session)
+        calls.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert calls == [(False, False), (True, False)]
+        assert (POOL, "skill--a") not in stars
+    finally:
+        udb.close()
+
+
+@pytest.mark.parametrize("kept_original", [True, False])
+async def test_customized_company_carries_legacy_platform_choice(session, monkeypatch, tmp_path, kept_original):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        parent = _repo(1, "featured", "skill--a", topics=["preset"])
+        c.add(parent)
+        c.repos[(POOL, "skill--a")].fork = True
+        c.repos[(POOL, "skill--a")].parent = parent
+        monkeypatch.setattr(gitea_service, "preset_org_names", lambda _: ["featured"])
+        udb.mark_preset_installs(user.id, [], set_legacy_flag=True)
+        if kept_original:
+            stars.add(("featured", "skill--a"))
+        await api.remove_company_preset(POOL, "b", _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert stars == ({(POOL, "skill--a")} if kept_original else set())
+        assert "9" in udb.preset_installs_seen(user.id)
+        assert "9" not in udb.skill_install_intents(user.id)  # 延续旧选择，不能记成可收回自动安装
+    finally:
+        udb.close()

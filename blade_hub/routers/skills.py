@@ -1135,7 +1135,7 @@ async def search_skills(
         logger.warning("搜索结果回填调用量失败", exc_info=True)
 
     owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
-    results: list[SearchResult] = []
+    summaries = []
     for skill_id, score in ordered:
         repo = repo_by_id[skill_id]
         topics = await gitea_service.topics_for_listing(
@@ -1149,9 +1149,13 @@ async def search_skills(
             pool_orgs=presets,
             owners=owners,
         )
-        await company_presets.apply_company_locks(session, [summary], [repo],
-            org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
         summary.call_count = counts.get(skill_id, 0)
+        summaries.append(summary)
+    await company_presets.apply_company_locks(session, summaries, [repo_by_id[sid] for sid, _ in ordered],
+        org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
+    results: list[SearchResult] = []
+    for (skill_id, score), summary in zip(ordered, summaries, strict=True):
+        repo = repo_by_id[skill_id]
         results.append(SearchResult(
             id=skill_id,
             name=summary.name,
