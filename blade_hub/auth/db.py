@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import settings
-from .models import AuthBase, AuthUser, OAuthAccount, PresetInstall, SkillInstallIntent
+from .models import AUTOMATIC_INSTALL_SOURCES, AUTOMATIC_REMOVED_SOURCES, AuthBase, AuthUser, OAuthAccount, PresetInstall, SkillInstallIntent
 
 
 logger = logging.getLogger(__name__)
@@ -568,11 +568,11 @@ class UserDB:
                 row = s.get(SkillInstallIntent, (user_id, repo))
                 if row is None:
                     s.add(SkillInstallIntent(user_id=user_id, repo=repo, source=source, skill_org=org, repo_name=name))
-                elif source in ("manual", "manual_removed") or row.source in ("automatic", "automatic_removed"):
+                elif source in ("manual", "manual_removed") or row.source in AUTOMATIC_INSTALL_SOURCES + AUTOMATIC_REMOVED_SOURCES:
                     s.execute(update(SkillInstallIntent).where(
                         SkillInstallIntent.user_id == user_id, SkillInstallIntent.repo == repo,
                         *([] if source in ("manual", "manual_removed") else
-                          [SkillInstallIntent.source.in_(("automatic", "automatic_removed"))]),
+                          [SkillInstallIntent.source.in_(AUTOMATIC_INSTALL_SOURCES + AUTOMATIC_REMOVED_SOURCES)]),
                     ).values(source=source, skill_org=org, repo_name=name))
                 try:
                     s.commit()

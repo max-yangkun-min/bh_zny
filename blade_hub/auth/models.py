@@ -89,11 +89,15 @@ class PresetInstall(AuthBase):
     created_at = sa.Column(sa.Text(), nullable=False)
 
 
+AUTOMATIC_INSTALL_SOURCES = ("automatic", "company_automatic")
+AUTOMATIC_REMOVED_SOURCES = ("automatic_removed", "company_automatic_removed")
+
+
 class SkillInstallIntent(AuthBase):
     """来源明确的新安装意图；缺记录的旧安装不得当成系统预装收回。"""
     __tablename__ = "skill_install_intents"
     user_id = sa.Column(sa.Text(), primary_key=True)
     repo = sa.Column(sa.Text(), primary_key=True)
-    source = sa.Column(sa.Text(), nullable=False)  # automatic / automatic_removed / manual / manual_removed / legacy
+    source = sa.Column(sa.Text(), nullable=False)  # automatic / company_automatic, corresponding *_removed / manual / manual_removed / legacy
     skill_org = sa.Column(sa.Text(), nullable=False)
     repo_name = sa.Column(sa.Text(), nullable=False)

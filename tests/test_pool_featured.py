@@ -1298,3 +1298,27 @@ async def test_individual_retracts_former_company_automatic_items_but_preserves_
         assert (POOL, "skill--b") in stars  # 个人用户的渠道取消行为保持原样
     finally:
         udb.close()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_company_only_pool_install_is_retracted_after_becoming_individual(session, monkeypatch, tmp_path, manual):
+    c, stars, udb, user = await _new_install_environment(session, monkeypatch, tmp_path)
+    try:
+        c.add(_repo(20, POOL, "skill--extra", topics=[]))
+        await api.add_company_preset(api.CompanyPresetRequest(skill_id=f"{POOL}/extra"), _org_admin(c), session)
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert udb.skill_install_intents(user.id)["20"]["source"] == "company_automatic"
+        if manual:
+            udb.set_skill_install_intent(user.id, "20", "manual", POOL, "skill--extra")
+        _dir["member-sub"] = _member(org_id="", roles=())
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1", org_id="o28")
+        assert ((POOL, "skill--extra") in stars) == manual
+        assert udb.skill_install_intents(user.id)["20"]["source"] == ("manual" if manual else "company_automatic_removed")
+        assert udb.skill_install_intents(user.id)["9"]["source"] == "automatic"
+        c.repos[(POOL, "skill--a")].topics = []
+        gitea_provisioning._preset_sync_at.clear()
+        await gitea_provisioning._maybe_install_presets(user, udb=udb, pool_id="p1")
+        assert (POOL, "skill--a") in stars  # 已接续为渠道来源，个人用户取消不收回
+    finally:
+        udb.close()

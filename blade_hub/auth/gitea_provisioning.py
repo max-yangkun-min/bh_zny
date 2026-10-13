@@ -33,7 +33,7 @@ from ..gitea.crypto import assert_encryption_ready, decrypt_pat, encrypt_pat
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.runtime import get_gitea_client
 from .db import User, UserDB
-from .models import LEGACY_CUTOVER_DONE
+from .models import AUTOMATIC_INSTALL_SOURCES, AUTOMATIC_REMOVED_SOURCES, LEGACY_CUTOVER_DONE
 
 logger = logging.getLogger(__name__)
 
@@ -537,7 +537,7 @@ async def _maybe_install_presets(
     try:
         seen = udb.preset_installs_seen(user.id)
         intents = udb.skill_install_intents(user.id) if hasattr(udb, "skill_install_intents") else {}
-        restorable = {key for key, value in intents.items() if value["source"] == "automatic_removed"}
+        restorable = {key for key, value in intents.items() if value["source"] in AUTOMATIC_REMOVED_SOURCES}
         seen = seen - restorable
         # 老用户首次走新逻辑：只登记不 star
         legacy_cutover = LEGACY_CUTOVER_DONE not in seen and udb.has_installed_presets(user.id)
@@ -642,6 +642,9 @@ async def _maybe_install_presets(
                     if TOPIC_PRESET not in {t.lower() for t in topics}:
                         continue
                     desired_company_ids.add(key)
+                    if not org_id and intents.get(key, {}).get("source") == "company_automatic":
+                        # 离开公司后该项仍是渠道默认，接续为渠道来源；将来的个人渠道取消行为不变。
+                        udb.set_skill_install_intent(user.id, key, "automatic", org, repo.name)
                     if key in seen:
                         continue
                     if await carry_platform_copy(org, repo):
@@ -673,7 +676,7 @@ async def _maybe_install_presets(
                         continue
                     if await carry_platform_copy(org, repo):
                         continue
-                    await _install_automatic(client, udb, user.id, org, repo, token)
+                    await _install_automatic(client, udb, user.id, org, repo, token, company=True)
                 except GiteaError:
                     failed += 1
                     logger.warning("公司预装 star 失败 user=%s repo=%s/%s", user.id, org, repo_name)
@@ -706,7 +709,7 @@ async def _maybe_install_presets(
         )
 
 
-async def _install_automatic(client, udb, user_id, org, repo, token):
+async def _install_automatic(client, udb, user_id, org, repo, token, *, company=False):
     """只给来源明确的新自动安装记账，未知旧安装与个人主动选择始终保留。"""
     if not hasattr(udb, "skill_install_intents"):
         await client.star_repo(org, repo.name, token=token)
@@ -716,12 +719,13 @@ async def _install_automatic(client, udb, user_id, org, repo, token):
     if intent and intent["source"] in ("manual", "manual_removed", "legacy"):
         return
     already = await client.is_starred(org, repo.name, token=token)
-    if already and (intent is None or intent["source"] == "automatic_removed"):
+    if already and (intent is None or intent["source"] in AUTOMATIC_REMOVED_SOURCES):
         udb.set_skill_install_intent(user_id, key, "legacy", org, repo.name)
         return
-    udb.set_skill_install_intent(user_id, key, "automatic", org, repo.name)
+    source = "company_automatic" if company else "automatic"
+    udb.set_skill_install_intent(user_id, key, source, org, repo.name)
     # 个人操作可能在上一步期间到达，不能用自动流程覆盖它的远程状态。
-    if udb.skill_install_intents(user_id)[key]["source"] != "automatic":
+    if udb.skill_install_intents(user_id)[key]["source"] not in AUTOMATIC_INSTALL_SOURCES:
         return
     await client.star_repo(org, repo.name, token=token)
     latest = udb.skill_install_intents(user_id)[key]
@@ -734,9 +738,9 @@ async def _remove_automatic_not_selected(client, udb, user_id, token, desired, o
     if not hasattr(udb, "skill_install_intents"):
         return
     for key, intent in udb.skill_install_intents(user_id).items():
-        if intent["source"] != "automatic" or key in desired:
+        if intent["source"] not in AUTOMATIC_INSTALL_SOURCES or key in desired:
             continue
-        if not org_id and not gitea_service.is_company_org(intent["skill_org"]):
+        if not org_id and intent["source"] != "company_automatic" and not gitea_service.is_company_org(intent["skill_org"]):
             continue  # 个人用户只清理已离开公司的自动预装，渠道默认仍沿用取消不收回。
         # 管理员在同步期间修改了清单：不继续执行旧版本的减法。
         if await install_policy(org_id) != (customized, revision):
@@ -750,7 +754,7 @@ async def _remove_automatic_not_selected(client, udb, user_id, token, desired, o
                 continue  # 删除/读不到：不能误卸载另一个仓库
             org, name = repo.owner_login, repo.name
             latest = udb.skill_install_intents(user_id).get(key)
-            if not latest or latest["source"] != "automatic":
+            if not latest or latest["source"] not in AUTOMATIC_INSTALL_SOURCES:
                 continue
             await client.unstar_repo(org, name, token=token)
             latest = udb.skill_install_intents(user_id).get(key)
@@ -763,8 +767,8 @@ async def _remove_automatic_not_selected(client, udb, user_id, token, desired, o
                 # 新清单可能重新包含它，留作下一次同步判断；不把旧动作记成已收回。
                 await _restore_unless_manually_removed(client, udb, user_id, key, org, name, token)
                 return
-            if latest and latest["source"] == "automatic":
-                udb.set_skill_install_intent(user_id, key, "automatic_removed", org, name)
+            if latest and latest["source"] in AUTOMATIC_INSTALL_SOURCES:
+                udb.set_skill_install_intent(user_id, key, latest["source"] + "_removed", org, name)
 
 
 async def _restore_unless_manually_removed(client, udb, user_id, key, org, name, token):
