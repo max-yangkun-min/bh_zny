@@ -20,6 +20,7 @@ class Limits:
     flow_branches_min: int = 2
     flow_branches_max: int = 8
     flow_text: int = 100_000
+    flow_env_value_bytes: int = 64 * 1024  # 与 ba workflow_env_value_bytes 一致:值经 env 传给命令
     hook_timeout_min: int = 1
     hook_timeout_max: int = 300
     hook_entries_per_artifact: int = 32

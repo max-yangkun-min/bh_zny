@@ -85,6 +85,16 @@ def test_auto_ids_skip_names_already_taken():
         ("- just\n- a list\n", "顶层必须是键值对象"),
         ("version: 2\nsteps:\n  - id: a\n    type: command\n    command: ls\n", "version 必须是 1"),
         ("steps: []\n", "非空 steps"),
+        # 以下与 ba 运行时规则对齐:bh 放行而 ba 拒,会「发布成功、运行时失败」
+        ("steps:\n  - type: command\n    command: ls\nreslt: x\n", "顶层有不认识的字段: reslt"),
+        ("steps:\n  - type: command\n    command: ls\n    promt: x\n", "不认识的字段: promt"),
+        ("inputs:\n  - name: a\n    requred: true\nsteps:\n  - type: command\n    command: ls\n", "requred"),
+        ("inputs:\n  - name: n\nsteps:\n  - type: command\n    command: 'echo $(( {{n}} + 1 ))'\n", "算术展开"),
+        ("inputs:\n  - name: a\nsteps:\n  - type: command\n    command: \"cat <<'EOF'\\n{{a}}\\nEOF\"\n", "heredoc"),
+        (f"inputs:\n  - name: a\n    default: {'x' * (64 * 1024 + 1)}\nsteps:\n  - type: command\n    command: ls\n", "默认值过大"),
+        # 格式错的输入要落成 FlowError(4xx),不能在白名单比对里炸成 TypeError(500)
+        ("steps:\n  - type: []\n    command: ls\n", "type 未知"),
+        ("steps:\n  - type: command\n    command: ls\n1: x\nfoo: y\n", "顶层有不认识的字段"),
     ],
 )
 def test_bad_flows_are_rejected_with_the_file_name(text, needle):
@@ -440,3 +450,11 @@ def test_local_solution_upload_is_not_checked_as_skill_flows(tmp_path):
     target = tmp_path / "sol"
     _atomic_extract(target, _zip({"solution.yaml": "x", "flows/notes.txt": "anything"}), require_filename="solution.yaml")
     assert (target / "flows" / "notes.txt").is_file()
+
+
+def test_arithmetic_shift_is_not_a_heredoc():
+    # 数字开头不是 heredoc 结束标记:(( 1 << 2 )) 是移位,后面的引用照常展开(与 ba 一致)
+    from blade_hub.registry.flow import shell_command
+
+    text, ids = shell_command("(( x = 1 << 2 ))\necho {{a}}")
+    assert text.endswith('echo "${BLADE_STEP_a}"') and ids == ["a"]

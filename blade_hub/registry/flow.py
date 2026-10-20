@@ -42,6 +42,17 @@ REF_RE = re.compile(r"\{\{([a-z][a-z0-9_]{0,31})\}\}")
 _ANY_REF_RE = re.compile(r"\{\{([^{}]*)\}\}")
 STEP_TYPES = ("agent", "command", "parallel", "choice", "end")
 
+# 字段白名单与 ba host/resources/flow.py 一致:多余字段 ba 运行时拒,发布时就得拦
+_TOP_KEYS = {"version", "inputs", "steps", "result"}
+_COMMON_KEYS = {"id", "type", "description"}
+_STEP_KEYS = {
+    "agent": _COMMON_KEYS | {"prompt", "skill"},
+    "command": _COMMON_KEYS | {"command"},
+    "parallel": _COMMON_KEYS | {"branches"},
+    "choice": _COMMON_KEYS | {"prompt", "command", "then", "else", "else_stop", "else_output"},
+    "end": _COMMON_KEYS | {"output"},
+}
+
 
 class FlowError(ValueError):
     pass
@@ -66,6 +77,9 @@ def validate_flow_dict(data: Any) -> dict:
     """
     if not isinstance(data, dict):
         raise FlowError("流程顶层必须是对象")
+    unknown = sorted(map(str, set(data) - _TOP_KEYS))
+    if unknown:
+        raise FlowError(f"流程顶层有不认识的字段: {'、'.join(map(str, unknown))}(只能用 version / inputs / steps / result)")
     if type(data.get("version")) is not int or data["version"] != FLOW_VERSION:
         raise FlowError(f"流程的 version 必须是 {FLOW_VERSION}")
     steps = data.get("steps")
@@ -102,6 +116,9 @@ def _validate_inputs(inputs: Any, step_ids: set[str]) -> list[str]:
             raise FlowError(f"输入参数名重复: {name}")
         if name in step_ids:
             raise FlowError(f"输入参数 {name} 与步骤 id 重名")
+        unknown = sorted(map(str, set(item) - {"name", "description", "default", "required"}))
+        if unknown:
+            raise FlowError(f"输入参数 {name} 有不认识的字段: {'、'.join(map(str, unknown))}(只能用 name / description / default / required)")
         for key in ("description", "default"):
             value = item.get(key)
             if value is None:
@@ -110,6 +127,9 @@ def _validate_inputs(inputs: Any, step_ids: set[str]) -> list[str]:
                 raise FlowError(f"输入参数 {name} 的 {key} 必须是字符串")
             if len(value) > LIMITS.flow_text:
                 raise FlowError(f"输入参数 {name} 的 {key} 过长")
+        default = item.get("default")
+        if isinstance(default, str) and len(default.encode("utf-8")) > LIMITS.flow_env_value_bytes:
+            raise FlowError(f"输入参数 {name} 的默认值过大(上限 {LIMITS.flow_env_value_bytes} 字节)")
         if item.get("required") is not None and not isinstance(item["required"], bool):
             raise FlowError(f"输入参数 {name} 的 required 必须是布尔")
         names.append(name)
@@ -144,6 +164,9 @@ def _validate_steps(steps: list, seen: set[str], *, nested: bool, in_parallel: b
         seen.add(sid)
         _text(step, "description", sid, required=False)
         stype = step.get("type")
+        extra = sorted(map(str, set(step) - _STEP_KEYS.get(stype if isinstance(stype, str) else "", set(step))))
+        if extra:
+            raise FlowError(f"步骤 {sid} 有不认识的字段: {'、'.join(map(str, extra))}")
         total += 1
         if stype == "agent":
             _text(step, "prompt", sid, required=True)
@@ -313,67 +336,135 @@ def compile_flow(flow: dict) -> str:
     return _HEADER + "\n".join(lines) + _FOOTER
 
 
+# 结束标记:'WORD' / "WORD" / \\WORD / WORD,取 bash 去引号后的字面量
+_HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_.-]*))""")
+
+
 def shell_command(command: str) -> tuple[str, list[str]]:
-    """``{{id}}`` → 变量展开;返回 (命令文本, 引用到的 id 列表)。
+    """``{{id}}`` → 变量展开;返回 (命令文本, 引用到的 id 列表)。与 ba host/resources/flow.py 同款。
 
     按引号上下文选替换形式,保证任何位置都是合法 shell 且值不被二次解析:
     - 无引号:``"${BLADE_STEP_id}"``
     - 双引号内:``${BLADE_STEP_id}``(已在引号里)
     - 单引号内:``'"${BLADE_STEP_id}"'``(关掉单引号、插入、再打开)
     ``$(…)`` 与反引号内部是全新的引号上下文,压栈处理。引号未闭合 → FlowError。
-    heredoc 正文视同无引号,会带一对字面引号——builder 例子用 ``printf '%s' "{{x}}"``。
+    ``$(( ))`` 与 heredoc 正文里不能引用 ``{{id}}``(值会被算术求值 / 带字面引号)。
     """
     out: list[str] = []
-    stack: list[str | None] = [None]  # 每层命令替换一个引号状态
+    stack: list[str | None] = [None]
+    kinds: list[str] = [""]
+    depth: list[int] = [0]
     ids: list[str] = []
+    ticks = 0
+
+    def _push(text: str) -> None:
+        nonlocal ticks
+        out.append(text)
+        ticks += text.count("`")
+
+    heredocs: list[tuple[str, bool]] = []
     i, n = 0, len(command)
     while i < n:
         ch = command[i]
         quote = stack[-1]
+        if ch == "\n" and quote is None and heredocs:
+            _push(ch)
+            i += 1
+            for delimiter, strip_tabs in heredocs:
+                while i < n:
+                    end = command.find("\n", i)
+                    line = command[i:] if end == -1 else command[i:end]
+                    i = n if end == -1 else end + 1
+                    _push(line + ("" if end == -1 else "\n"))
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        break
+                    if REF_RE.search(line):
+                        raise FlowError(
+                            f"heredoc 正文里不能直接引用 {{{{id}}}}(值会带上引号或不展开);改用 printf '%s' {{{{id}}}} 写文件: {command!r}"
+                        )
+            heredocs = []
+            continue
+        if quote is None and command.startswith("<<", i) and not command.startswith("<<<", i):
+            m = _HEREDOC_RE.match(command, i)
+            if m:
+                heredocs.append((m.group(2) or m.group(3) or m.group(4), m.group(1) == "-"))
+                _push(m.group(0))
+                i = m.end()
+                continue
+        if quote != "'" and command.startswith("$((", i):
+            parens, j = 0, i + 3
+            while j < n:
+                if command[j] == "(":
+                    parens += 1
+                elif command[j] == ")":
+                    if parens:
+                        parens -= 1
+                    elif command.startswith("))", j):
+                        break
+                j += 1
+            else:
+                raise FlowError(f"命令的 $(( 未闭合: {command!r}")
+            if REF_RE.search(command, i, j):
+                raise FlowError(f"算术展开 $(( )) 里不能引用 {{{{id}}}};先赋给变量再算: {command!r}")
+            _push(command[i : j + 2])
+            i = j + 2
+            continue
         if quote != "'" and ch == "\\" and i + 1 < n:
-            out.append(command[i : i + 2])
+            _push(command[i : i + 2])
             i += 2
             continue
         if quote != "'" and command.startswith("$(", i):
             stack.append(None)
-            out.append("$(")
+            kinds.append("$(")
+            depth.append(0)
+            _push("$(")
             i += 2
             continue
         if quote != "'" and ch == "`":
-            if len(stack) > 1 and stack[-1] is None and _in_backtick(out):
+            if len(stack) > 1 and stack[-1] is None and kinds[-1] == "`" and ticks % 2 == 1:
                 stack.pop()
+                kinds.pop()
+                depth.pop()
             else:
                 stack.append(None)
-            out.append(ch)
+                kinds.append("`")
+                depth.append(0)
+            _push(ch)
+            i += 1
+            continue
+        if quote is None and ch == "(" and len(stack) > 1:
+            depth[-1] += 1
+            _push(ch)
             i += 1
             continue
         if quote is None and ch == ")" and len(stack) > 1:
-            stack.pop()
-            out.append(ch)
+            if depth[-1]:
+                depth[-1] -= 1
+            elif kinds[-1] == "$(":
+                stack.pop()
+                kinds.pop()
+                depth.pop()
+            _push(ch)
             i += 1
             continue
         if ch in ("'", '"') and (quote is None or quote == ch):
             stack[-1] = None if quote == ch else ch
-            out.append(ch)
+            _push(ch)
             i += 1
             continue
         m = REF_RE.match(command, i)
         if m:
             var = f"${{BLADE_STEP_{m.group(1)}}}"
-            out.append(var if quote == '"' else f'"{var}"' if quote is None else f"'\"{var}\"'")
+            _push(var if quote == '"' else f'"{var}"' if quote is None else f"'\"{var}\"'")
             if m.group(1) not in ids:
                 ids.append(m.group(1))
             i = m.end()
             continue
-        out.append(ch)
+        _push(ch)
         i += 1
     if stack[-1] is not None or len(stack) > 1:
         raise FlowError(f"命令的引号或 $( 未闭合: {command!r}")
     return "".join(out), ids
-
-
-def _in_backtick(out: list[str]) -> bool:
-    return "".join(out).count("`") % 2 == 1
 
 
 def _sh_call(command: str) -> str:
