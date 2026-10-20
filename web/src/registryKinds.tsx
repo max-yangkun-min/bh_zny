@@ -1,16 +1,15 @@
 /* eslint-disable react-refresh/only-export-components -- 配置模块:导出 kind 常量,内含 render 函数 */
-// 三类资源的前端配置——市场页/详情页按此渲染差异部分(设计文档 §2.8)。
+// 插件 / Hook 两类资源的前端配置——市场页/详情页按此渲染差异部分(设计文档 §2.8)。
 
-import { Puzzle, Webhook, Workflow } from "lucide-react";
+import { Puzzle, Webhook } from "lucide-react";
 import type { ReactNode } from "react";
-import { hooksApi, pluginsApi, workflowsApi, type RegistryClient, type RegistryDetail } from "./api/registryClient";
-import FlowChartView from "./components/FlowChartView";
+import { hooksApi, pluginsApi, type RegistryClient, type RegistryDetail } from "./api/registryClient";
 import HookEventTimeline from "./components/HookEventTimeline";
 
 export interface RegistryKindUI {
   api: RegistryClient;
   label: string;
-  icon: typeof Workflow;
+  icon: typeof Puzzle;
   /** 类型主题色(design/resource-builders.pen):卡片左缘条 / 图标底 / 文字 / hover。 */
   accent: { bar: string; tile: string; text: string; hover: string; button: string };
   subtitle: string;
@@ -20,7 +19,7 @@ export interface RegistryKindUI {
   installConfirm: (detail: RegistryDetail) => string | null;
   /** 详情页信息区差异行。 */
   renderInfo: (detail: RegistryDetail) => ReactNode;
-  /** 详情页富展示区(流程图 / 事件轴 / 组件清单)。 */
+  /** 详情页富展示区(事件轴 / 组件清单)。 */
   renderRich?: (detail: RegistryDetail) => ReactNode;
   uploadHint: string;
 }
@@ -92,41 +91,6 @@ export const PLUGIN_KIND: RegistryKindUI = {
   },
 };
 
-export const WORKFLOW_KIND: RegistryKindUI = {
-  api: workflowsApi,
-  label: "工作流",
-  icon: Workflow,
-  accent: {
-    bar: "bg-violet-500",
-    tile: "bg-violet-500/10 text-violet-400",
-    text: "text-violet-400",
-    hover: "hover:border-violet-500",
-    button: "bg-violet-600 hover:bg-violet-500",
-  },
-  subtitle: "多步编排:按流程派子智能体与命令执行。安装后在会话 / 菜单里显式触发。",
-  uploadHint: "zip 根目录须有 workflow.json;结构化(kind=dsl)需 flow.json,代码档需 main.py",
-  builderPath: "/workflows/new",
-  editPath: (d) => (d.extras.kind === "dsl" && d.editable ? `/workflows/${d.name}/edit` : null),
-  installConfirm: () => null,
-  renderInfo: (d) => (
-    <div className="space-y-3">
-      <Row label="类型">
-        <Badge>{d.extras.kind === "dsl" ? "结构化(DSL)" : "代码"}工作流</Badge>
-      </Row>
-      <Row label="触发方式">
-        <span className="text-gray-300">用户在会话 / 菜单显式触发(不会被模型自动调用)</span>
-      </Row>
-    </div>
-  ),
-  renderRich: (d) =>
-    d.extras.kind === "dsl" ? (
-      <section className="rounded-xl border border-gray-700 bg-gray-800 p-5">
-        <h2 className="mb-4 font-medium text-gray-100">流程图</h2>
-        <FlowChartView api={workflowsApi} name={d.name} />
-      </section>
-    ) : null,
-};
-
 export const HOOK_KIND: RegistryKindUI = {
   api: hooksApi,
   label: "Hook",
@@ -169,6 +133,5 @@ export const HOOK_KIND: RegistryKindUI = {
 
 export const KINDS: Record<string, RegistryKindUI> = {
   plugins: PLUGIN_KIND,
-  workflows: WORKFLOW_KIND,
   hooks: HOOK_KIND,
 };

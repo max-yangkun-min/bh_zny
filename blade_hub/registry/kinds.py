@@ -1,4 +1,4 @@
-"""三类资源的配置——plugin / workflow / hook 只是 RegistryKind 的三个实例。
+"""资源类型的配置——plugin / hook 只是 RegistryKind 的两个实例(workflow 已并入 skill 的 flows/)。
 
 设计文档 §2.2。除此文件外,代码里不允许出现 ``if kind == "hooks"`` 这类特判;
 类型差异全部通过这里的字段与回调表达。
@@ -34,20 +34,18 @@ RESERVED_DIRS = frozenset({"node_modules", "__pycache__", "venv", "dist", "build
 
 @dataclass(frozen=True, slots=True)
 class RegistryKind:
-    slug: str  # 路由段 & 落盘目录:plugins / workflows / hooks
+    slug: str  # 路由段 & 落盘目录:plugins / hooks
     label: str
     manifest: str
     # 顶层允许的目录名;根目录文件只按后缀白名单
     allowed_dirs: tuple[str, ...]
     # kind 专属校验:拿到 (files, manifest) 返回 extras(详情页差异信息)
     validate_extra: Callable[[dict[str, bytes], dict], dict]
-    # 分发时注入的派生文件(DSL workflow 的 main.py);None = 无
-    derive_files: Callable[[dict[str, bytes], dict], dict[str, bytes]] | None = None
     allowed_suffixes: tuple[str, ...] = field(default=_TEXT_SUFFIXES + _ASSET_SUFFIXES)
     # 额外放行的顶层目录形状(插件用它承载扩展命名空间);None = 只认 allowed_dirs
     allowed_dir_re: re.Pattern[str] | None = None
     # 是否允许作者自组织的普通目录名(见 SAFE_DIR_RE);目录名放行不代表文件类型放行,
-    # 每个文件仍然要过后缀白名单。workflow/hook 保持目录白名单不放开。
+    # 每个文件仍然要过后缀白名单。hook 保持目录白名单不放开。
     free_dirs: bool = False
 
 

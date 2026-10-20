@@ -281,11 +281,12 @@ registry_router = APIRouter(prefix="/registry", tags=["registry"])
 
 @registry_router.get("/installed")
 async def installed(user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    """ba 账号同步入口:三类已安装资源一次返回(含 digest,内容不变不必重装)。"""
+    """ba 账号同步入口:已安装资源一次返回(含 digest,内容不变不必重装)。"""
     rows = await storage.list_installed(session, user)
     out: dict[str, list[dict]] = {slug: [] for slug in KINDS}
     for row in rows:
-        out[row.kind].append(storage.ResourceView(row, installed=True).summary())
+        if row.kind in out:  # 已下线类型(v2 workflows)若启动清理没跑成,跳过而不是 500
+            out[row.kind].append(storage.ResourceView(row, installed=True).summary())
     return out
 
 

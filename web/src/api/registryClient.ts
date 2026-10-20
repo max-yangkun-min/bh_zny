@@ -3,7 +3,7 @@ import { buildApiUrl, fetchJSON } from "./http";
 // 插件 / 工作流 / Hook 注册表客户端(纯私人:builtin 只读组 + 我的)。
 // 三类共用一个工厂;端点见 docs/插件工作流Hook重写设计.md §2.7。
 
-export type RegistrySlug = "plugins" | "workflows" | "hooks";
+export type RegistrySlug = "plugins" | "hooks";
 
 export interface RegistryItem {
   name: string;
@@ -81,7 +81,6 @@ export function registryClient(slug: RegistrySlug) {
 export type RegistryClient = ReturnType<typeof registryClient>;
 
 export const pluginsApi = registryClient("plugins");
-export const workflowsApi = registryClient("workflows");
 export const hooksApi = registryClient("hooks");
 
 export function installedPluginSkills() {

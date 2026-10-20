@@ -13,8 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from blade_hub.registry import archive
-from blade_hub.registry.flow import FlowError, compile_flow, parse_flow, shell_command
-from blade_hub.registry.validate import HOOK, PLUGIN, WORKFLOW, ArtifactError, validate_artifact
+from blade_hub.registry.flow import FlowError, shell_command, validate_flow_dict
+from blade_hub.registry.validate import HOOK, PLUGIN, ArtifactError, validate_artifact
 
 
 def _j(obj) -> bytes:
@@ -37,11 +37,6 @@ def _manifest(**extra) -> bytes:
 
 OK_PLUGIN = {"plugin.json": _manifest(), "skills/greet/SKILL.md": b"# greet"}
 OK_HOOK = {"hook.json": _j({"name": "h1", "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}})}
-OK_DSL = {
-    "workflow.json": _j({"name": "w1", "kind": "dsl"}),
-    "flow.json": _j(_flow([{"id": "a", "type": "agent", "prompt": "p"}])),
-}
-OK_CODE = {"workflow.json": _j({"name": "w1"}), "main.py": b"print(1)"}
 
 
 @pytest.mark.parametrize(
@@ -67,11 +62,6 @@ OK_CODE = {"workflow.json": _j({"name": "w1"}), "main.py": b"print(1)"}
         (PLUGIN, {**OK_PLUGIN, "mcp.json": _j({"mcpServers": {"t": {"command": "uvx"}}})}, "mcp.json"),
         (PLUGIN, {**OK_PLUGIN, "mcp.json": _j({"$schema": MCP_SCHEMA, "mcpServers": {"t": {"command": "uvx"}}})}, "mcp.json"),
         (PLUGIN, {**OK_PLUGIN, "mcp.json": b"{"}, "mcp.json"),
-        (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "x"})}, "kind"),
-        (WORKFLOW, {"workflow.json": _j({"name": "w1"})}, "main.py"),
-        (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "dsl"})}, "flow.json"),
-        (WORKFLOW, {**OK_DSL, "main.py": b"x"}, "不接受 main.py"),
-        (WORKFLOW, {"workflow.json": _j({"name": "w1", "kind": "dsl"}), "flow.json": b"{}"}, "不合法"),
         (HOOK, {"hook.json": _j({"name": "h1"})}, "hooks"),
         (HOOK, {"hook.json": _j({"name": "h1", "hooks": {"Nope": []}})}, "未知事件"),
         (HOOK, {"hook.json": _j({"name": "h1", "hooks": {"Stop": []}})}, "非空"),
@@ -91,8 +81,6 @@ def test_validate_accepts_and_extracts_extras():
         "skills": ["greet"], "has_mcp": False, "mcp_servers": [], "has_config": False, "has_app": False,
     }
     assert validate_artifact(PLUGIN, {**OK_PLUGIN, "skills/x/docs/SKILL.md": b""}).extras["skills"] == ["greet"]
-    assert validate_artifact(WORKFLOW, OK_DSL).extras == {"kind": "dsl", "has_flow": True}
-    assert validate_artifact(WORKFLOW, OK_CODE).extras == {"kind": "code", "has_flow": False}
     hook = validate_artifact(HOOK, OK_HOOK)
     assert hook.extras["events"] == ["Stop"] and hook.extras["can_deny"] is False
     assert hook.extras["rules"]["Stop"][0]["commands"][0]["timeout"] == 60
@@ -164,16 +152,10 @@ def test_plugin_free_dirs_still_enforce_rules(path, fragment):
         validate_artifact(PLUGIN, {**OK_PLUGIN, path: b"x"})
 
 
-def test_workflow_dirs_stay_locked():
-    """放宽只针对插件包：workflow/hook 仍然只认自己的目录白名单。"""
+def test_hook_dirs_stay_locked():
+    """放宽只针对插件包：hook 仍然只认自己的目录白名单。"""
     with pytest.raises(ArtifactError, match="不允许的文件"):
-        validate_artifact(WORKFLOW, {**OK_CODE, "server/main.py": b"x"})
-
-
-def test_workflow_derives_main_py_for_dsl_only():
-    manifest = json.loads(OK_DSL["workflow.json"])
-    assert b"blade_workflow" in WORKFLOW.derive_files(OK_DSL, manifest)["main.py"]
-    assert WORKFLOW.derive_files(OK_CODE, json.loads(OK_CODE["workflow.json"])) == {}
+        validate_artifact(HOOK, {**OK_HOOK, "server/main.py": b"x"})
 
 
 # ------------------------------------------------------------ DSL ----
@@ -214,11 +196,11 @@ def test_workflow_derives_main_py_for_dsl_only():
 )
 def test_flow_rejects(bad, msg):
     with pytest.raises(FlowError, match=msg):
-        parse_flow(_j(bad))
+        validate_flow_dict((bad))
 
 
 def test_flow_reference_reachability():
-    flow = parse_flow(_j(_flow([
+    validate_flow_dict((_flow([
         {"id": "a", "type": "command", "command": "date"},
         {"id": "p", "type": "parallel", "branches": [
             [{"id": "x", "type": "agent", "prompt": "{{a}}"}],
@@ -229,18 +211,11 @@ def test_flow_reference_reachability():
          "then": [{"id": "t", "type": "command", "command": "echo \"{{z}}\""}],
          "else_stop": True, "else_output": "停:{{z}}"},
     ], result="{{c}}")))
-    src = compile_flow(flow)
-    compile(src, "main.py", "exec")
-    sh_line = next(line for line in src.splitlines() if "BLADE_STEP_z" in line)
-    assert "await wf.sh('echo \"${BLADE_STEP_z}\"', env=_env(ctx, ['z']))" in sh_line
-    assert "asyncio.gather(_branch_p_0(), _branch_p_1())" in src
-    assert "return _fmt('停:{{z}}', ctx)" in src
-    assert "只回答 yes 或 no" in src
 
 
-def test_flow_end_step_compiles_to_return():
+def test_flow_end_step_is_valid():
     # 条件否分支「跑完步骤再结束」:else=[介绍作者, end]——end 之前 DSL 表达不了
-    flow = parse_flow(_j(_flow([
+    validate_flow_dict((_flow([
         {"id": "s1", "type": "agent", "prompt": "出一句名言"},
         {"id": "c", "type": "choice", "command": "test $(printf '%s' \"{{s1}}\" | wc -m) -gt 15",
          "then": [{"id": "t", "type": "command", "command": "true"}],
@@ -248,26 +223,14 @@ def test_flow_end_step_compiles_to_return():
                   {"id": "e", "type": "end", "output": "作者:{{who}}"}]},
         {"id": "s6", "type": "agent", "prompt": "根据{{s1}}写诗"},
     ])))
-    src = compile_flow(flow)
-    compile(src, "main.py", "exec")
-    assert "wf.log('结束流程')" in src
-    assert "return _fmt('作者:{{who}}', ctx)" in src
-    # 无 output 的 end:回落到上一步结果;顶层末尾 end 也合法
-    src2 = compile_flow(parse_flow(_j(_flow([
-        {"id": "a", "type": "agent", "prompt": "x"},
-        {"id": "e", "type": "end"},
-    ]))))
-    compile(src2, "main.py", "exec")
-    assert 'return str(ctx.get("a", ""))' in src2
-    # 分支首步就是无 output 的 end:继承外层前序步骤,不是空串
-    src3 = compile_flow(parse_flow(_j(_flow([
+    # 无 output 的 end、顶层末尾 end、分支首步就是 end 都合法
+    validate_flow_dict(_flow([{"id": "a", "type": "agent", "prompt": "x"}, {"id": "e", "type": "end"}]))
+    validate_flow_dict(_flow([
         {"id": "a", "type": "agent", "prompt": "x"},
         {"id": "c", "type": "choice", "command": "test -f x",
          "then": [{"id": "t", "type": "command", "command": "true"}],
          "else": [{"id": "e3", "type": "end"}]},
-    ]))))
-    compile(src3, "main.py", "exec")
-    assert src3.count('return str(ctx.get("a", ""))') >= 1
+    ]))
 
 
 @pytest.mark.parametrize(
@@ -282,22 +245,17 @@ def test_flow_end_step_compiles_to_return():
 )
 def test_flow_inputs_rejects(inputs, msg):
     with pytest.raises(FlowError, match=msg):
-        parse_flow(_j({**_flow([{"id": "a", "type": "agent", "prompt": "x"}]), "inputs": inputs}))
+        validate_flow_dict(({**_flow([{"id": "a", "type": "agent", "prompt": "x"}]), "inputs": inputs}))
 
 
-def test_flow_inputs_seed_ctx_and_are_referable():
-    flow = parse_flow(_j({**_flow([
+def test_flow_inputs_are_referable():
+    flow = validate_flow_dict(({**_flow([
         {"id": "s1", "type": "agent", "prompt": "以{{topic}}为题写诗,风格{{style}}"},
     ], result="{{s1}}"), "inputs": [
         {"name": "topic", "description": "诗的主题", "required": True},
         {"name": "style", "default": "现代"},
     ]}))
-    src = compile_flow(flow)
-    compile(src, "main.py", "exec")
-    assert 'json.loads(os.environ.get("BLADE_WORKFLOW_INPUTS") or "{}")' in src
-    assert '''ctx["topic"] = str(_inputs.get("topic", ''))''' in src
-    assert '''ctx["style"] = str(_inputs.get("style", '现代'))''' in src
-    assert "缺少必填输入 topic" in src
+    assert [i["name"] for i in flow["inputs"]] == ["topic", "style"]
 
 
 def test_shell_command_env_substitution():
@@ -343,10 +301,10 @@ def test_shell_command_rejects_unbalanced(template):
     with pytest.raises(FlowError, match="未闭合"):
         shell_command(template)
     with pytest.raises(FlowError, match="未闭合"):
-        parse_flow(_j(_flow([{"id": "x", "type": "command", "command": "date"}, {"id": "y", "type": "command", "command": template}])))
+        validate_flow_dict((_flow([{"id": "x", "type": "command", "command": "date"}, {"id": "y", "type": "command", "command": template}])))
 
 
-def test_compiled_env_helper_neutralizes_injection():
+def test_env_substitution_neutralizes_injection():
     """步骤输出里的 $(…) 经 env 传值后是字面量,不会被 shell 执行。"""
     import subprocess
     env = {"BLADE_STEP_x": "$(echo PWNED); `id`"}
@@ -405,18 +363,18 @@ def test_swap_keep_old_and_restore_roundtrip(tmp_path, monkeypatch):
     from blade_hub.registry import storage
 
     monkeypatch.setattr(settings, "registry_data_dir", str(tmp_path))
-    target = storage.package_dir("alice", WORKFLOW, "f1")
+    target = storage.package_dir("alice", HOOK, "f1")
     target.mkdir(parents=True)
     (target / "flow.json").write_text("old")
     tmp = target.parent / ".f1.stage.tmp"
     tmp.mkdir()
     (tmp / "flow.json").write_text("new")
 
-    old = storage._swap_in_keep_old(tmp, "alice", WORKFLOW, "f1")
+    old = storage._swap_in_keep_old(tmp, "alice", HOOK, "f1")
     assert old is not None and (target / "flow.json").read_text() == "new"
     assert (old / "flow.json").read_text() == "old"  # 旧目录保留待命
 
-    storage._restore_old(old, "alice", WORKFLOW, "f1")
+    storage._restore_old(old, "alice", HOOK, "f1")
     assert (target / "flow.json").read_text() == "old"  # 提交失败:旧版完整回位
     assert not old.exists()
 
@@ -424,10 +382,10 @@ def test_swap_keep_old_and_restore_roundtrip(tmp_path, monkeypatch):
     tmp2 = target.parent / ".f2.stage.tmp"
     tmp2.mkdir()
     (tmp2 / "flow.json").write_text("v1")
-    old2 = storage._swap_in_keep_old(tmp2, "alice", WORKFLOW, "f2")
+    old2 = storage._swap_in_keep_old(tmp2, "alice", HOOK, "f2")
     assert old2 is None
-    storage._restore_old(old2, "alice", WORKFLOW, "f2")
-    assert not storage.package_dir("alice", WORKFLOW, "f2").exists()
+    storage._restore_old(old2, "alice", HOOK, "f2")
+    assert not storage.package_dir("alice", HOOK, "f2").exists()
 
 
 @pytest.mark.asyncio
@@ -439,7 +397,7 @@ async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, mo
     from blade_hub.registry import storage
 
     monkeypatch.setattr(settings, "registry_data_dir", str(tmp_path))
-    target = storage.package_dir("alice", WORKFLOW, "f1")
+    target = storage.package_dir("alice", HOOK, "f1")
     target.mkdir(parents=True)
     (target / "flow.json").write_text("new-uncommitted")
     old = target.parent / ".f1.deadbeef.old"
@@ -447,7 +405,7 @@ async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, mo
     (old / "flow.json").write_text("committed")
     committed_digest = storage.digest({"flow.json": b"committed"})
 
-    row = SimpleNamespace(owner="alice", kind="workflows", name="f1", digest=committed_digest)
+    row = SimpleNamespace(owner="alice", kind="hooks", name="f1", digest=committed_digest)
 
     class FakeResult:
         def all(self):
@@ -457,7 +415,7 @@ async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, mo
         async def exec(self, *_a, **_k):
             return FakeResult()
 
-    fixed = await storage.reconcile_packages(FakeSession(), {"workflows": WORKFLOW})
+    fixed = await storage.reconcile_packages(FakeSession(), {"hooks": HOOK})
     assert fixed == 1
     assert (target / "flow.json").read_text() == "committed"  # 旧版回位
     assert not old.exists()
@@ -466,7 +424,7 @@ async def test_reconcile_restores_old_package_after_precommit_crash(tmp_path, mo
     stale = target.parent / ".f1.cafebabe.old"
     stale.mkdir()
     (stale / "flow.json").write_text("ancient")
-    assert await storage.reconcile_packages(FakeSession(), {"workflows": WORKFLOW}) == 0
+    assert await storage.reconcile_packages(FakeSession(), {"hooks": HOOK}) == 0
     assert (target / "flow.json").read_text() == "committed" and not stale.exists()
 
 
@@ -495,9 +453,9 @@ async def test_resource_locks_evict_when_idle():
     from blade_hub.registry import storage
 
     before = len(storage._locks)
-    async with storage._lock("evict-user", WORKFLOW, "evict-name"):
+    async with storage._lock("evict-user", HOOK, "evict-name"):
         assert len(storage._locks) == before + 1
-    assert len(storage._locks) == before and ("evict-user", "workflows", "evict-name") not in storage._locks
+    assert len(storage._locks) == before and ("evict-user", "hooks", "evict-name") not in storage._locks
 
 
 # ------------------------------------------------------------ 路由 ----
@@ -528,21 +486,62 @@ def client(tmp_path, monkeypatch):
 
 def test_builtin_visible_readonly_and_installable(client):
     c, alice, _ = client
-    body = c.get("/api/workflows", headers=alice).json()
-    assert [r["name"] for r in body["builtin"]] == ["demo-flow"] and body["mine"] == []
-    assert body["builtin"][0]["installed"] is False
-    assert c.put("/api/workflows/demo-flow/files/flow.json", json={"content": "{}"}, headers=alice).status_code == 403
-    assert c.delete("/api/workflows/demo-flow", headers=alice).status_code == 403
-    assert c.post("/api/workflows/demo-flow/install", headers=alice).status_code == 204
-    assert c.get("/api/workflows/demo-flow", headers=alice).json()["installed"] is True
-    # 下载的包含编译产物 main.py,且 main.py 不在仓库文件列表里
-    zf = zipfile.ZipFile(io.BytesIO(c.get("/api/workflows/demo-flow/download", headers=alice).content))
-    assert "main.py" in zf.namelist() and "flow.json" in zf.namelist()
-    assert "main.py" not in [f["path"] for f in c.get("/api/workflows/demo-flow/files", headers=alice).json()["files"]]
+    body = c.get("/api/plugins", headers=alice).json()
+    assert "plugin-demo" in [r["name"] for r in body["builtin"]] and body["mine"] == []
+    assert c.delete("/api/plugins/plugin-demo", headers=alice).status_code == 403
+    assert c.post("/api/plugins/plugin-demo/install", headers=alice).status_code == 204
+    assert c.get("/api/plugins/plugin-demo", headers=alice).json()["installed"] is True
     installed = c.get("/api/registry/installed", headers=alice).json()
-    assert [r["name"] for r in installed["workflows"]] == ["demo-flow"] and installed["plugins"] == []
-    assert c.delete("/api/workflows/demo-flow/install", headers=alice).status_code == 204
-    assert c.get("/api/registry/installed", headers=alice).json()["workflows"] == []
+    assert [r["name"] for r in installed["plugins"]] == ["plugin-demo"]
+    assert c.delete("/api/plugins/plugin-demo/install", headers=alice).status_code == 204
+    assert c.get("/api/registry/installed", headers=alice).json()["plugins"] == []
+
+
+def test_v2_workflows_are_retired(client):
+    """v2 独立工作流已并入 skill 的 flows/:路由下线,installed 不再带 workflows 键。"""
+    c, alice, _ = client
+    assert c.get("/api/workflows", headers=alice).status_code == 404
+    assert "workflows" not in c.get("/api/registry/installed", headers=alice).json()
+
+
+@pytest.mark.asyncio
+async def test_purge_retired_kind_removes_rows_installs_and_dirs(tmp_path, monkeypatch):
+    from blade_hub import database as db
+    from blade_hub.config import settings
+    from blade_hub.registry import storage
+    from blade_hub.registry.models import RegistryInstall, RegistryResource
+    from sqlmodel import select
+
+    monkeypatch.setattr(settings, "registry_data_dir", str(tmp_path / "registry"))
+    db.configure_database(tmp_path / "purge.db")
+    try:
+        await db.init_db()
+        async with db.async_session_factory() as session:
+            wf = RegistryResource(owner="alice", kind="workflows", name="aaa")
+            keep = RegistryResource(owner="alice", kind="hooks", name="h1")
+            session.add_all([wf, keep])
+            await session.commit()
+            session.add(RegistryInstall(user_id="alice", resource_id=wf.id))
+            await session.commit()
+            (tmp_path / "registry" / "alice" / "workflows" / "aaa").mkdir(parents=True)
+            (tmp_path / "registry" / "builtin" / "workflows" / "demo-flow").mkdir(parents=True)
+            (tmp_path / "registry" / "alice" / "hooks" / "h1").mkdir(parents=True)
+
+            # 清理没跑成时(seed 抛错被吞),残留的安装记录不能让 /installed 500
+            from blade_hub.registry.router import installed
+            assert "workflows" not in await installed(user="alice", session=session)
+
+            assert await storage.purge_retired_kind(session, "workflows") == 1
+            rows = (await session.exec(select(RegistryResource))).all()
+            assert [(r.kind, r.name) for r in rows] == [("hooks", "h1")]
+            assert (await session.exec(select(RegistryInstall))).all() == []
+            assert not (tmp_path / "registry" / "alice" / "workflows").exists()
+            assert not (tmp_path / "registry" / "builtin" / "workflows").exists()
+            assert (tmp_path / "registry" / "alice" / "hooks" / "h1").is_dir()
+            # 幂等:再跑一遍什么也不做
+            assert await storage.purge_retired_kind(session, "workflows") == 0
+    finally:
+        db.configure_database()
 
 
 def test_personal_crud_isolated_per_user(client):
@@ -600,7 +599,7 @@ def test_unchanged_republish_keeps_updated_at(client):
     assert again["updated_at"] == first["updated_at"] and again["digest"] == first["digest"]
     changed = c.put("/api/hooks/h1/files/hook.json", json={"content": json.dumps({"name": "h1", "description": "v2", "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}})}, headers=alice).json()
     assert changed["digest"] != first["digest"] and changed["updated_at"] >= first["updated_at"]
-    builtin = c.get("/api/workflows/demo-flow", headers=alice).json()
+    builtin = c.get("/api/plugins/plugin-demo", headers=alice).json()
     assert builtin["digest"]
 
 
@@ -640,4 +639,4 @@ def test_write_file_bounds_body_like_create(client):
 
 def test_requires_login_when_auth_enabled(client):
     c, *_ = client
-    assert c.get("/api/workflows").status_code == 401
+    assert c.get("/api/hooks").status_code == 401

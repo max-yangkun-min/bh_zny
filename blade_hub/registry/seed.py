@@ -26,6 +26,10 @@ async def seed_builtin(session: AsyncSession) -> int:
     stray = storage.cleanup_stray_dirs()
     if stray:
         logger.warning("清理了 %d 个上次崩溃遗留的临时目录", stray)
+    # v2 独立工作流已并入 skill 的 flows/:清掉旧库里遗留的 workflows 行与目录
+    retired = await storage.purge_retired_kind(session, "workflows")
+    if retired:
+        logger.warning("清理了 %d 个已下线的 v2 工作流资源", retired)
     fixed = await storage.reconcile_packages(session, KINDS)
     if fixed:
         logger.warning("恢复了 %d 个提交前崩溃遗留的旧版包", fixed)

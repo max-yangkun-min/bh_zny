@@ -14,7 +14,6 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from .flow import FlowError, compile_flow, parse_flow
 from .kinds import (
     HOOK_EVENTS,
     NAME_RE,
@@ -226,31 +225,6 @@ def _plugin_extra(files: dict[str, bytes], manifest: dict) -> dict:
     }
 
 
-def _workflow_extra(files: dict[str, bytes], manifest: dict) -> dict:
-    kind = manifest.get("kind", "code")
-    if kind not in ("code", "dsl"):
-        raise ArtifactError("workflow.json 的 kind 只能是 code 或 dsl")
-    if kind == "dsl":
-        if "main.py" in files:
-            raise ArtifactError("结构化工作流不接受 main.py(它由 flow.json 编译生成)")
-        raw = files.get("flow.json")
-        if raw is None:
-            raise ArtifactError("结构化工作流必须包含 flow.json")
-        try:
-            parse_flow(raw)
-        except FlowError as exc:
-            raise ArtifactError(f"flow.json 不合法: {exc}") from exc
-    elif "main.py" not in files:
-        raise ArtifactError("代码工作流必须包含 main.py")
-    return {"kind": kind, "has_flow": "flow.json" in files}
-
-
-def _workflow_derive(files: dict[str, bytes], manifest: dict) -> dict[str, bytes]:
-    if manifest.get("kind") == "dsl":
-        return {"main.py": compile_flow(parse_flow(files["flow.json"])).encode("utf-8")}
-    return {}
-
-
 def _hook_extra(files: dict[str, bytes], manifest: dict) -> dict:
     hooks = manifest.get("hooks")
     if not (isinstance(hooks, dict) and hooks):
@@ -301,13 +275,8 @@ PLUGIN = RegistryKind(
     allowed_dirs=("skills", "assets", "docs", "ui"), validate_extra=_plugin_extra,
     allowed_suffixes=PLUGIN_SUFFIXES, allowed_dir_re=NAMESPACE_DIR_RE, free_dirs=True,
 )
-WORKFLOW = RegistryKind(
-    slug="workflows", label="工作流", manifest="workflow.json",
-    allowed_dirs=("assets", "docs", "lib"), validate_extra=_workflow_extra,
-    derive_files=_workflow_derive,
-)
 HOOK = RegistryKind(
     slug="hooks", label="Hook", manifest="hook.json",
     allowed_dirs=("assets", "docs", "scripts"), validate_extra=_hook_extra,
 )
-KINDS: dict[str, RegistryKind] = {k.slug: k for k in (PLUGIN, WORKFLOW, HOOK)}
+KINDS: dict[str, RegistryKind] = {k.slug: k for k in (PLUGIN, HOOK)}

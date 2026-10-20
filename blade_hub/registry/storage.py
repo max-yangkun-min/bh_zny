@@ -372,6 +372,28 @@ async def remove_builtins_absent_from(
     return len(doomed)
 
 
+async def purge_retired_kind(session: AsyncSession, slug: str) -> int:
+    """删掉已下线资源类型的全部行、安装记录与数据目录(所有 owner);幂等,启动时调用。
+
+    v2 的 workflows 已并入 skill 的 flows/,KINDS 里没有它之后这些行既不能列也不能删,
+    留着只是孤儿。用 ORM 删,SQLite / PG 同一条路径。
+    """
+    rows = (await session.exec(select(RegistryResource).where(RegistryResource.kind == slug))).all()
+    if rows:
+        ids = [row.id for row in rows]
+        await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id.in_(ids)))
+        await session.execute(sa.delete(RegistryResource).where(RegistryResource.kind == slug))
+        await session.commit()
+    # 先提交再删目录(同 remove_builtins_absent_from);没有行也清一遍,兜住上次提交后、删目录前崩溃
+    root = _root()
+    if root.is_dir():
+        for owner_dir in root.iterdir():
+            target = owner_dir / slug
+            if owner_dir.is_dir() and target.is_dir() and not target.is_symlink():
+                await asyncio.to_thread(shutil.rmtree, target, True)
+    return len(rows)
+
+
 async def replace_file(
     session: AsyncSession, user_id: str, kind: RegistryKind, name: str, path: str, content: bytes
 ) -> RegistryResource:
@@ -516,20 +538,9 @@ async def list_installed(session: AsyncSession, user_id: str) -> list[RegistryRe
     return sorted(out, key=lambda r: (r.kind, r.name))
 
 
-def package_with_derived(kind: RegistryKind, row: RegistryResource) -> dict[str, bytes]:
-    """分发用文件包:原文件 + 派生文件(DSL 的 main.py)。"""
-    files = read_package(row.owner, kind, row.name)
-    if kind.derive_files is not None:
-        manifest = json.loads(files[kind.manifest])
-        files = {**files, **kind.derive_files(files, manifest)}
-    return files
-
-
 def pack_spooled(kind: RegistryKind, row: RegistryResource):
     """打包到 SpooledTemporaryFile:zip 逐文件从磁盘直写,不在内存同时持有
     整包 dict + 整个 zip(200 MiB 包并发下载能把 worker 吃干)。超过阈值自动落盘。
-
-    派生文件只有 DSL 工作流有(flow.json+workflow.json,几 KiB),仅这时才整包读内存。
     """
     base = package_dir(row.owner, kind, row.name)
     if not base.is_dir():
@@ -538,11 +549,6 @@ def pack_spooled(kind: RegistryKind, row: RegistryResource):
     with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as zf:
         for rel, p in _walk(base):
             zf.write(p, arcname=rel)
-        if kind.derive_files is not None:
-            files = read_package(row.owner, kind, row.name)
-            manifest = json.loads(files[kind.manifest])
-            for rel, data in kind.derive_files(files, manifest).items():
-                zf.writestr(rel, data)
     spool.seek(0)
     return spool
 
@@ -550,6 +556,6 @@ def pack_spooled(kind: RegistryKind, row: RegistryResource):
 __all__ = [
     "ArtifactError", "Conflict", "Forbidden", "NotFound", "ResourceView",
     "cleanup_stray_dirs", "delete", "digest", "get_owned", "get_visible", "list_installed",
-    "list_package", "list_visible", "package_with_derived", "publish", "read_file",
+    "list_package", "list_visible", "publish", "purge_retired_kind", "read_file",
     "read_package", "set_installed",
 ]
