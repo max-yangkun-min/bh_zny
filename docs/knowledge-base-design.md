@@ -6,7 +6,7 @@
 ## 0. 一页纸
 
 - **后端和界面全在 bh。** bos 不再有任何知识库代码：图标、文件管理器「加入知识库」、订阅表、推送 worker、hub client、服务票全删。
-- **引擎留 SQLite FTS5 + jieba 搜索模式分词，内嵌在 bh 进程里。** 砍掉 sqlite-vec、fastembed、reranker，纯 BM25，标题/小标题列加权。引擎藏在 `store.py` 后面，将来要独立服务只换这一个文件。
+- **引擎留 SQLite FTS5 + jieba 搜索模式分词，内嵌在 bh 进程里。** 默认关键词模式使用 BM25，标题/小标题列加权。2026-10-21 起本地库可选智能检索（多语言 E5-small INT8 + sqlite-vec + BM25 排名融合），模型离线预置，无 reranker，见 [智能检索设计](specs/261021-kb-smart-retrieval/design.md)。引擎藏在 `store.py` 后面，将来要独立服务只换这一个文件。
 - **解析以标准库为主（pdf 用 pypdf），切片按页/标题。** docx/pptx/xlsx 都是 zip+xml，标题层级保留；不上 markitdown（拖 36 个包）。无文字层的 PDF 页自动用本地 Poppler + Tesseract 中英文 OCR，详见 [OCR 设计](specs/261021-kb-pdf-ocr/design.md)。
 - **bh 持有源文件。** 上传即归库所有，索引完不删。预览是 bh 自己的文件接口 + 预览页（pdf 跳页、文本高亮）。主流 KB（Dify / RAGFlow / NotebookLM）都是这个模式。
 - **网盘弱同步：bh 拉 bos。** 文档带来源（手动上传 / bos 网盘路径）。「从网盘选择」「从网盘刷新」都用用户自己的 bo 令牌调 bos 文件接口，只在用户在场时发生。
@@ -91,7 +91,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
               "preview_url": "<bh>/kb/3/docs/77/preview?page=12" } ] }
 ```
 
-`chunk_id` 仍是整数（`kb_chunks.id`），ba 侧契约不变。`score` 是 FTS5 bm25() 取负。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 配了 bh 公开地址就有，指 bh 预览页。
+`chunk_id` 仍是整数（`kb_chunks.id`），ba 侧契约不变。`score` 在关键词库中是 FTS5 bm25() 取负，包含智能库的搜索中为融合排名分。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 配了 bh 公开地址就有，指 bh 预览页。
 
 ## 4. 索引流水线
 

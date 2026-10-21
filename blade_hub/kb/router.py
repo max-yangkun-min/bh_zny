@@ -211,6 +211,19 @@ def _supported_ext(kb: dict) -> frozenset[str]:
     return get_engine(kb["engine"]).caps.supported_ext or SUPPORTED_EXT
 
 
+async def _check_retrieval(mode: str, *, external: bool) -> None:
+    if mode != "smart":
+        return
+    if external:
+        raise HTTPException(400, "外部知识库的检索方式请在对应平台设置")
+    from .embedding import EmbeddingUnavailable, get_embedder
+
+    try:
+        await asyncio.to_thread(get_embedder().check_files)
+    except EmbeddingUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 # ---------------------------------------------------------------- collections
 @router.get("", response_model=list[CollectionOut])
 async def list_collections(
@@ -225,6 +238,7 @@ async def list_collections(
 @router.post("", response_model=CollectionOut, status_code=201)
 async def create_collection(body: CollectionCreate, user_id: str | None = Depends(require_write_access)):
     store = get_store()
+    await _check_retrieval(body.retrieval_mode, external=body.platform_id is not None)
     engine_name, external_kb_id, engine, cfg = "local", "", None, {}
     if body.platform_id is not None:
         platform = await asyncio.to_thread(store.get_platform, body.platform_id)
@@ -259,6 +273,7 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             auto_search=body.auto_search,
             agent_hint=body.agent_hint,
             chunk_mode=body.chunk_mode,
+            retrieval_mode=body.retrieval_mode,
             user_dict=body.user_dict,
             engine=engine_name,
             platform_id=body.platform_id,
@@ -551,8 +566,10 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     fields = body.model_dump(exclude_none=True)
+    if "retrieval_mode" in fields:
+        await _check_retrieval(fields["retrieval_mode"], external=kb.get("engine", "local") != "local")
     # 切片方式或词典变了，已索引的内容就过期了：改完把这个库的文档打回队列重建
-    reindex = any(k in fields and fields[k] != kb.get(k) for k in ("chunk_mode", "user_dict"))
+    reindex = any(k in fields and fields[k] != kb.get(k) for k in ("chunk_mode", "user_dict", "retrieval_mode"))
     try:
         row = await asyncio.to_thread(get_store().update_collection, kb_id, reindex=reindex, **fields)
     except Exception as exc:  # UNIQUE：改成自己已有的重名，和创建接口一样翻成 409 而不是 500
@@ -1213,14 +1230,19 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
     external = [k for k in kbs if k.get("engine", "local") != "local"]
     hits: list[Hit] = []
     if local_ids:
-        hits = await asyncio.to_thread(
-            store.search,
-            kb_ids=local_ids,
-            query=body.q,
-            top_k=body.top_k,
-            doc_ids=body.filters.doc_ids or None,
-            path_prefix=body.filters.path_prefix,
-        )
+        from .embedding import EmbeddingUnavailable
+
+        try:
+            hits = await asyncio.to_thread(
+                store.search,
+                kb_ids=local_ids,
+                query=body.q,
+                top_k=body.top_k,
+                doc_ids=body.filters.doc_ids or None,
+                path_prefix=body.filters.path_prefix,
+            )
+        except EmbeddingUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
     if external:
         ext_hits = await search_external(
             store, external, body.q, body.top_k,

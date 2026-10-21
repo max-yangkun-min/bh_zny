@@ -3,7 +3,7 @@
 裸 ``sqlite3``（不走 SQLModel/Alembic）：FTS5 虚表和触发器 ORM 只会碍事。所有方法是同步的，router/pipeline 用 ``asyncio.to_thread``
 调；写走一把进程锁 + 一条常驻连接（SQLite 本来就单写者），读每次开新连接（WAL 不阻塞）。
 
-# ponytail: 单文件单 writer、纯 BM25；bh 拆多实例或要向量时换 Manticore/Infinity，只动本文件。
+# 本地语义检索也在同一 SQLite 内；推理和同步 IO 均由调用方移到线程。
 """
 
 from __future__ import annotations
@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   -- chunk_mode=section(按页/按标题) | fixed(固定长度)；user_dict=专有名词词典（一行一个词，喂 jieba）
   auto_search INTEGER NOT NULL DEFAULT 1,
   agent_hint TEXT NOT NULL DEFAULT '',
+  retrieval_mode TEXT NOT NULL DEFAULT 'keyword',
   chunk_mode TEXT NOT NULL DEFAULT 'section',
   user_dict TEXT NOT NULL DEFAULT '',
   -- 引擎（v7）：local = 内嵌 FTS5；其余是外部平台（weknora…），external_kb_id 是平台侧的库 id，
@@ -201,6 +202,11 @@ CREATE TABLE IF NOT EXISTS kb_chunks(
   heading_tokens TEXT NOT NULL DEFAULT '',
   meta_json TEXT NOT NULL DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS kb_embeddings(
+  chunk_id INTEGER PRIMARY KEY REFERENCES kb_chunks(id) ON DELETE CASCADE,
+  model TEXT NOT NULL,
+  embedding BLOB NOT NULL CHECK(length(embedding)=1536)
+);
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id);
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb ON kb_chunks(kb_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
@@ -217,9 +223,10 @@ END;
 """
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    7: ["ALTER TABLE kb_collections ADD COLUMN retrieval_mode TEXT NOT NULL DEFAULT 'keyword'"],
     6: [
         "CREATE TABLE IF NOT EXISTS kb_platforms("
         " id INTEGER PRIMARY KEY, engine TEXT NOT NULL, name TEXT NOT NULL UNIQUE,"
@@ -242,7 +249,7 @@ _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
 # v1 → v2：去向量、FTS 加标题/小标题列；v2 → v3：去 bos 来源；v3 → v4：去按人分享、加市场安装/审核字段；
 # v4 → v5：文档加网盘来源字段（source_type / source_path）。
 # 不做原地迁移——都只在 226/54 跑过 alpha 数据，版本不等直接重建。
-_ALL_TABLES = ("kb_chunks_fts", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_platforms", "kb_meta")
+_ALL_TABLES = ("kb_chunks_fts", "kb_embeddings", "kb_chunks", "kb_documents", "kb_sources", "kb_installs", "kb_shares", "kb_collections", "kb_platforms", "kb_meta")
 # FTS5 bm25() 各列权重：标题 > 小标题 > 正文。
 _BM25_WEIGHTS = "3.0, 2.0, 1.0"
 
@@ -358,7 +365,7 @@ class KBStore:
     # ------------------------------------------------------------ collections
     def create_collection(
         self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
-        agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "",
+        agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "", retrieval_mode: str = "keyword",
         engine: str = "local", platform_id: int | None = None, external_kb_id: str = "",
         platform_snapshot: tuple[str, str] | None = None,
     ) -> dict:
@@ -374,10 +381,10 @@ class KBStore:
                 raise RemoteRollingBack("远端库正在被另一个请求回滚，请重试")
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
-                "engine,platform_id,external_kb_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "engine,platform_id,external_kb_id,retrieval_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict,
-                    engine, platform_id, external_kb_id, now, now,
+                    engine, platform_id, external_kb_id, retrieval_mode, now, now,
                 ),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
@@ -399,7 +406,7 @@ class KBStore:
         打回（中途断掉）会让旧切片永久留下，且重试同样的 PATCH 因为「值没变」不会再触发重建。"""
         allowed = {
             k: v for k, v in fields.items()
-            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict", "external_kb_id"}
+            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict", "external_kb_id", "retrieval_mode"}
             and v is not None
         }
         if "auto_search" in allowed:
@@ -1188,11 +1195,14 @@ class KBStore:
         chunks: Sequence[ChunkIn],
         *,
         snapshot: dict | None = None,
+        embeddings: Sequence[bytes] | None = None,
     ) -> bool:
         """一份文档的切片整体替换：删旧 + 插新在**一个事务**里（读者要么看到旧的、要么看到新的）。
 
         snapshot 给了就做 CAS：文档在索引期间又被新事件改回 pending / 换了 mtime → 放弃写入返回 False，
         让下一轮拿新内容重做（避免旧内容覆盖新内容）。"""
+        if embeddings is not None and len(embeddings) != len(chunks):
+            raise ValueError("切片和向量数量不一致")
         with self._lock:
             self._w.execute("BEGIN IMMEDIATE")
             try:
@@ -1204,8 +1214,8 @@ class KBStore:
                 words = dict_words(kb_row["user_dict"]) if kb_row else ()
                 title_tokens = tokenize(row["title"] if row else "", words)
                 self._delete_doc_index(doc_id)
-                for ch in chunks:
-                    self._w.execute(
+                for index, ch in enumerate(chunks):
+                    cur = self._w.execute(
                         "INSERT INTO kb_chunks(kb_id,doc_id,ord,text,tokens,title_tokens,heading_tokens,meta_json)"
                         " VALUES(?,?,?,?,?,?,?,?)",
                         (
@@ -1213,6 +1223,13 @@ class KBStore:
                             tokenize(str(ch.meta.get("heading") or ""), words), json.dumps(ch.meta, ensure_ascii=False),
                         ),
                     )
+                    if embeddings is not None:
+                        from .embedding import MODEL_ID
+
+                        self._w.execute(
+                            "INSERT INTO kb_embeddings(chunk_id,model,embedding) VALUES(?,?,?)",
+                            (cur.lastrowid, MODEL_ID, embeddings[index]),
+                        )
                 self._w.execute(
                     "UPDATE kb_documents SET chunk_count=?, updated_at=? WHERE id=?", (len(chunks), _now(), doc_id)
                 )
@@ -1224,6 +1241,74 @@ class KBStore:
 
     # ----------------------------------------------------------------- search
     def search(
+        self, *, kb_ids: Sequence[int], query: str, top_k: int = 8, candidates: int = 0,
+        doc_ids: Sequence[int] | None = None, path_prefix: str = "",
+    ) -> list[Hit]:
+        if not kb_ids or not query.strip():
+            return []
+        conn = self._read()
+        marks = ",".join("?" * len(kb_ids))
+        smart_ids = [r["id"] for r in conn.execute(
+            f"SELECT id FROM kb_collections WHERE id IN ({marks}) AND engine='local' AND retrieval_mode='smart'", kb_ids
+        )]
+        limit = max(top_k * 4, 30) if smart_ids else top_k
+        lexical = self._keyword_search(
+            kb_ids=kb_ids, query=query, top_k=limit, candidates=candidates,
+            doc_ids=doc_ids, path_prefix=path_prefix,
+        )
+        if not smart_ids:
+            return lexical[:top_k]
+        from .embedding import get_embedder
+
+        vector = get_embedder().encode([query], query=True)[0]
+        semantic = self._vector_search(smart_ids, vector, limit, doc_ids=doc_ids, path_prefix=path_prefix)
+        # Reciprocal rank fusion：两路分数尺度不同，只合并排名。
+        scores: dict[int | str, float] = {}
+        hits: dict[int | str, Hit] = {}
+        for ranked in (lexical, semantic):
+            for rank, hit in enumerate(ranked, 1):
+                hits.setdefault(hit.chunk_id, hit)
+                scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1 / (60 + rank)
+        ordered = sorted(hits, key=lambda key: scores[key], reverse=True)
+        result = []
+        for key in ordered[:top_k]:
+            hit = hits[key]
+            hit.score = scores[key]
+            result.append(hit)
+        return result
+
+    def _vector_search(self, kb_ids, vector, top_k, *, doc_ids=None, path_prefix="") -> list[Hit]:
+        import sqlite_vec
+        from .embedding import MODEL_ID
+
+        conn = self._read()
+        conn.enable_load_extension(True)
+        try:
+            sqlite_vec.load(conn)
+        finally:
+            conn.enable_load_extension(False)
+        where = [f"ch.kb_id IN ({','.join('?' * len(kb_ids))})", "d.status='ready'", "v.model=?"]
+        params: list[Any] = [*kb_ids, MODEL_ID]
+        if doc_ids:
+            where.append(f"d.id IN ({','.join('?' * len(doc_ids))})")
+            params.extend(doc_ids)
+        if path_prefix:
+            where.append("substr(d.path,1,?)=?")
+            params.extend((len(path_prefix), path_prefix))
+        rows = conn.execute(
+            "SELECT ch.id,ch.kb_id,ch.doc_id,ch.text,ch.meta_json,d.title,d.path,c.name AS kb_name,"
+            " vec_distance_cosine(v.embedding,?) AS distance FROM kb_embeddings v"
+            " JOIN kb_chunks ch ON ch.id=v.chunk_id JOIN kb_documents d ON d.id=ch.doc_id"
+            " JOIN kb_collections c ON c.id=ch.kb_id WHERE " + " AND ".join(where) +
+            " ORDER BY distance LIMIT ?", (vector, *params, top_k),
+        ).fetchall()
+        return [Hit(
+            chunk_id=r["id"], kb_id=r["kb_id"], kb_name=r["kb_name"], doc_id=r["doc_id"],
+            title=r["title"], path=r["path"], text=r["text"], meta=json.loads(r["meta_json"]),
+            score=1 - r["distance"],
+        ) for r in rows]
+
+    def _keyword_search(
         self,
         *,
         kb_ids: Sequence[int],
@@ -1261,7 +1346,10 @@ class KBStore:
                 f" FROM kb_chunks_fts JOIN kb_chunks ch ON ch.id = kb_chunks_fts.rowid"
                 f" JOIN kb_documents d ON d.id = ch.doc_id JOIN kb_collections c ON c.id = ch.kb_id"
                 f" WHERE kb_chunks_fts MATCH ? AND ch.kb_id IN ({q}) AND d.status='ready'{extra_sql}"
-                f" ORDER BY s LIMIT ?",
+                f" ORDER BY CASE WHEN bm25(kb_chunks_fts, 0.0, 2.0, 1.0) = 0"
+                f" AND length(ch.text) < 120 AND EXISTS ("
+                f" SELECT 1 FROM kb_chunks body WHERE body.doc_id=ch.doc_id AND length(body.text)>=120"
+                f" ) THEN 1 ELSE 0 END, s LIMIT ?",
                 (fq, *kb_ids, *extra_params, min(candidates, top_k)),
             ).fetchall()
             return [

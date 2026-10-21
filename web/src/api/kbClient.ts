@@ -15,6 +15,7 @@ export interface KbCollection {
   reject_reason: string;
   auto_search: boolean;
   agent_hint: string;
+  retrieval_mode: "keyword" | "smart";
   chunk_mode: "section" | "fixed";
   user_dict: string | null; // 列表接口不带，详情才有
   engine: string; // local = 内嵌；其余是外部平台引擎名（weknora…）
@@ -75,7 +76,7 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
-export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict">;
+export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict" | "retrieval_mode">;
 /** 建库多一个 platform_id：给了就是外部库，bh 用平台公用 key 替用户在平台上建库 */
 export const createKb = (body: Partial<KbSettings> & Pick<KbSettings, "name"> & { platform_id?: number | null }) =>
   fetchJSON<KbCollection>(BASE, json(body));

@@ -38,8 +38,9 @@ COPY alembic/ ./alembic/
 # 剔除。editable 安装后源文件即运行文件，剔除后 import 恒失败（终态断言兜底）。
 RUN rm -f blade_hub/auth/dev_license_unlock.py
 RUN pip install --no-cache-dir -e "."
-# 知识库本地 embedding/rerank 权重预置进镜像（离线盒子拉不到 HuggingFace）。
-# 模型名与 config.py 默认值一致；改默认模型要同步改这里。
+# 只在构建时下载固定 revision；运行时完全离线。
+COPY scripts/download_kb_model.py ./scripts/download_kb_model.py
+RUN python scripts/download_kb_model.py
 # 终态自校验（§5A.3）：先 sanity import 证明断言环境可用，再断言旁路模块既无源文件
 # 也不可导入。剔除逻辑回归（漏 rm / 改名换路径）= 构建直接失败。
 RUN python -c "import blade_hub.auth.license" && \

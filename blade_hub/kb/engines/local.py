@@ -54,7 +54,16 @@ class LocalEngine:
         except UnsupportedFile as exc:
             return IngestResult(status="failed", error=str(exc))
         chunks = chunk_pages(pages, mode=kb.get("chunk_mode") or "section")
-        written = await asyncio.to_thread(store.replace_chunks, int(doc["id"]), int(doc["kb_id"]), chunks, snapshot=doc)
+        embeddings = None
+        if kb.get("retrieval_mode") == "smart":
+            from ..embedding import get_embedder
+
+            embedder = get_embedder()
+            chunks = await asyncio.to_thread(embedder.prepare_chunks, chunks)
+            embeddings = await asyncio.to_thread(embedder.encode, [c.text for c in chunks])
+        written = await asyncio.to_thread(
+            store.replace_chunks, int(doc["id"]), int(doc["kb_id"]), chunks, snapshot=doc, embeddings=embeddings
+        )
         return IngestResult(status="ready", chunks=len(chunks), written=written)
 
     async def doc_status(self, cfg: dict[str, Any], external_kb_id: str, external_doc_id: str) -> DocStatus:

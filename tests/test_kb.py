@@ -1505,7 +1505,7 @@ def test_schema_v5_to_v6_migrates_in_place(tmp_path):
     row = s2.get_collection(kb["id"])
     assert row and row["name"] == "留着" and row["auto_search"] == 1 and row["chunk_mode"] == "section"
     assert row["engine"] == "local" and row["external_kb_id"] == ""
-    assert s2._get_meta("schema_version") == "7"
+    assert s2._get_meta("schema_version") == str(SCHEMA_VERSION)
     s2.close()
 
 
@@ -1515,7 +1515,7 @@ def _mk_doc(s: KBStore, kb_id: int) -> int:
 
 
 def _downgrade_to_v6(s: KBStore) -> None:
-    for col in ("engine", "platform_id", "external_kb_id", "user_key"):
+    for col in ("engine", "platform_id", "external_kb_id", "user_key", "retrieval_mode"):
         s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
     s._w.execute("ALTER TABLE kb_documents DROP COLUMN external_doc_id")
     s._w.execute("DROP TABLE kb_platforms")
@@ -1532,7 +1532,7 @@ def test_schema_v6_to_v7_migrates_in_place(tmp_path):
     s._w.commit()
     s.close()
     s2 = KBStore(db)
-    assert s2._get_meta("schema_version") == "7"
+    assert s2._get_meta("schema_version") == str(SCHEMA_VERSION)
     assert s2.get_collection(kb["id"])["engine"] == "local"
     assert s2.get_document(doc_id)["external_doc_id"] == ""
     assert s2.list_platforms() == []

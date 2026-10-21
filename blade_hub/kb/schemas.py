@@ -24,6 +24,7 @@ def _normalized_name(v: str | None) -> str | None:
 
 
 ChunkMode = Literal["section", "fixed"]
+RetrievalMode = Literal["keyword", "smart"]
 
 
 class CollectionCreate(BaseModel):
@@ -31,6 +32,7 @@ class CollectionCreate(BaseModel):
     description: str = Field(default="", max_length=2000)
     auto_search: bool = True  # 主人的库是否进对话默认检索范围（不进就只能 @ 用）
     agent_hint: str = Field(default="", max_length=2000)  # 给智能助手的使用说明
+    retrieval_mode: RetrievalMode = "keyword"
     chunk_mode: ChunkMode = "section"
     user_dict: str = Field(default="", max_length=20000)  # 专有名词，一行一个
     platform_id: int | None = None  # 给了就是外部库：bh 用平台公用 key 替用户在平台上建库
@@ -43,6 +45,7 @@ class CollectionUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     auto_search: bool | None = None
     agent_hint: str | None = Field(default=None, max_length=2000)
+    retrieval_mode: RetrievalMode | None = None
     chunk_mode: ChunkMode | None = None
     user_dict: str | None = Field(default=None, max_length=20000)
 
@@ -61,6 +64,7 @@ class CollectionOut(BaseModel):
     reject_reason: str = ""
     auto_search: bool = True
     agent_hint: str = ""
+    retrieval_mode: RetrievalMode = "keyword"
     chunk_mode: ChunkMode = "section"
     user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
     engine: str = "local"

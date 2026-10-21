@@ -382,7 +382,10 @@ export default function KbDetailPage() {
         {kb.engine !== "local" ? (
           <span title={`文档在 ${kb.platform_name ?? kb.engine} 上解析和检索`}>存放 <b className="text-violet-300">{kb.platform_name ?? kb.engine}</b></span>
         ) : (
-          <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+          <>
+            <span>检索 <b className="text-gray-200">{kb.retrieval_mode === "smart" ? "智能检索" : "关键词检索"}</b></span>
+            <span>切片 <b className="text-gray-200">{CHUNK_MODES[kb.chunk_mode]?.label ?? kb.chunk_mode}</b></span>
+          </>
         )}
         <span title={kb.agent_hint || undefined}>智能助手说明 <b className="text-gray-200">{kb.agent_hint ? "已填" : "未填"}</b></span>
         <span title={kb.user_dict || undefined}>专有名词 <b className="text-gray-200">{(kb.user_dict ?? "").split("\n").filter((w) => w.trim() && !w.trim().startsWith("#")).length} 个</b></span>

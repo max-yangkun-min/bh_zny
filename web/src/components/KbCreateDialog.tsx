@@ -21,6 +21,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const [desc, setDesc] = useState(kb?.description ?? "");
   const [autoSearch, setAutoSearch] = useState(kb?.auto_search ?? true);
   const [hint, setHint] = useState(kb?.agent_hint ?? "");
+  const [retrievalMode, setRetrievalMode] = useState<KbSettings["retrieval_mode"]>(kb?.retrieval_mode ?? "keyword");
   const [chunkMode, setChunkMode] = useState<KbSettings["chunk_mode"]>(kb?.chunk_mode ?? "section");
   const [userDict, setUserDict] = useState(kb?.user_dict ?? "");
   const origDict = (kb?.user_dict ?? "").trim();
@@ -48,7 +49,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const external = platformId !== null || (kb?.engine ?? "local") !== "local";
 
   const canSubmit = name.trim().length > 0 && platformsState === "ready";
-  const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict);
+  const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict || retrievalMode !== kb.retrieval_mode);
 
   const handleSubmit = async () => {
     if (!canSubmit || saving) return;
@@ -61,6 +62,7 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
       agent_hint: hint.trim(),
     };
     if (!external) {
+      body.retrieval_mode = retrievalMode;
       body.chunk_mode = chunkMode;
       body.user_dict = userDict.trim();
     }
@@ -137,6 +139,22 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
                   : "文档在 Blade 本机切片和检索，不出网。"}
               </p>
             </div>
+          )}
+
+          {!external && (
+            <fieldset className="space-y-2">
+              <legend className="mb-1 text-sm text-gray-400">检索方式</legend>
+              {([
+                ["keyword", "关键词检索", "按名称、编号和原文关键词查找，资源占用较少。"],
+                ["smart", "智能检索", "同时按关键词和含义查找，适合自然语言提问和中英文资料，首次索引稍慢。"],
+              ] as const).map(([mode, label, help]) => (
+                <label key={mode} className="flex items-start gap-2 text-sm text-gray-300">
+                  <input type="radio" name="retrieval_mode" checked={retrievalMode === mode} onChange={() => setRetrievalMode(mode)} className="mt-0.5" />
+                  <span>{label}<span className="block text-xs text-gray-500">{help}</span></span>
+                </label>
+              ))}
+              {reindexWarn && <p className="text-xs text-amber-300">保存后会重新索引文档，期间检索结果可能不完整。</p>}
+            </fieldset>
           )}
 
           <label className="flex items-start gap-2 text-sm text-gray-300">
