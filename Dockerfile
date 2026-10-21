@@ -20,8 +20,12 @@ ARG APP_VERSION=""
 ENV BLADE_HUB_APP_VERSION=${APP_VERSION}
 
 # Install build dependencies for Python packages
-RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ && \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc g++ poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/*
+# 构建时验证离线 OCR 所需程序和语言数据，缺失则不交付镜像。
+RUN pdftoppm -v && tesseract --list-langs | grep -x chi_sim && \
+    tesseract --list-langs | grep -x eng
 
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./

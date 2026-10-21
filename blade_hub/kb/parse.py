@@ -5,7 +5,7 @@
 
 尽量 stdlib：txt/md/csv/json/html/docx/pptx/xlsx 都不用第三方；pdf 用 pypdf。
 # ponytail: 不上 markitdown（拖 36 个包含 onnxruntime/pandas，离线盒子装不起）；
-# 不做 OCR，扫描件解析结果为空、文档照样 ready。
+无文字层的 PDF 页用本地 Poppler + Tesseract OCR；运行时不下载模型。
 """
 
 from __future__ import annotations
@@ -13,10 +13,15 @@ from __future__ import annotations
 import html
 import io
 import json
+import os
 import posixpath
 import re
+import subprocess
+import tempfile
+import time
 import zipfile
-from pathlib import PurePosixPath
+from contextlib import ExitStack
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 from xml.etree import ElementTree as ET
 
@@ -385,6 +390,37 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
 
 
 # ---------------------------------------------------------------- pdf
+_PDF_OCR_TIMEOUT = 600  # 整份文件的 OCR 预算，避免大扫描件长期占住串行索引队列
+_PDF_OCR_STEP_TIMEOUT = 60
+
+
+def _ocr_pdf_page(source: Path, page: int, deadline: float) -> str:
+    """在 parse_bytes 的工作线程中逐页识别，临时图片复用，限制像素与子进程耗时。"""
+    image = source.parent / "page"
+    commands = [
+        ["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "3500",
+         "-gray", "-png", str(source), str(image)],
+        ["tesseract", str(image.with_suffix(".png")), "stdout", "-l", "chi_sim+eng"],
+    ]
+    for command in commands:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise UnsupportedFile("PDF 文字识别超过 10 分钟，请拆分文件后重试")
+        try:
+            result = subprocess.run(
+                command, capture_output=True, check=True,
+                timeout=min(_PDF_OCR_STEP_TIMEOUT, remaining),
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+            )
+        except FileNotFoundError as exc:
+            raise UnsupportedFile("扫描版 PDF 需要本地文字识别组件，请联系管理员安装 Poppler、Tesseract 和中英文识别数据") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise UnsupportedFile(f"PDF 第 {page} 页文字识别超时，请拆分文件后重试") from exc
+        except (subprocess.CalledProcessError, OSError) as exc:
+            raise UnsupportedFile(f"PDF 第 {page} 页文字识别失败，请检查文件及本地中英文识别组件") from exc
+    return result.stdout.decode("utf-8", errors="replace")
+
+
 def _pdf_to_pages(data: bytes) -> list[Page]:
     try:
         from pypdf import PdfReader  # type: ignore
@@ -392,14 +428,26 @@ def _pdf_to_pages(data: bytes) -> list[Page]:
         raise UnsupportedFile("pdf 解析需要 pypdf") from exc
     reader = PdfReader(io.BytesIO(data))
     pages: list[Page] = []
-    for i, page in enumerate(reader.pages, start=1):
-        try:
-            txt = page.extract_text() or ""
-        except Exception:
-            txt = ""
-        txt = _clean(txt)
-        if txt:
-            pages.append((i, txt))
+    # 纯文字 PDF 不创建临时文件、不启动 OCR；混合文档只识别没有文字层的页。
+    with ExitStack() as stack:
+        source = None
+        deadline = 0.0
+        for i, page in enumerate(reader.pages, start=1):
+            try:
+                txt = _clean(page.extract_text() or "")
+            except Exception:
+                txt = ""
+            if not txt:
+                if source is None:
+                    directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="bh-pdf-ocr-"))
+                    source = Path(directory) / "source.pdf"
+                    source.write_bytes(data)
+                    deadline = time.monotonic() + _PDF_OCR_TIMEOUT
+                txt = _clean(_ocr_pdf_page(source, i, deadline))
+            if txt:
+                pages.append((i, txt))
+    if not pages:
+        raise UnsupportedFile("PDF 未识别到可检索文字，请检查扫描清晰度及文件内容")
     return pages
 
 

@@ -27,7 +27,11 @@ jobs:
         run: uv sync
 
       - name: Run backend tests
-        run: uv run pytest -q
+        # 与正式镜像一致，真实扫描件回归不能在 CI 中静默跳过。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
+          uv run pytest -q
 
       - name: Set up Node
         uses: actions/setup-node@v4

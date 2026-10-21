@@ -7,7 +7,7 @@
 
 - **后端和界面全在 bh。** bos 不再有任何知识库代码：图标、文件管理器「加入知识库」、订阅表、推送 worker、hub client、服务票全删。
 - **引擎留 SQLite FTS5 + jieba 搜索模式分词，内嵌在 bh 进程里。** 砍掉 sqlite-vec、fastembed、reranker，纯 BM25，标题/小标题列加权。引擎藏在 `store.py` 后面，将来要独立服务只换这一个文件。
-- **解析全走标准库（pdf 用 pypdf），切片按页/标题。** docx/pptx/xlsx 都是 zip+xml，标题层级保留；不上 markitdown（拖 36 个包）；不做 OCR。
+- **解析以标准库为主（pdf 用 pypdf），切片按页/标题。** docx/pptx/xlsx 都是 zip+xml，标题层级保留；不上 markitdown（拖 36 个包）。无文字层的 PDF 页自动用本地 Poppler + Tesseract 中英文 OCR，详见 [OCR 设计](specs/261021-kb-pdf-ocr/design.md)。
 - **bh 持有源文件。** 上传即归库所有，索引完不删。预览是 bh 自己的文件接口 + 预览页（pdf 跳页、文本高亮）。主流 KB（Dify / RAGFlow / NotebookLM）都是这个模式。
 - **网盘弱同步：bh 拉 bos。** 文档带来源（手动上传 / bos 网盘路径）。「从网盘选择」「从网盘刷新」都用用户自己的 bo 令牌调 bos 文件接口，只在用户在场时发生。
 - **ba 侧：`kb_search` 工具保留**（证据卡片、[n] 角标、@ 预检索都靠它）；新增 `blade kb` 命令组管增删改查，走 ba server 代理到 bh。
@@ -95,7 +95,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
 
 ## 4. 索引流水线
 
-`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<uuid>_<name>`，`kb_documents(status=pending)` → 单 worker 队列：`claim`（pending→indexing，拿快照）→ 解析（pdf 按页 pypdf；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → 事务内 CAS 替换该 doc 的 chunks + fts 行（快照的 mtime/size/status 与当前行不一致，说明索引期间被 refresh/重传改回 pending，本次结果放弃，等下一轮拿新内容重做）→ `ready`。失败写 `error`，`failed`。`content_hash` 只记录不做跳过：`reindex` / `reindex-all` 本来就是源文件没变也要重建（换分词、换切片规则），跳过就等于没做。**手动上传同名文件永远覆盖**（`upsert_document(force=True)`，multipart 没有可信的 mtime）；mtime+size 去重只用于 bos 刷新，那两个值来自网盘的 stat。
+`upload`/`from-bos`/`refresh` → 写文件到 `kb_files_dir/<kb_id>/<uuid>_<name>`，`kb_documents(status=pending)` → 单 worker 队列：`claim`（pending→indexing，拿快照）→ 解析（pdf 按页 pypdf，无文字层的页回退本地 OCR；docx/pptx/xlsx/html 转 markdown 保留标题）→ 按页 / 按标题切 → 事务内 CAS 替换该 doc 的 chunks + fts 行（快照的 mtime/size/status 与当前行不一致，说明索引期间被 refresh/重传改回 pending，本次结果放弃，等下一轮拿新内容重做）→ `ready`。失败写 `error`，`failed`。`content_hash` 只记录不做跳过：`reindex` / `reindex-all` 本来就是源文件没变也要重建（换分词、换切片规则），跳过就等于没做。**手动上传同名文件永远覆盖**（`upsert_document(force=True)`，multipart 没有可信的 mtime）；mtime+size 去重只用于 bos 刷新，那两个值来自网盘的 stat。
 
 **源文件生命周期**：文件只在文档行不再指向它时删——同名重传 / refresh 换了新文件时 `upsert_document` 删旧的（indexing 态的旧文件留给正在跑的 worker 收尾，它在 finally 里按「行是否还指向我」判断）；`DELETE` 文档和删库走 `_cleanup_local_paths`；删库后 `kb_files_dir/<kb_id>/` 空了就收掉目录。索引成功、失败都不删（失败的修好解析器可直接 reindex）。
 
@@ -141,7 +141,7 @@ bh 的 #246 → #250 是一条链，按顺序合。
 ## 9. 已知天花板（ponytail）
 
 - 单 worker 串行索引：够用到千级文档；慢了再拆多 worker（SQLite 单 writer，worker 只并行解析、串行写）。
-- 无 OCR：扫描件索引为空，文档状态照样 ready，界面提示「无可检索文本」。
+- PDF OCR 支持无文字层页面的简体中文和英文；复杂版式和低清扫描仍可能识别有误，整份文件无可识别文字时标记 failed。已就绪的历史扫描件需手动重建索引。
 - 网盘同步只在用户在场：源文件删了要等下次刷新才标 `source_missing`。
 - 单进程写、索引在 bh 数据卷里：bh 拆多实例时索引不共享，到时换 Manticore，只动 store.py。
 - 上架后主人改内容不重审：管理员随时可下架。
