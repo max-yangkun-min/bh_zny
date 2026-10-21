@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import zipfile
 from datetime import datetime
@@ -14,7 +15,7 @@ from blade_hub import skill_flows
 from blade_hub.config import settings
 from blade_hub.gitea import service as gitea_service
 from blade_hub.gitea.access import SkillsAccess
-from blade_hub.gitea.models import GiteaRepo, GiteaUser
+from blade_hub.gitea.models import GiteaContent, GiteaRepo, GiteaUser
 from blade_hub.registry.flow import FlowError
 from blade_hub.routers import skills
 
@@ -156,6 +157,36 @@ def _repo(**kw) -> GiteaRepo:
     return GiteaRepo(**base)
 
 
+def test_flow_outline_for_the_detail_tab():
+    steps = skill_flows.flow_outline(GOOD)
+    assert [(s["id"], s["type"], s["title"]) for s in steps] == [
+        ("git", "command", "拉取 Git 提交"),
+        ("s1", "parallel", "2 个分支同时执行"),
+        ("check", "choice", "test -s issues.md"),
+        ("report", "agent", "合成 {{dev}} {{fb}}，写入 周报-{{week}}.md"),
+    ]
+    assert [[b["id"] for b in branch] for branch in steps[1]["branches"]] == [["dev"], ["fb"]]
+    assert steps[2]["then"][0]["id"] == "flag" and steps[2]["else"] == [] and steps[2]["else_stop"] is True
+    assert steps[3]["skill"] == "org-qa-a/report-writer"
+    # 不合法的流程不出步骤列表(详情页照常打开,看文件页签)
+    assert skill_flows.flow_outline("steps: [") is None
+    # 能解析但字段类型不对的 YAML(直接推到 Gitea 的老文件)同样只是不出页签,不能让详情页 500
+    for text in ("steps: [{id: [], type: command, command: echo}]", "steps: [{id: a, type: [], command: echo}]"):
+        assert skill_flows.flow_outline(text) is None
+
+
+def test_detail_carries_flow_steps_only_when_the_file_exists():
+    def view(text):
+        return gitea_service.SkillView(
+            repo=_repo(), topics=[], latest_release=None, skill_md_text="", skill_md_ref="main",
+            has_tools_file=False, has_flow_file=bool(text), flow_main_text=text,
+        )
+
+    detail = lambda v: gitea_service.view_to_detail(v, gitea_username="alice", starred_repo_ids=set())  # noqa: E731
+    assert detail(view(GOOD)).flow_steps[0]["title"] == "拉取 Git 提交"
+    assert detail(view("")).flow_steps is None
+
+
 def test_summary_has_flow_follows_topic():
     on = gitea_service.repo_to_summary(_repo(), topics=["has-flow"], gitea_username="alice", starred_repo_ids=set())
     off = gitea_service.repo_to_summary(_repo(), topics=[], gitea_username="alice", starred_repo_ids=set())
@@ -191,10 +222,14 @@ async def test_fetch_skill_view_checks_flow_file():
             return None
 
         async def get_file(self, owner, repo, path, *, ref=None, token=None):
-            return b"steps: []" if path == "flows/main.yaml" else None
+            if path != "flows/main.yaml":
+                return None
+            raw = GOOD.encode("utf-8")
+            return GiteaContent(name="main.yaml", path=path, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
 
     view = await gitea_service.fetch_skill_view(C(), token="t", owner="alice", name="skill--demo")
     assert view.has_flow_file is True and view.has_tools_file is False
+    assert view.flow_main_text == GOOD
 
 
 # ------------------------------------------------------- 写入路径拦截 ----

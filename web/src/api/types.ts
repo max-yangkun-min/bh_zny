@@ -173,6 +173,18 @@ export interface SearchResponse {
   total: number;
 }
 
+/** flows/main.yaml 的只读步骤树（详情页「流程」页签） */
+export interface FlowOutlineStep {
+  id: string;
+  type: string; // agent / command / parallel / choice / end
+  title: string;
+  skill?: string;
+  branches?: FlowOutlineStep[][];
+  then?: FlowOutlineStep[];
+  else?: FlowOutlineStep[];
+  else_stop?: boolean;
+}
+
 export interface SkillDetail {
   id: string;
   name: string; // 拼音 slug（标识用，不作主展示）
@@ -191,6 +203,7 @@ export interface SkillDetail {
   preinstalled?: boolean;
   uninstall_disabled?: boolean;
   has_flow?: boolean; // flows/main.yaml 存在 = 主体是固定流程（⚡）
+  flow_steps?: FlowOutlineStep[] | null; // 无流程或流程文件不合法时为空
   category?: string | null;
   can_manage?: boolean;
   can_share?: boolean; // 能否打开点对点分享弹窗（需 repo admin；公司 skill 只在有存量分享时为真）

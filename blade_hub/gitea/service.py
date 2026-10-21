@@ -25,6 +25,7 @@ import yaml
 from pypinyin import Style, lazy_pinyin
 
 from ..config import settings
+from ..skill_flows import flow_outline
 from ..models import (
     DirEntry,
     FileEntry,
@@ -704,6 +705,7 @@ class SkillView:
     skill_md_ref: str  # 实际读取所用的 ref（release tag 或 default branch）
     has_tools_file: bool
     has_flow_file: bool = False  # flows/main.yaml 在该 ref 下存在
+    flow_main_text: str = ""  # 同一次读取拿到的 flows/main.yaml 内容（详情页步骤列表用）
 
 
 async def fetch_skill_view(
@@ -757,6 +759,7 @@ async def fetch_skill_view(
         skill_md_ref=ref,
         has_tools_file=tools_file is not None,
         has_flow_file=flow_file is not None,
+        flow_main_text=(decode_file_text(flow_file) or "") if flow_file is not None else "",
     )
 
 
@@ -780,6 +783,7 @@ def view_to_detail(
     # 详情页刚读过这个 ref 下的文件：只信文件。topic 只给列表/搜索用——它是尽力同步的，
     # 删流程后 topic 没撤掉也不该让详情页继续挂 ⚡；看历史版本时同理
     has_flow = view.has_flow_file
+    flow_steps = flow_outline(view.flow_main_text) if has_flow else None
 
     is_installed: bool | None = None
     is_owner = _is_owner(view.repo, gitea_username, owners)
@@ -829,6 +833,7 @@ def view_to_detail(
         preinstalled=preinstalled,
         uninstall_disabled=uninstall_disabled,
         has_flow=has_flow,
+        flow_steps=flow_steps,
         category=repo_category(view.repo),
         can_manage=can_manage,
         can_share=can_share,

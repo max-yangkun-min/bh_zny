@@ -43,6 +43,7 @@ import type {
 import { buildBaSkillEditUrl } from "../api/http";
 import FileTree from "../components/FileTree";
 import FileViewer from "../components/FileViewer";
+import FlowSteps from "../components/FlowSteps";
 import ForkDialog from "../components/ForkDialog";
 import ScopeDialog from "../components/ScopeDialog";
 import ShareDialog from "../components/ShareDialog";
@@ -54,7 +55,7 @@ import { useInstallState } from "../InstallContext";
 import { useRuntime } from "../RuntimeContext";
 import { skillTab } from "../lib/org-display";
 
-type Tab = "readme" | "files";
+type Tab = "readme" | "flow" | "files";
 
 function fmtCount(n: number): string {
   return n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : String(n);
@@ -258,6 +259,12 @@ export default function SkillDetailPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [org, name, navigate]);
+
+  // 切到没有流程的版本时「流程」页签消失，别停在空白页
+  const hasFlowSteps = Boolean(skill?.flow_steps?.length);
+  useEffect(() => {
+    if (activeTab === "flow" && !hasFlowSteps) setActiveTab("readme");
+  }, [activeTab, hasFlowSteps]);
 
   const handleVersionChange = (version: string) => {
     if (!org || !name || version === selectedVersion) return;
@@ -766,6 +773,19 @@ export default function SkillDetailPage() {
             <FileText className="w-4 h-4" />
             README
           </button>
+          {skill.flow_steps && skill.flow_steps.length > 0 && (
+            <button
+              onClick={() => setActiveTab("flow")}
+              className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
+                activeTab === "flow"
+                  ? "border-blue-500 text-gray-50"
+                  : "border-transparent text-gray-400 hover:text-gray-200"
+              }`}
+            >
+              <Zap className="w-4 h-4" />
+              流程
+            </button>
+          )}
           <button
             onClick={() => setActiveTab("files")}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
@@ -783,6 +803,15 @@ export default function SkillDetailPage() {
       {activeTab === "readme" && (
         <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
           <MarkdownRenderer content={skill.content} />
+        </div>
+      )}
+
+      {activeTab === "flow" && skill.flow_steps && (
+        <div className="bg-gray-900 rounded-xl border border-gray-800 p-6">
+          <p className="mb-4 text-xs text-gray-500">
+            来自 <code className="font-mono">flows/main.yaml</code>，按顺序执行；步骤的输出会自动传给后面的步骤。
+          </p>
+          <FlowSteps steps={skill.flow_steps} />
         </div>
       )}
 

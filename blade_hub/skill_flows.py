@@ -70,6 +70,41 @@ def validate_flow_yaml(path: str, text: str | bytes) -> dict:
         raise FlowError(f"{path}: {exc}") from None
 
 
+def flow_outline(text: str | bytes) -> list[dict] | None:
+    """``flows/main.yaml`` → 详情页「流程」页签的只读步骤树；不合法返回 None（页签不出，文件页签照看）。"""
+    try:
+        flow = validate_flow_yaml(FLOW_MAIN_PATH, text)
+    except FlowError:
+        return None
+    return [_outline(step) for step in flow["steps"]]
+
+
+def _outline(step: dict) -> dict:
+    item: dict = {"id": step["id"], "type": step["type"], "title": _title(step)}
+    if (step.get("skill") or "").strip():
+        item["skill"] = step["skill"].strip()
+    if step["type"] == "parallel":
+        item["branches"] = [[_outline(s) for s in branch] for branch in step["branches"]]
+    elif step["type"] == "choice":
+        item["then"] = [_outline(s) for s in step["then"]]
+        item["else"] = [_outline(s) for s in step.get("else") or []]
+        item["else_stop"] = bool(step.get("else_stop"))
+    return item
+
+
+def _title(step: dict) -> str:
+    """description 优先；没写就取提示词/命令的单行摘要，别给人看裸 id。"""
+    desc = str(step.get("description") or "").strip()
+    if desc:
+        return desc[:200]
+    if step["type"] == "parallel":
+        return f"{len(step['branches'])} 个分支同时执行"
+    flat = " ".join(str(step.get("prompt") or step.get("command") or step.get("output") or "").split())
+    if not flat and step["type"] == "end":
+        return "结束流程"
+    return (flat[:39] + "…" if len(flat) > 40 else flat) or step["id"]
+
+
 def validate_skill_flows(files: dict[str, bytes]) -> bool:
     """对一个 skill 文件集合里的全部 ``flows/*`` 做校验；返回是否含 ``flows/main.yaml``。
 
