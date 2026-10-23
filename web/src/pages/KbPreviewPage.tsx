@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Download } from "lucide-react";
 import { CHUNK_PAGE, getKb, getKbDocument, kbDocumentFileUrl, listKbDocumentChunks, type KbChunk, type KbDetail, type KbDocument } from "../api/kbClient";
+import { KbIndexProgress } from "../components/KbIndexProgress";
 
 /** 把 q 里的词（空格分隔）在文本里高亮。只做子串匹配，够用；分词级高亮要后端配合。 */
 function highlight(text: string, q: string) {
@@ -140,6 +141,11 @@ export default function KbPreviewPage() {
           </a>
         </div>
       </div>
+      {indexing && <div className="rounded-xl border border-gray-800 p-3 text-sm text-gray-400">
+        {doc.status === "pending" ? "排队中" : external ? "平台解析中" : "正在建立索引，完成后即可检索"}
+        {!external && <KbIndexProgress doc={doc} />}
+      </div>}
+      {doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
       {isPdf ? (
         <iframe
           title={doc.path}
@@ -154,8 +160,6 @@ export default function KbPreviewPage() {
               <button type="button" onClick={() => setOnlyPage(undefined)} className="text-sky-400 hover:underline">查看整篇</button>
             </p>
           )}
-          {indexing && <p className="text-sm text-gray-500">文档还在索引中，完成后会自动显示…</p>}
-          {!indexing && doc.status === "failed" && <p className="text-sm text-red-300/80">索引失败：{doc.error || "未知原因"}</p>}
           {!indexing && doc.status === "ready" && external && (
             <p className="text-sm text-gray-500">这份文档存放在 {kb?.platform_name ?? kb?.engine}，切片在平台侧，这里只能查看或下载原文件。</p>
           )}

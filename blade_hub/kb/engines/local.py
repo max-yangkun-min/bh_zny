@@ -7,10 +7,12 @@ id 空间直接用 bh 自己的 kb_id / doc_id（字符串化）；create_kb / d
 from __future__ import annotations
 
 import asyncio
+import time
+from threading import Event
 from typing import Any
 
 from ..chunk import chunk_pages
-from ..parse import SUPPORTED_EXT, UnsupportedFile, parse_bytes
+from ..parse import SUPPORTED_EXT, IndexingCancelled, UnsupportedFile, parse_bytes
 from . import Capabilities, DocStatus, EngineHit, IngestResult, ProbeResult, register
 
 
@@ -49,18 +51,50 @@ class LocalEngine:
     async def ingest(self, cfg: dict[str, Any], kb: dict[str, Any], doc: dict[str, Any], data: bytes) -> IngestResult:
         """解析 → 按库设置切片 → 事务内替换切片。doc 是 claim() 时的快照，用来做 CAS。"""
         store = self._pick(cfg)
+        cancelled = Event()
+
+        def prepare():
+            last_stage, last_write = "", 0.0
+            last_total = -1
+            completed = total = 0
+
+            def report(stage, done=0, count=0):
+                nonlocal last_stage, last_write, last_total, completed, total
+                if cancelled.is_set():
+                    raise IndexingCancelled()
+                completed, total = done, count
+                now = time.monotonic()
+                if stage == last_stage and count == last_total and now - last_write < 1 and (count == 0 or done != count):
+                    return
+                if not store.set_index_progress(doc, stage, done, count):
+                    raise IndexingCancelled()
+                last_stage, last_write = stage, now
+                last_total = count
+
+            report("parsing")
+            pages = parse_bytes(doc["path"], data, progress=report)
+            report("chunking", completed, total)
+            chunks = chunk_pages(pages, mode=kb.get("chunk_mode") or "section")
+            embeddings = None
+            if kb.get("retrieval_mode") == "smart":
+                from ..embedding import get_embedder
+
+                report("embedding", completed, total)
+                embedder = get_embedder()
+                chunks = embedder.prepare_chunks(chunks)
+                embeddings = embedder.encode([c.text for c in chunks])
+            report("saving", completed, total)
+            return chunks, embeddings
+
         try:
-            pages = await asyncio.to_thread(parse_bytes, doc["path"], data)
+            chunks, embeddings = await asyncio.to_thread(prepare)
+        except asyncio.CancelledError:
+            cancelled.set()  # to_thread 不会随协程取消；当前受限 OCR 操作结束后即停。
+            raise
+        except IndexingCancelled:
+            return IngestResult(status="ready", written=False)
         except UnsupportedFile as exc:
             return IngestResult(status="failed", error=str(exc))
-        chunks = chunk_pages(pages, mode=kb.get("chunk_mode") or "section")
-        embeddings = None
-        if kb.get("retrieval_mode") == "smart":
-            from ..embedding import get_embedder
-
-            embedder = get_embedder()
-            chunks = await asyncio.to_thread(embedder.prepare_chunks, chunks)
-            embeddings = await asyncio.to_thread(embedder.encode, [c.text for c in chunks])
         written = await asyncio.to_thread(
             store.replace_chunks, int(doc["id"]), int(doc["kb_id"]), chunks, snapshot=doc, embeddings=embeddings
         )

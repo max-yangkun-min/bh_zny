@@ -89,6 +89,9 @@ class DocumentOut(BaseModel):
     status: str
     error: str
     chunk_count: int
+    index_stage: str = ""  # 进度字段仅在 status=indexing 时有效
+    processed_pages: int = 0
+    total_pages: int = 0
     updated_at: str
 
 

@@ -26,6 +26,7 @@ import {
   deleteKbDocument,
   getKb,
   listAllKbDocuments,
+  listKbDocuments,
   DOC_LIST_CAP,
   installKb,
   publishKb,
@@ -50,6 +51,7 @@ import { usePrompt } from "../components/usePrompt";
 import { CHUNK_MODES, VIS } from "./kbVisibility";
 import BosFilePicker from "../components/BosFilePicker";
 import KbCreateDialog from "../components/KbCreateDialog";
+import { KbIndexProgress } from "../components/KbIndexProgress";
 
 const STATUS: Record<KbDocument["status"], { label: string; cls: string }> = {
   pending: { label: "排队中", cls: "text-amber-300 bg-amber-500/10 border-amber-500/30" },
@@ -103,7 +105,7 @@ export default function KbDetailPage() {
       const [d, ds] = await Promise.all([getKb(kbId), listAllKbDocuments(kbId)]);
       setKb(d);
       setDocs(ds);
-      statusSigRef.current = JSON.stringify(d.status);
+      statusSigRef.current = JSON.stringify([d.status, ds.filter((doc) => doc.status === "indexing").map((doc) => doc.id)]);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
@@ -133,20 +135,21 @@ export default function KbDetailPage() {
   const busy = kb
     ? (kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0
     : docs.some((d) => d.status === "pending" || d.status === "indexing");
-  // 轮询只打**轻量的详情接口**（一个请求），不要每 2 秒重跑整份文档列表：接近 5000 份
-  // 上限的库里 load() 会翻 25 页、发 25 个请求并重渲染整张表，2 秒一轮根本跑不完，
-  // 没有 await 的轮次还会互相重叠堆积。只有状态计数真的变了（= 确实有文档换了状态）
-  // 才刷新表格；同时用 in-flight 标记跳过来不及的那一轮，杜绝堆积。
+  // 每轮只查详情和正在索引的行；页数推进不重拉数千行文档列表。
   useEffect(() => {
     if (!busy) return;
+    let alive = true;
     const tick = async () => {
       if (pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       try {
-        const d = await getKb(kbId);
-        const sig = JSON.stringify(d.status);
+        const [d, active] = await Promise.all([getKb(kbId), listKbDocuments(kbId, { status: "indexing", limit: 1000 })]);
+        if (!alive) return;
+        const sig = JSON.stringify([d.status, active.map((doc) => doc.id)]);
         if (sig === statusSigRef.current) {
-          setKb(d);  // 计数没变，表格不用动
+          const updates = new Map(active.map((doc) => [doc.id, doc]));
+          setDocs((rows) => rows.map((doc) => updates.get(doc.id) ?? doc));
+          setKb(d);
           return;
         }
         // 计数变了：**先把表格拉到位，成功之后**才推进签名和 kb。
@@ -155,6 +158,7 @@ export default function KbDetailPage() {
         // 变 false 直接停掉轮询，表格就永久停在旧状态，只能靠用户手动刷新页面。
         // 现在失败时三者都不动：busy 仍为真（kb 还是旧的），下一轮照常重试。
         const ds = await listAllKbDocuments(kbId);
+        if (!alive) return;
         setDocs(ds);
         setKb(d);
         statusSigRef.current = sig;
@@ -165,7 +169,7 @@ export default function KbDetailPage() {
       }
     };
     const t = setInterval(() => void tick(), 2000);
-    return () => clearInterval(t);
+    return () => { alive = false; clearInterval(t); };
   }, [busy, kbId]);
 
   const canEdit = !!kb && (!authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id);
@@ -517,6 +521,7 @@ export default function KbDetailPage() {
                           <span className={`rounded-full border px-2 py-0.5 text-xs ${STATUS[d.status].cls}`} title={d.error || undefined}>
                             {d.status === "indexing" && kb.engine !== "local" ? "平台解析中" : STATUS[d.status].label}
                           </span>
+                          {kb.engine === "local" && <KbIndexProgress doc={d} />}
                           {d.status === "failed" && d.error && <span className="ml-2 text-xs text-red-300/80">{d.error.slice(0, 80)}</span>}
                         </td>
                         {canEdit && (

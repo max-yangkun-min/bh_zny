@@ -1515,6 +1515,8 @@ def _mk_doc(s: KBStore, kb_id: int) -> int:
 
 
 def _downgrade_to_v6(s: KBStore) -> None:
+    for col in ("index_stage", "processed_pages", "total_pages"):
+        s._w.execute(f"ALTER TABLE kb_documents DROP COLUMN {col}")
     for col in ("engine", "platform_id", "external_kb_id", "user_key", "retrieval_mode"):
         s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
     s._w.execute("ALTER TABLE kb_documents DROP COLUMN external_doc_id")
@@ -1783,7 +1785,8 @@ async def test_local_engine_is_registered_and_maps_hits(tmp_path):
     assert hits[0].chunk_id.isdigit()
     assert await eng.search({"store": store}, [str(kb["id"])], "毛利率", 5, external_doc_ids=["999"]) == []
     # 不支持的文件 → failed，不抛
-    snap2 = dict(snap, path="x.bin")
+    store.set_document_status(doc_id, "pending")
+    snap2 = dict(store.claim(doc_id), path="x.bin")
     r2 = await eng.ingest({"store": store}, kb, snap2, b"\x00\x01")
     assert r2.status == "failed" and "不支持" in r2.error
 

@@ -57,6 +57,8 @@ def test_v7_upgrade_preserves_documents_and_keyword_default(tmp_path):
     did = document(store, kb, "report.txt", [ChunkIn(0, "Revenue increased")])
     store.close()
     with sqlite3.connect(path) as conn:
+        for col in ("index_stage", "processed_pages", "total_pages"):
+            conn.execute(f"ALTER TABLE kb_documents DROP COLUMN {col}")
         conn.execute("ALTER TABLE kb_collections DROP COLUMN retrieval_mode")
         conn.execute("UPDATE kb_meta SET value='7' WHERE key='schema_version'")
     store = KBStore(path)

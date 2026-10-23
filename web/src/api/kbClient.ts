@@ -40,6 +40,9 @@ export interface KbDocument {
   status: "pending" | "indexing" | "ready" | "failed" | "source_missing";
   error: string;
   chunk_count: number;
+  index_stage: string;
+  processed_pages: number;
+  total_pages: number;
   updated_at: string;
 }
 
@@ -86,10 +89,11 @@ export const updateKb = (id: number, body: Partial<KbSettings>) =>
 export const deleteKb = (id: number) => fetchJSON<void>(`${BASE}/${id}`, { method: "DELETE" });
 // 后端默认 limit=200，不传分页参数就永远只看得到前 200 份——超出的文档在 UI 上
 // 既列不出来，也就够不着它们的失败原因/重建索引/删除入口。
-export const listKbDocuments = (id: number, opts?: { limit?: number; offset?: number }) => {
+export const listKbDocuments = (id: number, opts?: { limit?: number; offset?: number; status?: KbDocument["status"] }) => {
   const q = new URLSearchParams();
   if (opts?.limit !== undefined) q.set("limit", String(opts.limit));
   if (opts?.offset !== undefined) q.set("offset", String(opts.offset));
+  if (opts?.status) q.set("status", opts.status);
   const qs = q.toString();
   return fetchJSON<KbDocument[]>(`${BASE}/${id}/documents${qs ? `?${qs}` : ""}`);
 };

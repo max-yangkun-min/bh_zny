@@ -18,14 +18,14 @@ import posixpath
 import re
 import subprocess
 import tempfile
-import time
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
-from typing import Iterator
+from typing import Callable, Iterator
 from xml.etree import ElementTree as ET
 
 Page = tuple[int | None, str]
+Progress = Callable[[str, int, int], None]
 
 TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".yaml", ".yml", ".toml", ".ini", ".rst"}
 CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".cpp", ".h", ".sh", ".sql", ".xml"}
@@ -45,6 +45,10 @@ _NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 class UnsupportedFile(ValueError):
     pass
+
+
+class IndexingCancelled(Exception):
+    """源文档已被更新或删除，丢弃旧任务。"""
 
 
 def _decode(data: bytes) -> str:
@@ -390,11 +394,10 @@ def _xlsx_to_pages(data: bytes) -> list[Page]:
 
 
 # ---------------------------------------------------------------- pdf
-_PDF_OCR_TIMEOUT = 600  # 整份文件的 OCR 预算，避免大扫描件长期占住串行索引队列
 _PDF_OCR_STEP_TIMEOUT = 60
 
 
-def _ocr_pdf_page(source: Path, page: int, deadline: float) -> str:
+def _ocr_pdf_page(source: Path, page: int) -> str:
     """在 parse_bytes 的工作线程中逐页识别，临时图片复用，限制像素与子进程耗时。"""
     image = source.parent / "page"
     commands = [
@@ -403,13 +406,10 @@ def _ocr_pdf_page(source: Path, page: int, deadline: float) -> str:
         ["tesseract", str(image.with_suffix(".png")), "stdout", "-l", "chi_sim+eng"],
     ]
     for command in commands:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise UnsupportedFile("PDF 文字识别超过 10 分钟，请拆分文件后重试")
         try:
             result = subprocess.run(
                 command, capture_output=True, check=True,
-                timeout=min(_PDF_OCR_STEP_TIMEOUT, remaining),
+                timeout=_PDF_OCR_STEP_TIMEOUT,
                 env={**os.environ, "OMP_THREAD_LIMIT": "1"},
             )
         except FileNotFoundError as exc:
@@ -421,40 +421,44 @@ def _ocr_pdf_page(source: Path, page: int, deadline: float) -> str:
     return result.stdout.decode("utf-8", errors="replace")
 
 
-def _pdf_to_pages(data: bytes) -> list[Page]:
+def _pdf_to_pages(data: bytes, progress: Progress | None = None) -> list[Page]:
     try:
         from pypdf import PdfReader  # type: ignore
     except Exception as exc:  # pragma: no cover
         raise UnsupportedFile("pdf 解析需要 pypdf") from exc
     reader = PdfReader(io.BytesIO(data))
     pages: list[Page] = []
+    total = len(reader.pages)
     # 纯文字 PDF 不创建临时文件、不启动 OCR；混合文档只识别没有文字层的页。
     with ExitStack() as stack:
         source = None
-        deadline = 0.0
         for i, page in enumerate(reader.pages, start=1):
             try:
                 txt = _clean(page.extract_text() or "")
             except Exception:
                 txt = ""
+            stage = "parsing" if txt else "ocr"
+            if progress:
+                progress(stage, i - 1, total)
             if not txt:
                 if source is None:
                     directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="bh-pdf-ocr-"))
                     source = Path(directory) / "source.pdf"
                     source.write_bytes(data)
-                    deadline = time.monotonic() + _PDF_OCR_TIMEOUT
-                txt = _clean(_ocr_pdf_page(source, i, deadline))
+                txt = _clean(_ocr_pdf_page(source, i))
             if txt:
                 pages.append((i, txt))
+            if progress:
+                progress(stage, i, total)
     if not pages:
         raise UnsupportedFile("PDF 未识别到可检索文字，请检查扫描清晰度及文件内容")
     return pages
 
 
-def parse_bytes(filename: str, data: bytes) -> list[Page]:
+def parse_bytes(filename: str, data: bytes, *, progress: Progress | None = None) -> list[Page]:
     ext = PurePosixPath(filename).suffix.lower()
     if ext == ".pdf":
-        return _pdf_to_pages(data)
+        return _pdf_to_pages(data, progress)
     if ext == ".docx":
         return [(None, _clean(_docx_to_text(data)))]
     if ext == ".pptx":

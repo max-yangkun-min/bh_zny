@@ -46,7 +46,7 @@ def test_text_pdf_never_runs_ocr(monkeypatch):
 
 def test_mixed_pdf_page_numbers_and_cleanup(monkeypatch):
     calls = []
-    def recognize(source, page, deadline):
+    def recognize(source, page):
         assert source.read_bytes() == data
         calls.append((source, page))
         return "" if page == 2 else "扫描文字\x00\n"
@@ -86,13 +86,24 @@ def test_ocr_failure_cleans_temporary_files(monkeypatch, error, message, step):
     assert sources and not sources[0].parent.exists()
 
 
-def test_ocr_document_budget(monkeypatch):
-    monkeypatch.setattr(parse, "_PDF_OCR_TIMEOUT", 0)
-    def unexpected(*args, **kwargs):
-        pytest.fail("超时后不应再启动子进程")
-    monkeypatch.setattr(parse.subprocess, "run", unexpected)
-    with pytest.raises(parse.UnsupportedFile, match="超过 10 分钟"):
-        parse.parse_bytes("scan.pdf", _pdf(""))
+def test_long_pdf_keeps_processing_after_ten_minutes(monkeypatch):
+    import time
+
+    elapsed = 0
+    progress = []
+
+    def run(command, **kwargs):
+        nonlocal elapsed
+        assert kwargs["timeout"] == 60
+        elapsed += 3
+        return subprocess.CompletedProcess(command, 0, stdout=b"Scanned text")
+
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(parse.subprocess, "run", run)
+    pages = parse.parse_bytes("scan.pdf", _pdf(*([""] * 232)), progress=lambda *p: progress.append(p))
+    assert elapsed > 600 and len(pages) == 232
+    assert pages[-1] == (232, "Scanned text")
+    assert progress[0] == ("ocr", 0, 232) and progress[-1] == ("ocr", 232, 232)
 
 
 def _document(tmp_path, data):

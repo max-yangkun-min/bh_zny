@@ -180,6 +180,9 @@ CREATE TABLE IF NOT EXISTS kb_documents(
   status TEXT NOT NULL DEFAULT 'pending',
   error TEXT NOT NULL DEFAULT '',
   chunk_count INTEGER NOT NULL DEFAULT 0,
+  index_stage TEXT NOT NULL DEFAULT '',
+  processed_pages INTEGER NOT NULL DEFAULT 0,
+  total_pages INTEGER NOT NULL DEFAULT 0,
   local_path TEXT NOT NULL DEFAULT '',
   -- 来源：upload=手动上传；bos=从 Blade OS 网盘拉的，source_path 是网盘路径，mtime/size 是拉取时网盘上的值
   -- （刷新时按 mtime+size 判断有没有变）。status 多一个 source_missing：刷新时网盘里已不存在。
@@ -223,9 +226,14 @@ END;
 """
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    8: [
+        "ALTER TABLE kb_documents ADD COLUMN index_stage TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE kb_documents ADD COLUMN processed_pages INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE kb_documents ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0",
+    ],
     7: ["ALTER TABLE kb_collections ADD COLUMN retrieval_mode TEXT NOT NULL DEFAULT 'keyword'"],
     6: [
         "CREATE TABLE IF NOT EXISTS kb_platforms("
@@ -1125,7 +1133,8 @@ class KBStore:
         """pending → indexing（原子）。返回快照（含 mtime/size/updated_at）供完成时 CAS；已被别人改走返回 None。"""
         with self._lock:
             cur = self._w.execute(
-                "UPDATE kb_documents SET status='indexing', updated_at=? WHERE id=? AND status='pending'",
+                "UPDATE kb_documents SET status='indexing', index_stage='', processed_pages=0, total_pages=0,"
+                " updated_at=? WHERE id=? AND status='pending'",
                 (_now(), doc_id),
             )
             if cur.rowcount == 0:
@@ -1136,6 +1145,16 @@ class KBStore:
     def _still_claimed(self, snap: dict) -> bool:
         row = self._w.execute("SELECT status, mtime, size FROM kb_documents WHERE id=?", (snap["id"],)).fetchone()
         return bool(row and row["status"] == "indexing" and row["mtime"] == snap["mtime"] and row["size"] == snap["size"])
+
+    def set_index_progress(self, snapshot: dict, stage: str, completed: int, total: int) -> bool:
+        """仅本轮 claim 写进度；不改 updated_at，以免文档分页顺序随每页识别跳动。"""
+        with self._lock:
+            cur = self._w.execute(
+                "UPDATE kb_documents SET index_stage=?, processed_pages=?, total_pages=?"
+                " WHERE id=? AND status='indexing' AND updated_at=?",
+                (stage, completed, total, snapshot["id"], snapshot["updated_at"]),
+            )
+            return cur.rowcount > 0
 
     def mark_ready(self, doc_id: int, content_hash: str) -> None:
         with self._lock:
