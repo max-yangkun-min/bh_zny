@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { ArrowLeft, Loader2, Plus, Trash2, X } from "lucide-react";
+import { Loader2, Plus, Trash2, X } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import { tableClass, tableWrapClass, theadClass } from "../components/pageStyles";
 import SkillChooser from "../components/SkillChooser";
 import { useConfirm } from "../components/useConfirm";
 import { addCompanyPreset, fetchCompanyPresets, fetchOrgs, fetchAllSkills, removeCompanyPreset } from "../api/client";
@@ -106,9 +106,6 @@ export default function CompanyPresetPage() {
         subtitle={customized ? "公司最终清单：由本公司维护，渠道后续增减不会自动改变；员工下次访问时同步，个人主动安装保留" : "当前跟随渠道默认预装；首次添加或移除后保存为公司的最终清单，后续由公司自行维护"}
         action={
           <div className="flex items-center gap-3">
-            <Link to="/skills" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200">
-              <ArrowLeft className="w-4 h-4" /> 返回列表
-            </Link>
             <button
               onClick={() => void openPicker()}
               disabled={loading || !!busy || !!error}
@@ -127,7 +124,7 @@ export default function CompanyPresetPage() {
       )}
 
       {picking && (
-        <div className="mb-6 rounded-xl border border-gray-700 bg-gray-900 p-4">
+        <div className="mb-4 rounded-[10px] border border-gray-700 bg-gray-900 px-3.5 py-3">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-medium text-gray-200">选一个精选或本公司的 skill（本公司的须已分享到全公司）</h2>
             <button onClick={() => setPicking(false)} aria-label="关闭" className="text-gray-500 hover:text-gray-300">
@@ -148,27 +145,27 @@ export default function CompanyPresetPage() {
         <b>{customized ? "公司已接管" : "跟随渠道默认"}</b> · 当前 {items.filter((i) => !i.missing).length} 项
         <p className="mt-1 text-xs text-gray-400">调整默认安装清单不会撤销 Skill 的读取权限，员工仍可自行安装有权限的 Skill。</p>
       </div>
-      <div className="overflow-x-auto rounded-xl border border-gray-700">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-800/60 text-left text-xs text-gray-400">
+      <div className={tableWrapClass}>
+        <table className={tableClass}>
+          <thead className={theadClass}>
             <tr>
-              <th className="px-4 py-2 font-medium">Skill</th>
-              <th className="px-4 py-2 font-medium">来源</th>
-              <th className="px-4 py-2 font-medium">设置人</th>
-              <th className="px-4 py-2 font-medium text-right">操作</th>
+              <th className="px-3 py-2.5 font-semibold">Skill</th>
+              <th className="px-3 py-2.5 font-semibold">来源</th>
+              <th className="px-3 py-2.5 font-semibold">设置人</th>
+              <th className="px-3 py-2.5 font-semibold text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-800">
             {items.map((it) => (
               <tr key={it.id} className="text-gray-200">
-                <td className="px-4 py-2">
+                <td className="px-3 py-2.5">
                   {it.display_name}
                   <div className="text-xs text-gray-500">{it.id}</div>
                   {it.missing && <div className="text-xs text-amber-400">{it.unavailable_reason ?? "这个 skill 已删除或被替换，不会再替人装"}</div>}
                 </td>
-                <td className="px-4 py-2 text-gray-400">{it.source === "featured" ? "渠道精选" : "本公司"}</td>
-                <td className="px-4 py-2 whitespace-nowrap">{it.inherited ? "渠道默认" : it.set_by}</td>
-                <td className="px-4 py-2 text-right">
+                <td className="px-3 py-2.5 text-gray-400">{it.source === "featured" ? "渠道精选" : "本公司"}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{it.inherited ? "渠道默认" : it.set_by}</td>
+                <td className="px-3 py-2.5 text-right">
                   <button
                     onClick={() => void remove(it)}
                     disabled={!!busy || loading}

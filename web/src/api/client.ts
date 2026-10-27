@@ -22,6 +22,8 @@ import type {
   VersionListResponse,
   PendingSkillEntry,
   ArchivedSkillEntry,
+  CompanySkillEntry,
+  SkillAdminRoles,
   SkillAuditResponse,
 } from "./types";
 import {
@@ -131,8 +133,6 @@ export function searchSkills(query: string, limit = 20, type?: string, options?:
   const params = new URLSearchParams({
     q: query,
     limit: String(limit),
-    // 组织管理员在页面上也搜得到本公司没分享给他的（和列表「组织」页签一致）；ba 召回不带这个
-    include_admin_view: "true",
   });
   if (type !== undefined) {
     params.set("type", type);
@@ -451,6 +451,16 @@ export function fetchSkillAudit(params: { skill_name?: string; before?: number |
 /** 本公司待处理的 skill（owner 已离开公司）。仅组织管理员。 */
 export async function fetchPendingSkills(): Promise<PendingSkillEntry[]> {
   return (await scopeRequest<{ entries: PendingSkillEntry[] }>("pending")).entries;
+}
+
+/** 我是哪类 Skill 管理员（侧栏入口用）。 */
+export function fetchSkillAdminRoles(): Promise<SkillAdminRoles> {
+  return scopeRequest<SkillAdminRoles>("admin-roles");
+}
+
+/** 本公司全部 skill（组织管理员）。 */
+export async function fetchCompanySkills(): Promise<CompanySkillEntry[]> {
+  return (await scopeRequest<{ entries: CompanySkillEntry[] }>("company-overview")).entries;
 }
 
 /** 我能恢复的已归档 skill，以及保留期限（天）。 */

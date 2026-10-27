@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import Select from "../components/Select";
+import { tableClass, tableWrapClass, theadClass } from "../components/pageStyles";
 import { useRuntime } from "../RuntimeContext";
 import SkillChooser from "../components/SkillChooser";
 import { useConfirm } from "../components/useConfirm";
@@ -129,9 +131,8 @@ export default function FeaturedManagePage() {
       const target = poolOrg.toLowerCase();
       setCandidates(
         [...mine.skills, ...shared.skills, ...featured.skills].filter((s) => {
-          // admin_view = 组织管理员借提权才看得到的（没分享给他）：收录只认他自己读得到的，选了必定 404
           const inTarget = s.id.split("/", 1)[0].toLowerCase() === target;
-          if ((s.is_preset && !isOther) || inTarget || s.admin_view || seen.has(s.id)) return false;
+          if ((s.is_preset && !isOther) || inTarget || seen.has(s.id)) return false;
           seen.add(s.id);
           return true;
         }),
@@ -208,14 +209,13 @@ export default function FeaturedManagePage() {
         action={
           <div className="flex items-center gap-3">
             {canSwitch && pools.length > 0 && (
-              <label className="inline-flex items-center gap-2 text-sm text-gray-400">
+              <label className="inline-flex items-center gap-2 text-[13px] text-gray-400">
                 渠道
-                <select
+                <Select
                   value={current?.pool_org ?? ""}
                   onChange={(e) => switchPool(e.target.value)}
                   disabled={!!busy}
                   aria-label="切换渠道"
-                  className="rounded-lg border border-gray-700 bg-gray-900 px-2 py-1.5 text-sm text-gray-200"
                 >
                   {!current && <option value="">{wanted}</option>}
                   {pools.map((p) => (
@@ -225,16 +225,13 @@ export default function FeaturedManagePage() {
                       {p.ready ? "" : "（未建好）"}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
             )}
-            <Link to="/skills" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200">
-              <ArrowLeft className="w-4 h-4" /> 返回列表
-            </Link>
             {ready && (
               <Link
                 to={`/upload?org=${encodeURIComponent(poolOrg)}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] rounded-lg bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700"
               >
                 <Upload className="w-4 h-4" /> 在精选里新建
               </Link>
@@ -258,7 +255,7 @@ export default function FeaturedManagePage() {
       )}
 
       {picking && (
-        <div className="mb-6 rounded-xl border border-gray-700 bg-gray-900 p-4">
+        <div className="mb-4 rounded-[10px] border border-gray-700 bg-gray-900 px-3.5 py-3">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-medium text-gray-200">收录一个 skill 到{poolLabel}精选</h2>
             <button onClick={() => setPicking(false)} aria-label="关闭" className="text-gray-500 hover:text-gray-300">
@@ -276,28 +273,28 @@ export default function FeaturedManagePage() {
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-gray-700">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-800/60 text-left text-xs text-gray-400">
+      <div className={tableWrapClass}>
+        <table className={tableClass}>
+          <thead className={theadClass}>
             <tr>
-              <th className="px-4 py-2 font-medium">Skill</th>
-              <th className="px-4 py-2 font-medium">来源</th>
-              <th className="px-4 py-2 font-medium">收录人</th>
-              <th className="px-4 py-2 font-medium">收录 / 更新时间</th>
-              <th className="px-4 py-2 font-medium">渠道预装</th>
-              <th className="px-4 py-2 font-medium text-right">操作</th>
+              <th className="px-3 py-2.5 font-semibold">Skill</th>
+              <th className="px-3 py-2.5 font-semibold">来源</th>
+              <th className="px-3 py-2.5 font-semibold">收录人</th>
+              <th className="px-3 py-2.5 font-semibold">收录 / 更新时间</th>
+              <th className="px-3 py-2.5 font-semibold whitespace-nowrap">渠道预装</th>
+              <th className="px-3 py-2.5 font-semibold text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-800">
             {items.map((it) => (
               <tr key={it.id} className="text-gray-200">
-                <td className="px-4 py-2">
+                <td className="px-3 py-2.5">
                   <Link to={skillLink(it.id)} className="hover:text-blue-300">
                     {it.display_name}
                   </Link>
                   <div className="text-xs text-gray-500">{it.name}</div>
                 </td>
-                <td className="px-4 py-2 text-gray-400">
+                <td className="px-3 py-2.5 text-gray-400">
                   {it.source_id ? (
                     <Link to={skillLink(it.source_id)} className="hover:text-blue-300">
                       收录自 {it.source_id}
@@ -306,12 +303,12 @@ export default function FeaturedManagePage() {
                     "直接新建"
                   )}
                 </td>
-                <td className="px-4 py-2 whitespace-nowrap">{it.curated_by ?? "—"}</td>
-                <td className="px-4 py-2 whitespace-nowrap text-gray-400">
+                <td className="px-3 py-2.5 whitespace-nowrap">{it.curated_by ?? "—"}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap text-gray-400">
                   {localTime(it.curated_at)}
                   {it.recurated_at && <div className="text-xs">重新收录 {localTime(it.recurated_at)}</div>}
                 </td>
-                <td className="px-4 py-2">
+                <td className="px-3 py-2.5 whitespace-nowrap">
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -321,10 +318,10 @@ export default function FeaturedManagePage() {
                       onChange={(e) => void run(it.id, () => setPreinstalled(poolOrg, it.name, e.target.checked))}
                       aria-label={`${it.display_name} 渠道预装`}
                     />
-                    <span className="text-xs text-gray-400">{it.preinstalled ? "预装" : "不预装"}</span>
+                    <span className="text-[13px] text-gray-400">{it.preinstalled ? "预装" : "不预装"}</span>
                   </label>
                 </td>
-                <td className="px-4 py-2 text-right whitespace-nowrap">
+                <td className="px-3 py-2.5 text-right whitespace-nowrap">
                   {busy === it.id && <Loader2 className="inline w-4 h-4 animate-spin text-gray-400 mr-2" />}
                   {it.can_recurate && (
                     <button

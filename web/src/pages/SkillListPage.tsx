@@ -104,7 +104,6 @@ function searchResultToSkillSummary(result: SearchResult): SkillSummary {
     install_count: result.install_count,
     call_count: result.call_count,
     has_flow: result.has_flow,
-    admin_view: result.admin_view,
     is_owner: result.is_owner,
     share_sources: result.share_sources,
   };
@@ -225,8 +224,6 @@ export default function SkillListPage() {
   // 精选=本渠道 pool org 的，组织=别人分享给我的。同一个 skill 只在一个页签出现。
   const [tenantMode, setTenantMode] = useState(false);
   const [serverHasShared, setServerHasShared] = useState(false);
-  const [isOrgAdmin, setIsOrgAdmin] = useState(false); // 组织管理员：亮「审计」「公司预装」入口
-  const [isPoolCurator, setIsPoolCurator] = useState(false); // 渠道管理员：亮「精选管理」入口
   // 租户模式下当前页签的 skill，由后端按页签筛好（首屏那份"全部的前 1000 条"精选一多，
   // 个人 / 组织就被挤没了）。没到之前先用首屏那份在前端切，到了就换。
   const [tabSkills, setTabSkills] = useState<{ tab: SkillTab; source: ShareSource | "all"; skills: SkillSummary[]; total: number } | null>(null);
@@ -300,8 +297,6 @@ export default function SkillListPage() {
         setOrgOptions(orgOptionsFromResponse(res));
         setTenantMode(!!res.tenant_mode);
         setServerHasShared(!!res.has_shared);
-        setIsOrgAdmin(!!res.is_org_admin);
-        setIsPoolCurator(!!res.is_pool_curator);
       })
       .catch(() => {
         // Fall back to orgs derived from skills (below)
@@ -576,51 +571,6 @@ export default function SkillListPage() {
                 {t.label}
               </button>
             ))}
-            {tenantMode && isOrgAdmin && (
-              <Link
-                to="/skills/audit"
-                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-                title="本公司 skill 的分享、转让、删除记录"
-              >
-                审计
-              </Link>
-            )}
-            {tenantMode && isOrgAdmin && (
-              <Link
-                to="/skills/company-presets"
-                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-                title="给本公司每个人自动装上的 skill"
-              >
-                公司预装
-              </Link>
-            )}
-            {tenantMode && isOrgAdmin && (
-              <Link
-                to="/skills/pending"
-                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-                title="原 owner 已离开公司、等你转让或删除的 skill"
-              >
-                待处理
-              </Link>
-            )}
-            {user && !isLocal && archiveDays > 0 && (
-              <Link
-                to="/skills/archived"
-                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-                title="删除的 skill 在这里保留一段时间，可以恢复"
-              >
-                已归档
-              </Link>
-            )}
-            {tenantMode && isPoolCurator && (
-              <Link
-                to="/skills/featured-manage"
-                className="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-gray-50 hover:bg-gray-800 transition-colors"
-                title="收录、删除本渠道精选，设渠道预装"
-              >
-                精选管理
-              </Link>
-            )}
             {!tenantMode && (
             <button
               onClick={() => setOrgFilter("all")}
@@ -701,6 +651,16 @@ export default function SkillListPage() {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0 ml-3">
+            {/* 我删掉的 skill：只在「个人」页签露一个小入口（管理员管的公司 / 渠道的在「Skill 管理」里） */}
+            {user && !isLocal && archiveDays > 0 && (!tenantMode || effectiveTab === "mine") && (
+              <Link
+                to="/skills/archived"
+                className="shrink-0 text-[13px] text-gray-500 underline decoration-dotted underline-offset-4 hover:text-gray-300"
+                title="删除的 skill 在这里保留一段时间，可以恢复"
+              >
+                已删除（可恢复）
+              </Link>
+            )}
             {/* 搜索（小，置于过滤条右侧，按 .pen） */}
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />

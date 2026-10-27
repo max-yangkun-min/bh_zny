@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { ArrowLeft, Loader2, Search } from "lucide-react";
+import { Loader2, Search } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import { tableClass, tableWrapClass, theadClass } from "../components/pageStyles";
 import { fetchSkillAudit } from "../api/client";
 import type { SkillAuditEntry } from "../api/types";
 
@@ -101,11 +101,6 @@ export default function SkillAuditPage() {
       <PageHeader
         title="Skill 审计"
         subtitle="本公司 skill 的新建、分享、撤回、转让、删除，以及被拒绝的尝试"
-        action={
-          <Link to="/skills" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200">
-            <ArrowLeft className="w-4 h-4" /> 返回列表
-          </Link>
-        }
       />
 
       <form
@@ -118,16 +113,16 @@ export default function SkillAuditPage() {
           else setSkillName(next);
         }}
       >
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-500" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="按 skill 名字筛（精确）"
-            className="w-full bg-gray-800 border border-gray-700 rounded-lg pl-9 pr-3 py-2 text-sm text-gray-100 placeholder:text-gray-600"
+            className="w-56 rounded-lg border border-gray-700 bg-gray-900 py-1.5 pl-8 pr-3 text-[13px] text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
           />
         </div>
-        <button type="submit" className="px-3 py-2 text-sm rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700">
+        <button type="submit" className="px-3 py-1.5 text-[13px] rounded-lg bg-gray-900 hover:bg-gray-800 text-gray-200 border border-gray-700">
           筛选
         </button>
       </form>
@@ -138,32 +133,32 @@ export default function SkillAuditPage() {
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-gray-700">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-800/60 text-left text-xs text-gray-400">
+      <div className={tableWrapClass}>
+        <table className={tableClass}>
+          <thead className={theadClass}>
             <tr>
-              <th className="px-4 py-2 font-medium">时间</th>
-              <th className="px-4 py-2 font-medium">谁</th>
-              <th className="px-4 py-2 font-medium">动作</th>
-              <th className="px-4 py-2 font-medium">Skill</th>
-              <th className="px-4 py-2 font-medium">结果</th>
-              <th className="px-4 py-2 font-medium">说明</th>
+              <th className="px-3 py-2.5 font-semibold">时间</th>
+              <th className="px-3 py-2.5 font-semibold">谁</th>
+              <th className="px-3 py-2.5 font-semibold">动作</th>
+              <th className="px-3 py-2.5 font-semibold">Skill</th>
+              <th className="px-3 py-2.5 font-semibold">结果</th>
+              <th className="px-3 py-2.5 font-semibold">说明</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-800">
             {entries.map((e) => (
               <tr key={e.id} className="text-gray-200">
-                <td className="px-4 py-2 whitespace-nowrap text-gray-400" title={e.at}>{localTime(e.at)}</td>
-                <td className="px-4 py-2 whitespace-nowrap">
+                <td className="px-3 py-2.5 whitespace-nowrap text-gray-400" title={e.at}>{localTime(e.at)}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">
                   {e.actor === "system" ? "系统" : e.actor}
                   {e.on_behalf && <span className="ml-1.5 rounded-full bg-blue-500/10 px-1.5 py-px text-[10px] text-blue-300">代行</span>}
                 </td>
-                <td className="px-4 py-2 whitespace-nowrap">{ACTION_LABEL[e.action] ?? e.action}</td>
-                <td className="px-4 py-2 whitespace-nowrap">{e.skill_name}</td>
-                <td className={`px-4 py-2 whitespace-nowrap ${RESULT_LABEL[e.result]?.cls ?? ""}`}>
+                <td className="px-3 py-2.5 whitespace-nowrap">{ACTION_LABEL[e.action] ?? e.action}</td>
+                <td className="px-3 py-2.5 whitespace-nowrap">{e.skill_name}</td>
+                <td className={`px-3 py-2.5 whitespace-nowrap ${RESULT_LABEL[e.result]?.cls ?? ""}`}>
                   {RESULT_LABEL[e.result]?.text ?? e.result}
                 </td>
-                <td className="px-4 py-2 text-gray-400 max-w-md truncate" title={JSON.stringify(e.detail)}>
+                <td className="px-3 py-2.5 text-gray-400 max-w-md truncate" title={JSON.stringify(e.detail)}>
                   {describe(e)}
                 </td>
               </tr>

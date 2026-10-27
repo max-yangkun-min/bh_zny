@@ -358,6 +358,80 @@ async def test_pending_list_shows_only_unhandled_for_org_admin(env, monkeypatch)
     assert exc.value.status_code == 403
 
 
+async def test_company_overview_lists_every_company_skill_with_owner_and_scopes(env, monkeypatch):
+    s, g = env.session, env.gitea
+    for rid, name in ((7, "skill--memo"), (8, "skill--left"), (9, "skill--old"), (10, "software-x")):
+        g.add(_repo(rid, CO, name))
+    s.add(SkillOwner(repo_id=7, skill_org=CO, skill_name="memo", owner_user_id="u1", origin="org"))
+    s.add(SkillOwner(repo_id=8, skill_org=CO, skill_name="left", owner_user_id="departed:u1", origin="org"))
+    s.add(SkillScope(repo_id=7, skill_org=CO, skill_name="memo", scope_type="team", scope_id="t1",
+                     permission="write", granted_by="u1"))
+    s.add(SkillScope(repo_id=7, skill_org=CO, skill_name="memo", scope_type="org", scope_id="o28",
+                     permission="read", granted_by="u1"))
+    await s.commit()
+
+    async def _admin(access, *, fresh):
+        return CO
+
+    async def _teams(ids):
+        return {"t1": "验证小组"}
+
+    async def _read_token(access, org, *, fresh=False):
+        return token["value"]
+
+    token = {"value": None}
+    monkeypatch.setattr(sharing_api.skill_authz, "require_org_admin", _admin)
+    monkeypatch.setattr(sharing_api.skill_authz, "admin_read_token", _read_token)
+    monkeypatch.setattr(sharing_api.bo_directory, "team_names", _teams)
+    # bo 没给出有效答复（令牌还写着组织管理员）：不能拿 admin token 列全公司
+    with pytest.raises(HTTPException) as exc:
+        await sharing_api.company_overview(access=SimpleNamespace(client=g), session=s)
+    assert exc.value.status_code == 403
+    token["value"] = "ADMIN"
+    out = await sharing_api.company_overview(access=SimpleNamespace(client=g), session=s)
+    by_id = {e.skill_id: e for e in out.entries}
+    assert set(by_id) == {f"{CO}/memo", f"{CO}/left", f"{CO}/old"}  # 不是 skill 仓库的不列
+    memo = by_id[f"{CO}/memo"]
+    assert memo.owner == "zhang" and not memo.owner_left
+    assert [(x.scope_type, x.name, x.permission) for x in memo.scopes] == [("org", None, "read"), ("team", "验证小组", "write")]
+    assert by_id[f"{CO}/left"].owner == "zhang" and by_id[f"{CO}/left"].owner_left
+    assert by_id[f"{CO}/old"].owner is None and by_id[f"{CO}/old"].scopes == []
+
+    # 翻页中途 Gitea 出错：报错，不能把残缺的清单当成全公司
+    async def _boom(org, *, token, page=1, limit=50):
+        raise GiteaError(503, "down")
+
+    g.list_repos_in_org = _boom
+    with pytest.raises(HTTPException) as exc:
+        await sharing_api.company_overview(access=SimpleNamespace(client=g), session=s)
+    assert exc.value.status_code == 503
+
+
+async def test_admin_roles_counts_pending_only_for_org_admins(env, monkeypatch):
+    s = env.session
+    s.add(SkillOwner(repo_id=7, skill_org=CO, skill_name="s7", owner_user_id="departed:u1", origin="org"))
+    s.add(SkillDeparture(repo_id=7, company_org=CO, skill_name="s7", former_owner_user_id="u1", copied=True))
+    await s.commit()
+
+    async def _admin(access, *, fresh):
+        return CO
+
+    async def _not_curator(access, org=None, *, fresh):
+        return False
+
+    monkeypatch.setattr(sharing_api.skill_authz, "require_org_admin", _admin)
+    monkeypatch.setattr(sharing_api.pool_featured, "is_curator", _not_curator)
+    monkeypatch.setattr(sharing_api.pool_featured, "is_platform_curator", lambda access: False)
+    admin = SimpleNamespace(is_authenticated=True, tenant=SimpleNamespace(org_id="o28", is_org_admin=True))
+    out = await sharing_api.admin_roles(access=admin, session=s)
+    assert (out.org_admin, out.pool_curator, out.pending) == (True, False, 1)
+    member = SimpleNamespace(is_authenticated=True, tenant=SimpleNamespace(org_id="o28", is_org_admin=False))
+    out = await sharing_api.admin_roles(access=member, session=s)
+    assert (out.org_admin, out.pool_curator, out.pending) == (False, False, 0)
+    out = await sharing_api.admin_roles(access=SimpleNamespace(is_authenticated=False), session=s)
+    assert (out.org_admin, out.pool_curator, out.pending) == (False, False, 0)
+
+
 async def test_transfer_demotion_maps_departed_placeholder_to_former_owner(monkeypatch):
     seen = []
 

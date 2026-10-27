@@ -45,17 +45,6 @@ interface Props {
 export const FLOW_HINT =
   "这个技能按固定流程执行：步骤事先编排好，运行中不会即兴发挥，也不会中途问你";
 
-function AdminViewTag() {
-  return (
-    <span
-      title="没有分享给你，你以组织管理员身份可以查看、转让或删除"
-      className="shrink-0 relative z-10 text-xs text-gray-500"
-    >
-      管理员可见
-    </span>
-  );
-}
-
 export default function SkillCard({ skill, query = "", rank, listView, showShareSources = false }: Props) {
   const [org, ...nameParts] = skill.id.split("/");
   const name = nameParts.join("/");
@@ -80,9 +69,7 @@ export default function SkillCard({ skill, query = "", rank, listView, showShare
   // 次行）。后端已拆分：display_name=首行，description=简介。
   const displayName = skill.display_name?.trim() || skill.name;
   const subtitle = skill.description?.trim() || "";
-  // 组织管理员靠 admin token 才看得到的（没分享给他）：装用他自己的 PAT 必失败，不亮安装
-  const adminView = Boolean(skill.admin_view);
-  const showAssistantInstallHint = !installed && !animating && !isLocal && !adminView;
+  const showAssistantInstallHint = !installed && !animating && !isLocal;
 
   async function handleInstall() {
     if (animating) return;
@@ -146,8 +133,7 @@ export default function SkillCard({ skill, query = "", rank, listView, showShare
         }`}>
           {orgLabel}
         </span>
-        {adminView && <AdminViewTag />}
-        {user && !isLocal && !adminView && (
+        {user && !isLocal && (
           <div className="shrink-0 relative z-10">
             <WaveInstallButton
               variant="compact"
@@ -224,9 +210,7 @@ export default function SkillCard({ skill, query = "", rank, listView, showShare
           <Activity className="h-3.5 w-3.5" />
           {callsLabel(calls)}
         </span>
-        {adminView ? (
-          <AdminViewTag />
-        ) : user && !isLocal ? (
+        {user && !isLocal ? (
           <WaveInstallButton
             variant="compact"
             installed={installed}

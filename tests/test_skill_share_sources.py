@@ -72,14 +72,12 @@ async def test_source_filter_precedes_list_pagination_and_search_limit(env, monk
     async def shared(*a, **kw): return [(repo(10), "sender"), (repo(11), "sender")] if source == "direct" else []
     async def owners(*a, **kw): return {}
     async def stars(*a, **kw): return set()
-    async def admin(*a, **kw): return set()
     async def counts(*a, **kw): return {}
     monkeypatch.setattr(skills, "fetch_repos_for_listing", fetch)
     monkeypatch.setattr(skills, "_skill_presets_for", presets)
     monkeypatch.setattr(skills, "_shared_to_me_repos", shared)
     monkeypatch.setattr(skills, "_owners_for", owners)
     monkeypatch.setattr(skills, "_maybe_starred_ids", stars)
-    monkeypatch.setattr(skills, "_company_repos_for_org_admin", admin)
     monkeypatch.setattr(skills.skill_stats, "call_counts", counts)
     monkeypatch.setattr(skills.gitea_service, "preset_skill_rank", lambda: {})
     got = await skills.list_skills(Response(), offset=0, limit=1, org=None, tab="shared", share_source=source,
@@ -89,7 +87,7 @@ async def test_source_filter_precedes_list_pagination_and_search_limit(env, monk
     if source == "direct":
         assert got.skills[0].shared_by == "sender"  # 已通过别的权限可见的也必须保留直接分享分类
     found = await skills.search_skills(q="分享筛选", limit=1, installed_only=False, candidates=None,
-                                      include_admin_view=False, tab="shared", share_source=source,
+                                      tab="shared", share_source=source,
                                       access=access, session=session)
     assert found.total == 2 and len(found.results) == 1
     assert source in found.results[0].share_sources

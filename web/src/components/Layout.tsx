@@ -8,6 +8,8 @@ import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
 import { useConfig } from "../config/ConfigContext";
+import { fetchSkillAdminRoles } from "../api/client";
+import type { SkillAdminRoles } from "../api/types";
 
 const NAV: {
   to: string;
@@ -51,6 +53,14 @@ export default function Layout({ children }: { children: ReactNode }) {
   const [showMigration, setShowMigration] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  // 侧栏「Skill 管理」：组织管理员 / 渠道管理员才有。拿不到就不亮，不影响别的
+  // ponytail: 只在登录后取一次，处理完待处理红点要刷新页面才消失；要即时就在管理页里回写
+  const [skillAdmin, setSkillAdmin] = useState<SkillAdminRoles | null>(null);
+  useEffect(() => {
+    if (!user || isLocal) return;
+    fetchSkillAdminRoles().then(setSkillAdmin).catch(() => setSkillAdmin(null));
+  }, [user, isLocal]);
+  const showSkillAdmin = !!skillAdmin && (skillAdmin.org_admin || skillAdmin.pool_curator);
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
   const brandName = branding.name || "Blade Hub";
   const brandSubtitle = branding.subtitle || "能力中心";
@@ -129,12 +139,26 @@ export default function Layout({ children }: { children: ReactNode }) {
             </NavLink>
           ))}
 
-          {/* 管理分组——仅平台管理员（bo is_admin）可见，按设计图 */}
+          {/* 管理分组：Skill 管理（组织 / 渠道管理员）+ 全局看板（平台管理员） */}
+          {(user?.is_admin || showSkillAdmin) && (
+            <div className="mt-3 mb-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500">
+              管理
+            </div>
+          )}
+          {showSkillAdmin && (
+            <NavLink
+              to="/skill-admin"
+              className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
+            >
+              <Settings2 className="w-[17px] h-[17px] shrink-0" />
+              <span className="flex-1">Skill 管理</span>
+              {skillAdmin.pending > 0 && (
+                <span className="h-2 w-2 rounded-full bg-red-500" title={`${skillAdmin.pending} 个待处理`} aria-label={`${skillAdmin.pending} 个待处理`} />
+              )}
+            </NavLink>
+          )}
           {user?.is_admin && (
             <>
-              <div className="mt-3 mb-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500">
-                管理
-              </div>
               <NavLink
                 to="/global-dashboard"
                 className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
@@ -281,6 +305,16 @@ export default function Layout({ children }: { children: ReactNode }) {
                 {beta ? <BetaBadge /> : null}
               </NavLink>
             ))}
+            {showSkillAdmin && (
+              <NavLink
+                to="/skill-admin"
+                onClick={() => setMobileOpen(false)}
+                className={({ isActive }) => `${navBase} ${isActive ? navActive : navInactive}`}
+              >
+                <Settings2 className="w-[17px] h-[17px] shrink-0" />
+                <span>Skill 管理</span>
+              </NavLink>
+            )}
             {authEnabled && user && (
               <button
                 type="button"

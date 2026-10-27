@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
@@ -27,17 +28,17 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import skill_archive, skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
+from .. import pool_featured, skill_archive, skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
 from ..auth import bo_directory
 from ..auth.bo_directory import DirectoryUnavailable, Memberships
 from ..auth.db import get_user_db
 from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
-from ..gitea.access import SkillsAccess, require_login, require_skills_write
+from ..gitea.access import SkillsAccess, get_skills_access, require_login, require_skills_write
 from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.models import GiteaRepo
-from ..skill_acl_models import SkillAudit, SkillDeparture, SkillOwner
+from ..skill_acl_models import SkillAudit, SkillDeparture, SkillOwner, SkillScope
 from ..skill_share_models import SkillShare
 from ..skill_scopes import ScopeError
 from .skills import _validate_path_component
@@ -260,6 +261,131 @@ class PendingListResponse(BaseModel):
     entries: list[PendingEntry]
 
 
+async def _live_pending(session: AsyncSession, company: str) -> list[SkillDeparture]:
+    """还没人接手的待处理：登记仍是 departed:<原 owner>，且不在归档区（删进归档区的详情页打不开，恢复后自然回来）。"""
+    deps = (await session.exec(
+        select(SkillDeparture).where(SkillDeparture.company_org == company.lower()).order_by(SkillDeparture.created_at.desc())
+    )).all()
+    owners = dict((await session.exec(
+        select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_([d.repo_id for d in deps] or [-1]))
+    )).all())
+    archived = await skill_archive.archived_repo_ids(session, [d.repo_id for d in deps])
+    return [d for d in deps if owners.get(d.repo_id) == skill_lifecycle.departed(d.former_owner_user_id)
+            and d.repo_id not in archived]
+
+
+class AdminRolesResponse(BaseModel):
+    org_admin: bool  # 本公司组织管理员：「Skill 管理 → 本公司」
+    pool_curator: bool  # 渠道管理员 / 平台管理员：「Skill 管理 → 本渠道」
+    pending: int  # 本公司待处理条数，侧栏红点用；不是组织管理员时为 0
+
+
+@router.get("/admin-roles", response_model=AdminRolesResponse)
+async def admin_roles(
+    access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
+):
+    """侧栏要不要亮「Skill 管理」、亮哪几块。只给展示：bo 答不上来时按令牌，各管理接口自己再判。
+
+    用带 PAT 的身份（不是 require_login）：渠道管理员的判定要 can_write，和精选管理接口同一套。"""
+    org_admin, pending = False, 0
+    if not access.is_authenticated:
+        return AdminRolesResponse(org_admin=False, pool_curator=False, pending=0)
+    if access.tenant.org_id and access.tenant.is_org_admin:
+        try:
+            company = await skill_authz.require_org_admin(access, fresh=False)
+        except HTTPException:
+            pass
+        else:
+            org_admin = True
+            pending = len(await _live_pending(session, company))
+    try:
+        curator = await pool_featured.is_curator(access, fresh=False)
+    except HTTPException:
+        curator = False
+    return AdminRolesResponse(org_admin=org_admin, pool_curator=curator or pool_featured.is_platform_curator(access), pending=pending)
+
+
+class CompanySkillScope(BaseModel):
+    scope_type: str  # team | org
+    name: str | None  # Team 名取不到时为 None，前端显示「小组」
+    permission: str  # read | write
+
+
+class CompanySkillEntry(BaseModel):
+    skill_id: str  # 公司 org/对外名，详情页路径
+    display_name: str
+    owner: str | None  # bh 用户名；没登记的老 skill 为 None
+    owner_left: bool  # 原 owner 已离开公司（待处理）
+    scopes: list[CompanySkillScope]
+    install_count: int
+    updated_at: str | None
+
+
+class CompanySkillsResponse(BaseModel):
+    entries: list[CompanySkillEntry]
+
+
+@router.get("/company-overview", response_model=CompanySkillsResponse)
+async def company_overview(
+    access: SkillsAccess = Depends(require_login),
+    session: AsyncSession = Depends(get_session),
+):
+    """本公司全部 skill（含没分享给管理员的）：所有者、分享范围、安装数。只有本公司组织管理员能看。
+
+    只读：用 admin token 列公司 org，转让 / 删除仍在详情页走原来的判定。
+    """
+    company = await skill_authz.require_org_admin(access, fresh=False)
+    # 要动用 admin token 列全公司：和详情页代读同一道关，只认 bo 的有效答复（不信令牌、不沿用 bo 故障期的旧答复）
+    admin_token = await skill_authz.admin_read_token(access, company)
+    if not admin_token:
+        raise HTTPException(status_code=403, detail="暂时无法确认你是本公司的组织管理员，请稍后再试")
+    # 不用 paginate：它遇到 Gitea 出错会吞掉、返回已拿到的部分，这里会把残缺清单当成全公司
+    repos: list[GiteaRepo] = []
+    try:
+        for page in range(1, 1000):
+            batch = await access.client.list_repos_in_org(company, token=admin_token, page=page, limit=50)
+            repos += batch
+            if len(batch) < 50:
+                break
+    except GiteaNotFound:
+        repos = []  # 公司 org 还没投影出来：确实一个都没有
+    except GiteaError:
+        logger.warning("组织管理员列公司 org %s 失败", company, exc_info=True)
+        raise HTTPException(status_code=503, detail="暂时无法读取本公司 skill，请稍后再试")
+    repos = [r for r in repos if gitea_service.is_skill_repo(r.name)]
+    ids = [r.id for r in repos] or [-1]
+    owners = dict((await session.exec(
+        select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_(ids))
+    )).all())
+    scope_rows = (await session.exec(select(SkillScope).where(SkillScope.repo_id.in_(ids)))).all()
+    team_names = await bo_directory.team_names([s.scope_id for s in scope_rows if s.scope_type == "team"])
+    by_repo: dict[int, list[CompanySkillScope]] = {}
+    for s in scope_rows:
+        by_repo.setdefault(s.repo_id, []).append(CompanySkillScope(
+            scope_type=s.scope_type, permission=s.permission,
+            name=None if s.scope_type == "org" else team_names.get(s.scope_id.lower()),
+        ))
+    uids = {skill_lifecycle.former_owner(o) or o for o in owners.values()}
+    names = get_user_db().usernames_by_ids(list(uids))
+    entries = []
+    for r in sorted(repos, key=lambda r: r.updated_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
+        raw = owners.get(r.id)
+        left = skill_lifecycle.former_owner(raw)
+        uid = left or raw
+        name = gitea_service.public_skill_name(r.name)
+        entries.append(CompanySkillEntry(
+            skill_id=f"{company}/{name}",
+            display_name=gitea_service.split_repo_description(r.description, fallback=name)[0],
+            owner=names.get(uid, uid) if uid else None,
+            owner_left=left is not None,
+            scopes=sorted(by_repo.get(r.id, []), key=lambda s: s.scope_type != "org"),  # 全公司排前
+            install_count=r.stars_count,
+            updated_at=r.updated_at.isoformat() if r.updated_at else None,
+        ))
+    return CompanySkillsResponse(entries=entries)
+
+
 @router.get("/pending", response_model=PendingListResponse)
 async def list_pending(
     access: SkillsAccess = Depends(require_login),
@@ -270,15 +396,7 @@ async def list_pending(
     组织管理员在详情页代行转让或删除；转让后登记换成接手的人，这里就不再列。只读、不碰 Gitea。
     """
     company = await skill_authz.require_org_admin(access, fresh=False)
-    deps = (await session.exec(
-        select(SkillDeparture).where(SkillDeparture.company_org == company.lower()).order_by(SkillDeparture.created_at.desc())
-    )).all()
-    owners = dict((await session.exec(
-        select(SkillOwner.repo_id, SkillOwner.owner_user_id).where(SkillOwner.repo_id.in_([d.repo_id for d in deps] or [-1]))
-    )).all())
-    archived = await skill_archive.archived_repo_ids(session, [d.repo_id for d in deps])
-    live = [d for d in deps if owners.get(d.repo_id) == skill_lifecycle.departed(d.former_owner_user_id)
-            and d.repo_id not in archived]  # 删进归档区的不列：详情页打不开，恢复后自然回来
+    live = await _live_pending(session, company)
     names = get_user_db().usernames_by_ids([d.former_owner_user_id for d in live])
     return PendingListResponse(entries=[
         PendingEntry(

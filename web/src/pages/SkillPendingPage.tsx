@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import { tableClass, tableWrapClass, theadClass } from "../components/pageStyles";
 import { fetchPendingSkills } from "../api/client";
 import type { PendingSkillEntry } from "../api/types";
 
@@ -40,11 +41,6 @@ export default function SkillPendingPage() {
       <PageHeader
         title="待处理的 Skill"
         subtitle="原 owner 已离开公司、分享过的 skill 留在公司，没人能改。点进去转让给同事，或者删除"
-        action={
-          <Link to="/skills" className="inline-flex items-center gap-1.5 text-sm text-gray-400 hover:text-gray-200">
-            <ArrowLeft className="w-4 h-4" /> 返回列表
-          </Link>
-        }
       />
       {error && (
         <div role="alert" className="mb-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm">
@@ -54,14 +50,14 @@ export default function SkillPendingPage() {
           </button>
         </div>
       )}
-      <div className="overflow-x-auto rounded-xl border border-gray-700">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-800/60 text-left text-xs text-gray-400">
+      <div className={tableWrapClass}>
+        <table className={tableClass}>
+          <thead className={theadClass}>
             <tr>
-              <th className="px-4 py-2 font-medium">Skill</th>
-              <th className="px-4 py-2 font-medium">原 owner</th>
-              <th className="px-4 py-2 font-medium">离开时间</th>
-              <th className="px-4 py-2 font-medium">他的副本</th>
+              <th className="px-3 py-2.5 font-semibold">Skill</th>
+              <th className="px-3 py-2.5 font-semibold">原 owner</th>
+              <th className="px-3 py-2.5 font-semibold">离开时间</th>
+              <th className="px-3 py-2.5 font-semibold">他的副本</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-800">
@@ -69,7 +65,7 @@ export default function SkillPendingPage() {
               const [org, name] = e.skill_id.split("/");
               return (
                 <tr key={e.skill_id} className="text-gray-200">
-                  <td className="px-4 py-2 whitespace-nowrap">
+                  <td className="px-3 py-2.5 whitespace-nowrap">
                     <Link
                       to={`/skills/${encodeURIComponent(org)}/${encodeURIComponent(name)}`}
                       className="text-blue-400 hover:text-blue-300"
@@ -77,9 +73,9 @@ export default function SkillPendingPage() {
                       {e.skill_name}
                     </Link>
                   </td>
-                  <td className="px-4 py-2 whitespace-nowrap">{e.former_owner}</td>
-                  <td className="px-4 py-2 whitespace-nowrap text-gray-400" title={e.since}>{localTime(e.since)}</td>
-                  <td className="px-4 py-2 whitespace-nowrap text-gray-400">{e.copied ? "已送到" : e.copy_error === "no_gitea_account" ? "未送到：他没有 Gitea 账号" : "送达中"}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap">{e.former_owner}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-gray-400" title={e.since}>{localTime(e.since)}</td>
+                  <td className="px-3 py-2.5 whitespace-nowrap text-gray-400">{e.copied ? "已送到" : e.copy_error === "no_gitea_account" ? "未送到：他没有 Gitea 账号" : "送达中"}</td>
                 </tr>
               );
             })}

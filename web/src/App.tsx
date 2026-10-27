@@ -1,4 +1,4 @@
-import { Outlet, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AuthGuard from "./components/AuthGuard";
 import Layout from "./components/Layout";
 import AgentDetailPage from "./pages/AgentDetailPage";
@@ -26,6 +26,7 @@ import FeaturedManagePage from "./pages/FeaturedManagePage";
 import CompanyPresetPage from "./pages/CompanyPresetPage";
 import SkillPendingPage from "./pages/SkillPendingPage";
 import SkillArchivePage from "./pages/SkillArchivePage";
+import SkillAdminPage, { CompanySkillsPage } from "./pages/SkillAdminPage";
 import SoftwareFactoryDetailPage from "./pages/SoftwareFactoryDetailPage";
 import SoftwareFactoryListPage from "./pages/SoftwareFactoryListPage";
 import SoftwareFactoryUploadPage from "./pages/SoftwareFactoryUploadPage";
@@ -37,6 +38,12 @@ import RegistryMarketListPage from "./pages/RegistryMarketListPage";
 import RegistryDetailPage from "./pages/RegistryDetailPage";
 import HookBuilderPage from "./pages/HookBuilderPage";
 import { HOOK_KIND, PLUGIN_KIND } from "./registryKinds";
+
+/** 管理页搬进「Skill 管理」之前的老地址：带着查询串跳过去（精选管理靠 ?pool= 记渠道） */
+function Moved({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate replace to={to + search} />;
+}
 
 function AppShell() {
   return (
@@ -56,11 +63,21 @@ export default function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/global-dashboard" element={<DashboardPage />} />
           <Route path="/skills" element={<SkillListPage />} />
-          <Route path="/skills/audit" element={<SkillAuditPage />} />
-          <Route path="/skills/featured-manage" element={<FeaturedManagePage />} />
-          <Route path="/skills/company-presets" element={<CompanyPresetPage />} />
-          <Route path="/skills/pending" element={<SkillPendingPage />} />
+          <Route path="/skills/audit" element={<Moved to="/skill-admin/audit" />} />
+          <Route path="/skills/featured-manage" element={<Moved to="/skill-admin/featured" />} />
+          <Route path="/skills/company-presets" element={<Moved to="/skill-admin/company-presets" />} />
+          <Route path="/skills/pending" element={<Moved to="/skill-admin/pending" />} />
           <Route path="/skills/archived" element={<SkillArchivePage />} />
+          <Route path="/skill-admin" element={<SkillAdminPage />}>
+            <Route path="company" element={<CompanySkillsPage />} />
+            <Route path="pending" element={<SkillPendingPage />} />
+            <Route path="company-presets" element={<CompanyPresetPage />} />
+            <Route path="audit" element={<SkillAuditPage />} />
+            {/* 两个「已删除」是同一个组件换 scope：给不同 key，互相切换时重新加载 */}
+            <Route path="company-archived" element={<SkillArchivePage key="company" scope="company" />} />
+            <Route path="featured" element={<FeaturedManagePage />} />
+            <Route path="pool-archived" element={<SkillArchivePage key="pool" scope="pool" />} />
+          </Route>
           <Route path="/upload" element={<UploadPage />} />
           <Route path="/skills/:org/:name" element={<SkillDetailPage />} />
           <Route path="/solutions" element={<SolutionListPage />} />

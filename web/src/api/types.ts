@@ -18,7 +18,6 @@ export interface SkillSummary {
   category?: string | null;
   share_sources?: ShareSource[];
   shared_by?: string | null; // 非空 = 别人分享给我的，值为分享者用户名
-  admin_view?: boolean; // 组织管理员靠 admin token 才看得到的本公司 skill（没分享给他）：不亮安装
   updated_at?: string | null; // Gitea repo 最后更新时间
   install_count?: number; // = Gitea stars（star==安装），「安装数」
   call_count?: number; // 累计调用量（getcontent 命中数）
@@ -63,8 +62,6 @@ export interface OrgListResponse {
   org_options?: OrgOption[];
   tenant_mode?: boolean; // 新令牌（带渠道）：列表页用「个人 / 精选 / 组织」三页签代替 org chip
   has_shared?: boolean; // 有人点对点分享给我（后端查表，不受列表分页截断影响）
-  is_org_admin?: boolean; // 本公司的组织管理员：列表页亮出「审计」「公司预装」入口
-  is_pool_curator?: boolean; // 本渠道的渠道管理员：列表页亮出「精选管理」入口
 }
 
 /** 渠道精选里的一项（精选管理页）。 */
@@ -165,7 +162,6 @@ export interface SearchResult {
   category?: string | null;
   install_count?: number;
   call_count?: number;
-  admin_view?: boolean; // 组织管理员靠 admin token 才看得到的本公司 skill：不亮安装
 }
 
 export interface SearchResponse {
@@ -300,6 +296,26 @@ export interface PendingSkillEntry {
   copied: boolean;
   /** 副本送不了的原因（如 no_gitea_account）；仍算没送到，条件满足后接着送 */
   copy_error?: string | null;
+}
+
+/** 侧栏「Skill 管理」亮哪几块；pending = 本公司待处理条数（红点） */
+export interface SkillAdminRoles {
+  org_admin: boolean;
+  pool_curator: boolean;
+  pending: number;
+}
+
+/** 「Skill 管理 → 全部 Skill」一行：本公司的 skill，含没分享给管理员的 */
+export interface CompanySkillEntry {
+  skill_id: string;
+  display_name: string;
+  /** 没登记的老 skill 为 null */
+  owner: string | null;
+  /** 原所有者已离开公司（在「待处理」里） */
+  owner_left: boolean;
+  scopes: { scope_type: "team" | "org"; name: string | null; permission: "read" | "write" }[];
+  install_count: number;
+  updated_at: string | null;
 }
 
 /** 已归档（删除后期限内可恢复）的 skill */
