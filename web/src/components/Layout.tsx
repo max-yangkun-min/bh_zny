@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useSearchParams } from "react-router-dom";
 import { Bot, BookOpen, Database, DatabaseBackup, Factory, HardDrive, LayoutDashboard, LayoutGrid, LogOut, Menu, Moon, PieChart, Settings2, Store, Sun, Wrench, X, Puzzle, Webhook } from "lucide-react";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
@@ -38,6 +38,22 @@ const BetaBadge = () => (
 );
 
 export default function Layout({ children }: { children: ReactNode }) {
+  const [searchParams] = useSearchParams();
+  const embedRequested = searchParams.get("embed") === "1";
+  // Keep the iframe layout when a client-side link omits the entry parameter.
+  const [embeddedEntry] = useState(() => embedRequested && window.self !== window.top);
+  if (embeddedEntry || embedRequested) {
+    return (
+      <main className="min-h-screen w-full bg-gray-950 px-4 sm:px-6 lg:px-8 py-8">
+        {children}
+      </main>
+    );
+  }
+
+  return <StandardLayout>{children}</StandardLayout>;
+}
+
+function StandardLayout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const { branding } = useConfig();
   const navigate = useNavigate();
