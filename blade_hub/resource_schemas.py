@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class CreateResourceRequest(BaseModel):
@@ -52,6 +52,7 @@ class TestResourceRequest(BaseModel):
     # 只测已存资源（读库解密 secret、结果落库）。注册前预检（传 config）暂未做——
     # 见 adversarial-review：匿名 config 分支=未鉴权 SSRF，且没接进任何注册页，故删。
     id: int
+    test_message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)] | None = None
 
 
 class TestResourceResult(BaseModel):
@@ -63,6 +64,13 @@ class TestResourceResult(BaseModel):
     latency_ms: float
     # 服务端落库后的时间——前端用它更新徽章，避免客户端时钟漂移/未截断 message。
     tested_at: str
+    reply: str | None = None
+
+
+class A2AMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 
 class ResourceListResponse(BaseModel):

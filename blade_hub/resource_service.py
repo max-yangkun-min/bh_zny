@@ -9,8 +9,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
+from .resource_a2a import prepare_config as prepare_a2a_config
 from .resource_models import Resource
 from .secret_keys import merge_secrets, split_secrets
 from .tool_endpoints import prepare_tool_config
@@ -70,6 +72,8 @@ async def create_resource(
         request_config = prepare_tool_config(
             request_subtype, request_config, name=request_name, description=request_description
         )
+    elif (request_type, request_subtype) == ("agent", "a2a"):
+        request_config = prepare_a2a_config(request_config)
     config, secrets = split_secrets(request_config)
 
     resource = Resource(
@@ -193,12 +197,14 @@ async def update_resource(
         )
 
     if config is not None:
+        is_a2a = (resource.type, resource.subtype) == ("agent", "a2a")
         if resource.type == "tool":
             config = prepare_tool_config(
                 resource.subtype, config, name=resource.name, description=resource.description
             )
+        elif is_a2a:
+            config = prepare_a2a_config(config)
         new_config, new_secrets = split_secrets(config)
-        resource.config_json = json.dumps(new_config)
         # PUT 语义：submitted config 是新的完整副本，新 secrets 整体替换旧的。
         # 但前端「masked 显示」惯例需保留：value 含 **** 表示用户没改这字段，
         # 沿用旧值；value 是新明文则覆盖；旧 secret key 不在新 secrets 里则删除
@@ -212,6 +218,11 @@ async def update_resource(
                 # else: 占位符但无旧值 = 用户清空，跳过（不存任何值）
             else:
                 rebuilt_secrets[key] = value
+        if is_a2a and (new_config != _safe_json_loads(resource.config_json) or rebuilt_secrets != existing_secrets):
+            for field in ("last_tested_at", "last_test_ok", "last_test_level", "last_test_msg"):
+                setattr(resource, field, None)
+                flag_modified(resource, field)
+        resource.config_json = json.dumps(new_config)
         resource.secrets_json = json.dumps(rebuilt_secrets)
 
     resource.updated_at = _utcnow_iso()

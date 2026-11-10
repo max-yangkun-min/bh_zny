@@ -16,11 +16,15 @@ import {
 } from "lucide-react";
 import { deleteResource, fetchResource, updateResource } from "../api/resourceClient";
 import type { ResourceDetail } from "../api/resourceTypes";
+import ConfigForm from "../components/ConfigForm";
 import { TestConnectionButton } from "../components/TestConnectionButton";
 import { testTone, TEST_PILL, TEST_ICON, TEST_LABEL } from "../api/testState";
 import { ResourceAIDrawer } from "../components/ResourceAIDrawer";
 import { aiAssistAvailable } from "../api/http";
 import { useRuntime } from "../RuntimeContext";
+import { RESOURCE_TEMPLATES } from "../data/resourceTemplates";
+
+const A2A_TEST_LABEL = { ok: "测试成功", warn: "测试未完成", fail: "测试失败", none: "未测试", skip: "无需测试" };
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
@@ -63,6 +67,8 @@ export default function AgentDetailPage() {
   const [showSecrets, setShowSecrets] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [editForm, setEditForm] = useState({ name: "", description: "", tags: "", configJson: "" });
+  const [editConfig, setEditConfig] = useState<Record<string, unknown>>({});
+  const [testMessage, setTestMessage] = useState("这是一条连接测试消息。请只回复 OK，不执行其他操作。");
 
   useEffect(() => {
     let cancelled = false;
@@ -93,9 +99,10 @@ export default function AgentDetailPage() {
 
   async function handleEdit() {
     if (!item) return;
+    setError(null);
     let full = item;
     try {
-      full = await fetchResource(item.id, { reveal: true });
+      full = await fetchResource(item.id, { reveal: item.subtype !== "a2a" });
       setItem(full);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载完整配置失败");
@@ -107,6 +114,7 @@ export default function AgentDetailPage() {
       tags: full.tags.join(", "),
       configJson: JSON.stringify(full.config, null, 2),
     });
+    setEditConfig(full.config);
     setAiOpen(false);
     setEditing(true);
   }
@@ -117,7 +125,9 @@ export default function AgentDetailPage() {
     setError(null);
     try {
       let config: Record<string, unknown> | undefined;
-      if (editForm.configJson.trim()) {
+      if (item.subtype === "a2a") {
+        config = editConfig;
+      } else if (editForm.configJson.trim()) {
         try {
           config = JSON.parse(editForm.configJson);
         } catch {
@@ -172,19 +182,25 @@ export default function AgentDetailPage() {
 
   if (!item) return null;
 
+  const isA2a = item.subtype === "a2a";
+  const a2aFields = RESOURCE_TEMPLATES["agent:a2a"].fields;
   const configEntries = Object.entries(item.config ?? {});
   const c = (item.config ?? {}) as Record<string, unknown>;
-  const metaLine = ["Dify", "智能体", [c.base_url, c.app_name].filter(Boolean).join(" / ")]
+  const metaLine = [isA2a ? "A2A" : "Dify", "智能体", !isA2a && [c.base_url, c.app_name].filter(Boolean).join(" / ")]
     .filter(Boolean)
     .join("  ·  ");
   const ok = item.last_test_ok;
   const tone = testTone(item.last_test_level, ok);
   const status = TEST_PILL[tone];
-  const showAi = !editing && aiAssistAvailable(bladeAgentUrl);
+  const statusLabel = isA2a ? A2A_TEST_LABEL[tone] : status.text;
+  const showAi = !isA2a && !editing && aiAssistAvailable(bladeAgentUrl);
 
   const testBtn = (
     <TestConnectionButton
-      target={{ id: item.id }}
+      target={isA2a ? { id: item.id, test_message: testMessage.trim() } : { id: item.id }}
+      label={isA2a ? "发送测试消息" : undefined}
+      disabled={isA2a && !testMessage.trim()}
+      className={isA2a ? "w-full flex-wrap" : undefined}
       onTested={(r) =>
         setItem((d) => (d ? { ...d, last_test_ok: r.ok, last_test_level: r.level, last_tested_at: r.tested_at, last_test_msg: r.message } : d))
       }
@@ -224,7 +240,7 @@ export default function AgentDetailPage() {
                   {!editing && (
                     <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${status.cls}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
-                      {status.text}
+                      {statusLabel}
                     </span>
                   )}
                 </div>
@@ -235,7 +251,7 @@ export default function AgentDetailPage() {
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {!editing && (
                 <>
-                  {testBtn}
+                  {!isA2a && testBtn}
                   {showAi && (
                     <button
                       type="button"
@@ -317,7 +333,9 @@ export default function AgentDetailPage() {
                   onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })}
                 />
               </label>
-              <label className="block space-y-2">
+              {isA2a ? (
+                <ConfigForm fields={a2aFields} values={editConfig} onChange={setEditConfig} />
+              ) : <label className="block space-y-2">
                 <span className="text-xs text-gray-500">配置 JSON</span>
                 <textarea
                   className="w-full rounded-lg border border-gray-700 bg-gray-950 p-3 font-mono text-xs text-gray-200"
@@ -325,7 +343,7 @@ export default function AgentDetailPage() {
                   value={editForm.configJson}
                   onChange={(e) => setEditForm({ ...editForm, configJson: e.target.value })}
                 />
-              </label>
+              </label>}
             </section>
           ) : (
             <>
@@ -355,7 +373,7 @@ export default function AgentDetailPage() {
                           .filter(([k, v]) => !isLongText(k, v))
                           .map(([key, value]) => (
                             <div key={key} className="flex items-center justify-between gap-4 py-2.5">
-                              <dt className="shrink-0 text-sm text-gray-500">{key}</dt>
+                              <dt className="shrink-0 text-sm text-gray-500">{isA2a ? a2aFields.find((field) => field.key === key)?.label ?? key : key}</dt>
                               <dd className="truncate text-right font-mono text-sm font-medium text-gray-200">
                                 {maskValue(key, value, showSecrets)}
                               </dd>
@@ -366,7 +384,7 @@ export default function AgentDetailPage() {
                         .filter(([k, v]) => isLongText(k, v))
                         .map(([key, value]) => (
                           <div key={key} className="mt-4">
-                            <p className="text-sm text-gray-500">{key}</p>
+                            <p className="text-sm text-gray-500">{isA2a ? a2aFields.find((field) => field.key === key)?.label ?? key : key}</p>
                             <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg border border-gray-800 bg-gray-950/60 p-3 text-xs leading-6 text-gray-300">
                               {maskValue(key, value, showSecrets)}
                             </pre>
@@ -386,10 +404,10 @@ export default function AgentDetailPage() {
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-gray-50">
-                        {TEST_LABEL[tone]}
+                        {isA2a ? statusLabel : TEST_LABEL[tone]}
                       </div>
-                      <div className="truncate text-xs text-gray-500">
-                        {item.last_test_msg || (ok ? "应用可访问，对话正常" : "点击下方按钮测试连接")}
+                      <div className="text-xs text-gray-500">
+                        {item.last_test_msg || (isA2a ? "发送一条消息，确认智能体可以接收并处理请求。" : ok ? "应用可访问，对话正常" : "点击下方按钮测试连接")}
                       </div>
                     </div>
                   </div>
@@ -399,7 +417,19 @@ export default function AgentDetailPage() {
                       <dd className="text-gray-200">{item.last_tested_at ? relTime(item.last_tested_at) : "—"}</dd>
                     </div>
                   </dl>
-                  <div className="mt-4">{testBtn}</div>
+                  {isA2a && item.is_owner && (
+                    <label className="mt-4 block space-y-1.5">
+                      <span className="text-xs font-medium text-gray-500">测试消息</span>
+                      <textarea
+                        className="w-full rounded-lg border border-gray-700 bg-gray-950 p-2.5 text-sm text-gray-200"
+                        rows={3}
+                        maxLength={1000}
+                        value={testMessage}
+                        onChange={(event) => setTestMessage(event.target.value)}
+                      />
+                    </label>
+                  )}
+                  {(!isA2a || item.is_owner) && <div className="mt-4">{testBtn}</div>}
                 </section>
               </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bot, CalendarClock, CirclePlus, Database } from "lucide-react";
+import { Bot, CalendarClock, CirclePlus, Database, Network } from "lucide-react";
 import PageHeader, { headerActionClass } from "../components/PageHeader";
 import { fetchResources } from "../api/resourceClient";
 import { TestBadge } from "../components/TestBadge";
@@ -11,6 +11,11 @@ const subtypeStyles: Record<string, { label: string; className: string; icon: ty
     label: "Dify",
     className: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
     icon: Bot,
+  },
+  a2a: {
+    label: "A2A",
+    className: "bg-blue-500/15 text-blue-300 border-blue-500/30",
+    icon: Network,
   },
 };
 
@@ -57,7 +62,7 @@ export default function AgentListPage() {
     <div className="space-y-8">
       <PageHeader
         title="智能体"
-        subtitle="管理已接入的智能体，连接后可被 Skill 调用。"
+        subtitle="接入并管理 Dify 应用和 A2A 智能体。"
         action={
           <Link to="/agents/register" className={headerActionClass}>
             <CirclePlus className="h-4 w-4" />
@@ -96,7 +101,7 @@ export default function AgentListPage() {
             <Database className="h-8 w-8 text-gray-500" />
           </div>
           <p className="mt-5 text-lg text-gray-300">暂无已注册的智能体</p>
-          <p className="mt-2 text-sm text-gray-500">从 Dify 开始接入智能体应用</p>
+          <p className="mt-2 text-sm text-gray-500">新建并接入一个 Dify 应用或 A2A 智能体</p>
         </div>
       )}
 

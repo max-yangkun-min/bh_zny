@@ -10,10 +10,14 @@ export function TestConnectionButton({
   target,
   onTested,
   className,
+  label = "测试连接",
+  disabled = false,
 }: {
-  target: { id: number };
+  target: { id: number; test_message?: string };
   onTested?: (r: TestResult) => void;
   className?: string;
+  label?: string;
+  disabled?: boolean;
 }) {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
@@ -39,25 +43,31 @@ export function TestConnectionButton({
   }
 
   return (
-    <span className={`inline-flex items-center gap-2 ${className ?? ""}`}>
+    <div className={`inline-flex items-center gap-2 ${className ?? ""}`}>
       <button
         type="button"
         onClick={run}
-        disabled={testing}
+        disabled={testing || disabled}
         className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
       >
         <PlugZap className="h-4 w-4" />
-        {testing ? "测试中…" : "测试连接"}
+        {testing ? "测试中…" : label}
       </button>
       {result && (() => {
         const tone = testTone(result.level, result.ok);
         return (
-          <span className={`text-sm ${TEST_TEXT[tone]}`}>
+          <span role="status" className={`text-sm ${TEST_TEXT[tone]}`}>
             {TEST_SYMBOL[tone]} {result.message}
             {result.latency_ms ? ` (${result.latency_ms}ms)` : ""}
           </span>
         );
       })()}
-    </span>
+      {result?.reply && (
+        <div className="basis-full rounded-lg border border-gray-800 bg-gray-950 p-3 text-sm text-gray-200">
+          <p className="mb-1 text-xs text-gray-500">智能体回复</p>
+          <p className="whitespace-pre-wrap break-words">{result.reply}</p>
+        </div>
+      )}
+    </div>
   );
 }

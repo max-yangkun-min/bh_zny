@@ -62,7 +62,7 @@ export async function deleteResource(id: number): Promise<void> {
 }
 
 // 测试连接：测已存资源（需登录，结果落库）。
-export async function testResource(body: { id: number }): Promise<TestResult> {
+export async function testResource(body: { id: number; test_message?: string }): Promise<TestResult> {
   return fetchJSON<TestResult>(`${BASE}/resources/test`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

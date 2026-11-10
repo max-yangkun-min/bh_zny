@@ -49,6 +49,7 @@ export interface TestResult {
   message: string;
   latency_ms: number;
   tested_at: string;
+  reply?: string;
 }
 
 // discover 返回项：http 工具有 method/path，mcp 工具有 input_schema。

@@ -1249,6 +1249,36 @@ export const RESOURCE_TEMPLATES: Record<string, TemplateInfo> = {
       }
     ],
     "defaults": {}
+  },
+  "agent:a2a": {
+    type: "agent",
+    subtype: "a2a",
+    driver: null,
+    display_name: "A2A 智能体",
+    description: "通过 Agent Card 地址接入支持 A2A 协议的智能体。",
+    fields: [
+      {
+        key: "agent_card_url",
+        label: "Agent Card 地址",
+        field_type: "text",
+        placeholder: "https://agent.example.com/.well-known/agent-card.json",
+        required: true,
+        default: null,
+        options: null,
+        secret: false,
+      },
+      {
+        key: "bearer_token",
+        label: "Bearer Token（选填）",
+        field_type: "password",
+        placeholder: "服务需要鉴权时填写令牌",
+        required: false,
+        default: null,
+        options: null,
+        secret: true,
+      },
+    ],
+    defaults: {},
   }
 } as Record<string, TemplateInfo>;
 

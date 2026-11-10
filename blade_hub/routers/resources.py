@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
 from ..auth.deps import (
@@ -19,6 +20,7 @@ from ..config import settings
 from ..database import get_session
 from ..resource_models import Resource
 from ..resource_schemas import (
+    A2AMessageRequest,
     CreateResourceRequest,
     ResourceDetailResponse,
     ResourceListResponse,
@@ -40,7 +42,7 @@ from ..resource_service import (
 )
 from ..resource_test import probe
 from ..secret_keys import merge_secrets
-from .. import resource_tools
+from .. import resource_a2a, resource_tools
 
 router = APIRouter(tags=["resources"])
 
@@ -76,6 +78,11 @@ def _decrypted_config(resource: Resource) -> dict:
         _safe_json_loads(resource.config_json),
         _safe_json_loads(resource.secrets_json),
     )
+
+
+def _require_a2a_owner(resource: Resource, user_id: str | None) -> None:
+    if settings.auth_enabled() and (user_id is None or resource.owner_user_id != user_id):
+        raise HTTPException(status_code=403, detail="只有资源所有者可以向 A2A 智能体发送消息")
 
 
 @router.post("/resources", response_model=ResourceResponse)
@@ -167,13 +174,13 @@ async def list_resources_endpoint(
     return ResourceListResponse(items=responses, total=total)
 
 
-@router.post("/resources/test", response_model=TestResourceResult)
+@router.post("/resources/test", response_model=TestResourceResult, response_model_exclude_unset=True)
 async def test_resource_endpoint(
     request: TestResourceRequest,
     session=Depends(get_session),
     user_id: str | None = Depends(require_write_access),
 ):
-    """测试连接（可达性探活，不验账号），结果写回 last_test_*。
+    """测试已保存的资源，结果写回 last_test_*。A2A 会发送一条测试消息。
 
     定义在 ``/resources/{resource_id}`` 之前，避免 "test" 被 int 路由吃掉。
     需登录（require_write_access）——探活会用资源里的 secret 向外发起连接，匿名
@@ -186,20 +193,65 @@ async def test_resource_endpoint(
     # （require_write_access），匿名 SSRF 入口不存在。
     _require_visible(resource, user_id)
 
-    result = await probe(_decrypted_config(resource), resource.driver)
-    resource.last_tested_at = _utcnow_iso()
-    resource.last_test_ok = result["ok"]
-    resource.last_test_level = result.get("level")
-    resource.last_test_msg = result["message"][:500]
+    is_a2a = (resource.type, resource.subtype) == ("agent", "a2a")
+    if is_a2a:
+        _require_a2a_owner(resource, user_id)
+    if request.test_message is not None and not is_a2a:
+        raise HTTPException(status_code=400, detail="仅 A2A 智能体支持测试消息")
+    config = _decrypted_config(resource)
+    result = (
+        await resource_a2a.probe(config, request.test_message) if is_a2a else await probe(config, resource.driver)
+    )
+    values = {
+        "last_tested_at": _utcnow_iso(),
+        "last_test_ok": result["ok"],
+        "last_test_level": result.get("level"),
+        "last_test_msg": result["message"][:500],
+    }
+    if is_a2a:
+        # A2A 可能等待异步任务。连接配置在此期间变更时，旧结果不能覆盖新配置的状态。
+        saved = await session.execute(
+            update(Resource).where(
+                Resource.id == resource.id,
+                Resource.config_json == resource.config_json,
+                Resource.secrets_json == resource.secrets_json,
+            ).values(**values)
+        )
+        if not saved.rowcount:
+            raise HTTPException(status_code=409, detail="智能体配置已变更，请刷新后重新测试")
+    else:
+        for key, value in values.items():
+            setattr(resource, key, value)
     await session.commit()
     # 回服务端落库后的值（截断 message + 服务端时间），前端据此更新徽章。
     return {
-        "ok": result["ok"],
-        "level": resource.last_test_level,
-        "message": resource.last_test_msg,
+        "ok": values["last_test_ok"],
+        "level": values["last_test_level"],
+        "message": values["last_test_msg"],
         "latency_ms": result["latency_ms"],
-        "tested_at": resource.last_tested_at,
+        "tested_at": values["last_tested_at"],
+        **({"reply": result["reply"]} if is_a2a and result["reply"] else {}),
     }
+
+
+@router.post("/resources/{resource_id}/a2a/message")
+async def send_a2a_message_endpoint(
+    resource_id: int,
+    request: A2AMessageRequest,
+    session=Depends(get_session),
+    user_id: str | None = Depends(require_write_access),
+):
+    """用已保存的凭证发送业务消息，不写入连接测试状态。"""
+    resource = await session.get(Resource, resource_id)
+    if resource is None:
+        raise HTTPException(status_code=404, detail=f"Resource not found: {resource_id}")
+    _require_visible(resource, user_id)
+    if (resource.type, resource.subtype) != ("agent", "a2a"):
+        raise HTTPException(status_code=400, detail="该资源不是 A2A 智能体")
+    _require_a2a_owner(resource, user_id)
+    config = _decrypted_config(resource)
+    await session.rollback()  # 释放数据库连接后再等待远端任务。
+    return await resource_a2a.invoke(config, request.message)
 
 
 async def _load_tool_resource(resource_id: int, user_id: str | None, session) -> Resource:
