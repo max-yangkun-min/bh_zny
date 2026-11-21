@@ -375,14 +375,27 @@ class UserDB:
                     )
                 )
 
-        # Read-only fast path: existing user with no profile sync needed.
-        # Avoids contending the provisioning lock on hot verifier reads.
-        if not update_username:
-            existing_user_id = lookup_existing_user_id()
-            if existing_user_id is not None:
-                user = self.get_by_id(existing_user_id)
-                if user is not None:
-                    return user
+        # Repeated OIDC reads for an unchanged profile should remain read-only.
+        # Profile changes and missing linked users still use the serialized path.
+        with self._session() as s:
+            row = s.execute(
+                select(AuthUser, OAuthAccount)
+                .join(OAuthAccount, OAuthAccount.user_id == AuthUser.id)
+                .where(
+                    OAuthAccount.provider == provider,
+                    OAuthAccount.provider_user_id == info.provider_user_id,
+                )
+            ).first()
+            if row is not None:
+                user, identity = row
+                if not update_username or (
+                    user.username == info.username.strip()
+                    and user.avatar_url == info.avatar_url
+                    and identity.provider_username == info.username
+                    and identity.avatar_url == info.avatar_url
+                    and identity.union_id == info.union_id
+                ):
+                    return _to_user(user)
 
         # All write paths serialize through one lock so concurrent provisioning
         # doesn't interleave（跨进程再靠 UNIQUE / partial index 兜底）。

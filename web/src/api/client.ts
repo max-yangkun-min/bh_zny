@@ -59,19 +59,50 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
   return data;
 }
 
-/** 某个页签的全部 skill（按 offset 翻到 total 为止）。挑选器要的是完整候选，不能只看第一页。 */
-export async function fetchAllSkills(tab: "mine" | "featured" | "shared"): Promise<SkillListResponse> {
+export interface SkillQuery {
+  offset?: number;
+  limit?: number;
+  tab?: "mine" | "featured" | "shared";
+  shareSource?: "company" | "team" | "direct";
+  org?: string;
+  excludeOrgs?: readonly string[];
+  category?: string;
+  installStatus?: "installed" | "uninstalled";
+  includeFacets?: boolean;
+  sort?: "calls";
+}
+
+function skillParams(options: SkillQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.tab) params.set("tab", options.tab);
+  if (options.shareSource) params.set("share_source", options.shareSource);
+  if (options.org) params.set("org", options.org);
+  if (options.category !== undefined) params.set("category", options.category);
+  if (options.installStatus) params.set("install_status", options.installStatus);
+  if (options.includeFacets) params.set("include_facets", "true");
+  if (options.sort) params.set("sort", options.sort);
+  for (const org of options.excludeOrgs ?? []) params.append("exclude_org", org);
+  return params;
+}
+
+/** 挑选器需要完整候选，按服务端分页收集。 */
+export async function fetchAllSkills(tab: NonNullable<SkillQuery["tab"]>): Promise<SkillListResponse> {
   const skills: SkillListResponse["skills"] = [];
-  for (let offset = 0; ; offset += 1000) {
-    const page = await requestJSON<SkillListResponse>(`${BASE}/skills?limit=1000&offset=${offset}&tab=${tab}`);
+  for (let offset = 0; ; offset = skills.length) {
+    const page = await fetchSkills({ limit: 100, offset, tab });
     skills.push(...page.skills);
-    if (page.skills.length < 1000 || skills.length >= page.total) return { skills, total: page.total };
+    if (!page.skills.length || skills.length >= page.total) return { skills, total: page.total };
   }
 }
 
-/** tab 给了就由后端只返回那个页签的（先筛再截断），不给是全部的前 1000 条。 */
-export function fetchSkills(tab?: "mine" | "featured" | "shared", shareSource?: "company" | "team" | "direct"): Promise<SkillListResponse> {
-  return fetchJSON(`${BASE}/skills?limit=1000${tab ? `&tab=${tab}` : ""}${shareSource ? `&share_source=${shareSource}` : ""}`, true);
+export function fetchSkills(options: SkillQuery = {}): Promise<SkillListResponse> {
+  return fetchJSON(`${BASE}/skills?${skillParams(options)}`);
+}
+
+export function fetchMySkills(): Promise<SkillListResponse> {
+  return fetchJSON(`${BASE}/me/skills`);
 }
 
 // ---- 成果墙调用量统计 ----
@@ -129,17 +160,10 @@ export function fetchRecentSkills(limit = 8): Promise<{ items: RecentSkill[] }> 
 }
 
 // #12: Use backend search API
-export function searchSkills(query: string, limit = 20, type?: string, options?: { tab?: "shared"; shareSource?: "company" | "team" | "direct" }): Promise<SearchResponse> {
-  const params = new URLSearchParams({
-    q: query,
-    limit: String(limit),
-  });
-  if (type !== undefined) {
-    params.set("type", type);
-  }
-  if (options?.tab) params.set("tab", options.tab);
-  if (options?.shareSource) params.set("share_source", options.shareSource);
-  return fetchJSON(`${BASE}/skills/search?${params.toString()}`);
+export function searchSkills(query: string, limit = 20, options: SkillQuery = {}): Promise<SearchResponse> {
+  const params = skillParams({ ...options, limit });
+  params.set("q", query);
+  return fetchJSON(`${BASE}/skills/search?${params}`);
 }
 
 export function fetchSkillDetail(org: string, name: string): Promise<SkillDetail> {
@@ -209,8 +233,9 @@ export function fetchSkillVersion(org: string, name: string, version: string): P
   );
 }
 
-export function fetchOrgs(): Promise<OrgListResponse> {
-  return fetchJSON(`${BASE}/skills/orgs`, true);
+export function fetchOrgs(includeCatalogOrgs = false): Promise<OrgListResponse> {
+  const suffix = includeCatalogOrgs ? "?include_catalog_orgs=true" : "";
+  return fetchJSON(`${BASE}/skills/orgs${suffix}`, !includeCatalogOrgs);
 }
 
 export function fetchCategories(): Promise<{ categories: string[] }> {

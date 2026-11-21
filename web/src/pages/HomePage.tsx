@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Store,
@@ -13,8 +13,9 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { useAuth } from "../AuthContext";
+import { useRuntime } from "../RuntimeContext";
 import GlobalSearch from "../components/GlobalSearch";
-import { fetchSkills, fetchRecentSkills, type RecentSkill } from "../api/client";
+import { fetchSkills, fetchMySkills, fetchRecentSkills, type RecentSkill } from "../api/client";
 import { fetchSolutions } from "../api/solutionClient";
 import { fetchResources } from "../api/resourceClient";
 import type { SkillSummary } from "../api/types";
@@ -43,7 +44,11 @@ const cnNum = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万` : Str
 
 export default function HomePage() {
   const { user } = useAuth();
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const { isLocal } = useRuntime();
+  const userId = user?.id;
+  const [published, setPublished] = useState<SkillSummary[]>([]);
+  const [publishedTotal, setPublishedTotal] = useState(0);
+  const [installedTotal, setInstalledTotal] = useState(0);
   const [solutionTotal, setSolutionTotal] = useState(0);
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [recent, setRecent] = useState<RecentSkill[]>([]);
@@ -53,14 +58,18 @@ export default function HomePage() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [sk, sol, res, rc] = await Promise.allSettled([
-        fetchSkills(),
+      const [mine, installed, sol, res, rc] = await Promise.allSettled([
+        userId && !isLocal ? fetchSkills({ tab: "mine", sort: "calls", limit: 5 }) : null,
+        userId && !isLocal ? fetchMySkills() : null,
         fetchSolutions(),
         fetchResources(),
         fetchRecentSkills(4),
       ]);
       if (!alive) return;
-      if (sk.status === "fulfilled") setSkills(sk.value.skills);
+      const owned = mine.status === "fulfilled" ? mine.value : null;
+      setPublished(owned?.skills ?? []);
+      setPublishedTotal(owned?.total ?? 0);
+      setInstalledTotal(installed.status === "fulfilled" ? installed.value?.total ?? 0 : 0);
       if (sol.status === "fulfilled") setSolutionTotal(sol.value.total);
       if (res.status === "fulfilled") setResources(res.value.items);
       if (rc.status === "fulfilled") setRecent(rc.value.items);
@@ -69,14 +78,8 @@ export default function HomePage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [userId, isLocal]);
 
-  const installed = useMemo(() => skills.filter((s) => s.is_installed), [skills]);
-  const mine = useMemo(() => skills.filter((s) => s.is_owner), [skills]);
-  const published = useMemo(
-    () => [...mine].sort((a, b) => (b.call_count ?? 0) - (a.call_count ?? 0)).slice(0, 5),
-    [mine],
-  );
   const resAbnormal = resources.filter((r) => r.last_test_ok === false).length;
 
   const name = user?.display_name?.trim() || user?.username?.trim() || "";
@@ -194,7 +197,7 @@ export default function HomePage() {
           <section>
             <h2 className="mb-4 font-semibold text-gray-50">我的概览</h2>
             <div className="grid grid-cols-2 gap-4">
-              <OverviewTile icon={<Package className="h-4 w-4" />} value={installed.length} label="已装技能" />
+              <OverviewTile icon={<Package className="h-4 w-4" />} value={installedTotal} label="已装技能" />
               <OverviewTile icon={<Layers className="h-4 w-4" />} value={solutionTotal} label="解决方案" />
               <OverviewTile
                 icon={<ServerCog className="h-4 w-4" />}
@@ -202,7 +205,7 @@ export default function HomePage() {
                 label="已配资源"
                 badge={resAbnormal > 0 ? `${resAbnormal} 异常` : undefined}
               />
-              <OverviewTile icon={<Upload className="h-4 w-4" />} value={mine.length} label="已发布 Skill" />
+              <OverviewTile icon={<Upload className="h-4 w-4" />} value={publishedTotal} label="已发布 Skill" />
             </div>
           </section>
 

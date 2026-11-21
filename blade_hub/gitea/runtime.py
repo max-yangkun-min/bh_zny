@@ -27,9 +27,14 @@ def get_gitea_client() -> GiteaClient | None:
     base_url = optional_service_url("gitea")
     if not base_url:
         return None
+    from .. import skill_catalog
+
     _client = GiteaClient(
         base_url,
         timeout=settings.gitea_http_timeout,
+        on_repo_change=skill_catalog.repo_changed if skill_catalog.enabled() else None,
+        on_acl_change=skill_catalog.acl_changed if skill_catalog.enabled() else None,
+        on_team_members_change=skill_catalog.team_members_changed if skill_catalog.enabled() else None,
     )
     logger.info("GiteaClient initialized for %s", base_url)
     return _client

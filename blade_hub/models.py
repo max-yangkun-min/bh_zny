@@ -75,9 +75,15 @@ class SearchResult(BaseModel):
     call_count: int = 0
 
 
+class SkillCatalogFacets(BaseModel):
+    categories: list[str]
+    has_uncategorized: bool
+
+
 class SearchResponse(BaseModel):
     results: list[SearchResult]
     total: int
+    facets: SkillCatalogFacets | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SkillSummary(BaseModel):
@@ -109,6 +115,7 @@ class SkillListResponse(BaseModel):
     total: int
     offset: int = 0
     limit: int | None = None
+    facets: SkillCatalogFacets | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FileEntry(BaseModel):

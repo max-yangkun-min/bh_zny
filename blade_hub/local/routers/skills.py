@@ -74,22 +74,34 @@ async def list_skills(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
+    category: str | None = None,
 ):
     if org is not None and org != LOCAL_ORG:
         return SkillListResponse(skills=[], total=0, offset=offset, limit=limit)
     items = get_local_scanner().list_skills()
+    items = [item for item in items if category is None or (item.category or "") == category]
     total = len(items)
     page = items[offset : offset + limit]
     return SkillListResponse(skills=page, total=total, offset=offset, limit=limit)
 
 
 @router.get("/search", response_model=SearchResponse)
-async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10, ge=1, le=100)):
+async def search_skills(
+    q: str = Query(..., min_length=1),
+    limit: int = Query(10, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    org: str | None = None,
+    category: str | None = None,
+):
     """简单子串匹配——本地规模小，足够用。"""
+    if org is not None and org != LOCAL_ORG:
+        return SearchResponse(results=[], total=0)
     needle = q.strip().lower()
     items = get_local_scanner().list_skills()
     results: list[SearchResult] = []
     for s in items:
+        if category is not None and (s.category or "") != category:
+            continue
         if (
             needle in (s.display_name or "").lower()
             or needle in (s.description or "").lower()
@@ -115,9 +127,7 @@ async def search_skills(q: str = Query(..., min_length=1), limit: int = Query(10
                     call_count=s.call_count,
                 )
             )
-            if len(results) >= limit:
-                break
-    return SearchResponse(results=results, total=len(results), query=q)
+    return SearchResponse(results=results[offset : offset + limit], total=len(results))
 
 
 @router.post("", response_model=UploadResponse, status_code=201)

@@ -144,6 +144,7 @@ async def init_db() -> None:
     from . import resource_models  # noqa: F401
     from . import skill_share_models  # noqa: F401
     from . import skill_acl_models  # noqa: F401
+    from . import skill_catalog_models  # noqa: F401
     from . import skill_stats_models  # noqa: F401
     from .registry import models as registry_models  # noqa: F401
 

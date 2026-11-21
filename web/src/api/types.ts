@@ -23,9 +23,15 @@ export interface SkillSummary {
   call_count?: number; // 累计调用量（getcontent 命中数）
 }
 
+export interface SkillCatalogFacets {
+  categories: string[];
+  has_uncategorized: boolean;
+}
+
 export interface SkillListResponse {
   skills: SkillSummary[];
   total: number;
+  facets?: SkillCatalogFacets;
 }
 
 // ---- 成果墙调用量统计（/api/stats/skills/*） ----
@@ -167,6 +173,7 @@ export interface SearchResult {
 export interface SearchResponse {
   results: SearchResult[];
   total: number;
+  facets?: SkillCatalogFacets;
 }
 
 /** flows/main.yaml 的只读步骤树（详情页「流程」页签） */

@@ -22,6 +22,8 @@ import logging
 import re
 import secrets
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import httpx
 from blade_auth_client import CasdoorClaims
@@ -66,6 +68,38 @@ _MAX_USERNAME_PROBES = 50
 # 进程级串行化所有"首次 provisioning"分支。fast path（已 ready）不需要锁，
 # 这把锁只在新用户进入时短暂持有。跨进程互斥另由 UNIQUE INDEX 保证。
 _provision_lock = asyncio.Lock()
+
+
+_bo_pat_client: httpx.AsyncClient | None = None
+_defer_presets = ContextVar("defer_preset_sync", default=False)
+_preset_jobs: dict[str, asyncio.Task] = {}
+
+
+def start_gitea_provisioning_runtime() -> None:
+    global _bo_pat_client
+    if settings.delegate_pat_to_bo():
+        _bo_pat_client = httpx.AsyncClient(timeout=settings.gitea_http_timeout, trust_env=False)
+
+
+async def close_gitea_provisioning_runtime() -> None:
+    global _bo_pat_client
+    jobs = list(_preset_jobs.values())
+    for job in jobs:
+        job.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    if _bo_pat_client is not None:
+        await _bo_pat_client.aclose()
+        _bo_pat_client = None
+
+
+@contextmanager
+def defer_preset_sync():
+    """Catalog reads can show current stars while automatic installs run separately."""
+    marker = _defer_presets.set(True)
+    try:
+        yield
+    finally:
+        _defer_presets.reset(marker)
 
 
 def _slug_from_email(email: str | None, fallback: str) -> str:
@@ -147,14 +181,13 @@ async def fetch_gitea_pat_from_bo(user_id: str) -> tuple[str, str]:
     url = service_url("oauth") + "/api/v1/internal/gitea/pat"
     # trust_env=False：这是带 X-Internal-Secret 的内部服务调用，别被部署/开发 shell 里的
     # HTTP(S)_PROXY 劫持去走代理（既有 gitea 内部客户端同样 trust_env=False）。
-    async with httpx.AsyncClient(
-        timeout=settings.gitea_http_timeout, trust_env=False
-    ) as cli:
-        resp = await cli.post(
-            url,
-            headers={"X-Internal-Secret": settings.bo_internal_secret},
-            json={"sub": user_id},
-        )
+    headers = {"X-Internal-Secret": settings.bo_internal_secret}
+    payload = {"sub": user_id}
+    if _bo_pat_client is not None:
+        resp = await _bo_pat_client.post(url, headers=headers, json=payload)
+    else:
+        async with httpx.AsyncClient(timeout=settings.gitea_http_timeout, trust_env=False) as client:
+            resp = await client.post(url, headers=headers, json=payload)
     # bo 用 401/403 明确拒绝本次请求（撤销 / 账号非活跃 / 内部密钥不符）——这是权威拒绝，
     # 调用方必须硬失败，绝不能回退到本地缓存的旧 PAT；仅 bo 不可达/5xx/网络错误才回退。
     if resp.status_code in (401, 403):
@@ -365,10 +398,20 @@ async def ensure_gitea_user(
             if not _ready():
                 await _ensure_gitea_user_locked(user, claims, udb=udb)
 
-    # PAT 此刻就位（本来就有 或 刚建好）→ 幂等预装 preset。
-    await _maybe_install_presets(
-        user, udb=udb, pool_id=getattr(claims, "pool_id", None), org_id=getattr(claims, "org_id", None)
-    )
+    # PAT 即时可用。SQL 目录读请求把自动预装交给应用后台，避免为读目录去翻精选仓库。
+    pool_id, org_id = getattr(claims, "pool_id", None), getattr(claims, "org_id", None)
+    if not _defer_presets.get():
+        await _maybe_install_presets(user, udb=udb, pool_id=pool_id, org_id=org_id)
+    elif user.id not in _preset_jobs:
+        async def sync():
+            try:
+                await _maybe_install_presets(user, udb=udb, pool_id=pool_id, org_id=org_id)
+            except Exception:
+                logger.exception("后台预装 Skill 失败 user=%s", user.id)
+            finally:
+                _preset_jobs.pop(user.id, None)
+
+        _preset_jobs[user.id] = asyncio.create_task(sync())
 
 
 def _moved_key(parent_id) -> str:

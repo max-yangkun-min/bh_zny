@@ -9,6 +9,7 @@ DTO 映射一律留给调用方。这里只回答三件事——你是谁、你�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -270,15 +271,16 @@ async def repos_from_shares(
     """
     if not access.is_authenticated:
         return []
-    out: list[GiteaRepo] = []
-    for owner, repo_name in rows:
-        try:
-            repo = await access.client.get_repo(owner, repo_name, token=access.token)
-        except GiteaError:
-            repo = None
-        if repo is not None:
-            out.append(repo)
-    return out
+    semaphore = asyncio.Semaphore(8)
+
+    async def load(owner: str, repo_name: str) -> GiteaRepo | None:
+        async with semaphore:
+            try:
+                return await access.client.get_repo(owner, repo_name, token=access.token)
+            except GiteaError:
+                return None
+
+    return [repo for repo in await asyncio.gather(*(load(owner, name) for owner, name in rows)) if repo is not None]
 
 
 # ---------------------------------------------------------------------------

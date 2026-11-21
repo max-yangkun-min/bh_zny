@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote
 
@@ -48,11 +49,19 @@ _MAX_TREE_PAGES = 20
 class GiteaClient:
     """长生命周期客户端。在 FastAPI lifespan 中创建一次，应用退出时 close。"""
 
-    def __init__(self, base_url: str, *, timeout: float = 10.0):
+    def __init__(
+        self, base_url: str, *, timeout: float = 10.0,
+        on_repo_change: Callable[..., Awaitable[None]] | None = None,
+        on_acl_change: Callable[..., Awaitable[None]] | None = None,
+        on_team_members_change: Callable[..., Awaitable[None]] | None = None,
+    ):
         if not base_url:
             raise ValueError("Gitea base_url 不能为空")
         normalized = base_url.rstrip("/")
         self.base_url = normalized
+        self._on_repo_change = on_repo_change
+        self._on_acl_change = on_acl_change
+        self._on_team_members_change = on_team_members_change
         # trust_env=False：不读系统/环境 HTTP 代理。Gitea 是内部服务，
         # 绝不应该走开发机的 clash / 企业 forward proxy——否则 localhost:3000
         # 会被代理拦截返回 502。需要给 Gitea 配代理的极端场景另行显式支持。
@@ -64,6 +73,10 @@ class GiteaClient:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+    async def _repo_changed(self, *paths: tuple[str, str | None]) -> None:
+        if self._on_repo_change is not None:
+            await self._on_repo_change(self, *paths)
 
     # ---- 内部辅助 ----------------------------------------------------------
 
@@ -78,6 +91,7 @@ class GiteaClient:
         json_body: Any | None = None,
         expect_json: bool = True,
         sudo: str | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> Any:
         """统一请求入口。`token` 走 `Authorization: token X`；`basic_auth`
         走 HTTP Basic（Gitea 的 `/users/{name}/tokens` 端点强制要求）。"""
@@ -115,6 +129,8 @@ class GiteaClient:
             raise GiteaNotFound(resp.status_code, "moved", path=path)
         if resp.status_code >= 400:
             raise GiteaError(resp.status_code, resp.text, path=path)
+        if response_headers is not None:
+            response_headers.update(resp.headers)
         if not expect_json or not resp.content:
             return None
         return resp.json()
@@ -157,12 +173,15 @@ class GiteaClient:
         if full_name:
             body["full_name"] = full_name
         data = await self._request("POST", "/orgs", token=token, json_body=body)
-        return GiteaOrg.model_validate(data)
+        org = GiteaOrg.model_validate(data)
+        await self._repo_changed((org.username, None))
+        return org
 
     async def delete_org(self, name: str, *, token: str) -> None:
         await self._request(
             "DELETE", f"/orgs/{_q(name)}", token=token, expect_json=False
         )
+        await self._repo_changed((name, None))
 
     # ---- Org teams / 成员 --------------------------------------------------
 
@@ -205,17 +224,56 @@ class GiteaClient:
                 return None
         raise GiteaError(0, f"org {org} 下匹配 {name!r} 的团队太多，无法确认", path=f"/orgs/{org}/teams/search")
 
+    async def _catalog_collection(self, path: str, *, token: str):
+        page = 1
+        while True:
+            data = await self._request("GET", path, token=token, params={"page": page, "limit": 50})
+            if not data:
+                return
+            for item in data:
+                yield item
+            page += 1
+
+    async def catalog_org_members(self, org: str, *, token: str) -> list[GiteaUser]:
+        return [GiteaUser.model_validate(user) async for user in
+                self._catalog_collection(f"/orgs/{_q(org)}/members", token=token)]
+
+    async def catalog_team_members(self, team_id: str, *, token: str) -> list[GiteaUser]:
+        return [GiteaUser.model_validate(user) async for user in
+                self._catalog_collection(f"/teams/{team_id}/members", token=token)]
+
+    async def catalog_org_teams(self, org: str, *, token: str) -> list[dict[str, Any]]:
+        return [team async for team in self._catalog_collection(f"/orgs/{_q(org)}/teams", token=token)]
+
+    async def catalog_team_repo_ids(self, team_id: str, *, token: str) -> list[int]:
+        return [repo["id"] async for repo in self._catalog_collection(f"/teams/{team_id}/repos", token=token)]
+
+    async def catalog_team_org(self, team_id: str, *, token: str) -> str | None:
+        data = await self._request("GET", f"/teams/{team_id}", token=token)
+        return (data.get("organization") or {}).get("username")
+
+    async def catalog_team_repo_id(self, team_id: str, org: str, repo: str, *, token: str) -> int | None:
+        try:
+            data = await self._request("GET", f"/teams/{team_id}/repos/{_q(org)}/{_q(repo)}", token=token)
+        except GiteaNotFound:
+            return None
+        return data["id"]
+
     async def add_team_repo(self, team_id: int, org: str, repo: str, *, token: str) -> None:
         """把仓库加进团队（团队成员按团队权限访问它）。重复加幂等。"""
         await self._request(
             "PUT", f"/teams/{team_id}/repos/{_q(org)}/{_q(repo)}", token=token, expect_json=False
         )
+        if self._on_acl_change is not None:
+            await self._on_acl_change(self, org, repo, team_id=str(team_id))
 
     async def remove_team_repo(self, team_id: int, org: str, repo: str, *, token: str) -> None:
         """把仓库移出团队。本就不在时 Gitea 返回 204，幂等。"""
         await self._request(
             "DELETE", f"/teams/{team_id}/repos/{_q(org)}/{_q(repo)}", token=token, expect_json=False
         )
+        if self._on_acl_change is not None:
+            await self._on_acl_change(self, org, repo, team_id=str(team_id))
 
     async def create_team(
         self,
@@ -240,6 +298,7 @@ class GiteaClient:
                 "units_map": units_map,
             },
         )
+        await self._repo_changed((org, None))
         return dict(data or {})
 
     async def list_team_members(
@@ -272,6 +331,8 @@ class GiteaClient:
             token=token,
             expect_json=False,
         )
+        if self._on_team_members_change is not None:
+            await self._on_team_members_change(self, str(team_id))
 
     async def remove_team_member(
         self, team_id: int, username: str, *, token: str
@@ -282,6 +343,8 @@ class GiteaClient:
             token=token,
             expect_json=False,
         )
+        if self._on_team_members_change is not None:
+            await self._on_team_members_change(self, str(team_id))
 
     # ---- Repo --------------------------------------------------------------
 
@@ -399,6 +462,15 @@ class GiteaClient:
         data = await self._request("GET", "/repos/search", token=token, params=params)
         return [GiteaRepo.model_validate(item) for item in (data or {}).get("data", [])]
 
+    async def list_catalog_repos(self, *, token: str, page: int) -> list[GiteaRepo]:
+        """Site-wide metadata scan using the Gitea administrator credential."""
+        data = await self._request(
+            "GET", "/repos/search", token=token,
+            params={"q": "skill--", "private": "true", "sort": "id", "order": "asc",
+                    "page": page, "limit": 50},
+        )
+        return [GiteaRepo.model_validate(item) for item in data["data"]]
+
     async def fork_repo(
         self,
         owner: str,
@@ -417,7 +489,9 @@ class GiteaClient:
         data = await self._request(
             "POST", f"/repos/{_q(owner)}/{_q(name)}/forks", token=token, json_body=body
         )
-        return GiteaRepo.model_validate(data)
+        repo = GiteaRepo.model_validate(data)
+        await self._repo_changed((repo.owner_login, repo.name))
+        return repo
 
     async def delete_repo(self, owner: str, name: str, *, token: str) -> None:
         await self._request(
@@ -426,6 +500,7 @@ class GiteaClient:
             token=token,
             expect_json=False,
         )
+        await self._repo_changed((owner, name))
 
     async def create_repo_in_org(
         self,
@@ -451,7 +526,9 @@ class GiteaClient:
                 "default_branch": default_branch,
             },
         )
-        return GiteaRepo.model_validate(data)
+        repo = GiteaRepo.model_validate(data)
+        await self._repo_changed((repo.owner_login, repo.name))
+        return repo
 
     async def transfer_repo(self, owner: str, name: str, *, new_owner: str, token: str) -> None:
         """把仓库转到另一个名下。用 admin token 时立即生效（不用对方确认），id 不变。"""
@@ -462,6 +539,7 @@ class GiteaClient:
             json_body={"new_owner": new_owner},
             expect_json=False,
         )
+        await self._repo_changed((owner, name), (new_owner, name))
 
     async def update_repo(
         self,
@@ -491,7 +569,9 @@ class GiteaClient:
         data = await self._request(
             "PATCH", f"/repos/{_q(owner)}/{_q(name)}", token=token, json_body=body
         )
-        return GiteaRepo.model_validate(data)
+        repo = GiteaRepo.model_validate(data)
+        await self._repo_changed((owner, name), (repo.owner_login, repo.name))
+        return repo
 
     async def create_user_repo(
         self,
@@ -516,7 +596,9 @@ class GiteaClient:
                 "default_branch": default_branch,
             },
         )
-        return GiteaRepo.model_validate(data)
+        repo = GiteaRepo.model_validate(data)
+        await self._repo_changed((repo.owner_login, repo.name))
+        return repo
 
     async def get_repo_topics(self, owner: str, name: str, *, token: str) -> list[str]:
         try:
@@ -533,6 +615,7 @@ class GiteaClient:
             "PUT", f"/repos/{_q(owner)}/{_q(name)}/topics/{_q(topic)}",
             token=token, expect_json=False,
         )
+        await self._repo_changed((owner, name))
 
     async def remove_repo_topic(self, owner: str, name: str, topic: str, *, token: str) -> None:
         """单个 topic 的移除（原子端点）；topic 本就不在时 Gitea 回 404，由调用方决定是否忽略。"""
@@ -540,6 +623,7 @@ class GiteaClient:
             "DELETE", f"/repos/{_q(owner)}/{_q(name)}/topics/{_q(topic)}",
             token=token, expect_json=False,
         )
+        await self._repo_changed((owner, name))
 
     async def replace_repo_topics(
         self,
@@ -557,6 +641,7 @@ class GiteaClient:
             json_body={"topics": topics},
             expect_json=False,
         )
+        await self._repo_changed((owner, name))
 
     # ---- Contents ----------------------------------------------------------
 
@@ -638,6 +723,7 @@ class GiteaClient:
             json_body=body,
             expect_json=False,
         )
+        await self._repo_changed((owner, repo))
 
     async def batch_contents(
         self,
@@ -658,6 +744,7 @@ class GiteaClient:
             token=token,
             json_body={"branch": branch, "message": message, "files": files},
         )
+        await self._repo_changed((owner, repo))
         return dict(data or {})
 
     async def get_branch_sha(
@@ -701,6 +788,7 @@ class GiteaClient:
             json_body={"tag_name": tag_name, "target": target},
             expect_json=False,
         )
+        await self._repo_changed((owner, repo))
 
     async def create_release(
         self,
@@ -724,6 +812,7 @@ class GiteaClient:
                 "prerelease": prerelease,
             },
         )
+        await self._repo_changed((owner, repo))
         return GiteaRelease.model_validate(data)
 
     async def get_tree(
@@ -925,6 +1014,25 @@ class GiteaClient:
         )
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
+    async def list_catalog_starred(self, *, token: str, page: int) -> tuple[list[GiteaRepo], bool]:
+        """Gitea may filter unreadable stars after SQL pagination, leaving short pages."""
+        headers: dict[str, str] = {}
+        data = await self._request(
+            "GET", "/user/starred", token=token, params={"page": page, "limit": 50},
+            response_headers=headers,
+        )
+        total = headers.get("x-total-count", "")
+        more = page * 50 < int(total) if total.isdecimal() else len(data) >= 50
+        return [GiteaRepo.model_validate(item) for item in data], more
+
+    async def search_starred_skills(self, *, token: str, user_id: int, page: int) -> list[GiteaRepo]:
+        data = await self._request(
+            "GET", "/repos/search", token=token,
+            params={"starredBy": user_id, "q": "skill--", "private": "true",
+                    "sort": "id", "order": "asc", "page": page, "limit": 50},
+        )
+        return [GiteaRepo.model_validate(item) for item in data["data"]]
+
     async def list_stargazers(
         self, owner: str, repo: str, *, token: str, page: int = 1, limit: int = 50,
     ) -> list[GiteaUser]:
@@ -956,6 +1064,7 @@ class GiteaClient:
             token=token,
             expect_json=False,
         )
+        await self._repo_changed((owner, repo))
 
     async def unstar_repo(self, owner: str, repo: str, *, token: str, sudo: str | None = None) -> None:
         """sudo：用站点管理员 token 替这个用户取消 star（清理读不到的 star 时用）。"""
@@ -966,6 +1075,7 @@ class GiteaClient:
             expect_json=False,
             sudo=sudo,
         )
+        await self._repo_changed((owner, repo))
 
     # ---- 协作者（点对点分享：给被分享方 read 权）--------------------------
 
@@ -1026,6 +1136,8 @@ class GiteaClient:
             json_body={"permission": permission},
             expect_json=False,
         )
+        if self._on_acl_change is not None:
+            await self._on_acl_change(self, owner, repo, collaborator=username)
 
     async def remove_collaborator(
         self, owner: str, repo: str, username: str, *, token: str
@@ -1038,6 +1150,8 @@ class GiteaClient:
             token=token,
             expect_json=False,
         )
+        if self._on_acl_change is not None:
+            await self._on_acl_change(self, owner, repo, collaborator=username)
 
     # ---- 健康检查 ----------------------------------------------------------
 

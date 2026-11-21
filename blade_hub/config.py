@@ -1,7 +1,6 @@
 """应用配置——env 通过 `BLADE_HUB_` 前缀注入。
 
-重构后字段大幅精简：skill 存储/搜索/版本/资源全部委托 Gitea，本进程不再维护
-文件系统索引、watchdog、resource handlers。
+Skill 内容和版本委托 Gitea，目录及权限投影维护在 BH 数据库。
 """
 
 from __future__ import annotations
@@ -86,12 +85,13 @@ class Settings(BaseSettings):
     )
 
     # ---- Gitea 后端 ----
-    # 所有 skill 内容、版本、组织、用户 star 全部委托给外部 Gitea 实例。
-    # 应用本身只做"业务编排 + 鉴权代理"，无本地文件系统/索引/版本表。
+    # Skill 内容、版本、组织、用户 star 由外部 Gitea 管理。
     # 地址走内部投影 BLADE_SERVICE_GITEA_URL（见 endpoints.py），这里只留凭据。
     gitea_admin_token: str = ""  # 用于建用户、签 PAT、bootstrap 预置 org/repo
     # provisioning 跑在认证热路径，Gitea 不可达时不应卡住每个请求 30s
     gitea_http_timeout: float = 10.0
+    skill_catalog_enabled: bool = True
+    skill_catalog_interval: float = Field(default=300.0, gt=0)
     # 加密用户 PAT 时使用的 Fernet 密钥（44 字符 base64）；
     # 用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成。
     pat_encryption_key: str = ""

@@ -25,6 +25,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_pg_portability(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+    from blade_hub import skill_catalog
+    from blade_hub.gitea.access import SkillsAccess
+    from blade_hub.gitea.client import GiteaClient
+    from blade_hub.gitea.models import GiteaOrg, GiteaRepo
+    from blade_hub.skill_catalog_queries import catalog_access
     from blade_hub.config import settings
 
     monkeypatch.setattr(settings, "database_url", PG_URL)
@@ -42,6 +48,22 @@ def test_pg_portability(monkeypatch) -> None:
             await skill_stats.record_call(s, "org/skill")
             await skill_stats.record_call(s, "org/skill")  # 同键 → +1
             assert await skill_stats.call_counts(s, ["org/skill"]) == {"org/skill": 2}
+
+        monkeypatch.setattr(settings, "gitea_admin_token", "admin")
+        client = AsyncMock(spec=GiteaClient)
+        entry = GiteaRepo(id=101, name="skill--pg", full_name="preset/skill--pg", topics=[])
+        client.list_catalog_repos.side_effect = lambda *, token, page: [entry] if page == 1 else []
+        preset = GiteaOrg(id=1, username="preset")
+        client.list_all_orgs_page.side_effect = lambda *, token, page: [preset] if page == 1 else []
+        client.catalog_org_members.return_value = []
+        client.catalog_org_teams.return_value = []
+        client.list_collaborators.return_value = []
+        assert await skill_catalog.reconcile(client, token="admin")
+        async with db.async_session_factory() as s:
+            assert await skill_catalog.ready(s)
+            view = await catalog_access(s, SkillsAccess(client, "admin", None, None), ["preset"])
+            assert await view.query(tab="featured").count(s) == 1
+            assert [r.skill_id for r in await view.query().entries(s, limit=1)] == ["preset/pg"]
 
     asyncio.run(_resources())
 

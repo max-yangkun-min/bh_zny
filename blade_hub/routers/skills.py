@@ -21,7 +21,7 @@ import re
 from dataclasses import replace
 
 import httpx
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
@@ -48,8 +48,10 @@ from ..gitea.errors import GiteaError, GiteaNotFound
 from ..gitea.models import GiteaPermissions, GiteaRepo
 from ..reserved_orgs import is_reserved_org
 from ..search import bm25 as bm25_search
-from .. import skill_stats
+from .. import skill_catalog, skill_stats
 from .. import pool_featured, skill_aliases, skill_archive, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
+from ..skill_catalog_filters import InstallStatus, installation_for, make_facets, matches_category
+from ..skill_catalog_queries import as_repo, catalog_access, catalog_starred_skills, hydrate_live_repos
 from ..skill_share_models import SkillShare
 from ..skill_acl_models import PoolFeaturedItem, SkillScope
 from ..models import (
@@ -551,6 +553,7 @@ async def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org:
 async def list_orgs(
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
+    include_catalog_orgs: bool = False,
 ):
     """可见 org + 渲染元数据。
 
@@ -652,6 +655,20 @@ async def list_orgs(
                 select(SkillShare.id).where(SkillShare.recipient_user_id == access.user.id).limit(1)
             )
         ).first() is not None
+    if include_catalog_orgs and await skill_catalog.ready(session):
+        live_direct = {repo.id for repo, _ in await _shared_to_me_repos(access, session)}
+        scope = await catalog_access(session, access, _skill_presets(), direct_ids=live_direct)
+        if access.tenant.pool_id and not has_shared:
+            has_shared = await scope.query(tab="shared").count(session) > 0
+        elif not access.tenant.pool_id:
+            for slug, display in await scope.query().orgs(session):
+                if slug in orgs:
+                    continue
+                orgs.append(slug)
+                options.append({
+                    "id": slug, "display_name": display, "kind": "org", "is_mine": False,
+                    "can_author": False, "can_author_preset_skill": False,
+                })
     return {
         "orgs": orgs,
         "org_options": options,
@@ -661,12 +678,16 @@ async def list_orgs(
     }
 
 
-@router.get("/categories")
-async def list_categories(access: SkillsAccess = Depends(get_skills_access)):
-    """当前可见 skill 已用到的分类去重列表——供前端"自由填时展示已有分类"。
-
-    分类存在 repo 的 website 字段，list 响应自带，零额外调用。
-    """
+@router.get("/categories", dependencies=[Depends(skill_catalog.catalog_read_context)])
+async def list_categories(
+    access: SkillsAccess = Depends(get_skills_access),
+    session: AsyncSession = Depends(get_session),
+):
+    """当前可见 skill 已用到的分类，供编辑分类时复用。"""
+    if await skill_catalog.ready(session):
+        scope = await catalog_access(session, access, _skill_presets())
+        facets = await scope.query().facets(session)
+        return {"categories": facets.categories}
     repos = await fetch_repos_for_listing(access, org=None, preset_orgs=await _skill_presets_for(access))
     cats: list[str] = []
     seen: set[str] = set()
@@ -734,7 +755,7 @@ async def _share_sources(access: SkillsAccess, session: AsyncSession, repos: lis
             for rid, values in found.items()}
 
 
-@router.get("", response_model=SkillListResponse)
+@router.get("", response_model=SkillListResponse, dependencies=[Depends(skill_catalog.catalog_read_context)])
 async def list_skills(
     response: Response,
     offset: int = Query(0, ge=0),
@@ -746,6 +767,11 @@ async def list_skills(
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
     share_source: Literal["company", "team", "direct"] | None = None,
+    category: str | None = None,
+    exclude_org: Annotated[list[str] | None, Query()] = None,
+    install_status: InstallStatus | None = None,
+    include_facets: bool = False,
+    sort: Literal["calls"] | None = None,
 ):
     if access.is_authenticated:
         response.headers["Cache-Control"] = "private, no-store"
@@ -756,69 +782,99 @@ async def list_skills(
 
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
-    presets = await _skill_presets_for(access)
-    all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
-    # 只保留 skill repo（skill-- 前缀）；其余（软件等其他类型）忽略
-    all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
-
-    # 把「分享给我的」skill 拼进总列表（仅"全部"视图，按 org 过滤时不注入别处的）。
-    # 已有可见性的也保留直接分享来源；同一仓库只展示一次。
-    shared_by_id: dict[int, str | None] = {}
-    if org is None:
-        existing_ids = {r.id for r in all_repos}
-        for repo, sharer in await _shared_to_me_repos(access, session):
-            shared_by_id[repo.id] = sharer
-            if repo.id not in existing_ids:
-                all_repos.append(repo)
-                existing_ids.add(repo.id)
-
-    # 组织管理员看本公司没分享给他的 skill 走「Skill 管理 → 全部 Skill」（/skills/company-overview），
-    # 商店列表只放他作为普通用户看得到的
-    # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
-    # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
-    # 用户自己的 repo）——稳定排序保证这点，不是严格的全局创建时间序。
-    rank = gitea_service.preset_skill_rank()
-    if rank:
-        unranked = len(rank)
-        # 渠道精选里的是平台精选的副本，org 不同、仓库名相同：按名字沿用声明顺序
-        by_name: dict[str, int] = {}
-        for (_, name), r in rank.items():
-            by_name.setdefault(name, r)
-        pool = {p.casefold() for p in presets}
-
-        def _rank(r) -> int:
-            hit = rank.get((r.owner_login, r.name))
-            if hit is None and r.owner_login.casefold() in pool:
-                hit = by_name.get(r.name)
-            return unranked if hit is None else hit
-
-        all_repos.sort(key=_rank)
-
-    starred_ids = await _maybe_starred_ids(access)
-    sources = None
-
-    if tab is not None:
-        # 先筛再分页：精选排在前、个人的在后、分享的追加在最后，让前端从前 N 条里自己切的话，
-        # 精选一多「个人」「组织」就是空的。total 是这个页签的总数。
-        owners = await _owners_for(access, session, all_repos)
-        all_repos = [
-            r for r in all_repos
-            if gitea_service.repo_tab(
-                r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners
-            ) == tab
-        ]
-        if share_source:
-            sources = await _share_sources(access, session, all_repos, shared_by_id)
-            all_repos = [r for r in all_repos if share_source in sources.get(r.id, [])]
-        total = len(all_repos)
-        page_repos = all_repos[offset : offset + limit]
+    indexed = await skill_catalog.ready(session)
+    if indexed and (org is None or not access.is_authenticated or gitea_service.is_user_namespace(org, access.gitea_username)):
+        shared_by_id = dict(
+            (repo.id, sharer) for repo, sharer in await _shared_to_me_repos(access, session)
+        ) if org is None else {}
+        scope = await catalog_access(session, access, _skill_presets(), direct_ids=shared_by_id.keys())
+        presets = scope.presets
+        starred_ids = scope.starred_ids
+        query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or ())
+        facets = await query.facets(session) if include_facets else None
+        installation = await installation_for(access, session, starred_ids) if install_status else None
+        query = query.filtered(category=category, install_status=install_status, installation=installation)
+        page_repos, total, owners, sources = await scope.page(session, query, limit=limit, offset=offset, sort=sort)
     else:
+        presets = await _skill_presets_for(access)
+        all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
+        # Explicit legacy namespaces retain Gitea's live visibility.
+        all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
+        if indexed:
+            all_repos = await hydrate_live_repos(session, all_repos)
+
+        # 把「分享给我的」skill 拼进总列表（仅"全部"视图，按 org 过滤时不注入别处的）。
+        # 已有可见性的也保留直接分享来源；同一仓库只展示一次。
+        shared_by_id: dict[int, str | None] = {}
+        if org is None:
+            existing_ids = {r.id for r in all_repos}
+            for repo, sharer in await _shared_to_me_repos(access, session):
+                shared_by_id[repo.id] = sharer
+                if repo.id not in existing_ids:
+                    all_repos.append(repo)
+                    existing_ids.add(repo.id)
+
+        # 组织管理员看本公司没分享给他的 skill 走「Skill 管理 → 全部 Skill」（/skills/company-overview），
+        # 商店列表只放他作为普通用户看得到的
+        # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
+        # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
+        # 用户自己的 repo）——稳定排序保证这点，不是严格的全局创建时间序。
+        rank = gitea_service.preset_skill_rank()
+        if rank:
+            unranked = len(rank)
+            # 渠道精选里的是平台精选的副本，org 不同、仓库名相同：按名字沿用声明顺序
+            by_name: dict[str, int] = {}
+            for (_, name), r in rank.items():
+                by_name.setdefault(name, r)
+            pool = {p.casefold() for p in presets}
+
+            def _rank(r) -> int:
+                hit = rank.get((r.owner_login, r.name))
+                if hit is None and r.owner_login.casefold() in pool:
+                    hit = by_name.get(r.name)
+                return unranked if hit is None else hit
+
+            all_repos.sort(key=_rank)
+
+        starred_ids = await _maybe_starred_ids(access)
+        sources = None
+        excluded = set(exclude_org or ())
+        all_repos = [repo for repo in all_repos if repo.owner_login not in excluded]
+
+        if tab is not None:
+            owners = await _owners_for(access, session, all_repos)
+            all_repos = [
+                r for r in all_repos
+                if gitea_service.repo_tab(
+                    r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners
+                ) == tab
+            ]
+            if share_source:
+                sources = await _share_sources(access, session, all_repos, shared_by_id)
+                all_repos = [r for r in all_repos if share_source in sources.get(r.id, [])]
+
+        facets = make_facets(gitea_service.repo_category(r) for r in all_repos) if include_facets else None
+        if category is not None:
+            all_repos = [r for r in all_repos if matches_category(r, category)]
+        if install_status:
+            installation = await installation_for(access, session, starred_ids)
+            all_repos = [
+                r for r in all_repos if installation.matches(
+                    r, await gitea_service.topics_for_listing(access.client, r, token=access.token), install_status
+                )
+            ]
+        if sort == "calls":
+            counts = await skill_stats.call_counts(session, [
+                f"{r.owner_login}/{gitea_service.public_skill_name(r.name)}" for r in all_repos
+            ])
+            all_repos.sort(key=lambda r: -counts.get(f"{r.owner_login}/{gitea_service.public_skill_name(r.name)}", 0))
         total = len(all_repos)
         page_repos = all_repos[offset : offset + limit]
-        owners = await _owners_for(access, session, page_repos)
+        if tab is None:
+            owners = await _owners_for(access, session, page_repos)
 
-    if sources is None:
-        sources = await _share_sources(access, session, page_repos, shared_by_id)
+        if sources is None:
+            sources = await _share_sources(access, session, page_repos, shared_by_id)
     summaries = []
     for repo in page_repos:
         topics = await gitea_service.topics_for_listing(
@@ -848,7 +904,7 @@ async def list_skills(
 
     await company_presets.apply_company_locks(session, summaries, page_repos,
         org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
-    return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit)
+    return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit, facets=facets)
 
 
 @router.post("", response_model=UploadResponse, status_code=201)
@@ -1036,7 +1092,7 @@ async def create_skill(
 _EXACT_MATCH_BONUS = 1000.0
 
 
-@router.get("/search", response_model=SearchResponse)
+@router.get("/search", response_model=SearchResponse, dependencies=[Depends(skill_catalog.catalog_read_context)])
 async def search_skills(
     q: str = Query(..., min_length=1),
     limit: int = Query(10, ge=1, le=100),
@@ -1046,6 +1102,12 @@ async def search_skills(
     session: AsyncSession = Depends(get_session),
     tab: Literal["mine", "featured", "shared"] | None = None,
     share_source: Literal["company", "team", "direct"] | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    org: str | None = None,
+    category: str | None = None,
+    exclude_org: Annotated[list[str] | None, Query()] = None,
+    install_status: InstallStatus | None = None,
+    include_facets: bool = False,
 ):
     """本地 BM25 关键字搜索（jieba 分词），返回中文 display_name。
 
@@ -1063,33 +1125,75 @@ async def search_skills(
     """
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
-    presets = await _skill_presets_for(access)
-    direct_ids = set()
-    if installed_only:
-        if not access.is_authenticated:
-            return SearchResponse(results=[], total=0)
-        repos = await gitea_service.readable_starred_skill_repos(
-            access.client, token=access.token
-        )
+    if org:
+        _validate_path_component(org, "org")
+        _enforce_anonymous_org_allowlist(org, access)
+    indexed = await skill_catalog.ready(session)
+    scope = None
+    if indexed and not installed_only and (org is None or not access.is_authenticated or gitea_service.is_user_namespace(org, access.gitea_username)):
+        direct_ids = {
+            repo.id for repo, _ in await _shared_to_me_repos(access, session)
+        } if org is None else set()
+        scope = await catalog_access(session, access, _skill_presets(), direct_ids=direct_ids)
+        presets = scope.presets
+        starred_ids = scope.starred_ids
+        query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or (), ranked=False)
+        facets = await query.facets(session) if include_facets else None
+        installation = await installation_for(access, session, starred_ids) if install_status else None
+        query = query.filtered(category=category, install_status=install_status, installation=installation, candidates=candidates)
+        repos = [as_repo(entry) for entry in await query.entries(session)]
+        candidate_set = None  # already applied in SQL
+        owners = None
+        sources = {}
     else:
-        repos = await fetch_repos_for_listing(access, org=None, preset_orgs=presets)
-        # 分享给我的也纳入浏览搜索候选集
-        seen_ids = {r.id for r in repos}
-        for repo, _sharer in await _shared_to_me_repos(access, session):
-            direct_ids.add(repo.id)
-            if repo.id not in seen_ids:
-                repos.append(repo)
-                seen_ids.add(repo.id)
+        presets = await _skill_presets_for(access)
+        direct_ids = set()
+        if installed_only:
+            if not access.is_authenticated:
+                return SearchResponse(results=[], total=0)
+            if indexed:
+                try:
+                    repos = await catalog_starred_skills(session, access.client, token=access.token)
+                except GiteaError:
+                    logger.exception("拉已安装 Skill 搜索候选失败")
+                    repos = []
+            else:
+                repos = await gitea_service.readable_starred_skill_repos(access.client, token=access.token)
+        else:
+            repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
+            if org is None:
+                seen_ids = {r.id for r in repos}
+                for repo, _sharer in await _shared_to_me_repos(access, session):
+                    direct_ids.add(repo.id)
+                    if repo.id not in seen_ids:
+                        repos.append(repo)
+                        seen_ids.add(repo.id)
+            elif indexed:
+                repos = await hydrate_live_repos(session, [r for r in repos if gitea_service.is_skill_repo(r.name)])
 
-    owners = None
-    if tab is not None:
-        owners = await _owners_for(access, session, repos)
-        repos = [r for r in repos if gitea_service.repo_tab(
-            r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners) == tab]
-    sources = await _share_sources(access, session, repos, direct_ids)
-    if share_source:
-        repos = [r for r in repos if share_source in sources.get(r.id, [])]
-    candidate_set = {c for c in candidates if c} if candidates else None
+        excluded = set(exclude_org or ())
+        repos = [r for r in repos if gitea_service.is_skill_repo(r.name)
+                 and r.owner_login not in excluded and (org is None or r.owner_login.lower() == org.lower())]
+        owners = None
+        if tab is not None:
+            owners = await _owners_for(access, session, repos)
+            repos = [r for r in repos if gitea_service.repo_tab(
+                r, gitea_username=access.gitea_username, pool_orgs=presets, owners=owners) == tab]
+        sources = await _share_sources(access, session, repos, direct_ids)
+        if share_source:
+            repos = [r for r in repos if share_source in sources.get(r.id, [])]
+        facets = make_facets(gitea_service.repo_category(r) for r in repos) if include_facets else None
+        if category is not None:
+            repos = [r for r in repos if matches_category(r, category)]
+        starred_ids = {repo.id for repo in repos} if installed_only and indexed else await _maybe_starred_ids(access)
+        if install_status:
+            installation = await installation_for(access, session, starred_ids)
+            repos = [
+                r for r in repos if installation.matches(
+                    r, await gitea_service.topics_for_listing(access.client, r, token=access.token), install_status
+                )
+            ]
+        candidate_set = {c for c in candidates if c} if candidates else None
 
     # repo → (skill_id, display_name, blurb)，按 skill_id 去重；同时备索引文本。
     by_id: dict[str, tuple[str, str]] = {}  # skill_id -> (display_name, blurb)
@@ -1124,9 +1228,8 @@ async def search_skills(
             scored[skill_id] = scored.get(skill_id, 0.0) + _EXACT_MATCH_BONUS
 
     total = len(scored)
-    ordered = sorted(scored.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+    ordered = sorted(scored.items(), key=lambda kv: kv[1], reverse=True)[offset : offset + limit]
 
-    starred_ids = await _maybe_starred_ids(access)
     counts: dict[str, int] = {}
     try:
         counts = await skill_stats.call_counts(session, [skill_id for skill_id, _score in ordered])
@@ -1134,7 +1237,9 @@ async def search_skills(
         await session.rollback()
         logger.warning("搜索结果回填调用量失败", exc_info=True)
 
-    if owners is None:
+    if scope is not None:
+        owners, sources = await scope.annotations(session, [repo_by_id[sid].id for sid, _ in ordered])
+    elif owners is None:
         owners = await _owners_for(access, session, [repo_by_id[sid] for sid, _ in ordered])
     summaries = []
     for skill_id, score in ordered:
@@ -1180,7 +1285,7 @@ async def search_skills(
             call_count=summary.call_count,
         ))
     # total = 命中总数（截断前），供"共 N 个"/分页消费者；results 仍按 limit 截断。
-    return SearchResponse(results=results, total=total)
+    return SearchResponse(results=results, total=total, facets=facets)
 
 
 async def _resolve_readable(access: SkillsAccess, org: str, skill_name: str) -> tuple[GiteaRepo, str]:

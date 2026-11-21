@@ -29,6 +29,7 @@ from sqlmodel import SQLModel  # noqa: E402
 from blade_hub import resource_models  # noqa: E402, F401
 from blade_hub import skill_share_models  # noqa: E402, F401
 from blade_hub import skill_acl_models  # noqa: E402, F401
+from blade_hub import skill_catalog_models  # noqa: E402, F401
 from blade_hub import skill_stats_models  # noqa: E402, F401
 from blade_hub.registry import models as registry_models  # noqa: E402, F401
 from blade_hub.auth.models import AuthBase  # noqa: E402

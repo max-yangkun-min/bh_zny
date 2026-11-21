@@ -46,6 +46,7 @@ class GiteaRepo(_GiteaModel):
     full_name: str  # "{owner}/{name}"
     description: str = ""
     private: bool = False
+    internal: bool = False  # public repo in a non-public organization
     fork: bool = False
     archived: bool = False
     default_branch: str = "main"

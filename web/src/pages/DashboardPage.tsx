@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Boxes, Database, Layers, PhoneCall, Building2, Upload, Plus, TrendingUp } from "lucide-react";
 import {
-  fetchSkills,
   fetchStatsSummary,
   fetchStatsTrend,
   fetchStatsByCategory,
@@ -12,7 +11,7 @@ import {
   type GlobalOverview,
 } from "../api/client";
 import { useAuth } from "../AuthContext";
-import type { SkillSummary, StatsSummary, TrendPoint, CategoryCount, TopSkill } from "../api/types";
+import type { StatsSummary, TrendPoint, CategoryCount, TopSkill } from "../api/types";
 
 function greeting(): string {
   const h = new Date().getHours();
@@ -163,7 +162,6 @@ function Bars({ rows }: { rows: { label: string; value: number }[] }) {
 export default function DashboardPage() {
   const { user } = useAuth();
   const [overview, setOverview] = useState<GlobalOverview | null>(null);
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [summary, setSummary] = useState<StatsSummary | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [byCat, setByCat] = useState<CategoryCount[]>([]);
@@ -173,10 +171,8 @@ export default function DashboardPage() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      // overview = 平台级全局聚合（跨所有 org）；skills 仅用于给热门榜 join 中文名（best-effort）。
-      const [ov, sk, sum, tr, bc, tp] = await Promise.allSettled([
+      const [ov, sum, tr, bc, tp] = await Promise.allSettled([
         fetchGlobalOverview(),
-        fetchSkills(),
         fetchStatsSummary(),
         fetchStatsTrend(),
         fetchStatsByCategory(),
@@ -184,7 +180,6 @@ export default function DashboardPage() {
       ]);
       if (!alive) return;
       if (ov.status === "fulfilled") setOverview(ov.value);
-      if (sk.status === "fulfilled") setSkills(sk.value.skills);
       if (sum.status === "fulfilled") setSummary(sum.value);
       if (tr.status === "fulfilled") setTrend(tr.value.points);
       if (bc.status === "fulfilled") setByCat(bc.value.items);
@@ -202,20 +197,17 @@ export default function DashboardPage() {
     [overview],
   );
 
-  // 热门 Skill 排行：top（全局按调用量）join 名称——优先用 overview 的全局 skill_index
-  // 中文名，再回退可见列表，最后才露拼音 slug
-  const skillById = useMemo(() => new Map(skills.map((s) => [s.id, s])), [skills]);
+  // 热门 Skill 排行使用全局 skill_index 中的中文名。
   const hotRows = useMemo(
     () =>
       top.map((t) => ({
         label:
           overview?.skill_index?.[t.skill_id]?.name ||
-          skillById.get(t.skill_id)?.display_name ||
           t.skill_id.split("/")[1] ||
           t.skill_id,
         value: t.count,
       })),
-    [top, skillById, overview],
+    [top, overview],
   );
 
   if (loading) {

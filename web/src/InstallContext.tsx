@@ -59,6 +59,7 @@ function splitId(skillId: string): [string, string] {
 
 interface InstallContextValue {
   isInstalled: (skillId: string) => boolean;
+  mutationRevision: number;
   install: (skillId: string) => Promise<void>;
   uninstall: (skillId: string) => Promise<void>;
   refresh: () => Promise<void>;
@@ -67,6 +68,7 @@ interface InstallContextValue {
 
 const InstallContext = createContext<InstallContextValue>({
   isInstalled: () => false,
+  mutationRevision: 0,
   install: async () => {},
   uninstall: async () => {},
   refresh: async () => {},
@@ -84,6 +86,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
   // otherwise empty (NOT a shared key — that would leak state across accounts).
   const [installed, setInstalled] = useState<Set<string>>(() => loadLocal(user?.id ?? null));
   const [ready, setReady] = useState(false);
+  const [mutationRevision, setMutationRevision] = useState(0);
 
   const refresh = useCallback(async () => {
     const userId = user?.id ?? null;
@@ -138,6 +141,8 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         );
       } catch {
         // silently tolerated — local state still reflects the click.
+      } finally {
+        setMutationRevision((revision) => revision + 1);
       }
     },
     [user],
@@ -161,6 +166,8 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         );
       } catch {
         // ignore
+      } finally {
+        setMutationRevision((revision) => revision + 1);
       }
     },
     [user],
@@ -169,7 +176,7 @@ export function InstallProvider({ children }: { children: ReactNode }) {
   const isInstalled = useCallback((id: string) => installed.has(id), [installed]);
 
   return (
-    <InstallContext.Provider value={{ isInstalled, install, uninstall, refresh, ready }}>
+    <InstallContext.Provider value={{ isInstalled, mutationRevision, install, uninstall, refresh, ready }}>
       {children}
     </InstallContext.Provider>
   );

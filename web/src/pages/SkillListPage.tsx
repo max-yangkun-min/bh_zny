@@ -1,13 +1,13 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { fetchCategories, fetchOrgs, fetchSkills, searchSkills } from "../api/client";
-import type { OrgOption, SearchResult, ShareSource, SkillSummary } from "../api/types";
+import { fetchOrgs, fetchSkills, searchSkills } from "../api/client";
+import type { OrgOption, SearchResponse, SearchResult, ShareSource, SkillListResponse, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useInstallState } from "../InstallContext";
 import { ORG_MUTATION_EVENT } from "../components/OrgManageDialog";
 import { useHiddenOrgs } from "../hooks/useHiddenOrgs";
-import { orgLabel, orgOptionsFromResponse, SKILL_TABS, skillTab } from "../lib/org-display";
+import { orgLabel, orgOptionsFromResponse, SKILL_TABS } from "../lib/org-display";
 import type { SkillTab } from "../lib/org-display";
 
 type InstallFilter = "all" | "installed" | "uninstalled";
@@ -21,6 +21,8 @@ import { Search, PackageOpen, ChevronDown, Upload, Plus, SlidersHorizontal } fro
 // Cap the number of mounted-org chips visible inline; the rest fold into a
 // "更多" dropdown so the row never overflows or wraps.
 const MAX_INLINE_ORGS = 6;
+const PAGE_SIZE = 24;
+const UNCATEGORIZED = "__uncat__";
 
 type SearchResultType = ToolProviderType | "skill" | "tool";
 
@@ -197,13 +199,8 @@ function SearchResultCard({
 }
 
 export default function SkillListPage() {
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [allOrgs, setAllOrgs] = useState<string[]>([]);
-  const [searchResults, setSearchResults] = useState<SearchResult[] | null>(null);
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [searching, setSearching] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   // ?org is the single source of truth for the org filter: deep-link,
   // back/forward, and clearing the param (sidebar → /skills) all reflect
@@ -220,17 +217,9 @@ export default function SkillListPage() {
       { replace: true },
     );
   const [orgOptions, setOrgOptions] = useState<OrgOption[]>([]);
-  // 租户模式（新令牌）：三页签是三个视图，不是三个空间——个人=我是 owner 的（不管放哪），
-  // 精选=本渠道 pool org 的，组织=别人分享给我的。同一个 skill 只在一个页签出现。
-  const [tenantMode, setTenantMode] = useState(false);
-  const [serverHasShared, setServerHasShared] = useState(false);
-  // 租户模式下当前页签的 skill，由后端按页签筛好（首屏那份"全部的前 1000 条"精选一多，
-  // 个人 / 组织就被挤没了）。没到之前先用首屏那份在前端切，到了就换。
-  const [tabSkills, setTabSkills] = useState<{ tab: SkillTab; source: ShareSource | "all"; skills: SkillSummary[]; total: number } | null>(null);
-  const [tabFailed, setTabFailed] = useState<string | null>(null);
+  const [orgView, setOrgView] = useState<{ userId: string | null; tenantMode: boolean; hasShared: boolean } | null>(null);
   const sourceParam = searchParams.get("share_source");
   const shareSource: ShareSource | "all" = sourceParam === "company" || sourceParam === "team" || sourceParam === "direct" ? sourceParam : "all";
-  const searchRequest = useRef(0);
   const setShareSource = (source: ShareSource | "all") => setSearchParams((prev) => {
     const next = new URLSearchParams(prev);
     if (source === "all") next.delete("share_source");
@@ -253,17 +242,20 @@ export default function SkillListPage() {
       { replace: true },
     );
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
-  const [categoryFilter, setCategoryFilter] = useState<string>("all");
-  const [serverCategories, setServerCategories] = useState<string[]>([]);
+  const [categorySelection, setCategorySelection] = useState({ scope: "", value: "all" });
+  const [pageSelection, setPageSelection] = useState({ key: "", page: 0 });
+  const [response, setResponse] = useState<{ key: string; data?: SkillListResponse | SearchResponse; error?: string } | null>(null);
+  const [facets, setFacets] = useState<{ scope: string; categories: string[]; has_uncategorized: boolean } | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const advRef = useRef<HTMLDivElement | null>(null);
-  const { user } = useAuth();
+  const { user, initialized } = useAuth();
+  const userId = user?.id ?? null;
   const { isLocal, bladeAgentUrl, archiveDays } = useRuntime();
   const newSkillUrl = buildBaSkillNewUrl(bladeAgentUrl);
-  const { isInstalled } = useInstallState();
-  const { isHidden } = useHiddenOrgs(user?.id ?? null);
+  const { mutationRevision } = useInstallState();
+  const { hidden, isHidden } = useHiddenOrgs(userId);
 
   // Close the "更多" dropdown when clicking anywhere outside it.
   useEffect(() => {
@@ -286,35 +278,32 @@ export default function SkillListPage() {
     return () => document.removeEventListener("mousedown", handler);
   }, [advOpen]);
 
-  const reloadSkills = useCallback(() => {
-    fetchSkills()
-      .then((res) => setSkills(res.skills))
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
-    fetchOrgs()
-      .then((res) => {
-        setAllOrgs(res.orgs);
-        setOrgOptions(orgOptionsFromResponse(res));
-        setTenantMode(!!res.tenant_mode);
-        setServerHasShared(!!res.has_shared);
-      })
-      .catch(() => {
-        // Fall back to orgs derived from skills (below)
-      });
-    fetchCategories()
-      .then((res) => setServerCategories(res.categories))
-      .catch(() => {
-        // 失败则退回从已加载 skill 去重（下方 union）
-      });
-  }, []);
+  useEffect(() => {
+    if (!initialized) return;
+    let current = true;
+    fetchOrgs(true).then((res) => {
+      if (!current) return;
+      setAllOrgs(res.orgs);
+      setOrgOptions(orgOptionsFromResponse(res));
+      setOrgView({ userId, tenantMode: !!res.tenant_mode, hasShared: !!res.has_shared });
+    }).catch(() => {
+      if (!current) return;
+      setAllOrgs([]);
+      setOrgOptions([]);
+      setOrgView({ userId, tenantMode: false, hasShared: false });
+    });
+    return () => { current = false; };
+  }, [initialized, userId, reloadTick]);
 
   useEffect(() => {
-    reloadSkills();
-  }, [reloadSkills]);
+    const refresh = () => setReloadTick((tick) => tick + 1);
+    window.addEventListener(ORG_MUTATION_EVENT, refresh);
+    return () => window.removeEventListener(ORG_MUTATION_EVENT, refresh);
+  }, []);
 
-  const orgsFromSkillNames = new Set(skills.map((s) => s.id.split("/")[0]));
-  const combined = new Set<string>(allOrgs);
-  for (const n of orgsFromSkillNames) combined.add(n);
+  const orgViewReady = !!orgView && orgView.userId === userId;
+  const tenantMode = orgViewReady && !!orgView?.tenantMode;
+  const hasShared = orgViewReady && (!!orgView?.hasShared || orgOptions.some((option) => option.kind === "company"));
   const orgOptionById = new Map(orgOptions.map((option) => [option.id, option]));
   const isMineOrg = (o: string) => orgOptionById.get(o)?.is_mine ?? false;
   // Order matches the backend's `registry.org_map` insertion order — i.e.
@@ -324,7 +313,7 @@ export default function SkillListPage() {
   // discovered only through skill rows (not present in `allOrgs`) tail
   // the list, since we have no authoritative position for them.
   const allOrgsIndex = new Map(allOrgs.map((o, i) => [o, i]));
-  const orgs = [...combined]
+  const orgs = [...new Set(allOrgs)]
     .filter((o) => !isHidden(o))
     .sort((a, b) => {
       const aMine = isMineOrg(a);
@@ -364,160 +353,72 @@ export default function SkillListPage() {
   }
   const inlineOrgs = myOrg ? [myOrg, ...inlineOthers] : inlineOthers;
   const activeOverflowOrg = overflowOrgs.find((o) => o === effectiveOrgFilter);
-  // Hidden orgs also apply to search results — without this, a user could
-  // surface a hidden org's skills just by typing its name into the search box,
-  // bypassing the per-user hide preference.
-  // Mirror the predicate used by SkillCard / SkillDetailPage: locked is
-  // always installed; logged-in users follow per-user state; anonymous
-  // visitors fall back to preinstalled. Without the anonymous branch, the
-  // 已安装 filter would silently drop preinstalled-but-unlocked rows for
-  // signed-out viewers — inconsistent with the cards next to the filter.
-  const skillIsInstalled = useCallback(
-    (s: SkillSummary) =>
-      (s.uninstall_disabled ?? false) ||
-      (user ? isInstalled(s.id) : (s.preinstalled ?? false)),
-    [isInstalled, user],
-  );
-  // Hidden orgs apply to the skill grid too: under「全部」we drop skills from
-  // hidden orgs; under a specific org tab no extra filtering is needed (a
-  // hidden org won't be selectable anyway, since the tab is removed).
-  // 分类维度：芽片要跟当前 org 联动——切到「我的」就只显示我的 skill 里有的分类，
-  // 而不是把「精选 Skill」的分类全堆上去。从 org 过滤后的子集算分类集合；
-  // serverCategories 仅在"全部 org"时作为 >1000 时的兜底。"未分类"单独成桶。
-  const UNCATEGORIZED = "__uncat__";
-  // 「组织」页签：有公司 org，或确实有别人分享给我的（点对点分享按后端查表，列表只拉前
-  // 1000 条且分享的排在后面，不能只看这一页；老自建 org 的仍从当前页推断），否则不出。
-  // 纯个人用户就只有「个人 / 精选」两个。
-  const hasShared =
-    orgOptions.some((o) => o.kind === "company") ||
-    serverHasShared ||
-    skills.some((s) => skillTab(s) === "shared");
-  // 老入口只带 ?org= 的深链：租户模式下按 org 类型猜页签（?tab 优先——详情页面包屑
-  // 会按 skill 自身算好 tab 带过来，公司 org 里自己建的 skill 才能落到「个人」）
-  const tabFromOrg = (o: string): SkillTab => {
-    const opt = orgOptionById.get(o);
-    if (opt?.is_mine) return "mine";
-    return opt?.kind === "preset" ? "featured" : "shared";
+  const tabFromOrg = (org: string): SkillTab => {
+    const option = orgOptionById.get(org);
+    if (option?.is_mine) return "mine";
+    return option?.kind === "preset" ? "featured" : "shared";
   };
-  const wantedTab: SkillTab = tabParam == null && orgFilter !== "all" ? tabFromOrg(orgFilter) : tab;
-  const effectiveTab: SkillTab = wantedTab === "shared" && !hasShared ? "mine" : wantedTab;
-  const handleSearch = useCallback((q: string) => {
-    setQuery(q);
-    setSearching(!!q.trim());
-    if (!q.trim()) setSearchResults(null);
-  }, []);
+  const wantedTab = tabParam == null && orgFilter !== "all" ? tabFromOrg(orgFilter) : tab;
+  const effectiveTab = wantedTab === "shared" && !hasShared ? "mine" : wantedTab;
+  const activeSource = tenantMode && effectiveTab === "shared" && shareSource !== "all" ? shareSource : undefined;
+  const selectedTab = tenantMode ? effectiveTab : undefined;
+  const selectedOrg = !tenantMode && effectiveOrgFilter !== "all" ? effectiveOrgFilter : undefined;
+  const hiddenOrgs = useMemo(() => [...hidden].sort(), [hidden]);
+  const scope = JSON.stringify([userId, selectedTab, selectedOrg, activeSource, hiddenOrgs]);
+  const category = categorySelection.scope === scope ? categorySelection.value : "all";
+  const setCategoryFilter = (value: string) => setCategorySelection({ scope, value });
+  const search = query.trim();
+  const pageKey = JSON.stringify([scope, search, category, installFilter]);
+  const page = pageSelection.key === pageKey ? pageSelection.page : 0;
+  const requestKey = JSON.stringify([pageKey, page, reloadTick]);
+  // The server-side filter reflects the write only after the request settles.
+  const installRevision = installFilter === "all" ? undefined : mutationRevision;
+  const setPage = (nextPage: number) => setPageSelection({ key: pageKey, page: nextPage });
 
   useEffect(() => {
-    if (!query.trim()) return;
-    let stale = false;
-    const request = ++searchRequest.current;
-    void Promise.resolve().then(async () => {
-      if (stale) return;
-      setSearching(true);
+    if (!orgViewReady) return;
+    let current = true;
+    const timer = window.setTimeout(async () => {
       try {
-        const res = await searchSkills(query, 20, undefined, tenantMode && effectiveTab === "shared" ? {
-          tab: "shared", shareSource: shareSource === "all" ? undefined : shareSource,
-        } : undefined);
-        if (!stale && request === searchRequest.current) setSearchResults(res.results);
-      } catch {
-        if (!stale && request === searchRequest.current) {
-          const q = query.toLowerCase();
-          setSearchResults(skills.filter((s) => s.name.toLowerCase().includes(q)
-            || (s.display_name ?? "").toLowerCase().includes(q)
-            || s.description.toLowerCase().includes(q) || s.id.toLowerCase().includes(q))
-            .map((s) => ({ ...s, score: 0, type: "skill" })));
+        const filters = {
+          tab: selectedTab,
+          org: selectedOrg,
+          shareSource: activeSource,
+          category: category === "all" ? undefined : category === UNCATEGORIZED ? "" : category,
+          installStatus: installFilter === "all" ? undefined : installFilter,
+          excludeOrgs: hiddenOrgs,
+          offset: page * PAGE_SIZE,
+          includeFacets: true,
+        } as const;
+        const data = search
+          ? await searchSkills(search, PAGE_SIZE, filters)
+          : await fetchSkills({ ...filters, limit: PAGE_SIZE });
+        if (!current) return;
+        if (data.total > 0 && page * PAGE_SIZE >= data.total) {
+          setPageSelection({ key: pageKey, page: Math.floor((data.total - 1) / PAGE_SIZE) });
+          return;
         }
-      } finally {
-        if (!stale && request === searchRequest.current) setSearching(false);
+        setResponse({ key: requestKey, data });
+        if (data.facets) setFacets({ scope, ...data.facets });
+      } catch (error) {
+        if (current) setResponse({ key: requestKey, error: (error as Error).message });
       }
-    });
-    return () => { stale = true; };
-  }, [query, tenantMode, effectiveTab, shareSource, skills, reloadTick]);
+    }, search ? 200 : 0);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [orgViewReady, search, selectedTab, selectedOrg, activeSource, category, installFilter,
+    hiddenOrgs, page, pageKey, requestKey, scope, installRevision]);
 
-  // Re-fetch when an org is created or deleted from the avatar-menu dialog —
-  // otherwise the new/deleted org doesn't appear in tabs until a full reload.
-  // Active search also needs to refresh: deleted org's skill rows would stay
-  // in searchResults until the user re-typed the query, and clicking one
-  // could navigate to a 404 detail page.
-  useEffect(() => {
-    const handler = () => {
-      reloadSkills();
-      setReloadTick((n) => n + 1); // 当前页签那份也重取
-      if (query.trim()) handleSearch(query);
-    };
-    window.addEventListener(ORG_MUTATION_EVENT, handler);
-    return () => window.removeEventListener(ORG_MUTATION_EVENT, handler);
-  }, [reloadSkills, handleSearch, query]);
-
-  useEffect(() => {
-    if (!tenantMode) return;
-    let stale = false;
-    const source = effectiveTab === "shared" ? shareSource : "all";
-    fetchSkills(effectiveTab, source === "all" ? undefined : source)
-      .then((res) => {
-        if (stale) return;
-        setTabSkills({ tab: effectiveTab, source, skills: res.skills, total: res.total });
-        setTabFailed(null);
-      })
-      .catch(() => {
-        if (!stale) setTabFailed(`${effectiveTab}:${source}`); // 取不到：退回用首屏那份在前端切
-      });
-    return () => {
-      stale = true;
-    };
-  }, [tenantMode, effectiveTab, shareSource, reloadTick]);
-  const activeSource = effectiveTab === "shared" ? shareSource : "all";
-  const fromServer = tenantMode && tabSkills?.tab === effectiveTab && tabSkills.source === activeSource ? tabSkills.skills : null;
-  // 这个页签的还没到：显示加载中，别先画首屏那份切出来的——精选一多它就是空的，
-  // 会闪一下"没有 skill"再冒出来
-  const tabPending = tenantMode && fromServer === null && tabFailed !== `${effectiveTab}:${activeSource}`;
-  const busy = loading || tabPending;
-  const shownTotal = fromServer ? tabSkills!.total : skills.length;
-  const visibleSearchResults = searchResults?.filter((r) => {
-    if (r.type && r.type !== "skill") return true; // tools/MCP/HTTP aren't org-scoped
-    const orgPart = r.id.split("/")[0];
-    if (isHidden(orgPart)) return false;
-    if (tenantMode && effectiveTab === "shared") {
-      const skill = searchResultToSkillSummary(r);
-      return skillTab(skill) === "shared" && (activeSource === "all" || r.share_sources?.includes(activeSource));
-    }
-    return true;
-  }) ?? null;
-  const showingSearchResults = visibleSearchResults !== null;
-  const orgFilteredSkills = (fromServer ?? skills).filter((s) => {
-    const orgPart = s.id.split("/")[0];
-    // 页签是聚合视图，等价于老的「全部」：用户隐藏的 org（对话框里仍可隐藏）照样过滤
-    if (tenantMode) return skillTab(s) === effectiveTab && !isHidden(orgPart)
-      && (activeSource === "all" || s.share_sources?.includes(activeSource));
-    if (effectiveOrgFilter === "all") return !isHidden(orgPart);
-    return s.id.startsWith(effectiveOrgFilter + "/");
-  });
-  const categories = Array.from(
-    new Set([
-      ...(effectiveOrgFilter === "all" && !tenantMode ? serverCategories : []),
-      ...orgFilteredSkills.map((s) => s.category).filter((c): c is string => !!c),
-    ]),
-  ).sort();
-  const hasUncategorized = orgFilteredSkills.some((s) => !s.category);
-  const effectiveCategoryFilter =
-    categoryFilter !== "all" &&
-    categoryFilter !== UNCATEGORIZED &&
-    !categories.includes(categoryFilter)
-      ? "all"
-      : categoryFilter;
-
-  const sortedSkills = orgFilteredSkills
-    .filter((s) => {
-      if (installFilter === "all") return true;
-      const inst = skillIsInstalled(s);
-      return installFilter === "installed" ? inst : !inst;
-    })
-    .filter((s) => {
-      if (effectiveCategoryFilter === "all") return true;
-      if (effectiveCategoryFilter === UNCATEGORIZED) return !s.category;
-      return s.category === effectiveCategoryFilter;
-    });
-  const skillById = useMemo(() => new Map([...skills, ...(tabSkills?.skills ?? [])].map((s) => [s.id, s])), [skills, tabSkills]);
+  const current = response?.key === requestKey && orgViewReady ? response : null;
+  const data = current?.data;
+  const error = current?.error;
+  const busy = current === null;
+  const searching = !!search && busy;
+  const shownTotal = data?.total ?? 0;
+  const skills = data && "skills" in data ? data.skills : [];
+  const results = data && "results" in data ? data.results : [];
+  const categories = facets?.scope === scope ? facets.categories : [];
+  const hasUncategorized = facets?.scope === scope && facets.has_uncategorized;
+  const pageCount = Math.ceil(shownTotal / PAGE_SIZE);
 
   return (
     <div>
@@ -552,7 +453,7 @@ export default function SkillListPage() {
       </div>
 
       {/* 过滤条：tabs（左） + 搜索 + 高级筛选（右），按 .pen */}
-      {!busy && !error && (
+      {orgViewReady && (
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             {/* Meta filters ("全部" / "我的") — not mounted orgs. Distinguished
@@ -667,7 +568,7 @@ export default function SkillListPage() {
               <input
                 type="text"
                 value={query}
-                onChange={(e) => handleSearch(e.target.value)}
+                onChange={(e) => setQuery(e.target.value)}
                 placeholder="搜索 Skill..."
                 className="w-44 sm:w-56 rounded-lg border border-gray-700 bg-gray-900 py-2 pl-8 pr-3 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none"
               />
@@ -719,7 +620,7 @@ export default function SkillListPage() {
                         <button
                           onClick={() => setCategoryFilter("all")}
                           className={`rounded px-2 py-1 text-xs transition-colors ${
-                            effectiveCategoryFilter === "all"
+                            category === "all"
                               ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                               : "text-gray-400 hover:text-gray-50"
                           }`}
@@ -731,7 +632,7 @@ export default function SkillListPage() {
                             key={c}
                             onClick={() => setCategoryFilter(c)}
                             className={`rounded px-2 py-1 text-xs transition-colors ${
-                              effectiveCategoryFilter === c
+                              category === c
                                 ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                                 : "text-gray-400 hover:text-gray-50"
                             }`}
@@ -743,7 +644,7 @@ export default function SkillListPage() {
                           <button
                             onClick={() => setCategoryFilter(UNCATEGORIZED)}
                             className={`rounded px-2 py-1 text-xs transition-colors ${
-                              effectiveCategoryFilter === UNCATEGORIZED
+                              category === UNCATEGORIZED
                                 ? "bg-blue-500/20 text-blue-300 light:bg-blue-100 light:text-blue-700"
                                 : "text-gray-500 hover:text-gray-50"
                             }`}
@@ -788,7 +689,7 @@ export default function SkillListPage() {
           </div>
           <p className="text-red-400 mb-4">{error}</p>
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => setReloadTick((tick) => tick + 1)}
             className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded-lg transition-colors"
           >
             重试
@@ -815,7 +716,7 @@ export default function SkillListPage() {
       )}
 
       {/* Empty state */}
-      {!busy && !error && (showingSearchResults ? visibleSearchResults!.length === 0 : sortedSkills.length === 0) && (
+      {!busy && !error && (skills.length === 0 && results.length === 0) && (
         <div className="text-center py-16">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gray-800 mb-4">
             {query ? <Search className="w-8 h-8 text-gray-500" /> : <PackageOpen className="w-8 h-8 text-gray-500" />}
@@ -827,7 +728,7 @@ export default function SkillListPage() {
                 请检查拼写或使用更短的关键词
               </p>
               <button
-                onClick={() => handleSearch("")}
+                onClick={() => setQuery("")}
                 className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 text-sm rounded-lg transition-colors"
               >
                 清除搜索
@@ -839,11 +740,11 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!busy && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
+      {results.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {visibleSearchResults!.map((result) => {
+          {results.map((result) => {
             if (getResultType(result) === "skill") {
-              const skill = { ...(skillById.get(result.id) ?? searchResultToSkillSummary(result)), share_sources: result.share_sources };
+              const skill = searchResultToSkillSummary(result);
               return <SkillCard key={result.id} skill={skill} query={query} showShareSources={tenantMode && effectiveTab === "shared"} />;
             }
             return <SearchResultCard key={result.id} result={result} query={query} />;
@@ -851,24 +752,30 @@ export default function SkillListPage() {
         </div>
       )}
 
-      {!busy && !error && !showingSearchResults && sortedSkills.length > 0 && (
+      {skills.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {sortedSkills.map((skill) => (
+          {skills.map((skill) => (
             <SkillCard key={skill.id} skill={skill} query={query} showShareSources={tenantMode && effectiveTab === "shared"} />
           ))}
         </div>
       )}
 
-      {!busy && !error && showingSearchResults && visibleSearchResults!.length > 0 && (
-        <p className="text-center text-gray-600 text-sm mt-8">
-          搜索结果 {visibleSearchResults!.length} 个
-        </p>
-      )}
-
-      {!busy && !error && !showingSearchResults && sortedSkills.length > 0 && (
-        <p className="text-center text-gray-600 text-sm mt-8">
-          共 {shownTotal} 个 Skill，当前显示 {sortedSkills.length} 个
-        </p>
+      {shownTotal > 0 && (
+        <nav aria-label="Skill 分页" className="flex items-center justify-center gap-3 mt-8 text-sm text-gray-400">
+          {pageCount > 1 && (
+            <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}
+              className="rounded-lg border border-gray-700 px-3 py-1.5 hover:bg-gray-800 disabled:opacity-40">
+              上一页
+            </button>
+          )}
+          <span aria-live="polite">{search ? "搜索结果" : "共"} {shownTotal} 个 Skill{pageCount > 1 ? ` · 第 ${page + 1} / ${pageCount} 页` : ""}</span>
+          {pageCount > 1 && (
+            <button type="button" disabled={page + 1 >= pageCount} onClick={() => setPage(page + 1)}
+              className="rounded-lg border border-gray-700 px-3 py-1.5 hover:bg-gray-800 disabled:opacity-40">
+              下一页
+            </button>
+          )}
+        </nav>
       )}
     </div>
   );

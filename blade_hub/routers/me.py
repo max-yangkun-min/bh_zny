@@ -11,7 +11,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import company_presets, database, skill_authz, skill_stats
+from .. import company_presets, database, skill_authz, skill_catalog, skill_stats
+from ..skill_catalog_queries import catalog_starred_skills
 from ..gitea.access import SkillsAccess, Tenant
 from ..auth.db import get_user_db
 from ..auth.deps import GiteaSession, require_gitea_session
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/me", tags=["me"])
 
 
-@router.get("/skills", response_model=SkillListResponse)
+@router.get("/skills", response_model=SkillListResponse, dependencies=[Depends(skill_catalog.catalog_read_context)])
 async def list_my_skills(
     session: GiteaSession = Depends(require_gitea_session),
     db: AsyncSession = Depends(get_session),
@@ -41,9 +42,14 @@ async def list_my_skills(
     只列**当前仍可读**的——star 失去访问权后不自动清除，复核见
     gitea_service.readable_starred_skill_repos。
     """
-    starred = await gitea_service.readable_starred_skill_repos(
-        session.client, token=session.token
-    )
+    if await skill_catalog.ready(db):
+        try:
+            starred = await catalog_starred_skills(db, session.client, token=session.token)
+        except GiteaError:
+            logger.exception("拉已安装 Skill 失败")
+            starred = []
+    else:
+        starred = await gitea_service.readable_starred_skill_repos(session.client, token=session.token)
 
     summaries = []
     starred_ids = {r.id for r in starred}

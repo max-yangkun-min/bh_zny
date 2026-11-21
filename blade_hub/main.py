@@ -16,9 +16,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import build_auth_router, close_auth_runtime
 from .auth.db import configure_user_db
+from .auth.gitea_provisioning import close_gitea_provisioning_runtime, start_gitea_provisioning_runtime
 from .bootstrap import run_bootstrap
 from .config import settings
-from . import database as _db
+from . import database as _db, skill_catalog
 from .database import configure_database, init_db
 from .endpoints import load_public_endpoints, optional_service_url
 from .kb.parse import SUPPORTED_EXT
@@ -110,6 +111,7 @@ async def lifespan(app: FastAPI):
                 stray,
             )
     if mode == "gitea":
+        start_gitea_provisioning_runtime()
         # 触发 GiteaClient 初始化日志（不强制——base_url 缺省时返回 None）
         get_gitea_client()
         # 启动期 bootstrap——preset org / seed repo / topics。Gitea 不可达时不抛，
@@ -138,6 +140,9 @@ async def lifespan(app: FastAPI):
     # 知识库索引后台协程（docs/knowledge-base-design.md §4）
     await get_indexer().start()
     background: list[asyncio.Task] = []
+    if mode == "gitea" and skill_catalog.enabled() and (client := get_gitea_client()) is not None:
+        await skill_catalog.invalidate()
+        background.append(asyncio.create_task(skill_catalog.run_reconciler(client)))
     if mode == "gitea" and settings.auth_enabled() and settings.skill_lifecycle_interval > 0:
         from .skill_lifecycle import run_reconciler
 
@@ -161,6 +166,7 @@ async def lifespan(app: FastAPI):
     await get_indexer().stop()
     await close_auth_runtime()
     if mode == "gitea":
+        await close_gitea_provisioning_runtime()
         await close_gitea_client()
     logger.info("Skill registry shut down")
 

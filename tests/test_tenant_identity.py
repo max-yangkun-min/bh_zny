@@ -92,3 +92,25 @@ def test_tenant_from_claims_only_trusts_assignments_on_own_scope() -> None:
 
     # 老令牌：没有租户字段
     assert tenant_from_claims(CasdoorClaims(sub="u6")) == Tenant()
+
+
+def test_repeated_oidc_profile_skips_writes_but_changes_still_sync(tmp_path):
+    from sqlalchemy import event
+
+    db = UserDB(tmp_path / "auth.db")
+    try:
+        initial = db.ensure_casdoor_user("stable-sub", "alice", "original-avatar")
+        seen = []
+
+        @event.listens_for(db._engine, "before_cursor_execute")
+        def track(_conn, _cursor, statement, _params, _ctx, _many):
+            seen.append(statement.split()[0].upper())
+
+        assert db.ensure_casdoor_user("stable-sub", "alice", "original-avatar") == initial
+        assert set(seen) == {"SELECT"}
+        seen.clear()
+        changed = db.ensure_casdoor_user("stable-sub", "alice-renamed", "new-avatar")
+        assert (changed.id, changed.username, changed.avatar_url) == (initial.id, "alice-renamed", "new-avatar")
+        assert "UPDATE" in seen
+    finally:
+        db.close()
