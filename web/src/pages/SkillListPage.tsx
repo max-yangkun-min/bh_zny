@@ -361,7 +361,11 @@ export default function SkillListPage() {
   const wantedTab = tabParam == null && orgFilter !== "all" ? tabFromOrg(orgFilter) : tab;
   const effectiveTab = wantedTab === "shared" && !hasShared ? "mine" : wantedTab;
   const activeSource = tenantMode && effectiveTab === "shared" && shareSource !== "all" ? shareSource : undefined;
-  const selectedTab = tenantMode ? effectiveTab : undefined;
+  // The API can resolve the landing view from the current session. Explicit
+  // org/shared links still need the org metadata to interpret their scope.
+  const defaultView = !!user && !isLocal && orgFilter === "all" && (tabParam === null || tabParam === "mine");
+  const listReady = initialized && (defaultView || orgViewReady);
+  const selectedTab = defaultView ? "default" : tenantMode ? effectiveTab : undefined;
   const selectedOrg = !tenantMode && effectiveOrgFilter !== "all" ? effectiveOrgFilter : undefined;
   const hiddenOrgs = useMemo(() => [...hidden].sort(), [hidden]);
   const scope = JSON.stringify([userId, selectedTab, selectedOrg, activeSource, hiddenOrgs]);
@@ -376,7 +380,7 @@ export default function SkillListPage() {
   const setPage = (nextPage: number) => setPageSelection({ key: pageKey, page: nextPage });
 
   useEffect(() => {
-    if (!orgViewReady) return;
+    if (!listReady) return;
     let current = true;
     const timer = window.setTimeout(async () => {
       try {
@@ -405,10 +409,10 @@ export default function SkillListPage() {
       }
     }, search ? 200 : 0);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [orgViewReady, search, selectedTab, selectedOrg, activeSource, category, installFilter,
+  }, [listReady, search, selectedTab, selectedOrg, activeSource, category, installFilter,
     hiddenOrgs, page, pageKey, requestKey, scope, installRevision]);
 
-  const current = response?.key === requestKey && orgViewReady ? response : null;
+  const current = response?.key === requestKey && listReady ? response : null;
   const data = current?.data;
   const error = current?.error;
   const busy = current === null;

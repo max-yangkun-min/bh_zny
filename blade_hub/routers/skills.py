@@ -761,7 +761,7 @@ async def list_skills(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     org: str | None = Query(None),
-    tab: Literal["mine", "featured", "shared"] | None = Query(
+    tab: Literal["default", "mine", "featured", "shared"] | None = Query(
         None, description="只要某个页签的：mine=我是 owner 的 / featured=精选 / shared=别人分享给我的"
     ),
     access: SkillsAccess = Depends(get_skills_access),
@@ -780,6 +780,8 @@ async def list_skills(
         _validate_path_component(org, "org")
         _enforce_anonymous_org_allowlist(org, access)
 
+    if tab == "default":
+        tab = "mine" if access.tenant.pool_id else None
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
     indexed = await skill_catalog.ready(session)
@@ -1100,7 +1102,7 @@ async def search_skills(
     candidates: list[str] | None = Query(None),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
-    tab: Literal["mine", "featured", "shared"] | None = None,
+    tab: Literal["default", "mine", "featured", "shared"] | None = None,
     share_source: Literal["company", "team", "direct"] | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     org: str | None = None,
@@ -1123,6 +1125,8 @@ async def search_skills(
     candidates: 可选 skill_id（org/slug）白名单——ba 按场景收窄时传；提供时只在交集
     内搜。
     """
+    if tab == "default":
+        tab = "mine" if access.tenant.pool_id else None
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
     if org:

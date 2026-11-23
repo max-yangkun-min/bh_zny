@@ -229,6 +229,9 @@ async def test_sql_visibility_tabs_and_live_direct_revocation(catalog_db, monkey
         assert (await listing(alice_access)).total == 6
         mine = await listing(alice_access, "mine")
         assert mine.total == 2 and mine.skills[0].id == "alice/own"
+        assert await listing(alice_access, "default") == mine
+        legacy_access = SkillsAccess(client, "alice", alice, "alice")
+        assert await listing(legacy_access, "default") == await listing(legacy_access)
         past_end = await skills.list_skills(Response(), offset=25, limit=1, org=None, tab="mine",
                                            access=alice_access, session=db)
         assert past_end.total == 2 and past_end.skills == []

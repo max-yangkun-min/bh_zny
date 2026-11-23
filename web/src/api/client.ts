@@ -62,7 +62,7 @@ async function fetchJSON<T>(url: string, useCache = false): Promise<T> {
 export interface SkillQuery {
   offset?: number;
   limit?: number;
-  tab?: "mine" | "featured" | "shared";
+  tab?: "default" | "mine" | "featured" | "shared";
   shareSource?: "company" | "team" | "direct";
   org?: string;
   excludeOrgs?: readonly string[];

@@ -38,10 +38,12 @@ function writeStorage(userId: string | null, set: Set<string>): void {
 export function useHiddenOrgs(userId: string | null) {
   const [hidden, setHidden] = useState<Set<string>>(() => readStorage(userId));
 
-  // Re-load when the active user changes (login/logout/account switch).
-  useEffect(() => {
+  // Switch preferences before rendering a new identity's first list request.
+  const [loadedUserId, setLoadedUserId] = useState(userId);
+  if (loadedUserId !== userId) {
+    setLoadedUserId(userId);
     setHidden(readStorage(userId));
-  }, [userId]);
+  }
 
   // Cross-tab + in-tab change subscribers.
   useEffect(() => {
