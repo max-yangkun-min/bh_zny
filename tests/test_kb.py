@@ -1517,7 +1517,7 @@ def _mk_doc(s: KBStore, kb_id: int) -> int:
 def _downgrade_to_v6(s: KBStore) -> None:
     for col in ("index_stage", "processed_pages", "total_pages"):
         s._w.execute(f"ALTER TABLE kb_documents DROP COLUMN {col}")
-    for col in ("engine", "platform_id", "external_kb_id", "user_key", "retrieval_mode"):
+    for col in ("engine", "platform_id", "external_kb_id", "user_key", "retrieval_mode", "keyword_weight_percent", "semantic_rerank"):
         s._w.execute(f"ALTER TABLE kb_collections DROP COLUMN {col}")
     s._w.execute("ALTER TABLE kb_documents DROP COLUMN external_doc_id")
     s._w.execute("DROP TABLE kb_platforms")

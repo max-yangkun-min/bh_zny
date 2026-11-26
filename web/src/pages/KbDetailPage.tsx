@@ -86,6 +86,7 @@ export default function KbDetailPage() {
 
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<KbHit[] | null>(null);
+  const [rerankOverride, setRerankOverride] = useState<{ kbId: number; enabled: boolean }>();
   const [took, setTook] = useState(0);
   const [searching, setSearching] = useState(false);
 
@@ -173,6 +174,8 @@ export default function KbDetailPage() {
   }, [busy, kbId]);
 
   const canEdit = !!kb && (!authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id);
+  const canRerank = kb?.engine === "local" && kb.retrieval_mode === "smart" && kb.keyword_weight_percent !== 100;
+  const rerank = rerankOverride?.kbId === kbId ? rerankOverride.enabled : undefined;
 
   const onUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -194,7 +197,7 @@ export default function KbDetailPage() {
     if (!q.trim()) return;
     setSearching(true);
     try {
-      const r = await searchKb(kbId, q.trim(), 8);
+      const r = await searchKb(kbId, q.trim(), 8, canRerank ? rerank : undefined);
       setHits(r.hits);
       setTook(r.took_ms);
     } catch (err) {
@@ -293,6 +296,7 @@ export default function KbDetailPage() {
           kb={kb}
           onClose={() => setEditing(false)}
           onSaved={async () => {
+            setRerankOverride(undefined);
             setEditing(false);
             await load();
           }}
@@ -406,7 +410,7 @@ export default function KbDetailPage() {
 
       {/* 测一下 */}
       <div className="rounded-2xl border border-gray-800 bg-gray-900 p-4">
-        <form onSubmit={onSearch} className="flex gap-2">
+        <form onSubmit={onSearch} className="flex flex-wrap gap-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-gray-500" />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="测一下：输入问题看会检索到什么" className="w-full rounded-lg border border-gray-700 bg-gray-950 py-2 pl-9 pr-3 text-sm text-gray-100 outline-none focus:border-sky-500" />
@@ -415,6 +419,12 @@ export default function KbDetailPage() {
             {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
             <span>检索</span>
           </button>
+          {canRerank && (
+            <label className="flex w-full items-center gap-2 text-xs text-gray-400">
+              <input type="checkbox" checked={rerank ?? kb.semantic_rerank ?? false} onChange={(e) => setRerankOverride({ kbId, enabled: e.target.checked })} />
+              语义重排
+            </label>
+          )}
         </form>
         {hits && (
           <div className="mt-3 space-y-2">
@@ -430,7 +440,7 @@ export default function KbDetailPage() {
                     {h.meta.heading ? ` · ${h.meta.heading}` : ""}
                   </span>
                   <span className="shrink-0">
-                    {`score ${h.score.toFixed(3)}`}
+                    {`召回分 ${h.score.toFixed(3)}`}
                     {h.preview_url && (
                       <a href={h.preview_url} target="_blank" rel="noreferrer" className="ml-2 text-sky-400 hover:underline">
                         预览

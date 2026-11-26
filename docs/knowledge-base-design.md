@@ -91,7 +91,7 @@ GET    /api/kb/bos/files?path=              代理 bos list（「从网盘选择
               "preview_url": "<bh>/kb/3/docs/77/preview?page=12" } ] }
 ```
 
-`chunk_id` 仍是整数（`kb_chunks.id`），ba 侧契约不变。`score` 在关键词库中是 FTS5 bm25() 取负，包含智能库的搜索中为融合排名分。`mode`/`rerank` 字段接受但忽略（ba 还在传）。`preview_url` 配了 bh 公开地址就有，指 bh 预览页。
+`chunk_id` 仍是整数（`kb_chunks.id`），ba 侧契约不变。`score` 在关键词库中是 FTS5 bm25() 取负，包含智能库的搜索中为融合排名分。`mode` 字段接受但忽略，召回方式按各库设置。`rerank` 省略或为 `null` 时沿用各库的「语义重排」设置，显式传布尔值只覆盖本次查询（只对本地智能检索库生效，关键词占比 100% 时不执行）。`preview_url` 配了 bh 公开地址就有，指 bh 预览页。
 
 ## 4. 索引流水线
 

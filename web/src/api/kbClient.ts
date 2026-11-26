@@ -16,6 +16,8 @@ export interface KbCollection {
   auto_search: boolean;
   agent_hint: string;
   retrieval_mode: "keyword" | "smart";
+  keyword_weight_percent: number | null;
+  semantic_rerank: boolean;
   chunk_mode: "section" | "fixed";
   user_dict: string | null; // 列表接口不带，详情才有
   engine: string; // local = 内嵌；其余是外部平台引擎名（weknora…）
@@ -79,7 +81,7 @@ const json = (body: unknown): RequestInit => ({
 });
 
 export const listKbs = (scope: KbScope = "default") => fetchJSON<KbCollection[]>(`${BASE}?scope=${scope}`);
-export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict" | "retrieval_mode">;
+export type KbSettings = Pick<KbCollection, "name" | "description" | "auto_search" | "agent_hint" | "chunk_mode" | "user_dict" | "retrieval_mode" | "keyword_weight_percent" | "semantic_rerank">;
 /** 建库多一个 platform_id：给了就是外部库，bh 用平台公用 key 替用户在平台上建库 */
 export const createKb = (body: Partial<KbSettings> & Pick<KbSettings, "name"> & { platform_id?: number | null }) =>
   fetchJSON<KbCollection>(BASE, json(body));
@@ -137,8 +139,8 @@ export const adminListPendingKbs = () => fetchJSON<KbCollection[]>(`${BASE}/admi
 export const adminApproveKb = (id: number) => fetchJSON<void>(`${BASE}/admin/${id}/approve`, { method: "POST" });
 export const adminRejectKb = (id: number, reason: string) => fetchJSON<void>(`${BASE}/admin/${id}/reject`, json({ reason }));
 export const adminTakedownKb = (id: number, reason: string) => fetchJSON<void>(`${BASE}/admin/${id}/takedown`, json({ reason }));
-export const searchKb = (id: number, q: string, topK = 8) =>
-  fetchJSON<KbSearchOut>(`${BASE}/${id}/search`, json({ q, top_k: topK }));
+export const searchKb = (id: number, q: string, topK = 8, rerank?: boolean) =>
+  fetchJSON<KbSearchOut>(`${BASE}/${id}/search`, json({ q, top_k: topK, rerank }));
 
 export async function uploadKbFiles(id: number, files: File[]): Promise<KbDocument[]> {
   const form = new FormData();

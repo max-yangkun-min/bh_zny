@@ -24,9 +24,13 @@ def test_v8_upgrade_preserves_index_and_source(tmp_path):
     with sqlite3.connect(tmp_path / "kb.db") as conn:
         for col in ("index_stage", "processed_pages", "total_pages"):
             conn.execute(f"ALTER TABLE kb_documents DROP COLUMN {col}")
+        conn.execute("ALTER TABLE kb_collections DROP COLUMN keyword_weight_percent")
+        conn.execute("ALTER TABLE kb_collections DROP COLUMN semantic_rerank")
         conn.execute("UPDATE kb_meta SET value='8' WHERE key='schema_version'")
     store = KBStore(tmp_path / "kb.db")
     try:
+        assert store.get_collection(kb_id)["keyword_weight_percent"] is None
+        assert store.get_collection(kb_id)["semantic_rerank"] == 0
         assert store.get_document(did)["status"] == "ready"
         assert store.get_document(did)["local_path"] == source
         assert store.search(kb_ids=[kb_id], query="Native")[0].doc_id == did

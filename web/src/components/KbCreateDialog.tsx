@@ -22,6 +22,8 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   const [autoSearch, setAutoSearch] = useState(kb?.auto_search ?? true);
   const [hint, setHint] = useState(kb?.agent_hint ?? "");
   const [retrievalMode, setRetrievalMode] = useState<KbSettings["retrieval_mode"]>(kb?.retrieval_mode ?? "keyword");
+  const [keywordWeight, setKeywordWeight] = useState(kb?.keyword_weight_percent?.toString() ?? "");
+  const [semanticRerank, setSemanticRerank] = useState(kb?.semantic_rerank ?? false);
   const [chunkMode, setChunkMode] = useState<KbSettings["chunk_mode"]>(kb?.chunk_mode ?? "section");
   const [userDict, setUserDict] = useState(kb?.user_dict ?? "");
   const origDict = (kb?.user_dict ?? "").trim();
@@ -48,7 +50,13 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
   // 新建时看选的平台；编辑时看库本身的引擎——外部库没有本机的切片 / 词典这些设置
   const external = platformId !== null || (kb?.engine ?? "local") !== "local";
 
-  const canSubmit = name.trim().length > 0 && platformsState === "ready";
+  const smart = !external && retrievalMode === "smart";
+  const keywordPercent = keywordWeight === "" ? null : Number(keywordWeight);
+  const validWeight = keywordPercent === null || (/^\d{1,3}$/.test(keywordWeight) && keywordPercent <= 100);
+  const canSubmit = name.trim().length > 0 && platformsState === "ready" && (!smart || validWeight);
+  // 关键词占 100% 时不算向量，重排不会执行：开关禁用，并按关闭保存
+  const rerankAvailable = keywordPercent !== 100;
+  const effectiveRerank = rerankAvailable && semanticRerank;
   const reindexWarn = editing && (chunkMode !== kb.chunk_mode || userDict.trim() !== origDict || retrievalMode !== kb.retrieval_mode);
 
   const handleSubmit = async () => {
@@ -62,9 +70,12 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
       agent_hint: hint.trim(),
     };
     if (!external) {
-      body.retrieval_mode = retrievalMode;
+      if (retrievalMode !== kb?.retrieval_mode) body.retrieval_mode = retrievalMode;
+      if (smart && keywordPercent !== (kb?.keyword_weight_percent ?? null)) body.keyword_weight_percent = keywordPercent;
+      if (smart && effectiveRerank !== (kb?.semantic_rerank ?? false)) body.semantic_rerank = effectiveRerank;
       body.chunk_mode = chunkMode;
-      body.user_dict = userDict.trim();
+      // 编辑时词典没改就不发：库里的原值可能带首尾空行，trim 后回写会被当成改了词典而整库重建
+      if (!editing || userDict.trim() !== origDict) body.user_dict = userDict.trim();
     }
     try {
       const saved = editing ? await updateKb(kb.id, body) : await createKb({ ...body, platform_id: platformId });
@@ -153,6 +164,44 @@ export default function KbCreateDialog({ kb, onClose, onSaved }: Props) {
                   <span>{label}<span className="block text-xs text-gray-500">{help}</span></span>
                 </label>
               ))}
+              {smart && (
+                <div className="space-y-1 pl-6">
+                  <label className="block text-sm text-gray-300">
+                    关键词占比（%）
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={keywordWeight}
+                      onChange={(e) => setKeywordWeight(e.target.value)}
+                      placeholder="默认 RRF（等权）"
+                      aria-invalid={!validWeight}
+                      className={`${field} mt-1`}
+                    />
+                  </label>
+                  {validWeight ? (
+                    <p className="text-xs text-gray-500">向量占比 {100 - (keywordPercent ?? 50)}%。留空使用默认 RRF，改比例无需重建索引。</p>
+                  ) : (
+                    <p className="text-xs text-amber-300">请输入 0 到 100 的整数，或留空使用默认 RRF。</p>
+                  )}
+                  <label className="flex items-start gap-2 pt-2 text-sm text-gray-300">
+                    <input
+                      type="checkbox"
+                      checked={effectiveRerank}
+                      disabled={!rerankAvailable}
+                      onChange={(e) => setSemanticRerank(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className={rerankAvailable ? undefined : "text-gray-500"}>
+                      启用语义重排
+                      <span className="block text-xs text-gray-500">
+                        {rerankAvailable
+                          ? "复用向量对前 12 条候选重新排序。改设置无需重建索引。"
+                          : "关键词占比为 100% 时只按关键词查找，语义重排不生效。"}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
               {reindexWarn && <p className="text-xs text-amber-300">保存后会重新索引文档，期间检索结果可能不完整。</p>}
             </fieldset>
           )}

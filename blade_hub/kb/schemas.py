@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 Visibility = Literal["private", "pending", "public"]
 
@@ -33,6 +33,8 @@ class CollectionCreate(BaseModel):
     auto_search: bool = True  # 主人的库是否进对话默认检索范围（不进就只能 @ 用）
     agent_hint: str = Field(default="", max_length=2000)  # 给智能助手的使用说明
     retrieval_mode: RetrievalMode = "keyword"
+    keyword_weight_percent: int | None = Field(default=None, strict=True, ge=0, le=100)
+    semantic_rerank: StrictBool = False
     chunk_mode: ChunkMode = "section"
     user_dict: str = Field(default="", max_length=20000)  # 专有名词，一行一个
     platform_id: int | None = None  # 给了就是外部库：bh 用平台公用 key 替用户在平台上建库
@@ -46,6 +48,8 @@ class CollectionUpdate(BaseModel):
     auto_search: bool | None = None
     agent_hint: str | None = Field(default=None, max_length=2000)
     retrieval_mode: RetrievalMode | None = None
+    keyword_weight_percent: int | None = Field(default=None, strict=True, ge=0, le=100)
+    semantic_rerank: StrictBool | None = None
     chunk_mode: ChunkMode | None = None
     user_dict: str | None = Field(default=None, max_length=20000)
 
@@ -65,6 +69,8 @@ class CollectionOut(BaseModel):
     auto_search: bool = True
     agent_hint: str = ""
     retrieval_mode: RetrievalMode = "keyword"
+    keyword_weight_percent: int | None = None  # None = 默认等权 RRF
+    semantic_rerank: bool = False
     chunk_mode: ChunkMode = "section"
     user_dict: str | None = None  # 只在详情 / 建库 / 改库响应里给；列表不带（一份最多 20KB）
     engine: str = "local"
@@ -140,9 +146,9 @@ class SearchIn(BaseModel):
     q: str = Field(min_length=1, max_length=2000)
     kb_ids: list[int] | None = None
     top_k: int = Field(default=8, ge=1, le=80)
-    # v1 遗留：ba 还在传 mode/rerank，接受但忽略（纯 BM25）。ba 侧清掉后可删。
+    # mode 为兼容字段，实际召回方式按知识库设置。
     mode: Literal["hybrid", "bm25", "vector"] = "bm25"
-    rerank: bool = False
+    rerank: StrictBool | None = None  # 不传则使用各库配置，显式传值只覆盖本次查询
     filters: SearchFilters = SearchFilters()
 
 

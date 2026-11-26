@@ -134,6 +134,16 @@ def _owner_name(user_id: str | None) -> str | None:
     return u.username if u else user_id
 
 
+def _effective_retrieval(data: dict) -> None:
+    """按实际生效的值返回智能检索设置。2610 及更早保存的库可能留着不生效的组合
+    （关键词库带权重/重排，或关键词占 100% 仍开重排），原样返回会让客户端回写时被拒。"""
+    if data.get("engine", "local") != "local" or data.get("retrieval_mode") != "smart":
+        data["keyword_weight_percent"] = None
+        data["semantic_rerank"] = False
+    elif data.get("keyword_weight_percent") == 100:
+        data["semantic_rerank"] = False
+
+
 def _out(row: dict, *, full: bool = False) -> CollectionOut:
     """列表不带 user_dict（每库最多 20KB，几百个库的市场列表会变成几 MB）；详情 / 建库 / 改库才带。"""
     data = dict(row)
@@ -141,6 +151,7 @@ def _out(row: dict, *, full: bool = False) -> CollectionOut:
         data.pop("user_dict", None)
     data.pop("user_key", None)  # 永远不出网
     data.pop("external_kb_id", None)
+    _effective_retrieval(data)
     return CollectionOut(**data, owner_name=_owner_name(row.get("owner_user_id")))
 
 
@@ -238,6 +249,12 @@ async def list_collections(
 @router.post("", response_model=CollectionOut, status_code=201)
 async def create_collection(body: CollectionCreate, user_id: str | None = Depends(require_write_access)):
     store = get_store()
+    if body.keyword_weight_percent is not None and (body.retrieval_mode != "smart" or body.platform_id is not None):
+        raise HTTPException(400, "关键词占比仅适用于本地知识库的智能检索")
+    if body.semantic_rerank and (body.retrieval_mode != "smart" or body.platform_id is not None):
+        raise HTTPException(400, "语义重排仅适用于本地知识库的智能检索")
+    # 关键词占 100% 时不算向量，重排不会执行；存成关闭，避免界面和查询结果对不上
+    semantic_rerank = body.semantic_rerank and body.keyword_weight_percent != 100
     await _check_retrieval(body.retrieval_mode, external=body.platform_id is not None)
     engine_name, external_kb_id, engine, cfg = "local", "", None, {}
     if body.platform_id is not None:
@@ -274,6 +291,8 @@ async def create_collection(body: CollectionCreate, user_id: str | None = Depend
             agent_hint=body.agent_hint,
             chunk_mode=body.chunk_mode,
             retrieval_mode=body.retrieval_mode,
+            keyword_weight_percent=body.keyword_weight_percent,
+            semantic_rerank=semantic_rerank,
             user_dict=body.user_dict,
             engine=engine_name,
             platform_id=body.platform_id,
@@ -556,6 +575,7 @@ async def get_collection(kb_id: int, user_id: str | None = Depends(kb_reader), a
     view = await asyncio.to_thread(store.collection_view, kb_id, user_id)
     view.pop("user_key", None)
     view.pop("external_kb_id", None)
+    _effective_retrieval(view)
     return CollectionDetail(  # type: ignore[arg-type]
         **view, owner_name=_owner_name(view.get("owner_user_id")), status=counts, supported_ext=sorted(_supported_ext(view)),
     )
@@ -566,8 +586,32 @@ async def update_collection(kb_id: int, body: CollectionUpdate, user_id: str | N
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
     fields = body.model_dump(exclude_none=True)
+    external = kb.get("engine", "local") != "local"
+    smart = not external and (body.retrieval_mode or kb["retrieval_mode"]) == "smart"
+    if "keyword_weight_percent" in body.model_fields_set:
+        if body.keyword_weight_percent is not None and not smart:
+            raise HTTPException(400, "关键词占比仅适用于本地知识库的智能检索")
+        fields["keyword_weight_percent"] = body.keyword_weight_percent  # 显式 null 恢复默认 RRF
+    if body.semantic_rerank and not smart:
+        raise HTTPException(400, "语义重排仅适用于本地知识库的智能检索")
+    # 只在本次请求真正改检索设置时整理（显式 null 的重排/模式视为没传），改名之类的请求不碰这几列
+    touched = bool({"retrieval_mode", "semantic_rerank"} & fields.keys()) or "keyword_weight_percent" in fields
+    if not external and touched:
+        # 以当前实际生效的值为底，库里留着的不生效旧值（2610 保存的组合）不随这次保存重新生效
+        current = dict(kb)
+        _effective_retrieval(current)
+        for key in ("keyword_weight_percent", "semantic_rerank"):
+            fields.setdefault(key, current[key])
+        if not smart:
+            # 这两项只对智能检索生效。切回关键词时一并清掉，否则响应里带着的设置原样回写会被上面拒绝
+            fields["keyword_weight_percent"] = None
+            fields["semantic_rerank"] = False
+        else:
+            weight = fields["keyword_weight_percent"] if "keyword_weight_percent" in fields else kb.get("keyword_weight_percent")
+            if weight == 100:
+                fields["semantic_rerank"] = False  # 关键词占 100% 时不算向量，重排不会执行
     if "retrieval_mode" in fields:
-        await _check_retrieval(fields["retrieval_mode"], external=kb.get("engine", "local") != "local")
+        await _check_retrieval(fields["retrieval_mode"], external=external)
     # 切片方式或词典变了，已索引的内容就过期了：改完把这个库的文档打回队列重建
     reindex = any(k in fields and fields[k] != kb.get(k) for k in ("chunk_mode", "user_dict", "retrieval_mode"))
     try:
@@ -1240,6 +1284,7 @@ async def _search(body: SearchIn, user_id: str | None, *, kb_id: int | None) -> 
                 top_k=body.top_k,
                 doc_ids=body.filters.doc_ids or None,
                 path_prefix=body.filters.path_prefix,
+                rerank=body.rerank,
             )
         except EmbeddingUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc

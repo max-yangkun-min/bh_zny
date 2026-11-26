@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS kb_collections(
   auto_search INTEGER NOT NULL DEFAULT 1,
   agent_hint TEXT NOT NULL DEFAULT '',
   retrieval_mode TEXT NOT NULL DEFAULT 'keyword',
+  keyword_weight_percent INTEGER CHECK(keyword_weight_percent BETWEEN 0 AND 100),
+  semantic_rerank INTEGER NOT NULL DEFAULT 0 CHECK(semantic_rerank IN (0, 1)),
   chunk_mode TEXT NOT NULL DEFAULT 'section',
   user_dict TEXT NOT NULL DEFAULT '',
   -- 引擎（v7）：local = 内嵌 FTS5；其余是外部平台（weknora…），external_kb_id 是平台侧的库 id，
@@ -226,9 +228,11 @@ END;
 """
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 # v5 → v6 是纯加列，原地迁移（_ADDITIVE_MIGRATIONS）；更早的版本才整库重建。
 _ADDITIVE_MIGRATIONS: dict[int, list[str]] = {
+    10: ["ALTER TABLE kb_collections ADD COLUMN semantic_rerank INTEGER NOT NULL DEFAULT 0 CHECK(semantic_rerank IN (0, 1))"],
+    9: ["ALTER TABLE kb_collections ADD COLUMN keyword_weight_percent INTEGER CHECK(keyword_weight_percent BETWEEN 0 AND 100)"],
     8: [
         "ALTER TABLE kb_documents ADD COLUMN index_stage TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE kb_documents ADD COLUMN processed_pages INTEGER NOT NULL DEFAULT 0",
@@ -375,7 +379,8 @@ class KBStore:
         self, *, owner_user_id: str | None, name: str, description: str = "", auto_search: bool = True,
         agent_hint: str = "", chunk_mode: str = "section", user_dict: str = "", retrieval_mode: str = "keyword",
         engine: str = "local", platform_id: int | None = None, external_kb_id: str = "",
-        platform_snapshot: tuple[str, str] | None = None,
+        platform_snapshot: tuple[str, str] | None = None, keyword_weight_percent: int | None = None,
+        semantic_rerank: bool = False,
     ) -> dict:
         """platform_snapshot=(config_json, created_at) 给了就在同一把写锁里核对平台还是那一个、配置没变，
         否则抛 PlatformChanged（远端库是在旧配置下建的，插了行也够不着）。"""
@@ -389,10 +394,11 @@ class KBStore:
                 raise RemoteRollingBack("远端库正在被另一个请求回滚，请重试")
             cur = self._w.execute(
                 "INSERT INTO kb_collections(owner_user_id,name,description,auto_search,agent_hint,chunk_mode,user_dict,"
-                "engine,platform_id,external_kb_id,retrieval_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "engine,platform_id,external_kb_id,retrieval_mode,keyword_weight_percent,semantic_rerank,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     owner_user_id, name.strip(), description, int(auto_search), agent_hint, chunk_mode, user_dict,
-                    engine, platform_id, external_kb_id, retrieval_mode, now, now,
+                    engine, platform_id, external_kb_id, retrieval_mode, keyword_weight_percent, int(semantic_rerank), now, now,
                 ),
             )
         return self.get_collection(int(cur.lastrowid))  # type: ignore[arg-type]
@@ -414,8 +420,11 @@ class KBStore:
         打回（中途断掉）会让旧切片永久留下，且重试同样的 PATCH 因为「值没变」不会再触发重建。"""
         allowed = {
             k: v for k, v in fields.items()
-            if k in {"name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict", "external_kb_id", "retrieval_mode"}
-            and v is not None
+            if k in {
+                "name", "description", "auto_search", "agent_hint", "chunk_mode", "user_dict",
+                "external_kb_id", "retrieval_mode", "keyword_weight_percent", "semantic_rerank",
+            }
+            and (v is not None or k == "keyword_weight_percent")
         }
         if "auto_search" in allowed:
             allowed["auto_search"] = int(bool(allowed["auto_search"]))
@@ -1261,40 +1270,78 @@ class KBStore:
     # ----------------------------------------------------------------- search
     def search(
         self, *, kb_ids: Sequence[int], query: str, top_k: int = 8, candidates: int = 0,
-        doc_ids: Sequence[int] | None = None, path_prefix: str = "",
+        doc_ids: Sequence[int] | None = None, path_prefix: str = "", rerank: bool | None = None,
     ) -> list[Hit]:
         if not kb_ids or not query.strip():
             return []
         conn = self._read()
         marks = ",".join("?" * len(kb_ids))
-        smart_ids = [r["id"] for r in conn.execute(
-            f"SELECT id FROM kb_collections WHERE id IN ({marks}) AND engine='local' AND retrieval_mode='smart'", kb_ids
-        )]
-        limit = max(top_k * 4, 30) if smart_ids else top_k
+        smart_settings = {r["id"]: r for r in conn.execute(
+            f"SELECT id, keyword_weight_percent, semantic_rerank FROM kb_collections WHERE id IN ({marks})"
+            " AND engine='local' AND retrieval_mode='smart'", kb_ids
+        )}
+        smart_weights = {kb_id: row["keyword_weight_percent"] for kb_id, row in smart_settings.items()}
+        limit = max(top_k * 4, 30) if smart_weights else top_k
         lexical = self._keyword_search(
-            kb_ids=kb_ids, query=query, top_k=limit, candidates=candidates,
+            kb_ids=[kb_id for kb_id in kb_ids if smart_weights.get(kb_id) != 0],
+            query=query, top_k=limit, candidates=candidates,
             doc_ids=doc_ids, path_prefix=path_prefix,
         )
-        if not smart_ids:
+        if not smart_weights:
             return lexical[:top_k]
-        from .embedding import get_embedder
 
-        vector = get_embedder().encode([query], query=True)[0]
-        semantic = self._vector_search(smart_ids, vector, limit, doc_ids=doc_ids, path_prefix=path_prefix)
-        # Reciprocal rank fusion：两路分数尺度不同，只合并排名。
+        vector_ids = [kb_id for kb_id, weight in smart_weights.items() if weight != 100]
+        semantic = []
+        vector = None
+        if vector_ids:
+            from .embedding import get_embedder
+
+            vector = get_embedder().encode([query], query=True)[0]
+            semantic = self._vector_search(vector_ids, vector, limit, doc_ids=doc_ids, path_prefix=path_prefix)
+        # 按库加权。用 50% 作为单位权重，等权时保持原有 RRF 分数。
         scores: dict[int | str, float] = {}
         hits: dict[int | str, Hit] = {}
-        for ranked in (lexical, semantic):
+        for ranked, is_keyword in ((lexical, True), (semantic, False)):
             for rank, hit in enumerate(ranked, 1):
+                percent = smart_weights.get(hit.kb_id)
+                if percent is None:
+                    percent = 50
+                weight = percent if is_keyword else 100 - percent
                 hits.setdefault(hit.chunk_id, hit)
-                scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1 / (60 + rank)
+                scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + (weight / 50) / (60 + rank)
         ordered = sorted(hits, key=lambda key: scores[key], reverse=True)
+        rerank_ids = {
+            kb_id for kb_id in vector_ids if rerank or (rerank is None and smart_settings[kb_id]["semantic_rerank"])
+        }
+        if rerank_ids and vector is not None:
+            window = ordered[:12]
+            eligible = {key for key in window if hits[key].kb_id in rerank_ids}
+            similarities = {hit.chunk_id: hit.score for hit in semantic if hit.chunk_id in eligible}
+            missing = [key for key in window if key in eligible and key not in similarities]
+            similarities.update(self._candidate_similarities(missing, vector))
+            ranked = iter(sorted((key for key in window if key in similarities), key=similarities.__getitem__, reverse=True))
+            # 无向量的候选留在原位，返回分数仍是 RRF 召回分。
+            ordered[:len(window)] = [next(ranked) if key in similarities else key for key in window]
         result = []
         for key in ordered[:top_k]:
             hit = hits[key]
             hit.score = scores[key]
             result.append(hit)
         return result
+
+    def _candidate_similarities(self, chunk_ids: Sequence[int | str], vector: bytes) -> dict[int, float]:
+        if not chunk_ids:
+            return {}
+        from .embedding import MODEL_ID
+
+        # _vector_search 已在当前线程的读连接上加载 sqlite-vec。
+        marks = ",".join("?" * len(chunk_ids))
+        rows = self._read().execute(
+            "SELECT chunk_id, 1 - vec_distance_cosine(embedding, ?) AS similarity"
+            f" FROM kb_embeddings WHERE model=? AND chunk_id IN ({marks})",
+            (vector, MODEL_ID, *chunk_ids),
+        )
+        return {row["chunk_id"]: row["similarity"] for row in rows}
 
     def _vector_search(self, kb_ids, vector, top_k, *, doc_ids=None, path_prefix="") -> list[Hit]:
         import sqlite_vec
