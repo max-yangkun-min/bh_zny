@@ -14,12 +14,34 @@ SDK 的 ``BladeAuth.router`` 会自动提供:
 
 from __future__ import annotations
 
+from http.cookies import SimpleCookie
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
 from .setup import get_auth
+
+
+def apply_auth_cookie_security(request: Request, response: Response) -> None:
+    # Uvicorn 已按可信代理配置解析请求协议。HTTP 请求沿用 SDK 的显式配置。
+    if request.url.scheme != "https" or "set-cookie" not in response.headers:
+        return
+    auth = get_auth()
+    if auth is None:
+        return
+
+    cookie_names = {auth.config.cookie.name, auth.config.cookie.refresh_name}
+    for index, (header, value) in enumerate(response.raw_headers):
+        if header != b"set-cookie":
+            continue
+        cookie_header = value.decode("latin-1")
+        name, _, _ = cookie_header.partition("=")
+        if name not in cookie_names:
+            continue
+        morsel = SimpleCookie(cookie_header).get(name)
+        if morsel is not None and not morsel["secure"]:
+            response.raw_headers[index] = (header, value + b"; Secure")
 
 
 def build_auth_router() -> APIRouter:

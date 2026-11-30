@@ -9,14 +9,16 @@ from pathlib import Path
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import build_auth_router, close_auth_runtime
 from .auth.db import configure_user_db
 from .auth.gitea_provisioning import close_gitea_provisioning_runtime, start_gitea_provisioning_runtime
+from .auth.routes import apply_auth_cookie_security
 from .bootstrap import run_bootstrap
 from .config import settings
 from . import database as _db, skill_catalog
@@ -171,7 +173,16 @@ async def lifespan(app: FastAPI):
     logger.info("Skill registry shut down")
 
 
-app = FastAPI(title="Blade Hub", lifespan=lifespan)
+_enable_api_docs = settings.enable_api_docs
+_API_DOC_PATHS = {"docs", "docs/oauth2-redirect", "redoc", "openapi.json"}
+app = FastAPI(
+    title="Blade Hub",
+    lifespan=lifespan,
+    docs_url="/docs" if _enable_api_docs else None,
+    redoc_url="/redoc" if _enable_api_docs else None,
+    openapi_url="/openapi.json" if _enable_api_docs else None,
+    swagger_ui_oauth2_redirect_url="/docs/oauth2-redirect" if _enable_api_docs else None,
+)
 
 # 旧 skill 路径转发（迁入公司之后）。挂在 CORS 之外、路由之前
 if settings.runtime_mode() == "gitea":
@@ -180,11 +191,32 @@ if settings.runtime_mode() == "gitea":
     app.add_middleware(SkillAliasMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=[origin for origin in settings.cors_origins if origin.strip() != "*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def set_security_headers(response: Response) -> None:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+
+
+@app.exception_handler(500)
+async def internal_server_error(_request: Request, _exc: Exception) -> Response:
+    response = PlainTextResponse("Internal Server Error", status_code=500)
+    set_security_headers(response)
+    return response
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    set_security_headers(response)
+    apply_auth_cookie_security(request, response)
+    return response
+
 
 app.include_router(build_auth_router())
 # 按 runtime mode 挂载 skills/solutions 路由：Gitea 配了走 Gitea 版（需鉴权 + 业务全集），
@@ -405,17 +437,20 @@ _web_dist = Path(settings.web_dist_dir) if settings.web_dist_dir else Path(__fil
 
 class _SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
+        # 已注册的 API 在挂载之前匹配。剩余的 API 路径统一返回 JSON 404。
+        if path == "api" or path.startswith("api/"):
+            raise StarletteHTTPException(status_code=404)
+        if path.lower().endswith(".map") or (
+            not _enable_api_docs and path in _API_DOC_PATHS
+        ):
+            raise StarletteHTTPException(status_code=404)
+
         try:
             resp = await super().get_response(path, scope)
         except StarletteHTTPException as ex:
-            # 未命中的 /api/* 必须返回真 404，绝不回退到 index.html：SPA 静态响应带
-            # ETag/Last-Modified（可缓存），浏览器会把它当成那条 API URL 的响应缓存下来，
-            # 之后该 API 调用全被这份 HTML 毒化（fetchJSON 解析失败→数据为空）。
-            # 典型触发：前端代理打到缺该路由的旧后端，或部署/重启竞态。
-            if ex.status_code == 404 and not (path == "api" or path.startswith("api/")):
-                resp = await super().get_response("index.html", scope)
-            else:
+            if ex.status_code != 404:
                 raise
+            resp = await super().get_response("index.html", scope)
         # index.html（SPA 壳）绝不缓存：带 ETag/Last-Modified 的 HTML 一旦被浏览器缓存，
         # 既让用户拿不到新构建，也会在 /api 误命中时毒化接口调用（JS fetch 直接复用磁盘
         # 缓存、连 ignoreCache 刷新都绕不过）。哈希命名的 JS/CSS（非 text/html）仍可长缓存。

@@ -3,7 +3,7 @@
 标题层级统一写成 markdown 的 `#` 行（docx 的 Heading 样式、html 的 h1-h6、xlsx 的 sheet 名），
 切片（chunk.py）按这些行分节。页：pdf 一页、pptx 一张幻灯片、xlsx 一个 sheet。
 
-尽量 stdlib：txt/md/csv/json/html/docx/pptx/xlsx 都不用第三方；pdf 用 pypdf。
+文本格式用 stdlib，Office XML 用 defusedxml，PDF 用 pypdf。
 # ponytail: 不上 markitdown（拖 36 个包含 onnxruntime/pandas，离线盒子装不起）；
 无文字层的 PDF 页用本地 Poppler + Tesseract OCR；运行时不下载模型。
 """
@@ -22,7 +22,10 @@ import zipfile
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterator
-from xml.etree import ElementTree as ET
+from xml.etree.ElementTree import Element
+
+from defusedxml.ElementTree import ParseError, iterparse
+from defusedxml.common import DefusedXmlException
 
 Page = tuple[int | None, str]
 Progress = Callable[[str, int, int], None]
@@ -169,7 +172,7 @@ def _open_office_zip(data: bytes) -> zipfile.ZipFile:
 _MAX_XML_NODES = 2_000_000
 
 
-def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
+def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[Element]:
     """流式迭代 part 里所有 `tag` 元素：不把整棵树建在内存里，每个元素用完就清空。
 
     子树在 yield 时是完整的（"end" 事件），调用方可以在它上面继续 `.iter()`。
@@ -182,10 +185,10 @@ def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
     # 打开元素栈：end 时栈顶是自己、下一个是父元素。用完的元素要从父元素上**摘掉**——只
     # clear() 的话空壳还挂在树上，190 万个空 <row> 也是上百 MB。目标元素的子树在它结束前
     # 必须完整，所以只摘"不在任何目标元素里面"的元素。
-    stack: list[ET.Element] = []
+    stack: list[Element] = []
     inside_target = 0
     try:
-        for event, elem in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+        for event, elem in iterparse(io.BytesIO(data), events=("start", "end"), forbid_dtd=True):
             if event == "start":
                 stack.append(elem)
                 if elem.tag == tag:
@@ -203,7 +206,7 @@ def _iter_xml(z: zipfile.ZipFile, name: str, tag: str) -> Iterator[ET.Element]:
             elem.clear()
             if stack:
                 stack[-1].remove(elem)
-    except ET.ParseError as exc:
+    except (ParseError, DefusedXmlException) as exc:
         raise UnsupportedFile(f"{name} 不是有效的 xml") from exc
 
 

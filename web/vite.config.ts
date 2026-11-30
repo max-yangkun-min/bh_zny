@@ -20,6 +20,7 @@ export default defineConfig({
   build: {
     target: buildTargets,
     cssTarget: buildTargets,
+    sourcemap: false,
   },
   server: {
     port: 6173,

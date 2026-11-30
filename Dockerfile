@@ -19,14 +19,6 @@ WORKDIR /app
 ARG APP_VERSION=""
 ENV BLADE_HUB_APP_VERSION=${APP_VERSION}
 
-# Install build dependencies for Python packages
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc g++ poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng && \
-    rm -rf /var/lib/apt/lists/*
-# 构建时验证离线 OCR 所需程序和语言数据，缺失则不交付镜像。
-RUN pdftoppm -v && tesseract --list-langs | grep -x chi_sim && \
-    tesseract --list-langs | grep -x eng
-
 # Install Python dependencies (editable so __file__ stays under /app)
 COPY pyproject.toml ./
 COPY blade_hub/ ./blade_hub/
@@ -37,7 +29,18 @@ COPY alembic/ ./alembic/
 # license 开发旁路模块绝不进镜像（spec 260707-license-fail-close §5A.3）：COPY 后立即
 # 剔除。editable 安装后源文件即运行文件，剔除后 import 恒失败（终态断言兜底）。
 RUN rm -f blade_hub/auth/dev_license_unlock.py
-RUN pip install --no-cache-dir -e "."
+# 升级运行时系统包；编译工具在同一镜像层安装和卸载。
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && \
+    apt-get install -y --no-install-recommends \
+        gcc g++ poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng && \
+    pip install --no-cache-dir -e "." && \
+    apt-get purge -y --auto-remove gcc g++ && \
+    rm -rf /var/lib/apt/lists/*
+# 清理编译工具后验证离线 OCR，缺失程序或语言数据则停止构建。
+RUN ! command -v gcc && ! command -v g++ && \
+    pdftoppm -v && tesseract --list-langs | grep -x chi_sim && \
+    tesseract --list-langs | grep -x eng
 # 只在构建时下载固定 revision；运行时完全离线。
 COPY scripts/download_kb_model.py ./scripts/download_kb_model.py
 RUN python scripts/download_kb_model.py

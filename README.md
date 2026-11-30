@@ -114,7 +114,8 @@ http(s) URL，非法值当「未配置」。
 |------|--------|------|
 | `BLADE_HUB_HOST` | `0.0.0.0` | 监听地址 |
 | `BLADE_HUB_PORT` | `8010` | 监听端口 |
-| `BLADE_HUB_CORS_ORIGINS` | `["http://localhost:5173", ...]` | 前端 CORS 允许源（JSON 数组或逗号分隔） |
+| `BLADE_HUB_CORS_ORIGINS` | `["http://localhost:5173", ...]` | 前端 CORS 允许源（JSON 数组或逗号分隔）。跨域调用使用具体协议、域名和端口，通配符 `*` 会被忽略。 |
+| `BLADE_ENABLE_API_DOCS` | 关闭 | 在进程环境或 `.env` 设为 `true` 并重启可开放 Swagger、ReDoc 和 OpenAPI JSON。用 `/api/health` 和 `/api/ready` 做探测。 |
 | `BLADE_HUB_MAX_FILE_READ_BYTES` | `3145728` | 网页预览单文件正文的上限（3MB；不限制下载） |
 | `BLADE_HUB_AUTH_DB_PATH` | `./data/auth.db` | 用户 / oauth 账号 / 加密 PAT 库 |
 | `BLADE_HUB_RESOURCES_DB_PATH` | `./data/resources.db` | 用户私有 resource 元数据 + 凭据库 |

@@ -344,6 +344,22 @@ def test_parse_docx_via_zip(tmp_path):
     assert parse_bytes("x.docx", p.read_bytes()) == [(None, "你好世界")]
 
 
+@pytest.mark.parametrize(("extension", "part"), [
+    ("docx", "word/document.xml"),
+    ("pptx", "ppt/slides/slide1.xml"),
+    ("xlsx", "xl/worksheets/sheet1.xml"),
+])
+def test_office_xml_rejects_dtd(tmp_path, extension, part):
+    import zipfile
+
+    file = tmp_path / f"document.{extension}"
+    with zipfile.ZipFile(file, "w") as archive:
+        archive.writestr(part, "<!DOCTYPE document><document/>")
+
+    with pytest.raises(UnsupportedFile, match="不是有效的 xml"):
+        parse_bytes(file.name, file.read_bytes())
+
+
 def test_docx_zip_bomb_rejected(tmp_path, monkeypatch):
     """体积很小但解压后巨大的 zip（zip bomb）不能靠 z.read() 一次性读进内存再判断长度；
     解压后大小超过上限要在流式读取途中就中断（codex 五轮 review：P1 内存耗尽风险）。"""

@@ -16,11 +16,17 @@ dependencies = [
     "jieba>=0.42",
     "rank-bm25>=0.2.2",
     "pydantic-settings>=2.0",
-    "python-multipart>=0.0.6",
+    "python-multipart>=0.0.30",
     "httpx>=0.27",
     "blade-auth-client[fastapi,socketio]==0.4.25",
-    "PyJWT>=2.10.1",
-    "cryptography>=42.0",
+    "PyJWT>=2.14.0",
+    "cryptography>=46.0.7",
+    # 镜像由 pip 解析依赖，间接依赖的安全下限也在此声明。
+    "anyio>=4.14.2",
+    "certifi>=2026.10.18",
+    "python-engineio>=4.13.2",
+    "starlette>=1.3.1",
+    "httpx2>=2.12.0",
     "greenlet>=3.0",
     "sqlmodel>=0.0.22",
     "sqlalchemy[asyncio]>=2.0",
@@ -37,10 +43,11 @@ dependencies = [
     # 并去掉了 headers/timeout 参数（改成传 httpx2 客户端）。resource_tools.py 还是 1.x
     # 写法，装上 2.x 会在注册 MCP server、discover 工具时 ImportError。
     # 镜像用 pip install -e . 构建、不读 uv.lock，所以只能靠这里的上界挡住。
-    "mcp>=1.28.0,<2",
+    "mcp>=1.30.0,<2",
     "jinja2>=3.1.6",
-    # 知识库：pypdf 解析 pdf（docx/pptx/xlsx 走 stdlib zip+xml）
-    "pypdf>=4.0",
+    # 知识库：pypdf 解析 PDF，defusedxml 解析 Office 文档内的 XML。
+    "pypdf>=6.21.4",
+    "defusedxml>=0.7.1",
     "numpy>=1.26,<3",
     "onnxruntime>=1.23,<2",
     "tokenizers>=0.22,<1",

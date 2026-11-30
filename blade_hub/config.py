@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+    enable_api_docs: bool = Field(default=False, validation_alias="BLADE_ENABLE_API_DOCS")
 
     # ---- 文件读取上限（影响单文件下载/展示） ----
     max_file_read_bytes: int = 3 * 1024 * 1024  # 3 MB
@@ -164,6 +165,13 @@ class Settings(BaseSettings):
     def runtime_mode(self) -> str:
         """`gitea` 或 `local`——Gitea 内部地址配了就是 gitea，否则 local。"""
         return "gitea" if optional_service_url("gitea") else "local"
+
+    @field_validator("enable_api_docs", mode="before")
+    @classmethod
+    def _parse_enable_api_docs(cls, value):
+        if isinstance(value, str):
+            return value.strip().lower() == "true"
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod
