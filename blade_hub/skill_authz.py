@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from . import skill_audit, skill_owners
-from .auth import bo_directory
+from .auth import bo_authz, bo_directory
 from .auth.bo_directory import DirectoryUnavailable, Memberships
 from .auth.db import get_user_db
 from .config import settings
@@ -37,16 +37,13 @@ class Grant:
 
 async def admin_read_token(access: SkillsAccess, org: str, *, fresh: bool = False) -> str | None:
     """本公司的组织管理员读本公司 skill 用的 token。没分享给他的仓库他自己的 PAT 看不见，
-    而代行转让 / 删除的入口就在那个详情页上。令牌说他是组织管理员还不够（令牌有效期内人可能
-    已被撤了授权），bo 也得确认，且只认 bo 的有效答复——bo 故障时沿用的旧答复不算（撤了授权
-    之后 bo 挂掉，旧缓存不能继续放行）；目录没启用时才退回信令牌。别的公司、非公司 org 一律 None。
-
-    fresh=False 给只读页面：可用 TTL 内的有效缓存，bo 答不上来就不换（照旧 404）。
-    fresh=True 给转让 / 删除这类改动入口：强制问 bo，问不到抛 503，别把"bo 挂了"说成"没有这个 skill"。
-    真动手前另外还会问一次 bo（require_company_owner）。"""
-    if not settings.gitea_admin_token or not access.tenant.org_id or not access.tenant.is_org_admin:
+    而代行转让 / 删除的入口就在那个详情页上。只读查不到授权时不提权，改动入口返回 503。"""
+    if not settings.gitea_admin_token or not _belongs_to(access.tenant.org_id, org):
         return None
-    if gitea_service.company_org_slug(access.tenant.org_id).casefold() != org.casefold():
+    allowed = await _current_company_admin(access, org, fresh=fresh)
+    if allowed is not None:
+        return settings.gitea_admin_token if allowed else None
+    if not access.tenant.is_org_admin:
         return None
     try:
         m = await member(access, fresh=fresh, stale_ok=False)
@@ -57,9 +54,9 @@ async def admin_read_token(access: SkillsAccess, org: str, *, fresh: bool = Fals
     if m is None and bo_directory.directory_enabled():
         return None
     # 人已经调去别家公司、令牌还没过期：不算（同 require_org_admin / require_company_owner）
-    if m is not None and (m.org_id or "").casefold() != access.tenant.org_id.casefold():
+    if m is not None and not _belongs_to(m.org_id, org):
         return None
-    return settings.gitea_admin_token if is_org_admin_of(access, m, org) else None
+    return settings.gitea_admin_token if _legacy_org_admin_of(access, m, org) else None
 
 
 async def member(access: SkillsAccess, *, fresh: bool, stale_ok: bool = True) -> Memberships | None:
@@ -96,8 +93,7 @@ async def require_company_owner(
     ``to`` 是给人看的动作名，拼进提示里；``action`` 是审计里的动作名（如 ``delete``）。
     被拒的尝试在这里记审计；放行后的动作由调用方在做完时记（那时才知道成没成）。
 
-    org_admin_too：本公司的组织管理员也放行（代行 owner）。要 bo 此刻确认他有这个授权，
-    光令牌里写着不算；目录没启用时才退回信令牌。
+    org_admin_too：允许本公司管理员代行 owner。bo 实时确认动作权限，旧版 bo 沿用令牌与目录判定。
     recorded_only：只认登记在 skill_owners 里的 owner，不退回 admin 协作者位。用于
     会动用 admin token 的破坏性动作——admin 位除了创建者，被手工加成 admin 协作者、
     或在 admin 级团队里的人也有，不足以证明"这是我建的"。
@@ -105,9 +101,6 @@ async def require_company_owner(
     assert access.user is not None
     if not gitea_service.is_company_org(repo.owner_login):
         raise HTTPException(status_code=400, detail="只有公司名下的 skill 才能这样操作")
-
-    def _in_company(org_id: str | None) -> bool:
-        return bool(org_id) and gitea_service.company_org_slug(org_id).casefold() == repo.owner_login.casefold()
 
     try:
         m = await member(access, fresh=fresh)
@@ -118,7 +111,9 @@ async def require_company_owner(
             )
         raise
     # 令牌和 bo 都得说他在这家公司：令牌过期前人可能已经调走，bo 才是现在时
-    if not _in_company(access.tenant.org_id) or (m is not None and not _in_company(m.org_id)):
+    if not _belongs_to(access.tenant.org_id, repo.owner_login) or (
+        m is not None and not _belongs_to(m.org_id, repo.owner_login)
+    ):
         await skill_audit.record(
             f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_in_company"
         )
@@ -131,7 +126,7 @@ async def require_company_owner(
         is_owner = owner == access.user.id
     if is_owner:
         return Grant(m, owner=owner)
-    if org_admin_too and is_org_admin_of(access, m, repo.owner_login):
+    if org_admin_too and await is_org_admin_of(access, m, repo.owner_login, fresh=fresh):
         return Grant(m, on_behalf=True, owner=owner)
     await skill_audit.record(
         f"skill.{action}", session=session, actor=access.user.id, repo=repo, result=skill_audit.DENIED, reason="not_owner"
@@ -139,8 +134,38 @@ async def require_company_owner(
     raise HTTPException(status_code=403, detail=f"只有 owner 可以{to}")
 
 
-def is_org_admin_of(access: SkillsAccess, m: Memberships | None, company_org: str) -> bool:
-    """令牌说他是组织管理员，且 bo 此刻确认他管的就是这家公司（目录没启用时才退回只信令牌）。"""
+def _belongs_to(org_id: str | None, company_org: str) -> bool:
+    return bool(org_id) and gitea_service.company_org_slug(org_id).casefold() == company_org.casefold()
+
+
+async def _current_company_admin(
+    access: SkillsAccess, company_org: str, *, fresh: bool, m: Memberships | None = None,
+) -> bool | None:
+    org_id = access.tenant.org_id
+    if not _belongs_to(org_id, company_org):
+        return False
+    allowed = await bo_authz.can(
+        access, bo_authz.COMPANY_SKILL, {"type": "org", "pool_id": access.tenant.pool_id or "", "org_id": org_id or ""},
+        fresh=fresh,
+    )
+    if not allowed:
+        return allowed
+    try:
+        # 写路径可以复用本次已强制查询的归属；展示只接受仍在 TTL 内的成功答复。
+        if m is None or not fresh:
+            m = await member(access, fresh=fresh, stale_ok=False)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise
+        return False
+    if m is None:
+        if fresh:
+            raise HTTPException(status_code=503, detail=UNAVAILABLE)
+        return False
+    return _belongs_to(m.org_id, company_org) and m.pool_id.casefold() == (access.tenant.pool_id or "").casefold()
+
+
+def _legacy_org_admin_of(access: SkillsAccess, m: Memberships | None, company_org: str) -> bool:
     if not access.tenant.is_org_admin:
         return False
     if m is None:
@@ -152,16 +177,31 @@ def is_org_admin_of(access: SkillsAccess, m: Memberships | None, company_org: st
     )
 
 
+async def is_org_admin_of(
+    access: SkillsAccess, m: Memberships | None, company_org: str, *, fresh: bool,
+) -> bool:
+    allowed = await _current_company_admin(access, company_org, fresh=fresh, m=m)
+    return _legacy_org_admin_of(access, m, company_org) if allowed is None else allowed
+
+
+async def show_company_admin(access: SkillsAccess, company_org: str) -> bool:
+    allowed = await _current_company_admin(access, company_org, fresh=False)
+    return access.tenant.is_org_admin if allowed is None else allowed
+
+
 async def require_org_admin(access: SkillsAccess, *, fresh: bool) -> str:
     """确认调用者是自己公司的组织管理员，返回公司的 Gitea org 名。不是 → 403。"""
     org_id = access.tenant.org_id
     if not org_id:
         raise HTTPException(status_code=403, detail="只有组织管理员可以查看")
     company = gitea_service.company_org_slug(org_id)
-    m = await member(access, fresh=fresh)
-    if m is not None and not (m.org_id and gitea_service.company_org_slug(m.org_id).casefold() == company.casefold()):
-        raise HTTPException(status_code=403, detail="你已不在这家公司")
-    if not is_org_admin_of(access, m, company):
+    allowed = await _current_company_admin(access, company, fresh=fresh)
+    if allowed is None:
+        m = await member(access, fresh=fresh)
+        if m is not None and not _belongs_to(m.org_id, company):
+            raise HTTPException(status_code=403, detail="你已不在这家公司")
+        allowed = _legacy_org_admin_of(access, m, company)
+    if not allowed:
         raise HTTPException(status_code=403, detail="只有组织管理员可以查看")
     return company
 
@@ -182,9 +222,9 @@ async def still_allowed(
         return False
     m = await member(access, fresh=True)  # 账号停用 → 403，bo 挂了 → 503
     company = repo.owner_login.casefold()
-    if m is not None and not (m.org_id and gitea_service.company_org_slug(m.org_id).casefold() == company):
+    if m is not None and not _belongs_to(m.org_id, company):
         raise HTTPException(status_code=403, detail="你不在这个 skill 所属的公司")
-    if grant.on_behalf and not is_org_admin_of(access, m, repo.owner_login):
+    if grant.on_behalf and not await is_org_admin_of(access, m, repo.owner_login, fresh=True):
         raise HTTPException(status_code=403, detail="你已不是这家公司的组织管理员")
     # 分享到 Team：排队期间他可能已经退出了那个 Team
     if team is not None and m is not None and team.lower() not in {t.id.lower() for t in m.teams if t.kind == "team"}:

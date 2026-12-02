@@ -301,15 +301,15 @@ async def test_gitea_redirects_are_treated_as_not_found():
         await client.star_repo("alice", "skill--demo", token="T")
 
 
-def test_scope_panel_is_offered_for_an_org_users_own_personal_skill(monkeypatch):
+async def test_scope_panel_is_offered_for_an_org_users_own_personal_skill(monkeypatch):
     from blade_hub.models import SkillDetail
 
     monkeypatch.setattr(settings, "gitea_admin_token", "ADMIN")
     detail = SkillDetail(id="alice/demo", name="demo", description="", content="", is_owner=True)
-    assert skills_api._limit_scope_panel(detail, _access(_Gitea())).can_manage_scopes is True
-    assert skills_api._limit_scope_panel(detail, _access(_Gitea(), org_id="")).can_manage_scopes is False  # 个人用户
+    assert (await skills_api._limit_scope_panel(detail, _access(_Gitea()))).can_manage_scopes is True
+    assert (await skills_api._limit_scope_panel(detail, _access(_Gitea(), org_id=""))).can_manage_scopes is False  # 个人用户
     other = SkillDetail(id="bob/demo", name="demo", description="", content="", is_owner=False)
-    assert skills_api._limit_scope_panel(other, _access(_Gitea())).can_manage_scopes is False
+    assert (await skills_api._limit_scope_panel(other, _access(_Gitea()))).can_manage_scopes is False
 
 
 async def test_marker_written_before_transfer_makes_a_crash_recoverable(session):

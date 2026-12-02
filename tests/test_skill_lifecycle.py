@@ -414,6 +414,8 @@ async def test_admin_roles_counts_pending_only_for_org_admins(env, monkeypatch):
     await s.commit()
 
     async def _admin(access, *, fresh):
+        if not access.tenant.is_org_admin:
+            raise HTTPException(status_code=403, detail="denied")
         return CO
 
     async def _not_curator(access, org=None, *, fresh):

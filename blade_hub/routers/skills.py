@@ -386,7 +386,7 @@ async def _owners_for(access: SkillsAccess, session: AsyncSession, repos) -> dic
     return await owners_for(session, repos, access.user.id if access.user else None)
 
 
-def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail:
+async def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail:
     """「分享范围」入口只亮给接口真会放行的人：是 owner 还不够，得是这家公司的人
     （平台 / Gitea 管理员、换了公司的人在没登记 owner 的老 skill 上也有 admin 位），
     且 bh 配了 admin token（没配的话每次勾选都是 503）。bo 里是否在职留给接口运行时判。
@@ -413,7 +413,7 @@ def _limit_scope_panel(detail: SkillDetail, access: SkillsAccess) -> SkillDetail
     # 只认登记的 owner：没登记的老 skill 上有 admin 位的人能分享，但转让 / 删除接口只认登记
     # （recorded_only），亮了也是 403
     can_transfer = in_my_company and gitea_service.is_company_org(org) and (
-        (detail.can_manage_scopes and detail.owner_recorded) or access.tenant.is_org_admin
+        (detail.can_manage_scopes and detail.owner_recorded) or await skill_authz.show_company_admin(access, org)
     )
     update = {
         "can_manage_scopes": detail.can_manage_scopes and in_my_company, "can_transfer": can_transfer,
@@ -1366,7 +1366,7 @@ async def get_skill(
     await company_presets.apply_company_locks(session, [detail], [view.repo],
         org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
     detail = await _mark_admin_manageable(detail, access, org)
-    detail = _limit_scope_panel(detail, access)
+    detail = await _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
     if admin_view:
         detail = detail.model_copy(update={"admin_view": True})
@@ -1582,7 +1582,7 @@ async def get_skill_version(
     await company_presets.apply_company_locks(session, [detail], [view.repo],
         org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
     detail = await _mark_admin_manageable(detail, access, org)
-    detail = _limit_scope_panel(detail, access)
+    detail = await _limit_scope_panel(detail, access)
     detail = await _limit_legacy_share(detail, session, org, skill_name)
     return detail.model_copy(update={"admin_view": True}) if admin_view else detail
 
@@ -1771,14 +1771,16 @@ async def delete_skill(
                             mine = await access.client.get_repo(org, repo_name, token=access.token)
                             if mine is None or mine.id != repo.id or not (mine.permissions and mine.permissions.admin):
                                 raise HTTPException(status_code=403, detail="无权删除该 skill")
-                        elif by_curator and not await pool_featured.is_curator(caller, org, fresh=True):
+                        elif by_curator:
                             # 渠道管理员提权是在锁外判的：排队期间授权可能被撤
-                            raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
+                            await pool_featured.require_curator_permission(caller, org)
                         await skill_archive.archive(
                             session, access.client, settings.gitea_admin_token, now, actor=access.user.id,
                         )
                 else:
                     async with skill_scopes.name_lock(org, repo_name):
+                        if by_curator:
+                            await pool_featured.require_curator_permission(caller, org)
                         await access.client.delete_repo(org, repo_name, token=access.token)
                         await _forget_stats(session, org, skill_name)
             except Exception as exc:  # noqa: BLE001

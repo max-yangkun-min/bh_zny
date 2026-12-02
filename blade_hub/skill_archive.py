@@ -241,7 +241,7 @@ async def can_manage(session: AsyncSession, access, row: SkillArchive, *, fresh:
         # 看删除时的快照，不看现在的 owner 登记：登记按名字唯一，同名新建会把它改成新仓库的
         if row.owner_user_id == access.user.id:
             return True
-        return skill_authz.is_org_admin_of(access, m, org)
+        return await skill_authz.is_org_admin_of(access, m, org, fresh=fresh)
     if gitea_service.is_pool_org(org):
         return await pool_featured.can_manage_archived(access, org, fresh=fresh)
     if access.gitea_username and access.gitea_username.casefold() == org.casefold():

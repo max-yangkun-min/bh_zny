@@ -285,13 +285,13 @@ async def admin_roles(
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
 ):
-    """侧栏要不要亮「Skill 管理」、亮哪几块。只给展示：bo 答不上来时按令牌，各管理接口自己再判。
+    """侧栏要不要亮「Skill 管理」、亮哪几块。各管理接口会再检查一次权限。
 
     用带 PAT 的身份（不是 require_login）：渠道管理员的判定要 can_write，和精选管理接口同一套。"""
     org_admin, pending = False, 0
     if not access.is_authenticated:
         return AdminRolesResponse(org_admin=False, pool_curator=False, pending=0)
-    if access.tenant.org_id and access.tenant.is_org_admin:
+    if access.tenant.org_id:
         try:
             company = await skill_authz.require_org_admin(access, fresh=False)
         except HTTPException:

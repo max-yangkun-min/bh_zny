@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import build_auth_router, close_auth_runtime
+from .auth import bo_authz
 from .auth.db import configure_user_db
 from .auth.gitea_provisioning import close_gitea_provisioning_runtime, start_gitea_provisioning_runtime
 from .auth.routes import apply_auth_cookie_security
@@ -166,6 +167,7 @@ async def lifespan(app: FastAPI):
         with contextlib.suppress(asyncio.CancelledError):
             await task
     await get_indexer().stop()
+    await bo_authz.close()
     await close_auth_runtime()
     if mode == "gitea":
         await close_gitea_provisioning_runtime()

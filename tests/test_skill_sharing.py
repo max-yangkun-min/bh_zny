@@ -324,42 +324,42 @@ def test_detail_offers_the_scope_panel_to_the_owner_of_a_company_skill():
     assert _detail("Org-O28", {1: True}).can_manage_scopes is True
 
 
-def test_scope_panel_is_offered_only_to_callers_the_endpoints_would_accept(monkeypatch):
+async def test_scope_panel_is_offered_only_to_callers_the_endpoints_would_accept(monkeypatch):
     from blade_hub.models import SkillDetail
 
     def _detail(skill_id="org-o28/demo", flag=True, recorded=True):
         return SkillDetail(id=skill_id, name="demo", description="", content="", can_manage_scopes=flag, owner_recorded=recorded)
 
-    def _shown(access, **kw):
-        return skills_api._limit_scope_panel(_detail(**kw), access).can_manage_scopes
+    async def _shown(access, **kw):
+        return (await skills_api._limit_scope_panel(_detail(**kw), access)).can_manage_scopes
 
     c = _Client()
-    assert _shown(_access(c)) is True
-    assert _shown(_access(c), skill_id="Org-O28/demo") is True
-    assert _shown(_access(c), flag=False) is False  # 不是 owner
+    assert await _shown(_access(c)) is True
+    assert await _shown(_access(c), skill_id="Org-O28/demo") is True
+    assert await _shown(_access(c), flag=False) is False  # 不是 owner
     # 没登记 owner 的老 skill 上有 admin 位、但不是这家公司的人：别家公司、个人用户 / 平台管理员
-    assert _shown(_access(c, org_id="o15")) is False
-    assert _shown(_access(c, org_id=None)) is False
+    assert await _shown(_access(c, org_id="o15")) is False
+    assert await _shown(_access(c, org_id=None)) is False
     # 转让：owner 能；本公司的组织管理员不是 owner 也能（代行），别家的 / 普通成员不能
-    def _transfer(access, **kw):
-        return skills_api._limit_scope_panel(_detail(**kw), access).can_transfer
+    async def _transfer(access, **kw):
+        return (await skills_api._limit_scope_panel(_detail(**kw), access)).can_transfer
 
     admin = SkillsAccess(c, "PAT", SimpleNamespace(id="u7"), "root", False,
                          Tenant(pool_id="p1", org_id="o28", is_org_admin=True))
-    assert _transfer(_access(c)) is True and _transfer(admin, flag=False) is True
-    assert _transfer(_access(c), flag=False) is False and _transfer(_access(c, org_id="o15")) is False
-    assert _transfer(_access(c), skill_id="alice/demo") is False  # 个人空间的没有转让
+    assert await _transfer(_access(c)) is True and await _transfer(admin, flag=False) is True
+    assert await _transfer(_access(c), flag=False) is False and await _transfer(_access(c, org_id="o15")) is False
+    assert await _transfer(_access(c), skill_id="alice/demo") is False  # 个人空间的没有转让
     # 没登记的老 skill 上只有 admin 位的人：能分享，但转让 / 删除只认登记，别亮
-    unrec = skills_api._limit_scope_panel(_detail(recorded=False), _access(c))
+    unrec = await skills_api._limit_scope_panel(_detail(recorded=False), _access(c))
     assert unrec.can_manage_scopes is True and unrec.can_transfer is False and unrec.can_delete is False
-    assert skills_api._limit_scope_panel(_detail(recorded=False), admin).can_transfer is True
+    assert (await skills_api._limit_scope_panel(_detail(recorded=False), admin)).can_transfer is True
     # 删除和转让同一批人；个人空间的不管（None = 沿用 can_manage）
-    assert skills_api._limit_scope_panel(_detail(flag=False), _access(c)).can_delete is False
-    assert skills_api._limit_scope_panel(_detail(flag=False), admin).can_delete is True
-    assert skills_api._limit_scope_panel(_detail(skill_id="alice/demo"), _access(c)).can_delete is None
+    assert (await skills_api._limit_scope_panel(_detail(flag=False), _access(c))).can_delete is False
+    assert (await skills_api._limit_scope_panel(_detail(flag=False), admin)).can_delete is True
+    assert (await skills_api._limit_scope_panel(_detail(skill_id="alice/demo"), _access(c))).can_delete is None
     monkeypatch.setattr(settings, "gitea_admin_token", "")
-    assert _shown(_access(c)) is False  # 功能没开，亮出来每次勾选都是 503
-    assert _transfer(admin, flag=False) is False
+    assert await _shown(_access(c)) is False  # 功能没开，亮出来每次勾选都是 503
+    assert await _transfer(admin, flag=False) is False
 
 
 async def test_directory_failure_is_not_reported_as_a_disabled_account(session):
@@ -618,7 +618,9 @@ async def test_company_create_holds_the_name_lock_until_the_first_upload_is_done
         pass
 
     async def _aread():
-        import io, zipfile
+        import io
+        import zipfile
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             z.writestr("SKILL.md", "---\nname: demo\ndescription: d\n---\n")
@@ -1413,17 +1415,17 @@ async def test_personal_skill_is_not_moved_when_write_cannot_be_granted(session,
     assert exc.value.status_code == 400 and "可写" in exc.value.detail and moved == []
 
 
-def test_detail_tells_owner_writer_and_reader_apart(monkeypatch):
+async def test_detail_tells_owner_writer_and_reader_apart(monkeypatch):
     from blade_hub.models import SkillDetail
 
     def _d(**kw):
         return SkillDetail(id="org-o28/demo", name="demo", description="", content="", **kw)
 
     a = _access(_Client())
-    assert skills_api._limit_scope_panel(_d(is_owner=True, can_manage=True), a).access_level == "owner"
-    w = skills_api._limit_scope_panel(_d(is_owner=False, can_manage=True), a)
+    assert (await skills_api._limit_scope_panel(_d(is_owner=True, can_manage=True), a)).access_level == "owner"
+    w = await skills_api._limit_scope_panel(_d(is_owner=False, can_manage=True), a)
     assert w.access_level == "write" and not w.can_manage_scopes and not w.can_transfer and w.can_delete is False
-    assert skills_api._limit_scope_panel(_d(is_owner=False, can_manage=False), a).access_level == "read"
+    assert (await skills_api._limit_scope_panel(_d(is_owner=False, can_manage=False), a)).access_level == "read"
     # 精选上平台管理员的 can_manage 是提权来的，不是「分享给我可写」
     preset = SkillDetail(id="pool-p1/demo", name="demo", description="", content="", is_owner=False, can_manage=True)
-    assert skills_api._limit_scope_panel(preset, a).access_level == "read"
+    assert (await skills_api._limit_scope_panel(preset, a)).access_level == "read"

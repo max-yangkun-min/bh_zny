@@ -63,7 +63,7 @@ async def test_same_name_recreate_never_inherits_the_old_owner(session):
 
 
 
-async def _passthrough(detail, access, org):
+async def _passthrough(detail, access, org=None):
     return detail
 
 def test_is_owner_trusts_the_table_over_the_admin_bit():
@@ -158,7 +158,7 @@ async def test_version_detail_route_passes_owners(session, monkeypatch):
         return d
 
     monkeypatch.setattr(skills, "_limit_legacy_share", _same)
-    monkeypatch.setattr(skills, "_limit_scope_panel", lambda d, access: d)
+    monkeypatch.setattr(skills, "_limit_scope_panel", _passthrough)
 
     access = SimpleNamespace(tenant=Tenant(), client=None, token="PAT", gitea_username="alice", user=SimpleNamespace(id="u1"))
     assert await skills.get_skill_version("org-o28", "demo", "v1", access, session) == "detail"
@@ -210,7 +210,7 @@ async def test_org_admin_opens_a_company_skill_nobody_shared_with_him(session, m
     monkeypatch.setattr(skills, "_enforce_anonymous_org_allowlist", lambda org, access: None)
     monkeypatch.setattr(skills, "_mark_admin_manageable", _passthrough)
     monkeypatch.setattr(skills, "_limit_legacy_share", _same)
-    monkeypatch.setattr(skills, "_limit_scope_panel", lambda d, access: d)
+    monkeypatch.setattr(skills, "_limit_scope_panel", _passthrough)
 
     def _who(org_id="o28", org_admin=True):
         return SimpleNamespace(client=None, token="PAT", gitea_username="carol", user=SimpleNamespace(id="u3"),

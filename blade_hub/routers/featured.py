@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, HTTPException
@@ -117,8 +118,7 @@ def _split_id(skill_id: str) -> tuple[str, str]:
 
 def _admin(access: SkillsAccess) -> SkillsAccess:
     """bh 判定过之后写渠道精选用的 access（admin token）。只用来写仓库。"""
-    return SkillsAccess(access.client, settings.gitea_admin_token, access.user, access.gitea_username,
-                        access.is_admin, access.tenant)
+    return replace(access, token=settings.gitea_admin_token)
 
 
 async def _all_repos(access: SkillsAccess, org: str) -> list[GiteaRepo]:
@@ -169,8 +169,6 @@ async def _sync_has_tools(access: SkillsAccess, src: GiteaRepo, pool_org: str, r
 @router.get("/pools", response_model=PoolListResponse)
 async def list_pools(access: SkillsAccess = Depends(require_skills_write)):
     """能管哪些渠道的精选：渠道管理员只有自己所在的；平台管理员是全部（页面上据此给下拉）。"""
-    if not await pool_featured.is_curator(access, fresh=False):
-        raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
     # 别的渠道是拿 admin token 列出来的：同 /manage，要 bo 此刻的答复；问不到就只给自己的、不给下拉
     can_switch = pool_featured.is_platform_curator(access)
     if can_switch:
@@ -181,6 +179,8 @@ async def list_pools(access: SkillsAccess = Depends(require_skills_write)):
                 raise
             can_switch = False
     pools = await pool_featured.manageable_pools(access, others=can_switch)
+    if not pools and not can_switch:
+        raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
     return PoolListResponse(
         pools=[PoolOption(pool_org=p.pool_org, pool_id=p.pool_id, display_name=p.display_name, ready=p.ready, own=p.own)
                for p in pools],
@@ -196,8 +196,7 @@ async def list_featured(
 ):
     """渠道精选，带收录人和来源。本渠道的渠道管理员看自己渠道的；平台管理员可以指定渠道。"""
     target = _target_pool(pool_org)
-    # 别的渠道的精选要拿 admin token 去列，他自己本来看不到：必须是 bo 此刻的答复（问不到 503），
-    # 不能像自己渠道那样 bo 故障时按令牌放行——撤了身份、令牌没过期的人会借故障期读到别的渠道
+    # 跨渠道用 admin token 列精选，必须实时确认平台角色，bo 不可用时返回 503。
     other = not pool_featured.is_own_pool(access, target)
     if not await pool_featured.is_curator(access, target, fresh=other):
         raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
@@ -272,6 +271,7 @@ async def curate(
     repo_name = gitea_service.to_gitea_repo(name)
     admin = settings.gitea_admin_token
     async with skill_scopes.name_lock(pool_org, repo_name):
+        await pool_featured.require_curator_permission(access, pool_org)
         try:
             created = await access.client.create_repo_in_org(
                 pool_org, repo_name, token=admin, description=src.description, auto_init=True, private=True,
@@ -335,6 +335,7 @@ async def recurate(
     repo_name = gitea_service.to_gitea_repo(name)
     admin = settings.gitea_admin_token
     async with skill_scopes.name_lock(pool_org, repo_name):
+        await pool_featured.require_curator_permission(access, pool_org)
         repo = await access.client.get_repo(pool_org, repo_name, token=admin)
         if repo is None or not _same_path(repo, pool_org, repo_name):
             raise HTTPException(status_code=404, detail=f"精选里没有 {name}")
@@ -476,6 +477,7 @@ async def _edit_company_preset(access, session, skill_id: str, enabled: bool, ba
         raise HTTPException(400, "公司渠道已变化，请重新登录后调整预装")
     org, name = _split_id(skill_id)
     async with skill_scopes.name_lock(company, "__company_preinstall__"):
+        await skill_authz.require_org_admin(access, fresh=True)
         previous = await company_presets.policy(session, company)
         if enabled:
             repo = await company_presets.validate_source(session, access, company, skill_id)

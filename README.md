@@ -131,6 +131,12 @@ http(s) URL，非法值当「未配置」。
 | `BLADE_HUB_LOCAL_DATA_PATH` | `./data/local` | 本地文件夹模式根目录（skills/ + solutions/） |
 | `BLADE_HUB_APP_VERSION` | 空 | 镜像版本号（CI 由 git tag 注入），侧边栏展示 |
 
+Hub 通过 `BLADE_SERVICE_OAUTH_URL` 实时查询 bo 的 `hub.company_skill.manage` 和
+`hub.pool_featured.manage` 动作权限。部署时将 `BLADE_HUB_LICENSE_SERVICE_TOKEN` 对应的
+服务 Key 绑定到 bo 中的 `blade-hub` 应用，并在现有 scopes 之外授予
+`authorization:check` 和 `authorization:publish:hub`。旧版 bo 缺少授权接口时，Hub
+会自动沿用原有的令牌角色和组织目录判定。新版 bo 拒绝服务 Key 时，相关管理权限关闭。
+
 前端生产产物一律打同源 `/api`（FastAPI 同源托管 + 反代），不再有 build 时的 API 前缀变量。dev 联调用 shell 或 `web/.env` 设置代理目标（这些 `VITE_` 变量不进生产 bundle）：
 
 | 变量 | 默认值 | 说明 |

@@ -124,7 +124,7 @@ wheels = [
 
 [[package]]
 name = "blade-auth-client"
-version = "0.4.25"
+version = "0.4.27"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -134,9 +134,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlalchemy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/57/26/85f761b39ff26d682d243c776f06a823982d8b1d05fdaf90a4a096cdd2ac/blade_auth_client-0.4.25.tar.gz", hash = "sha256:c66625fa95bddaad538135d0b39581fe18e5dc47200a3c8657497dea25af1e2d", size = 171296, upload-time = "2026-09-20T09:10:27.995Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/ca/3918437b73f285531ff9fbc5946f10d06c172de90be36d4ddd966758eb6b/blade_auth_client-0.4.27.tar.gz", hash = "sha256:fadcdb3e782d1c3f49a867d9c0fc87107845dd718a9e0d6442f5b2dd989d430f", size = 184722, upload-time = "2026-11-26T08:13:36.547Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/46/1c5e6abc35ebe09e6affd5207b5888f0de3d742780cf4a50abf248c3f40d/blade_auth_client-0.4.25-py3-none-any.whl", hash = "sha256:ad39c8fca5a2a1487f75fbb9ed742aedab3db78bc49f7566020c754215d205e1", size = 74084, upload-time = "2026-09-20T09:10:26.33Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/6c/85473b32fd97894851e859371a5a50101b9b09b5e35b523383f142a7bdaa/blade_auth_client-0.4.27-py3-none-any.whl", hash = "sha256:be7ceb2dfb5d83f01b6fd6a0b3fa06153c7d9ff36ac29fbc4fb028b6c6f5bb6f", size = 80044, upload-time = "2026-11-26T08:13:35.369Z" },
 ]
 
 [package.optional-dependencies]
@@ -204,7 +204,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13" },
     { name = "anyio", specifier = ">=4.14.2" },
     { name = "asyncpg", specifier = ">=0.29" },
-    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.25" },
+    { name = "blade-auth-client", extras = ["fastapi", "socketio"], specifier = "==0.4.27" },
     { name = "certifi", specifier = ">=2026.10.18" },
     { name = "cryptography", specifier = ">=46.0.7" },
     { name = "defusedxml", specifier = ">=0.7.1" },
