@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -394,7 +395,7 @@ async def test_preinstall_throttle_is_keyed_by_pool(monkeypatch):
 
 
 async def test_org_selector_never_marks_pool_org_admin_writable(monkeypatch):
-    monkeypatch.setattr(skills, "_can_admin_presets", lambda access: True)
+    monkeypatch.setattr(skills, "_can_admin_presets", AsyncMock(return_value=True))
     monkeypatch.setattr(skills, "is_reserved_org", lambda org: org in ("featured", "pool-p1"))
 
     class Client:

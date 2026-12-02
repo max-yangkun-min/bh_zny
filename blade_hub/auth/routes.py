@@ -20,6 +20,8 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
+from . import bo_authz
+from .deps import get_current_user
 from .setup import get_auth
 
 
@@ -57,6 +59,13 @@ def build_auth_router() -> APIRouter:
 
     if auth is not None:
         router.include_router(auth.router)
+
+    @router.get("/capabilities")
+    async def capabilities(request: Request, response: Response) -> dict[str, bool]:
+        if _settings.auth_enabled():
+            await get_current_user(request)
+        response.headers["Cache-Control"] = "no-store"
+        return {"platform_admin": await bo_authz.is_platform_admin(request, fresh=False)}
 
     @router.get("/oauth/providers")
     async def list_oauth_providers_legacy() -> dict[str, list[str]]:

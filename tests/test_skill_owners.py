@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -96,7 +97,7 @@ async def test_owners_for_looks_up_by_repo_not_by_the_callers_company(session):
 
 async def test_delete_clears_the_record_and_survives_a_db_failure(session, monkeypatch):
     monkeypatch.setattr(gitea_service, "preset_skill_rank", lambda: {})
-    monkeypatch.setattr(skills, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     deleted: list[tuple] = []
 
     class Client:

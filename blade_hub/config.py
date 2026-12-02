@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     kb_db_path: str = "./data/kb.db"
     # 源文件目录：上传件索引完**保留**（预览、重建索引、从源刷新都靠它），按 <kb_id>/ 分目录。
     kb_files_dir: str = "./data/kb_files"
-    # 源文件配额（按上传者名下所有库累计，MB；0 = 不限）。管理员按 bo 的 is_admin 声明用另一档。
+    # 源文件配额（按上传者名下所有库累计，MB；0 = 不限）。平台管理员用另一档。
     kb_user_quota_mb: int = 1024
     # 外部引擎：平台侧异步解析的巡检间隔 / 超时（秒）
     kb_external_sweep_interval: float = 5.0

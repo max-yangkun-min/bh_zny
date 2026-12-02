@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
 
 import httpx
 from blade_auth_client.authorization import AuthorizationClient, AuthorizationDeniedError, AuthorizationUnavailableError
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from ..config import settings
 from ..endpoints import optional_service_url
@@ -22,10 +24,11 @@ logger = logging.getLogger(__name__)
 
 COMPANY_SKILL = "hub.company_skill"
 POOL_FEATURED = "hub.pool_featured"
+PLATFORM = "hub.platform"
 _DEFINITIONS = {
     COMPANY_SKILL: ("Company skills", "org"),
     POOL_FEATURED: ("Pool featured skills", "pool"),
-    "hub.platform": ("Hub platform", "global"),
+    PLATFORM: ("Hub platform", "global"),
 }
 _AUTH_PATH = "/api/v1/internal/authorization"
 _LEGACY_TTL = 60.0
@@ -33,6 +36,21 @@ _key_error_logged = False
 
 ContextKey = tuple[str, tuple[tuple[str, str], ...]]
 ReadChecks = dict[ContextKey, asyncio.Task[bool | None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _RequestSubject:
+    user: object | None
+    user_token: str | None
+    is_admin: bool
+    authz_read_checks: ReadChecks
+
+
+def request_read_checks(request: Request) -> ReadChecks:
+    checks = getattr(request.state, "hub_authz_read_checks", None)
+    if checks is None:
+        request.state.hub_authz_read_checks = checks = {}
+    return checks
 
 
 class _LegacyRoute(Exception):
@@ -188,7 +206,34 @@ async def close() -> None:
         await runtime.http.aclose()
 
 
-async def can(access: SkillsAccess, resource: str, context: dict[str, str], *, fresh: bool) -> bool | None:
+async def is_platform_admin(
+    access: SkillsAccess | Request, *, fresh: bool, legacy_check: Callable[[bool], Awaitable[bool]] | None = None,
+) -> bool:
+    """Check the global platform action. Request callers must resolve the user first."""
+    if isinstance(access, Request):
+        if not settings.auth_enabled():
+            return True
+        claims = getattr(access.state, "blade_auth_claims", None)
+        access = _RequestSubject(
+            user=getattr(access.state, "blade_auth_user", None),
+            user_token=getattr(access.state, "blade_auth_token", None),
+            is_admin=bool(getattr(claims, "is_admin", False)),
+            authz_read_checks=request_read_checks(access),
+        )
+    allowed = await platform_decision(access, fresh=fresh)
+    if allowed is not None:
+        return allowed
+    if legacy_check is not None:
+        return await legacy_check(access.is_admin)
+    return access.is_admin
+
+
+async def platform_decision(access: SkillsAccess | _RequestSubject, *, fresh: bool) -> bool | None:
+    """Return the platform decision, with None reserved for legacy authorization."""
+    return await can(access, PLATFORM, {"type": "global"}, fresh=fresh)
+
+
+async def can(access: SkillsAccess | _RequestSubject, resource: str, context: dict[str, str], *, fresh: bool) -> bool | None:
     """Return None for legacy checks and share identical read-only checks within the request."""
     checks: ReadChecks | None = None if fresh else getattr(access, "authz_read_checks", None)
     if checks is None:
@@ -199,18 +244,20 @@ async def can(access: SkillsAccess, resource: str, context: dict[str, str], *, f
     return await checks[key]
 
 
-async def _check(access: SkillsAccess, resource: str, context: dict[str, str], *, fresh: bool) -> bool | None:
+async def _check(access: SkillsAccess | _RequestSubject, resource: str, context: dict[str, str], *, fresh: bool) -> bool | None:
     global _runtime
-    if access.user is None:
+    if resource != PLATFORM and access.user is None:
         return False
     auth = setup.get_auth() if settings.auth_enabled() else None
-    if auth is None or auth.config.oauth.mock:
+    if auth is None:
         return None
+    if auth.config.oauth.mock:
+        return True if resource == PLATFORM and (access.user is not None or access.user_token) else None
     base_url = optional_service_url("oauth")
     service_key = settings.license_service_token.strip()
     if not base_url or not service_key:
         return None
-    if not access.user_token:
+    if not getattr(access, "user_token", None):
         return False
     try:
         if _runtime is None:
@@ -236,5 +283,6 @@ async def _check(access: SkillsAccess, resource: str, context: dict[str, str], *
         return False
     except AuthorizationUnavailableError as exc:
         if fresh:
-            raise HTTPException(status_code=503, detail="暂时无法确认你的 Skill 管理权限，请稍后再试") from exc
+            permission = "平台管理员" if resource == PLATFORM else "Skill 管理"
+            raise HTTPException(status_code=503, detail=f"暂时无法确认你的{permission}权限，请稍后再试") from exc
         return False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -130,7 +131,7 @@ async def test_sharing_leaves_a_trail_including_refusals_and_failures(session):
 
 async def test_org_admin_deletes_a_skill_nobody_shared_with_him(session, monkeypatch):
     """删除先拿他自己的 PAT 读仓库：没分享给组织管理员的读不到，换 admin token 再读；普通员工照旧 404。"""
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
 
@@ -151,7 +152,7 @@ async def test_org_admin_deletes_a_skill_nobody_shared_with_him(session, monkeyp
 
 
 async def test_delete_records_who_acted_on_whose_skill(session, monkeypatch):
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
 
@@ -232,7 +233,7 @@ async def test_company_create_that_fails_midway_is_recorded(session):
 
 
 async def test_personal_skill_deletion_is_recorded_too(session, monkeypatch):
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     await skills_api.delete_skill("alice", "demo", _access(), session)
 
@@ -262,7 +263,7 @@ async def test_scope_failure_that_poisons_the_transaction_is_still_recorded(sess
 
 
 async def test_blocked_deletion_of_a_seeded_preset_is_recorded(session, monkeypatch):
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {("featured", "skill--demo"): 0})
     with pytest.raises(HTTPException) as exc:
         await skills_api.delete_skill("featured", "demo", _access(), session)

@@ -84,9 +84,15 @@ def own_pool_org(access: SkillsAccess) -> str | None:
     return gitea_service.pool_org_slug(pool_id) if pool_id else None
 
 
-def is_platform_curator(access: SkillsAccess) -> bool:
-    """平台管理员：可以切换渠道、管任意渠道的精选。只按令牌判（给展示用）；真动手走 is_curator。"""
-    return bool(settings.gitea_admin_token and access.can_write and access.tenant.pool_id and access.is_admin)
+async def is_platform_curator(access: SkillsAccess) -> bool:
+    """侧栏入口。旧版 bo 的渠道入口沿用令牌中的渠道身份。"""
+    if not settings.gitea_admin_token or not access.can_write:
+        return False
+
+    async def legacy(claim: bool) -> bool:
+        return claim and bool(access.tenant.pool_id)
+
+    return await bo_authz.is_platform_admin(access, fresh=False, legacy_check=legacy)
 
 
 def is_own_pool(access: SkillsAccess, org: str | None) -> bool:
@@ -95,40 +101,67 @@ def is_own_pool(access: SkillsAccess, org: str | None) -> bool:
     return org is None or (own is not None and org.casefold() == own.casefold())
 
 
-async def current_platform_curator(access: SkillsAccess) -> bool:
-    """跨渠道提权只认 bo 此刻的平台角色；目录不可用时不退回信令牌。"""
-    if not is_platform_curator(access):
+async def current_platform_curator(
+    access: SkillsAccess, *, fresh: bool = True, legacy_fresh: bool = False,
+) -> bool:
+    """跨渠道提权，旧版 bo 仍复核目录里的超管身份。"""
+    if not settings.gitea_admin_token or not access.can_write:
         return False
-    if access.user is None:
-        return False
-    sub = skill_authz.get_user_db().get_provider_sub(access.user.id)
-    if not sub:
-        return False
-    try:
-        return await bo_directory.is_platform_admin(sub, access.tenant.pool_id or "")
-    except bo_directory.DirectoryUnavailable:
-        raise HTTPException(status_code=503, detail="暂时无法确认你的平台管理员身份，请稍后再试")
+
+    async def legacy(claim: bool) -> bool:
+        if not access.tenant.pool_id or not claim or access.user is None:
+            return False
+        sub = skill_authz.get_user_db().get_provider_sub(access.user.id)
+        if not sub:
+            return False
+        try:
+            return await bo_directory.is_platform_admin(sub, access.tenant.pool_id or "")
+        except bo_directory.DirectoryUnavailable as exc:
+            if fresh or legacy_fresh:
+                raise HTTPException(status_code=503, detail="暂时无法确认你的平台管理员身份，请稍后再试") from exc
+            return False
+
+    return await bo_authz.is_platform_admin(access, fresh=fresh, legacy_check=legacy)
 
 
 async def is_curator(access: SkillsAccess, org: str | None = None, *, fresh: bool) -> bool:
     """调用者此刻能否管 ``org``（缺省 = 自己渠道）的精选。渠道管理员只认自己所在的渠道；
-    平台管理员可以管任意渠道的（``org`` 得是 ``pool-`` 前缀，是不是 bo 投影的由 projected_pool_org 另判）。
+    平台管理员可以管任意已投影的渠道。跨渠道的调用方负责在使用 admin token 前核验投影。
 
     自己渠道 fresh=False 给展示，bo 答不上来时不提权。fresh=True 给改动，问不到 bo 抛 503。
-    别的渠道始终强制刷新平台角色，bo 问不到抛 503；角色缺失时拒绝跨渠道。
+    别的渠道按平台权限判定。
     没配 admin token 一律 False——代做的那几步做不了，别亮出点了必失败的按钮。
     """
-    pool_id = access.tenant.pool_id
-    if not settings.gitea_admin_token or not pool_id or not access.can_write:
+    if not settings.gitea_admin_token or not access.can_write:
         return False
     if not is_own_pool(access, org):
-        # 别的渠道：只对平台管理员放开；渠道管理员的授权只落在自己渠道上
-        if not access.is_admin or org is None or not gitea_service.is_pool_org(org):
+        if org is None or not gitea_service.is_pool_org(org):
             return False
-        # 包括归档列表这类 fresh=False 的调用：每次跨渠道访问都刷新角色，不能沿用缓存。
-        return await current_platform_curator(access)
+        return await current_platform_curator(access, fresh=fresh)
+    pool_id = access.tenant.pool_id
+    if not pool_id:
+        return False
+    platform_error = None
+    try:
+        platform = await bo_authz.platform_decision(access, fresh=fresh)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        platform, platform_error = False, exc
+    if platform and await projected_pool_org(access, org):
+        return True
+    if await _is_own_pool_curator(access, pool_id, fresh=fresh, legacy_platform=platform is None and access.is_admin):
+        return True
+    if platform_error is not None:
+        raise platform_error
+    return False
+
+
+async def _is_own_pool_curator(access: SkillsAccess, pool_id: str, *, fresh: bool, legacy_platform: bool) -> bool:
     allowed = await bo_authz.can(access, bo_authz.POOL_FEATURED, {"type": "pool", "pool_id": pool_id}, fresh=fresh)
-    if allowed is False or (allowed is None and not (access.tenant.is_pool_admin or access.is_admin)):
+    if allowed is False:
+        return False
+    if allowed is None and not (access.tenant.is_pool_admin or legacy_platform):
         return False
     try:
         m = await skill_authz.member(access, fresh=fresh, stale_ok=allowed is None and not fresh)
@@ -142,7 +175,7 @@ async def is_curator(access: SkillsAccess, org: str | None = None, *, fresh: boo
         return allowed is None
     if m.pool_id.casefold() != pool_id.casefold():
         return False  # 已经换了渠道，令牌还没过期
-    if allowed or access.is_admin:
+    if allowed or legacy_platform:
         return True
     return any(
         a.role == "pool_admin" and a.scope_type == "pool" and a.scope_id.casefold() == m.pool_id.casefold()
@@ -153,7 +186,7 @@ async def is_curator(access: SkillsAccess, org: str | None = None, *, fresh: boo
 async def can_manage_archived(access: SkillsAccess, org: str, *, fresh: bool) -> bool:
     """已归档的精选能不能看 / 恢复：能管这个渠道的精选才行。别的渠道（平台管理员）还得确认 ``org``
     是 bo 投影的渠道 org——恢复是拿 admin token 把仓库转回去，前缀保留之前有人自建的同名 ``pool-*``
-    org 留下的归档不能借平台管理员这条路动。自己渠道的照旧，不另加条件。"""
+    org 留下的归档不能借平台管理员这条路动。本渠道的平台授权已在 is_curator 内核验投影。"""
     if not await is_curator(access, org, fresh=fresh):
         return False
     return is_own_pool(access, org) or await projected_pool_org(access, org) is not None
@@ -179,17 +212,10 @@ async def admin_read_token(access: SkillsAccess, org: str, *, fresh: bool = Fals
     """平台管理员读**别的渠道**精选用的 token：他不在那个渠道里，自己的 PAT 看不见，而删除、改分类、
     开关预装的入口在详情页上。自己渠道的不换（他本来就读得到）；不是 bo 投影的渠道 org 不换。
 
-    每次都强制确认 bo 当前平台角色，不用缓存或令牌兜底。
     fresh=True 给改动入口，问不到 bo 抛 503；只读问不到则不提权。"""
-    if is_own_pool(access, org) or not gitea_service.is_pool_org(org) or not is_platform_curator(access):
+    if is_own_pool(access, org) or not gitea_service.is_pool_org(org):
         return None
-    try:
-        allowed = await current_platform_curator(access)
-    except HTTPException as exc:
-        if exc.status_code == 503 and fresh:
-            raise
-        return None
-    if not allowed:
+    if not await current_platform_curator(access, fresh=fresh):
         return None
     return settings.gitea_admin_token if await projected_pool_org(access, org) else None
 
@@ -203,19 +229,17 @@ class PoolRef:
     own: bool          # 调用者自己所在的渠道
 
 
-async def manageable_pools(access: SkillsAccess, *, others: bool = True) -> list[PoolRef]:
+async def manageable_pools(access: SkillsAccess, *, others: bool | None = None) -> list[PoolRef]:
     """有本渠道动作权限时列出本渠道，即使库尚未投影。平台管理员还可列出已投影的其他渠道。
     自己的排最前，其余按显示名。
-    ``others=False``：只给自己的（调用方没能向 bo 确认身份时用）。
+    ``others`` 可传入本次请求已确认的跨渠道权限。
 
     渠道显示名取 Gitea 里 ``pool-*`` org 的 full_name（bo 投影时写的）：bo 的服务间目录接口
     没有"列出渠道"，不为这个去改 bo。
     """
     own = own_pool_org(access)
-    if own is None:
-        return []
     out = []
-    if await is_curator(access, fresh=False):
+    if own is not None and await is_curator(access, fresh=False):
         own_ready = await projected_pool_org(access)
         own_name = ""
         if own_ready:
@@ -226,13 +250,15 @@ async def manageable_pools(access: SkillsAccess, *, others: bool = True) -> list
                 pass
         pool_id = access.tenant.pool_id or ""
         out.append(PoolRef(own_ready or own, pool_id, own_name or pool_id, bool(own_ready), True))
-    if not others or not is_platform_curator(access):
+    if others is None:
+        others = await current_platform_curator(access, fresh=False)
+    if not others:
         return out
-    others: list[PoolRef] = []
+    other_pools: list[PoolRef] = []
     limit = asyncio.Semaphore(4)
 
     async def checked_option(o) -> PoolRef | None:
-        if (not gitea_service.is_pool_org(o.username) or o.username.casefold() == own.casefold()
+        if (not gitea_service.is_pool_org(o.username) or (own is not None and o.username.casefold() == own.casefold())
                 or o.visibility != "private"):
             return None
         async with limit:
@@ -249,8 +275,8 @@ async def manageable_pools(access: SkillsAccess, *, others: bool = True) -> list
             logger.warning("列渠道 org 失败，只返回已取到的", exc_info=True)
             break
         options = await asyncio.gather(*(checked_option(o) for o in batch))
-        others.extend(o for o in options if o is not None)
+        other_pools.extend(o for o in options if o is not None)
         if len(batch) < 50:
             break
         page += 1
-    return out + sorted(others, key=lambda p: p.display_name)
+    return out + sorted(other_pools, key=lambda p: p.display_name)

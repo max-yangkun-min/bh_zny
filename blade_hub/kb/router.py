@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
+from ..auth import bo_authz
 from ..auth.deps import optional_user_id_strict_token, require_admin, require_write_access
 from ..config import settings
 from ..endpoints import public_service_url
@@ -99,10 +100,8 @@ async def kb_reader(request: Request) -> str | None:
 
 
 async def kb_admin(request: Request, _uid: str | None = Depends(kb_reader)) -> bool:
-    """当前请求是否平台管理员（bo 的 is_admin 声明；kb_reader 跑完 claims 已在 request.state 上）。
-    只用来放宽**读**：管理员审核前得能点开待审库看文档。写路径仍按主人判。"""
-    claims = getattr(request.state, "blade_auth_claims", None)
-    return bool(getattr(claims, "is_admin", False))
+    """管理员审核前可以读取待审库和文档。"""
+    return await bo_authz.is_platform_admin(request, fresh=False)
 
 
 
@@ -732,17 +731,13 @@ async def _source(kb_id: int, type: str = "upload") -> dict:
 @router.post("/{kb_id}/upload", response_model=list[DocumentOut], status_code=202)
 async def upload_files(
     kb_id: int,
+    request: Request,
     files: list[UploadFile] = File(...),
     user_id: str | None = Depends(require_write_access),
-    is_admin: bool = Depends(kb_admin),
 ):
     """上传文件进库：落到 KB_FILES_DIR/<kb_id>/ 永久保留，再排队索引。"""
     kb = await _get_kb_or_404(kb_id, user_id)
     _require_edit(kb, user_id)
-    src = await _source(kb_id)
-    store = get_store()
-    updir = Path(settings.kb_files_dir) / str(kb_id)
-    updir.mkdir(parents=True, exist_ok=True)
     # 两段式：先把整批都校验 + 落盘，全过了才写文档行。落的就是永久位置，索引完不删。混着做的话
     # 「第一个文件合法、第三个超限」会变成：调用方收到 413/415 且拿不到任何 document
     # id，但前两个文件已经入库并会被索引——请求语义是整体失败，实际却部分生效。
@@ -754,6 +749,11 @@ async def upload_files(
     staged: list[tuple[str, Path, int]] = []  # (name, local_path, size)
     total = 0
     async with _quota_lock(user_id):
+        is_admin = await bo_authz.is_platform_admin(request, fresh=True)
+        src = await _source(kb_id)
+        store = get_store()
+        updir = Path(settings.kb_files_dir) / str(kb_id)
+        updir.mkdir(parents=True, exist_ok=True)
         return await _upload_locked(kb_id, files, src, store, updir, staged, total, user_id, is_admin)
 
 
@@ -1076,7 +1076,6 @@ async def _expand_bos_paths(bos: BosFiles, paths: list[str], allowed_ext: frozen
 @router.post("/{kb_id}/documents/from-bos", response_model=FromBosOut, status_code=202)
 async def add_documents_from_bos(
     kb_id: int, body: FromBosIn, request: Request, user_id: str | None = Depends(require_write_access),
-    is_admin: bool = Depends(kb_admin),
 ):
     """从 Blade OS 网盘选文件复制进库（一次性复制，之后靠「刷新」跟进）。逐个尽力而为，失败的单独列出来。"""
     kb = await _get_kb_or_404(kb_id, user_id)
@@ -1088,6 +1087,7 @@ async def add_documents_from_bos(
     out.errors.extend(expand_errors)
     total = 0  # 整批字节上限和 multipart 上传一致：50 个路径 × 50MB 不能绕过 200MB 的卷保护
     async with _quota_lock(user_id), bos.client() as client:
+        is_admin = await bo_authz.is_platform_admin(request, fresh=True)
         quota_left = await _quota_left(user_id, is_admin)
         quota_delta = 0  # 配额看净增量（替换只算差额），和 200MB 的传输预算 total 分开记
         bos_src = await _source(kb_id, "bos") if quota_left is not None else None

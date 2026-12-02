@@ -25,6 +25,7 @@ from blade_auth_client.errors import (
 from ..gitea.client import GiteaClient
 from ..gitea.crypto import decrypt_pat
 from ..gitea.runtime import get_gitea_client
+from . import bo_authz
 from .db import User, get_user_db
 from .license import LicenseCheckFailed, get_license_client
 from .setup import get_auth
@@ -118,23 +119,14 @@ async def get_current_user_id(request: Request) -> str:
 
 
 async def require_admin(request: Request) -> None:
-    """平台管理员 gate（bo 身份声明 ``is_admin``）。
-
-    给「全局看板」这类跨 org 聚合端点用：前端按 ``is_admin`` 隐藏入口只是 UX，
-    不是强制——匿名直接打 URL 仍能拿到跨 org 的 repo/owner 元数据（Codex P1）。
-    服务端必须拦。auth 未启用=本地/dev，无跨 org 数据可泄（global_stats 走
-    ``_empty`` 分支），放行，与 ``require_write_access`` 一致。
-    """
+    """平台读取请求降级为拒绝。管理改动须实时确认。"""
     from ..config import settings as _settings
 
     if get_auth() is None or not _settings.auth_enabled():
         return
 
-    user = await _resolve_current_user(request)
-    claims = getattr(request.state, "blade_auth_claims", None)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
-    if not getattr(claims, "is_admin", False):
+    await get_current_user(request)
+    if not await bo_authz.is_platform_admin(request, fresh=request.method not in {"GET", "HEAD", "OPTIONS"}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要平台管理员权限")
 
 

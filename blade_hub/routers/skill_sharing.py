@@ -29,7 +29,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import pool_featured, skill_archive, skill_audit, skill_authz, skill_lifecycle, skill_migrate, skill_owners, skill_scopes
-from ..auth import bo_directory
+from ..auth import bo_authz, bo_directory
 from ..auth.bo_directory import DirectoryUnavailable, Memberships
 from ..auth.db import get_user_db
 from ..config import settings
@@ -275,6 +275,7 @@ async def _live_pending(session: AsyncSession, company: str) -> list[SkillDepart
 
 
 class AdminRolesResponse(BaseModel):
+    platform_admin: bool
     org_admin: bool  # 本公司组织管理员：「Skill 管理 → 本公司」
     pool_curator: bool  # 渠道管理员 / 平台管理员：「Skill 管理 → 本渠道」
     pending: int  # 本公司待处理条数，侧栏红点用；不是组织管理员时为 0
@@ -288,9 +289,10 @@ async def admin_roles(
     """侧栏要不要亮「Skill 管理」、亮哪几块。各管理接口会再检查一次权限。
 
     用带 PAT 的身份（不是 require_login）：渠道管理员的判定要 can_write，和精选管理接口同一套。"""
+    platform_admin = await bo_authz.is_platform_admin(access, fresh=False)
     org_admin, pending = False, 0
     if not access.is_authenticated:
-        return AdminRolesResponse(org_admin=False, pool_curator=False, pending=0)
+        return AdminRolesResponse(platform_admin=platform_admin, org_admin=False, pool_curator=False, pending=0)
     if access.tenant.org_id:
         try:
             company = await skill_authz.require_org_admin(access, fresh=False)
@@ -303,7 +305,10 @@ async def admin_roles(
         curator = await pool_featured.is_curator(access, fresh=False)
     except HTTPException:
         curator = False
-    return AdminRolesResponse(org_admin=org_admin, pool_curator=curator or pool_featured.is_platform_curator(access), pending=pending)
+    return AdminRolesResponse(
+        platform_admin=platform_admin, org_admin=org_admin,
+        pool_curator=curator or await pool_featured.is_platform_curator(access), pending=pending,
+    )
 
 
 class CompanySkillScope(BaseModel):

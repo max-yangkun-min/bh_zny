@@ -30,6 +30,7 @@ import sqlalchemy as sa
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth import bo_authz
 from ..auth.db import get_user_db
 from ..auth.gitea_provisioning import invalidate_preset_sync
 from ..config import settings
@@ -479,12 +480,11 @@ def _is_skill_preset_org(org: str) -> bool:
     return org.casefold() in {p.casefold() for p in _skill_presets()}
 
 
-def _can_admin_presets(access: SkillsAccess) -> bool:
-    """平台管理员能否经 bh 管理精选 skill：真登录 + bo is_admin + bh 持有 admin token。"""
-    return access.is_admin and access.can_write and bool(settings.gitea_admin_token)
+async def _can_admin_presets(access: SkillsAccess, *, fresh: bool) -> bool:
+    return access.can_write and bool(settings.gitea_admin_token) and await bo_authz.is_platform_admin(access, fresh=fresh)
 
 
-def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
+async def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
     """平台管理员写**精选（skill 预置）org** 时，把 token 换成 admin token。
 
     管理员的个人 PAT 在预置 org 里没有写权限（org 由 bootstrap 用 admin token 铺设），
@@ -494,7 +494,7 @@ def _elevate_for_preset(access: SkillsAccess, org: str) -> SkillsAccess:
 
     ⚠️ 提权后的 access 只能用于**写 repo**；star/unstar 这类按人记的操作必须用原 access。
     """
-    if _can_admin_presets(access) and _is_skill_preset_org(org):
+    if _is_skill_preset_org(org) and await _can_admin_presets(access, fresh=True):
         logger.info(
             "管理员提权写精选 org=%s user=%s", org, access.user.id if access.user else "?"
         )
@@ -508,7 +508,7 @@ async def _elevate_featured(access: SkillsAccess, org: str) -> SkillsAccess:
 
     和 _elevate_for_preset 一样，提权后的 access 只能用来写仓库，star 之类按人记的不能用。
     """
-    writer = _elevate_for_preset(access, org)
+    writer = await _elevate_for_preset(access, org)
     if writer is not access or not gitea_service.is_pool_org(org):
         return writer
     # 名字对上还不够：bo 投影之前同名的 org 可能被人自建过（public），不能拿 admin token 去改它
@@ -524,7 +524,7 @@ async def _elevate_content(access: SkillsAccess, org: str) -> SkillsAccess:
     _elevate_for_preset；**别的渠道**的精选由平台管理员管，他不在那个渠道里、自己的 PAT 写不了，
     走 _elevate_featured（bo 此刻确认 + 确是 bo 投影的渠道 org）。自己渠道的渠道管理员
     在 curators 团队里，照旧用自己的 PAT；单独的平台管理员须实时确认角色后代写。"""
-    writer = _elevate_for_preset(access, org)
+    writer = await _elevate_for_preset(access, org)
     if writer is not access or not gitea_service.is_pool_org(org):
         return writer
     if pool_featured.is_own_pool(access, org):
@@ -542,7 +542,7 @@ def _by_curator(access: SkillsAccess, writer: SkillsAccess, org: str) -> bool:
 async def _mark_admin_manageable(detail: SkillDetail, access: SkillsAccess, org: str) -> SkillDetail:
     """精选 skill 对平台管理员 / 本渠道的渠道管理员亮出管理入口（can_manage）——Gitea 按其个人
     PAT 报的可能没有删、开关预装的权限，但写路径会提权，两边口径必须一致。can_share 不动：精选本就公开。"""
-    if (_can_admin_presets(access) and _is_skill_preset_org(org)) or (
+    if (_is_skill_preset_org(org) and await _can_admin_presets(access, fresh=False)) or (
         gitea_service.is_pool_org(org) and await pool_featured.is_curator(access, org, fresh=False)
     ):
         return detail.model_copy(update={"can_manage": True, "can_set_preinstalled": True})
@@ -611,7 +611,7 @@ async def list_orgs(
 
     joined = set(user_orgs_names)
     preset_set = {p.casefold() for p in preset}
-    admin_presets = _can_admin_presets(access)
+    admin_presets = await _can_admin_presets(access, fresh=False)
     curator = await pool_featured.is_curator(access, fresh=False) if access.is_authenticated else False
     own_pool = (pool_featured.own_pool_org(access) or "").casefold()
     options = []
@@ -1774,6 +1774,8 @@ async def delete_skill(
                         elif by_curator:
                             # 渠道管理员提权是在锁外判的：排队期间授权可能被撤
                             await pool_featured.require_curator_permission(caller, org)
+                        elif access is not caller and not await _can_admin_presets(caller, fresh=True):
+                            raise HTTPException(status_code=403, detail="需要平台管理员权限")
                         await skill_archive.archive(
                             session, access.client, settings.gitea_admin_token, now, actor=access.user.id,
                         )
@@ -1781,6 +1783,8 @@ async def delete_skill(
                     async with skill_scopes.name_lock(org, repo_name):
                         if by_curator:
                             await pool_featured.require_curator_permission(caller, org)
+                        elif access is not caller and not await _can_admin_presets(caller, fresh=True):
+                            raise HTTPException(status_code=403, detail="需要平台管理员权限")
                         await access.client.delete_repo(org, repo_name, token=access.token)
                         await _forget_stats(session, org, skill_name)
             except Exception as exc:  # noqa: BLE001

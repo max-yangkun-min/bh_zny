@@ -72,16 +72,16 @@ def _access(client, *, is_admin: bool) -> SkillsAccess:
     return SkillsAccess(client, "USERPAT", SimpleNamespace(id="u1"), "alice", is_admin)
 
 
-def test_elevation_scope():
+async def test_elevation_scope():
     c = _FakeClient({})
     admin, user = _access(c, is_admin=True), _access(c, is_admin=False)
-    assert skills._elevate_for_preset(admin, "Featured").token == "ADMIN"  # casefold
+    assert (await skills._elevate_for_preset(admin, "Featured")).token == "ADMIN"  # casefold
     # 非精选 org：管理员也不提权，仍由 Gitea 按个人 PAT 判
-    assert skills._elevate_for_preset(admin, "someorg") is admin
-    assert skills._elevate_for_preset(user, "featured") is user
+    assert await skills._elevate_for_preset(admin, "someorg") is admin
+    assert await skills._elevate_for_preset(user, "featured") is user
     # 已登录但 PAT 未配发（gitea_username=None）不算可写，不能提权
     no_pat = SkillsAccess(c, "ADMIN", SimpleNamespace(id="u1"), None, True)
-    assert skills._elevate_for_preset(no_pat, "featured") is no_pat
+    assert await skills._elevate_for_preset(no_pat, "featured") is no_pat
 
 
 @pytest.mark.asyncio

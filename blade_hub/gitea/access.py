@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import Depends, HTTPException, Request
 
+from ..auth.bo_authz import request_read_checks
 from ..auth.db import User, get_user_db
 from ..auth.deps import _resolve_current_user
 from ..config import settings
@@ -81,7 +82,7 @@ class SkillsAccess:
     token: str
     user: User | None
     gitea_username: str | None  # None = 匿名，或已登录但 PAT 未配发
-    is_admin: bool = False       # 平台管理员（bo is_admin claim）
+    is_admin: bool = False       # 旧版 bo 的管理员声明，仅供兼容回退
     tenant: Tenant = Tenant()    # 渠道 / 组织 / 管理员身份；匿名或无租户时全空
     user_token: str | None = field(default=None, repr=False)
     authz_read_checks: ReadChecks | None = field(default=None, repr=False, compare=False)
@@ -102,21 +103,13 @@ class SkillsAccess:
         return self.user is not None and self.gitea_username is not None
 
 
-def _request_authz_read_checks(request: Request) -> ReadChecks:
-    checks = getattr(request.state, "hub_authz_read_checks", None)
-    if checks is None:
-        request.state.hub_authz_read_checks = checks = {}
-    return checks
-
-
 async def get_skills_access(request: Request) -> SkillsAccess:
     client = get_gitea_client()
     if client is None:
         raise HTTPException(status_code=503, detail="存储后端未配置")
 
     user = await _resolve_current_user(request)
-    # 平台管理员标记：bo 的 is_admin claim。**必须在 _resolve_current_user 之后读**——
-    # 是它把 blade_auth_claims 挂到 request.state 的（本地/无 auth 模式视为 admin）。
+    # 保留旧版 bo 的声明，本地/无认证时视为管理员。
     claims = getattr(request.state, "blade_auth_claims", None)
     is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
     tenant = tenant_from_claims(claims) if user is not None else Tenant()
@@ -135,7 +128,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
             try:
                 username, pat = await fetch_gitea_pat_from_bo(sub)
                 return SkillsAccess(
-                    client, pat, user, username, is_admin, tenant, user_token, _request_authz_read_checks(request),
+                    client, pat, user, username, is_admin, tenant, user_token, request_read_checks(request),
                 )
             except GiteaAccessRevoked as exc:
                 raise HTTPException(
@@ -156,7 +149,7 @@ async def get_skills_access(request: Request) -> SkillsAccess:
                 logger.exception("PAT 解密失败 user=%s——降级到 admin token", user.id)
             else:
                 return SkillsAccess(
-                    client, pat, user, username, is_admin, tenant, user_token, _request_authz_read_checks(request),
+                    client, pat, user, username, is_admin, tenant, user_token, request_read_checks(request),
                 )
         logger.warning("用户 %s 已登录但 Gitea 凭证缺失，本次请求走匿名路径", user.id)
 
@@ -164,7 +157,10 @@ async def get_skills_access(request: Request) -> SkillsAccess:
         raise HTTPException(
             status_code=503, detail="后端管理凭证未配置——无法处理匿名/未配发请求"
         )
-    return SkillsAccess(client, settings.gitea_admin_token, None, None, is_admin)
+    return SkillsAccess(
+        client, settings.gitea_admin_token, None, None, is_admin,
+        user_token=user_token, authz_read_checks=request_read_checks(request),
+    )
 
 
 async def require_skills_write(access: SkillsAccess = Depends(get_skills_access)) -> SkillsAccess:
@@ -187,7 +183,7 @@ async def require_login(request: Request) -> SkillsAccess:
     is_admin = (not settings.auth_enabled()) or bool(getattr(claims, "is_admin", False))
     return SkillsAccess(
         get_gitea_client(), "", user, None, is_admin, tenant_from_claims(claims),
-        getattr(request.state, "blade_auth_token", None), _request_authz_read_checks(request),
+        getattr(request.state, "blade_auth_token", None), request_read_checks(request),
     )
 
 

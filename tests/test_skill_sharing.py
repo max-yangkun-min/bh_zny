@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -413,7 +414,7 @@ class _DeleteClient(_Client):
 async def test_owner_deletes_a_company_skill_through_bh(session, monkeypatch):
     from blade_hub.skill_share_models import SkillShare
 
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     async with session.bind.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillShare.__table__])
@@ -447,7 +448,7 @@ async def test_company_delete_guards(session, monkeypatch):
     from blade_hub.auth.bo_directory import Assignment
     from blade_hub.skill_share_models import SkillShare
 
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     async with session.bind.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillShare.__table__])
@@ -520,7 +521,7 @@ async def test_elevated_delete_and_same_name_create_take_turns(session, monkeypa
 
     from blade_hub.skill_share_models import SkillShare
 
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     async with session.bind.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all, tables=[SkillShare.__table__])
@@ -1180,7 +1181,7 @@ async def test_failed_demotions_are_remembered_across_transfers(session, _people
 
 async def test_delete_rechecks_an_acting_admin_inside_the_lock(session, _people, monkeypatch):
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
     monkeypatch.setattr(settings, "gitea_admin_token", "ADMIN")
 
@@ -1336,7 +1337,7 @@ async def test_unshared_fallback_never_trusts_a_stale_directory_answer(session, 
     """没分享给组织管理员的 skill 靠 admin token 才读得到。bo 挂了时：
     只读不靠故障期间沿用的旧答复提权（授权可能刚被撤）→ 404；转让 / 删除要明说暂时问不到 → 503，不说"没有这个 skill"。"""
     await skill_owners.record(session, 1, "org-o28", "demo", "u1", "org")
-    monkeypatch.setattr(skills_api, "_elevate_for_preset", lambda access, org: access)
+    monkeypatch.setattr(skills_api, "_elevate_for_preset", AsyncMock(side_effect=lambda access, org: access))
     monkeypatch.setattr(skills_api.gitea_service, "preset_skill_rank", lambda: {})
 
     class _Unshared(_TransferClient):

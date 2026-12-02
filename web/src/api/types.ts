@@ -307,6 +307,7 @@ export interface PendingSkillEntry {
 
 /** 侧栏「Skill 管理」亮哪几块；pending = 本公司待处理条数（红点） */
 export interface SkillAdminRoles {
+  platform_admin: boolean;
   org_admin: boolean;
   pool_curator: boolean;
   pending: number;

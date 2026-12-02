@@ -27,6 +27,7 @@ from fastapi import (
     APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile,
 )
 
+from ...auth import bo_authz
 from ...config import settings
 from ...endpoints import ServiceNotConfigured, public_service_url, service_url
 from ...gitea import service as gitea_service
@@ -162,13 +163,16 @@ def _admin_token() -> str:
     return settings.gitea_admin_token or ""
 
 
-async def _admin_all_solution_repos(access: SkillsAccess) -> list[Any]:
+async def _solution_read_token(access: SkillsAccess) -> str:
+    admin_token = _admin_token()
+    if admin_token and await bo_authz.platform_decision(access, fresh=False):
+        return admin_token
+    return access.token
+
+
+async def _admin_all_solution_repos(access: SkillsAccess, *, token: str) -> list[Any]:
     """管理员全量：用 gitea admin token 搜全实例的 solution-- repo（跨所有用户 / org）。
     这样管理员才能看到别人个人空间里上传的 solution 并选择上线。"""
-    token = _admin_token()
-    if not token:
-        logger.warning("管理员全量视图需要 gitea admin token，但未配置——返回空列表")
-        return []
     out: list[Any] = []
     page = 1
     while page <= _MAX_LIST_PAGES:
@@ -223,7 +227,7 @@ async def _deployed_solution_repos(access: SkillsAccess) -> list[Any]:
 
 
 async def _fetch_solution_repos(
-    access: SkillsAccess, *, org: str | None = None
+    access: SkillsAccess, *, org: str | None, inventory_token: str
 ) -> list[Any]:
     """翻页拉 repo 并过滤出带 solution-- 前缀的。
 
@@ -234,8 +238,8 @@ async def _fetch_solution_repos(
     repos: list[Any] = []
     page = 1
     if org is None:
-        if access.is_admin:
-            repos.extend(await _admin_all_solution_repos(access))
+        if inventory_token:
+            repos.extend(await _admin_all_solution_repos(access, token=inventory_token))
         else:
             # preset org + 用户自己看得到的（个人 + 加入的 org）。不带 preset 的话登录用户
             # 看不到种子 solutions，反而比匿名还少（Codex P2 反馈）。
@@ -267,7 +271,7 @@ async def _fetch_solution_repos(
                 repos.extend(await _deployed_solution_repos(access))
     else:
         # 指定 org：管理员用 admin token 看任意 org，否则走调用者 PAT（受 Gitea 成员关系限制）。
-        tok = _admin_token() if (access.is_admin and _admin_token()) else access.token
+        tok = inventory_token or access.token
         while page <= _MAX_LIST_PAGES:
             batch = await access.client.list_repos_in_org(
                 org, token=tok, page=page, limit=_LIST_PAGE_SIZE,
@@ -357,7 +361,11 @@ async def list_solutions(
         _validate_path_component(org, "org")
         _enforce_anonymous_org_allowlist(org, access)
 
-    repos = await _fetch_solution_repos(access, org=org)
+    decision = await bo_authz.platform_decision(access, fresh=False)
+    platform_admin = access.is_admin if decision is None else decision
+    inventory_token = _admin_token() if platform_admin else ""
+    manifest_token = (inventory_token if decision else "") or access.token
+    repos = await _fetch_solution_repos(access, org=org, inventory_token=inventory_token)
     total = len(repos)
     page_repos = repos[offset : offset + limit]
     summaries: list[SolutionSummary] = []
@@ -366,7 +374,7 @@ async def list_solutions(
         owner = repo.owner_login
         reader = SolutionReader(
             access.client, owner, repo.name, ref=repo.default_branch or "main",
-            token=access.token,
+            token=manifest_token,
         )
         try:
             info = await parse_summary_only(reader, org=owner, solution_id=sol_name)
@@ -443,13 +451,14 @@ async def get_solution(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = to_gitea_solution_repo(solution_name)
-    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    read_token = await _solution_read_token(access)
+    repo = await access.client.get_repo(org, repo_name, token=read_token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
 
     reader = SolutionReader(
         access.client, org, repo_name, ref=repo.default_branch or "main",
-        token=access.token,
+        token=read_token,
     )
     info = await parse_solution(reader, org=org, solution_id=solution_name)
     if info is None:
@@ -460,10 +469,16 @@ async def get_solution(
     detail = _info_to_detail(
         info, org=org, org_display_name=org_display, install_count=repo.stars_count
     )
-    # owner = 对该仓库有 admin 权限的真实登录用户(匿名走 admin token 不算)——
-    # 删除 / 下载只对 owner 放行。
+    # 详情可能用站点 admin token 读取，属主权限仍以该用户的 PAT 为准。
+    caller_repo = repo
+    if read_token != access.token:
+        try:
+            caller_repo = await access.client.get_repo(org, repo_name, token=access.token)
+        except GiteaError:
+            caller_repo = None
     detail.is_owner = bool(
-        access.gitea_username and repo.permissions and repo.permissions.admin
+        access.gitea_username and caller_repo and caller_repo.id == repo.id
+        and caller_repo.permissions and caller_repo.permissions.admin
     )
 
     # installed:当前用户是否已收藏(star)。
@@ -615,8 +630,9 @@ async def delete_solution(
 
     # 已上线：非管理员不能删（embedded 属主可自行下线后再删；custom 须管理员下线）；
     # 管理员先下线再删，避免留下孤儿服务。
+    platform_admin = await bo_authz.is_platform_admin(access, fresh=True)
     if deployed:
-        if not access.is_admin:
+        if not platform_admin:
             raise HTTPException(
                 status_code=409,
                 detail="该方案已上线，请先下线后再删除（custom 方案须由平台管理员下线）",
@@ -631,9 +647,9 @@ async def delete_solution(
                 )
 
     # 管理员用 admin token 删（越过 Gitea 属主限制，可删任意人上传的）；否则走调用者 PAT。
-    if access.is_admin and not _admin_token():
+    if platform_admin and not _admin_token():
         logger.warning("管理员删除但未配置 gitea admin token，降级用用户 PAT（可能删不了别人的）")
-    del_token = _admin_token() if (access.is_admin and _admin_token()) else access.token
+    del_token = _admin_token() if (platform_admin and _admin_token()) else access.token
     try:
         await access.client.delete_repo(org, repo_name, token=del_token)
     except GiteaNotFound:
@@ -655,12 +671,13 @@ async def list_solution_files(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = to_gitea_solution_repo(solution_name)
-    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    read_token = await _solution_read_token(access)
+    repo = await access.client.get_repo(org, repo_name, token=read_token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     try:
         tree = await access.client.get_tree(
-            org, repo_name, repo.default_branch or "main", token=access.token,
+            org, repo_name, repo.default_branch or "main", token=read_token,
         )
     except GiteaError:
         logger.exception("读 tree 失败 %s/%s", org, repo_name)
@@ -696,11 +713,12 @@ async def get_solution_file(
         raise HTTPException(status_code=400, detail="Binary file cannot be displayed")
 
     repo_name = to_gitea_solution_repo(solution_name)
-    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    read_token = await _solution_read_token(access)
+    repo = await access.client.get_repo(org, repo_name, token=read_token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     f = await access.client.get_file(
-        org, repo_name, file_path, ref=repo.default_branch, token=access.token,
+        org, repo_name, file_path, ref=repo.default_branch, token=read_token,
     )
     if f is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -816,11 +834,12 @@ async def get_solution_logo(
     _enforce_anonymous_org_allowlist(org, access)
 
     repo_name = to_gitea_solution_repo(solution_name)
-    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    read_token = await _solution_read_token(access)
+    repo = await access.client.get_repo(org, repo_name, token=read_token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     reader = SolutionReader(
-        access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
+        access.client, org, repo_name, ref=repo.default_branch or "main", token=read_token,
     )
     # solution.yaml 的显式 logo 字段 + tree 扫描挑代表
     raw: dict = {}
@@ -833,7 +852,7 @@ async def get_solution_logo(
             raw = {}
     try:
         tree = await access.client.get_tree(
-            org, repo_name, repo.default_branch or "main", token=access.token,
+            org, repo_name, repo.default_branch or "main", token=read_token,
         )
     except GiteaError:
         raise HTTPException(status_code=502, detail="读取仓库失败")
@@ -1011,12 +1030,15 @@ async def deploy_solution(
     if not settings.blade_os_enabled():
         raise HTTPException(status_code=503, detail="部署能力未配置(blade-os)")
 
+    decision = await bo_authz.platform_decision(access, fresh=True)
+    platform_admin = access.is_admin if decision is None else decision
+    read_token = (_admin_token() if decision else "") or access.token
     repo_name = to_gitea_solution_repo(solution_name)
-    repo = await access.client.get_repo(org, repo_name, token=access.token)
+    repo = await access.client.get_repo(org, repo_name, token=read_token)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
     reader = SolutionReader(
-        access.client, org, repo_name, ref=repo.default_branch or "main", token=access.token,
+        access.client, org, repo_name, ref=repo.default_branch or "main", token=read_token,
     )
     # 上线前要求有效 manifest:无 solution.yaml / 非 mapping 的仓不是合法方案,直接拒,
     # 不能落到 normalize_solution_type 的 embedded 默认分支而被当界面+skill 假上线。
@@ -1030,9 +1052,8 @@ async def deploy_solution(
     sol_type = normalize_solution_type(
         raw, install_required=bool(meta and meta.install_required)
     )
-    # 判权须等 sol_type 算出:custom(起容器,占平台资源)上线仅平台管理员;
-    # embedded(external 假上线,无容器)放行方案属主(对仓库有 admin 权限,同 is_owner)。
-    if not access.is_admin:
+    # 没有平台权限时，仅 embedded 方案的属主可以使用个人 PAT 上线。
+    if not platform_admin:
         if sol_type == "custom":
             raise HTTPException(
                 status_code=403, detail="custom(自定义)方案上线需平台管理员权限"
@@ -1132,7 +1153,7 @@ async def get_solution_deployment(
     # 校验调用方确实能读该仓——否则按名猜测就能拿到他人/私有方案的部署态与 service_url
     # (detail/files/download 同样先 get_repo)。
     repo = await access.client.get_repo(
-        org, to_gitea_solution_repo(solution_name), token=access.token
+        org, to_gitea_solution_repo(solution_name), token=await _solution_read_token(access)
     )
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Solution not found: {org}/{solution_name}")
@@ -1166,7 +1187,7 @@ async def teardown_solution_deployment(
     except blade_os.BladeOsError as exc:
         logger.exception("调 blade-os 下线失败 %s/%s", org, solution_name)
         raise HTTPException(status_code=502, detail=f"下线调用失败: {exc}") from exc
-    if not access.is_admin:
+    if not await bo_authz.is_platform_admin(access, fresh=True):
         # kind=external 才是 embedded 假上线;deployment/缺失 一律按 custom fail-closed。
         if row is not None and row.get("kind") != "external":
             raise HTTPException(

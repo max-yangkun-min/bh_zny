@@ -2,7 +2,7 @@
 
 跨所有 org 数 skill/solution（admin token 枚举全部 repo——站点管理员可见全部）、
 资源直接数全表，外加「部门贡献榜」和「最新贡献」。低敏聚合，和 /stats/skills/*
-一样不 gate 登录（前端按 is_admin 决定显不显示入口）。
+一样不 gate 登录（前端按 platform_admin 决定显不显示入口）。
 
 ponytail: 每次请求枚举全部 repo（分页），规模上千再加缓存；现在量小直接算。
 """

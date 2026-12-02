@@ -29,6 +29,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from . import database, skill_audit, skill_lifecycle, skill_owners, skill_scopes, skill_stats
 from .auth.db import get_user_db
+from .auth import bo_authz
 from .config import settings
 from .gitea import service as gitea_service
 from .gitea.errors import GiteaError, GiteaNotFound
@@ -244,9 +245,11 @@ async def can_manage(session: AsyncSession, access, row: SkillArchive, *, fresh:
         return await skill_authz.is_org_admin_of(access, m, org, fresh=fresh)
     if gitea_service.is_pool_org(org):
         return await pool_featured.can_manage_archived(access, org, fresh=fresh)
+    if org.casefold() in {preset.casefold() for preset in gitea_service.preset_org_names(gitea_service.SKILL_REPO_PREFIX)}:
+        return await bo_authz.is_platform_admin(access, fresh=fresh)
     if access.gitea_username and access.gitea_username.casefold() == org.casefold():
         return True
-    return row.archived_by == access.user.id or bool(access.is_admin)
+    return row.archived_by == access.user.id or await bo_authz.is_platform_admin(access, fresh=fresh)
 
 
 async def visible_to(session: AsyncSession, access) -> list[SkillArchive]:
@@ -263,7 +266,7 @@ async def visible_to(session: AsyncSession, access) -> list[SkillArchive]:
             if gitea_service.is_pool_org(r.org) and not pool_featured.is_own_pool(access, r.org):
                 if platform_role is None:
                     try:
-                        platform_role = await pool_featured.current_platform_curator(access)
+                        platform_role = await pool_featured.current_platform_curator(access, fresh=False)
                     except HTTPException:
                         platform_role = False
                 if platform_role and await pool_featured.projected_pool_org(access, r.org):

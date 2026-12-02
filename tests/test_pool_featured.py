@@ -748,7 +748,7 @@ async def test_platform_admin_other_pool_still_asks_bo(session, copies):
     assert await pool_featured.admin_read_token(admin, OTHER) is None
     # 没有渠道身份的令牌（老 bo / 关认证时 is_admin 恒真）：不算平台管理员，切不了渠道
     legacy = SkillsAccess(c, "PAT", SimpleNamespace(id="u1", username="n"), "alice", True, Tenant())
-    assert not pool_featured.is_platform_curator(legacy)
+    assert not await pool_featured.is_platform_curator(legacy)
     assert not await pool_featured.is_curator(legacy, OTHER, fresh=False)
     assert not [x for x in c.calls if x[0] == "create"]
 

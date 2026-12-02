@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { fetchMe, fetchProviders, logout as requestLogout } from "./api/authClient";
+import { fetchAuthCapabilities, fetchMe, fetchProviders, logout as requestLogout } from "./api/authClient";
 import { useRuntime } from "./RuntimeContext";
-import { clearClientCache } from "./api/client";
+import { clearClientCache, fetchSkillAdminRoles } from "./api/client";
+import type { SkillAdminRoles } from "./api/types";
 import { clearSolutionCache } from "./api/solutionClient";
 import { clearTemplateCache } from "./api/softwareFactory";
 import {
@@ -16,7 +17,6 @@ type AuthUser = {
   username: string;
   display_name?: string | null;
   avatar_url: string | null;
-  is_admin?: boolean; // bo 侧身份声明的平台管理员——决定是否显示「全局看板」
 };
 
 interface RefreshSessionOptions {
@@ -27,6 +27,8 @@ interface AuthContextValue {
   user: AuthUser | null;
   providers: string[];
   authEnabled: boolean;
+  platformAdmin: boolean;
+  skillAdmin: SkillAdminRoles | null;
   initialized: boolean;
   loading: boolean;
   error: string | null;
@@ -40,6 +42,8 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   providers: [],
   authEnabled: false,
+  platformAdmin: false,
+  skillAdmin: null,
   initialized: false,
   loading: false,
   error: null,
@@ -55,12 +59,30 @@ export function useAuth() {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { authMock } = useRuntime();
+  const { auth_enabled: runtimeAuthEnabled, authMock, isLocal } = useRuntime();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
   const [initialized, setInitialized] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [platformAdminUser, setPlatformAdminUser] = useState<AuthUser | null>(null);
+  const [adminRoles, setAdminRoles] = useState<{ user: AuthUser; roles: SkillAdminRoles } | null>(null);
+  const authEnabled = providers.length > 0;
+  const skillAdmin = adminRoles && adminRoles.user === user ? adminRoles.roles : null;
+
+  useEffect(() => {
+    if (!user || !authEnabled || isLocal) return;
+    let cancelled = false;
+    fetchAuthCapabilities().then(
+      ({ platform_admin }) => { if (!cancelled) setPlatformAdminUser(platform_admin ? user : null); },
+      () => { if (!cancelled) setPlatformAdminUser(null); },
+    );
+    fetchSkillAdminRoles().then(
+      (roles) => { if (!cancelled) setAdminRoles({ user, roles }); },
+      () => { if (!cancelled) setAdminRoles(null); },
+    );
+    return () => { cancelled = true; };
+  }, [user, authEnabled, isLocal]);
 
   const resetAuthState = useCallback((nextError: string | null = null) => {
     clearLegacyAuthStorage();
@@ -181,7 +203,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user,
         providers,
-        authEnabled: providers.length > 0,
+        authEnabled,
+        platformAdmin: !runtimeAuthEnabled || (user !== null && user === platformAdminUser),
+        skillAdmin,
         initialized,
         loading,
         error,

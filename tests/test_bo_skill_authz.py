@@ -1,5 +1,6 @@
 """Hub management against the bo authorization HTTP contract."""
 
+import base64
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -20,13 +21,20 @@ from blade_hub.routers import featured, skill_sharing, skills
 BASE = "http://bo.test/api/v1/internal/authorization"
 COMPANY = "hub.company_skill"
 POOL = "hub.pool_featured"
+PLATFORM = "hub.platform"
+GLOBAL_CONTEXT = {"type": "global"}
 ORG_CONTEXT = {"type": "org", "pool_id": "p1", "org_id": "O28"}
 POOL_CONTEXT = {"type": "pool", "pool_id": "p1"}
+
+
+async def _unprojected_org(*_, **__):
+    return None
 
 
 def _access(*, org_admin=False, pool_admin=False, token="real-user-token"):
     return SimpleNamespace(
         user=SimpleNamespace(id="u1"),
+        client=SimpleNamespace(get_org=_unprojected_org),
         tenant=SimpleNamespace(org_id="O28", pool_id="p1", is_org_admin=org_admin, is_pool_admin=pool_admin),
         user_token=token, token="gitea-pat", is_authenticated=True, can_write=True, is_admin=False,
     )
@@ -296,30 +304,38 @@ async def test_missing_internal_config_keeps_legacy(bo, monkeypatch, missing):
     assert bo.calls == []
 
 
-async def test_platform_pool_listing_when_own_action_is_denied(bo, monkeypatch):
-    bo.check_response = httpx.Response(403, json={"error": "insufficient_scope", "required": "authorization:check"})
+@pytest.mark.parametrize("pool_id", ["p1", None])
+async def test_platform_pool_listing_when_own_action_is_denied(bo, monkeypatch, pool_id):
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
     access = _access()
-    access.is_admin = True
+    access.tenant.pool_id = pool_id
 
-    async def current(*_):
+    async def no_own_curator(*_, **__):
+        return False
+
+    monkeypatch.setattr(pool_featured, "is_curator", no_own_curator)
+
+    async def projected(*_):
         return True
 
     async def list_orgs(**_):
         return [SimpleNamespace(username="pool-p2", visibility="private", full_name="Other")]
 
     access.client = SimpleNamespace(list_all_orgs_page=list_orgs)
-    monkeypatch.setattr(pool_featured, "current_platform_curator", current)
-    monkeypatch.setattr(pool_featured, "_owned_by_site_admins", current)
+    monkeypatch.setattr(pool_featured, "_owned_by_site_admins", projected)
     result = await featured.list_pools(access)
     assert result.can_switch
     assert [p.pool_org for p in result.pools] == ["pool-p2"]
 
 
-@pytest.mark.parametrize("operation", ["curate", "recurate", "preset", "delete"])
+@pytest.mark.parametrize("operation", ["curate", "recurate", "preset", "delete", "platform-delete"])
 @pytest.mark.parametrize("status", [403, 503])
 async def test_waiting_for_name_lock_rechecks_permission(bo, monkeypatch, operation, status):
     _allow(bo, COMPANY, ORG_CONTEXT)
     _allow(bo, POOL, POOL_CONTEXT)
+    if operation == "platform-delete":
+        _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+        monkeypatch.setattr(skills, "_skill_presets", lambda: ["featured"])
     user = _access().user
 
     @asynccontextmanager
@@ -373,6 +389,8 @@ async def test_waiting_for_name_lock_rechecks_permission(bo, monkeypatch, operat
             await featured.recurate("demo", sample, session)
         elif operation == "preset":
             await featured._edit_company_preset(sample, session, "org-o28/demo", True, featured.CompanyPresetBaseline())
+        elif operation == "platform-delete":
+            await skills.delete_skill("featured", "demo", sample, session)
         else:
             await skills.delete_skill("pool-p1", "demo", sample, session)
     assert exc.value.status_code == status
@@ -434,3 +452,437 @@ async def test_check_route_loss_after_upgrade_is_unavailable(bo):
     with pytest.raises(HTTPException) as exc:
         await skill_authz.admin_read_token(access, "org-o28", fresh=True)
     assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("claim", [False, True])
+async def test_platform_dashboard_and_kb_review_follow_live_bo(bo, monkeypatch, tmp_path, claim):
+    from fastapi import FastAPI
+    from blade_hub.auth import deps
+    from blade_hub.database import get_session
+    from blade_hub.kb import router as kb
+    from blade_hub.routers import skill_stats_router
+
+    async def resolve(request):
+        user = _access().user
+        deps._set_request_state(request, user=user, token="real-user-token", claims=SimpleNamespace(is_admin=claim))
+        return user
+
+    async def empty(*_):
+        return []
+
+    monkeypatch.setattr(deps, "get_auth", setup.get_auth)
+    monkeypatch.setattr(deps, "_resolve_current_user", resolve)
+    monkeypatch.setattr(skill_stats_router.skill_stats, "top_skills", empty)
+    monkeypatch.setattr(settings, "kb_files_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "kb_user_quota_mb", 1)
+    monkeypatch.setattr(settings, "kb_admin_quota_mb", 3)
+    store = SimpleNamespace(
+        get_collection=lambda kb_id: {"visibility": "pending" if kb_id == 1 else "private"},
+        set_visibility=lambda *_, **__: True,
+        visible_kb_ids=lambda _user, *, admin: {1, 2} if admin else {2},
+        status_counts=lambda _: {},
+        can_edit=lambda *_: True,
+        owner_total_bytes=lambda _: 0,
+        get_or_create_source=lambda *_: {},
+    )
+
+    async def quota_before_writing(*args):
+        user_id, is_admin = args[-2:]
+        assert await kb._quota_left(user_id, is_admin) == (1 if claim else 3) * 1024 * 1024
+        return []
+
+    monkeypatch.setattr(kb, "_upload_locked", quota_before_writing)
+    monkeypatch.setattr(kb, "get_store", lambda: store)
+    app = FastAPI()
+    app.include_router(skill_stats_router.router)
+    app.include_router(kb.router)
+    app.dependency_overrides[get_session] = lambda: None
+    if not claim:
+        _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub.test",
+        headers={"Authorization": "Bearer real-user-token"},
+    ) as client:
+        expected = 403 if claim else 200
+        assert (await client.get("/stats/skills/top")).status_code == expected
+        assert (await client.post("/kb/admin/1/approve")).status_code == (403 if claim else 204)
+        assert (await client.get("/kb/1/status")).status_code == (404 if claim else 200)
+        files = {"files": ("demo.txt", b"demo")}
+        assert (await client.post("/kb/2/upload", files=files)).status_code == 202
+        bo.allowed.clear()
+        assert (await client.get("/stats/skills/top")).status_code == 403
+        bo.check_response = httpx.Response(503)
+        assert (await client.get("/stats/skills/top")).status_code == 403
+        assert (await client.post("/kb/admin/1/approve")).status_code == 503
+        assert (await client.get("/kb/1/status")).status_code == 404
+        assert (await client.post("/kb/2/upload", files=files)).status_code == 503
+
+
+async def test_platform_featured_uses_live_permission_and_keeps_read_reuse(bo, monkeypatch):
+    from dataclasses import replace
+
+    async def projected(_, org=None):
+        return org
+
+    monkeypatch.setattr(pool_featured, "projected_pool_org", projected)
+    monkeypatch.setattr(skills, "_skill_presets", lambda: ["featured"])
+    access = access_api.SkillsAccess(
+        None, "gitea-pat", _access().user, "alice", tenant=access_api.Tenant(pool_id="p1"),
+        user_token="real-user-token", authz_read_checks={},
+    )
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    assert (await skills._elevate_featured(access, "featured")).token == "ADMIN"
+    assert (await skills._elevate_featured(access, "pool-p2")).token == "ADMIN"
+    assert await pool_featured.admin_read_token(access, "pool-p2") == "ADMIN"
+    assert await pool_featured.admin_read_token(access, "pool-p3") == "ADMIN"
+    assert bo.calls.count(("check", PLATFORM)) == 3
+    assert ("publish", PLATFORM, GLOBAL_CONTEXT) in bo.calls
+    bo.allowed.clear()
+    stale = replace(access, is_admin=True, authz_read_checks={})
+    assert await skills._elevate_featured(stale, "featured") is stale
+    assert await skills._elevate_featured(stale, "pool-p2") is stale
+    assert await pool_featured.admin_read_token(stale, "pool-p2") is None
+    bo.check_response = httpx.Response(503)
+    assert await pool_featured.admin_read_token(replace(stale, authz_read_checks={}), "pool-p2") is None
+    with pytest.raises(HTTPException) as exc:
+        await skills._elevate_featured(stale, "featured")
+    assert exc.value.status_code == 503
+
+
+async def test_platform_solution_deploy_and_teardown_revoke_with_same_token(bo, monkeypatch):
+    from fastapi import BackgroundTasks
+    from blade_hub.solutions.routers import solutions
+
+    calls = []
+
+    async def deployment(*_):
+        return {"id": "deployed", "kind": "deployment"}
+
+    async def teardown(deployment_id):
+        calls.append(("teardown", deployment_id))
+
+    async def repo(*_, **__):
+        return SimpleNamespace(default_branch="main", description="Demo", permissions=None)
+
+    async def read_manifest(*_):
+        return "solution_type: custom"
+
+    async def deploy(*_, **__):
+        calls.append(("deploy", "demo"))
+        return {"status": "deploying"}
+
+    async def deploy_meta(_):
+        return SimpleNamespace(install_required=True)
+
+    monkeypatch.setattr(type(settings), "blade_os_enabled", lambda self: True)
+    monkeypatch.setattr(solutions.blade_os, "find_deployment", deployment)
+    monkeypatch.setattr(solutions.blade_os, "teardown", teardown)
+    monkeypatch.setattr(solutions.blade_os, "deploy", deploy)
+    monkeypatch.setattr(solutions.SolutionReader, "get_text", read_manifest)
+    monkeypatch.setattr(solutions, "parse_deploy_meta", deploy_meta)
+    monkeypatch.setattr(solutions, "_registry_base", lambda: "http://hub.test")
+    access = _access()
+    access.client = SimpleNamespace(get_repo=repo)
+    request = Request({"type": "http"})
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    assert (await solutions.deploy_solution("alice", "demo", request, BackgroundTasks(), access)).status == "deploying"
+    result = await solutions.teardown_solution_deployment("alice", "demo", BackgroundTasks(), access)
+    assert result.status_code == 202
+    bo.allowed.clear()
+    access.is_admin = True
+    with pytest.raises(HTTPException) as exc:
+        await solutions.teardown_solution_deployment("alice", "demo", BackgroundTasks(), access)
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException) as exc:
+        await solutions.deploy_solution("alice", "demo", request, BackgroundTasks(), access)
+    assert exc.value.status_code == 403
+    bo.check_response = httpx.Response(503)
+    with pytest.raises(HTTPException) as exc:
+        await solutions.deploy_solution("alice", "demo", request, BackgroundTasks(), access)
+    assert exc.value.status_code == 503
+    assert calls == [("deploy", "demo"), ("teardown", "deployed")]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_platform_admin_roles_follows_global_permission_with_legacy_fallback(bo, legacy):
+    if legacy:
+        bo.definition_response = httpx.Response(404, text="404 page not found")
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    access = _access()
+    access.tenant.org_id = None
+    assert (await skill_sharing.admin_roles(access=access, session=None)).platform_admin is not legacy
+    bo.allowed.clear()
+    access.is_admin = True
+    assert (await skill_sharing.admin_roles(access=access, session=None)).platform_admin is legacy
+
+
+@pytest.mark.parametrize("mock", [True, False], ids=["mock-auth", "auth-disabled"])
+async def test_platform_capability_for_development_modes(bo, monkeypatch, mock):
+    request = Request({"type": "http"})
+    if mock:
+        auth = setup.get_auth()
+        auth.config.oauth.mock = True
+        monkeypatch.setattr(setup, "get_auth", lambda: auth)
+        request.state.blade_auth_user = _access().user
+    else:
+        monkeypatch.setattr(type(settings), "auth_enabled", lambda self: False)
+    assert await bo_authz.is_platform_admin(request, fresh=True)
+    assert bo.calls == []
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_platform_archive_requires_projection_even_for_token_pool(bo, monkeypatch, fresh):
+    async def unprojected(*_):
+        return None
+
+    monkeypatch.setattr(pool_featured, "projected_pool_org", unprojected)
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    row = SimpleNamespace(org="pool-p1", archived_by="u1")
+    access = _access()
+    async def rows(_):
+        return SimpleNamespace(all=lambda: [row])
+
+    session = SimpleNamespace(exec=rows)
+    assert not await skill_archive.can_manage(session, access, row, fresh=fresh)
+    if not fresh:
+        assert not await skill_archive.visible_to(session, access)
+    _allow(bo, POOL, POOL_CONTEXT)
+    assert await skill_archive.can_manage(session, access, row, fresh=fresh)
+    if not fresh:
+        assert await skill_archive.visible_to(session, access) == [row]
+
+
+@pytest.mark.parametrize("directory_down", [False, True])
+async def test_own_pool_platform_grant_is_independent_of_directory(bo, monkeypatch, directory_down):
+    async def projected(*_):
+        return "pool-p1"
+
+    async def directory(*_, **__):
+        if directory_down:
+            raise pool_featured.bo_directory.DirectoryUnavailable
+        return Memberships("sub", "p2", "O28", "org", "active", (), ())
+
+    monkeypatch.setattr(pool_featured, "projected_pool_org", projected)
+    monkeypatch.setattr(pool_featured.bo_directory, "get_memberships_checked", directory)
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    _allow(bo, POOL, POOL_CONTEXT)
+    assert await pool_featured.is_curator(_access(), "pool-p1", fresh=True)
+
+
+async def test_archiver_loses_access_to_global_preset_when_revoked(bo, monkeypatch):
+    from blade_hub.gitea import service
+
+    monkeypatch.setattr(service, "preset_org_names", lambda _: ["featured"])
+    access = _access()
+    access.gitea_username = "alice"
+    row = SimpleNamespace(org="Featured", archived_by="u1")
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    assert await skill_archive.can_manage(None, access, row, fresh=True)
+    bo.allowed.clear()
+    assert not await skill_archive.can_manage(None, access, row, fresh=True)
+    assert not await skill_archive.can_manage(None, access, row, fresh=False)
+    row.org = "legacy"
+    assert await skill_archive.can_manage(None, access, row, fresh=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_cross_pool_manage_get_outage_preserves_only_legacy_503(bo, monkeypatch, legacy):
+    async def unavailable(*_):
+        raise pool_featured.bo_directory.DirectoryUnavailable
+
+    monkeypatch.setattr(pool_featured.bo_directory, "is_platform_admin", unavailable)
+    access = _access()
+    access.is_admin = True
+    if legacy:
+        bo.definition_response = httpx.Response(404, text="404 page not found")
+    else:
+        bo.check_response = httpx.Response(503)
+    with pytest.raises(HTTPException) as exc:
+        await featured.list_featured(access, None, pool_org="pool-p2")
+    assert exc.value.status_code == (503 if legacy else 403)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_platform_capabilities_endpoint_does_not_request_gitea_credentials(bo, monkeypatch, legacy):
+    from fastapi import FastAPI
+    from blade_hub.auth import deps, routes
+
+    async def resolve(request):
+        if not request.headers.get("Authorization"):
+            return None
+        user = _access().user
+        deps._set_request_state(request, user=user, token="real-user-token", claims=SimpleNamespace(is_admin=legacy))
+        return user
+
+    def no_gitea():
+        pytest.fail("platform capability must be available independently of Gitea")
+
+    monkeypatch.setattr(deps, "_resolve_current_user", resolve)
+    monkeypatch.setattr(access_api, "get_gitea_client", no_gitea)
+    monkeypatch.setattr(routes, "get_auth", lambda: None)
+    if legacy:
+        bo.definition_response = httpx.Response(404, text="404 page not found")
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    app = FastAPI()
+    app.include_router(routes.build_auth_router())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub.test") as client:
+        assert (await client.get("/api/auth/capabilities")).status_code == 401
+        headers = {"Authorization": "Bearer real-user-token"}
+        response = await client.get("/api/auth/capabilities", headers=headers)
+        if not legacy:
+            bo.check_response = httpx.Response(503)
+            assert (await client.get("/api/auth/capabilities", headers=headers)).json() == {"platform_admin": False}
+    assert response.status_code == 200
+    assert response.json() == {"platform_admin": True}
+
+
+@pytest.mark.parametrize("admin_token,legacy", [("ADMIN", False), ("", False), ("ADMIN", True), ("", True)])
+async def test_platform_solution_reads_use_live_grant_and_preserve_personal_visibility(bo, monkeypatch, admin_token, legacy):
+    from fastapi import BackgroundTasks
+    from blade_hub.solutions.models import SolutionInfo
+    from blade_hub.solutions.routers import solutions
+
+    private = SimpleNamespace(
+        id=1, name="solution--private", owner_login="bob", owner_display_name=None,
+        default_branch="main", description="Demo", stars_count=0, permissions=SimpleNamespace(admin=True),
+    )
+    personal = SimpleNamespace(
+        id=2, name="solution--mine", owner_login="alice", owner_display_name=None,
+        default_branch="main", description="Demo", stars_count=0, permissions=SimpleNamespace(admin=True),
+    )
+
+    async def search_repos(*, token, **_):
+        assert token == admin_token == "ADMIN"
+        return [private]
+
+    async def list_my_repos(*, token, **_):
+        assert token == "gitea-pat"
+        return [personal]
+
+    async def get_repo(org, name, *, token):
+        if name == private.name:
+            return private if token == "ADMIN" else None
+        return personal
+
+    async def read_summary(reader, *, org, solution_id):
+        if solution_id == "private" and reader.token != "ADMIN":
+            return None
+        return SolutionInfo(id=f"{org}/{solution_id}", name=solution_id, description="Demo")
+
+    async def read_manifest(reader, _):
+        assert reader.token == "ADMIN"
+        return "solution_type: custom"
+
+    async def deploy_meta(_):
+        return SimpleNamespace(install_required=True)
+
+    async def deploy(*_, **__):
+        return {"status": "deploying"}
+
+    async def empty(*_, **__):
+        return []
+
+    monkeypatch.setattr(settings, "gitea_admin_token", admin_token)
+    monkeypatch.setattr(type(settings), "blade_os_enabled", lambda self: True)
+    monkeypatch.setattr(solutions.gitea_service, "preset_org_names", lambda _: [])
+    monkeypatch.setattr(solutions, "parse_summary_only", read_summary)
+    monkeypatch.setattr(solutions, "parse_solution", read_summary)
+    monkeypatch.setattr(solutions.SolutionReader, "get_text", read_manifest)
+    monkeypatch.setattr(solutions, "parse_deploy_meta", deploy_meta)
+    monkeypatch.setattr(solutions, "starred_solution_full_ids", empty)
+    monkeypatch.setattr(solutions.blade_os, "list_services", empty)
+    monkeypatch.setattr(solutions.blade_os, "find_deployment", _unprojected_org)
+    monkeypatch.setattr(solutions.blade_os, "deploy", deploy)
+    monkeypatch.setattr(solutions, "_registry_base", lambda: "http://hub.test")
+    access = _access()
+    access.gitea_username = "alice"
+    access.is_admin = legacy
+    access.client = SimpleNamespace(search_repos=search_repos, list_my_repos=list_my_repos, get_repo=get_repo)
+    _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    if legacy:
+        bo.definition_response = httpx.Response(404, text="404 page not found")
+    listing = await solutions.list_solutions(org=None, offset=0, limit=10, access=access)
+    expected = ([] if legacy else ["bob/private"]) if admin_token else ["alice/mine"]
+    assert [row.id for row in listing.solutions] == expected
+    if legacy or not admin_token:
+        with pytest.raises(HTTPException) as exc:
+            await solutions.get_solution("bob", "private", access)
+        assert exc.value.status_code == 404
+        return
+
+    detail = await solutions.get_solution("bob", "private", access)
+    assert not detail.is_owner
+    assert (await solutions.get_solution_deployment("bob", "private", access)).status == "draft"
+    assert (await solutions.get_solution("alice", "mine", access)).is_owner
+    request = Request({"type": "http"})
+    assert (await solutions.deploy_solution("bob", "private", request, BackgroundTasks(), access)).status == "deploying"
+    bo.allowed.clear()
+    bo.check_response = httpx.Response(503)
+    with pytest.raises(HTTPException) as exc:
+        await solutions.deploy_solution("bob", "private", request, BackgroundTasks(), access)
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("permission", ["granted", "denied", "unavailable", "legacy", "no-admin-token"])
+@pytest.mark.parametrize("preview", ["files", "files/README.md", "files/roles/demo/AGENTS.md.j2", "logo"])
+async def test_platform_solution_previews_use_read_grant(bo, monkeypatch, permission, preview):
+    from fastapi import FastAPI
+    from blade_hub.solutions.routers import solutions
+
+    files = {
+        "README.md": b"# Demo",
+        "roles/demo/AGENTS.md.j2": b"Role prompt",
+        "solution.yaml": b"logo: assets/brand.svg",
+        "assets/brand.svg": b"<svg/>",
+        ".env": b"SECRET=example",
+    }
+    expected_token = "ADMIN" if permission == "granted" else "gitea-pat"
+
+    async def get_repo(org, name, *, token):
+        assert (org, name) == ("bob", "solution--private")
+        return SimpleNamespace(default_branch="preview") if token == "ADMIN" else None
+
+    async def get_tree(org, name, ref, *, token):
+        assert (org, name, ref, token) == ("bob", "solution--private", "preview", expected_token)
+        return [{"path": path, "size": len(content), "type": "blob"} for path, content in files.items()]
+
+    async def get_file(org, name, path, *, ref, token):
+        assert (org, name, ref, token) == ("bob", "solution--private", "preview", expected_token)
+        assert path != ".env"
+        content = files[path]
+        return SimpleNamespace(encoding="base64", content=base64.b64encode(content), size=len(content))
+
+    access = _access()
+    access.is_admin = permission != "granted"
+    access.client = SimpleNamespace(get_repo=get_repo, get_tree=get_tree, get_file=get_file)
+    if permission != "denied":
+        _allow(bo, PLATFORM, GLOBAL_CONTEXT)
+    if permission == "unavailable":
+        bo.check_response = httpx.Response(503)
+    if permission == "legacy":
+        bo.definition_response = httpx.Response(404, text="404 page not found")
+    if permission == "no-admin-token":
+        monkeypatch.setattr(settings, "gitea_admin_token", "")
+
+    app = FastAPI()
+    app.include_router(solutions.router)
+    app.dependency_overrides[solutions.get_skills_access] = lambda: access
+    base = "/solutions/bob/private"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub.test") as client:
+        response = await client.get(f"{base}/{preview}")
+        if permission != "granted":
+            assert response.status_code == 404
+            if permission == "no-admin-token":
+                assert bo.calls == []
+            return
+
+        assert response.status_code == 200
+        assert ("check", PLATFORM) in bo.calls
+        if preview == "files":
+            assert {entry["path"] for entry in response.json()["files"]} == files.keys() - {".env"}
+            assert (await client.get(f"{base}/files/.env")).status_code == 404
+            assert (await client.get(f"{base}/files/roles/%2e%2e/README.md")).status_code == 400
+        elif preview == "logo":
+            assert response.content == files["assets/brand.svg"]
+            assert response.headers["content-type"] == "image/svg+xml"
+        else:
+            assert response.json()["content"] == files[preview.removeprefix("files/")].decode()

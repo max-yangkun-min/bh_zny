@@ -421,16 +421,19 @@ async def test_admin_roles_counts_pending_only_for_org_admins(env, monkeypatch):
     async def _not_curator(access, org=None, *, fresh):
         return False
 
+    async def _not_platform_curator(access):
+        return False
+
     monkeypatch.setattr(sharing_api.skill_authz, "require_org_admin", _admin)
     monkeypatch.setattr(sharing_api.pool_featured, "is_curator", _not_curator)
-    monkeypatch.setattr(sharing_api.pool_featured, "is_platform_curator", lambda access: False)
-    admin = SimpleNamespace(is_authenticated=True, tenant=SimpleNamespace(org_id="o28", is_org_admin=True))
+    monkeypatch.setattr(sharing_api.pool_featured, "is_platform_curator", _not_platform_curator)
+    admin = SimpleNamespace(is_authenticated=True, is_admin=False, tenant=SimpleNamespace(org_id="o28", is_org_admin=True))
     out = await sharing_api.admin_roles(access=admin, session=s)
     assert (out.org_admin, out.pool_curator, out.pending) == (True, False, 1)
-    member = SimpleNamespace(is_authenticated=True, tenant=SimpleNamespace(org_id="o28", is_org_admin=False))
+    member = SimpleNamespace(is_authenticated=True, is_admin=False, tenant=SimpleNamespace(org_id="o28", is_org_admin=False))
     out = await sharing_api.admin_roles(access=member, session=s)
     assert (out.org_admin, out.pool_curator, out.pending) == (False, False, 0)
-    out = await sharing_api.admin_roles(access=SimpleNamespace(is_authenticated=False), session=s)
+    out = await sharing_api.admin_roles(access=SimpleNamespace(is_authenticated=False, is_admin=False), session=s)
     assert (out.org_admin, out.pool_curator, out.pending) == (False, False, 0)
 
 

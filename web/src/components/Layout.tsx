@@ -8,8 +8,6 @@ import { useTheme } from "../ThemeContext";
 import OrgManageDialog from "./OrgManageDialog";
 import MigrationDialog from "./MigrationDialog";
 import { useConfig } from "../config/ConfigContext";
-import { fetchSkillAdminRoles } from "../api/client";
-import type { SkillAdminRoles } from "../api/types";
 
 const NAV: {
   to: string;
@@ -57,7 +55,7 @@ function StandardLayout({ children }: { children: ReactNode }) {
   const { theme, toggle } = useTheme();
   const { branding } = useConfig();
   const navigate = useNavigate();
-  const { authEnabled, user, logout } = useAuth();
+  const { authEnabled, platformAdmin, skillAdmin, user, logout } = useAuth();
   const { isLocal, legacyMigrationEnabled, appVersion } = useRuntime();
   // 软件工厂只在 gitea 模式挂载后端路由；本地模式隐藏入口，避免点进去打到未挂载的
   // /api/software-factory 落到 404 空视图。
@@ -69,13 +67,7 @@ function StandardLayout({ children }: { children: ReactNode }) {
   const [showMigration, setShowMigration] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  // 侧栏「Skill 管理」：组织管理员 / 渠道管理员才有。拿不到就不亮，不影响别的
-  // ponytail: 只在登录后取一次，处理完待处理红点要刷新页面才消失；要即时就在管理页里回写
-  const [skillAdmin, setSkillAdmin] = useState<SkillAdminRoles | null>(null);
-  useEffect(() => {
-    if (!user || isLocal) return;
-    fetchSkillAdminRoles().then(setSkillAdmin).catch(() => setSkillAdmin(null));
-  }, [user, isLocal]);
+  const showDashboard = platformAdmin && !isLocal;
   const showSkillAdmin = !!skillAdmin && (skillAdmin.org_admin || skillAdmin.pool_curator);
   const displayName = user?.display_name?.trim() || user?.username?.trim() || "未登录";
   const brandName = branding.name || "Blade Hub";
@@ -156,7 +148,7 @@ function StandardLayout({ children }: { children: ReactNode }) {
           ))}
 
           {/* 管理分组：Skill 管理（组织 / 渠道管理员）+ 全局看板（平台管理员） */}
-          {(user?.is_admin || showSkillAdmin) && (
+          {(showDashboard || showSkillAdmin) && (
             <div className="mt-3 mb-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500">
               管理
             </div>
@@ -173,7 +165,7 @@ function StandardLayout({ children }: { children: ReactNode }) {
               )}
             </NavLink>
           )}
-          {user?.is_admin && (
+          {showDashboard && (
             <>
               <NavLink
                 to="/global-dashboard"

@@ -82,10 +82,9 @@ const LAYOUT_LABEL: Record<string, string> = {
 export default function SolutionDetailPage() {
   const { org = "", name = "" } = useParams<{ org: string; name: string }>();
   const navigate = useNavigate();
-  const { user, authEnabled } = useAuth();
+  const { platformAdmin: isAdmin } = useAuth();
   // custom(自带服务)的上线/下线是平台运维动作,仅管理员;embedded(界面+skill 假上线)
   // 放行方案属主——见下方 canDeploy(无 OAuth 的本地模式放行)。
-  const isAdmin = !authEnabled || !!user?.is_admin;
 
   const [detail, setDetail] = useState<SolutionDetail | null>(null);
   const [files, setFiles] = useState<FileEntry[] | null>(null);

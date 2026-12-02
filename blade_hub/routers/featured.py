@@ -170,14 +170,7 @@ async def _sync_has_tools(access: SkillsAccess, src: GiteaRepo, pool_org: str, r
 async def list_pools(access: SkillsAccess = Depends(require_skills_write)):
     """能管哪些渠道的精选：渠道管理员只有自己所在的；平台管理员是全部（页面上据此给下拉）。"""
     # 别的渠道是拿 admin token 列出来的：同 /manage，要 bo 此刻的答复；问不到就只给自己的、不给下拉
-    can_switch = pool_featured.is_platform_curator(access)
-    if can_switch:
-        try:
-            can_switch = await pool_featured.current_platform_curator(access)
-        except HTTPException as exc:
-            if exc.status_code != 503:
-                raise
-            can_switch = False
+    can_switch = await pool_featured.current_platform_curator(access, fresh=False)
     pools = await pool_featured.manageable_pools(access, others=can_switch)
     if not pools and not can_switch:
         raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
@@ -196,9 +189,11 @@ async def list_featured(
 ):
     """渠道精选，带收录人和来源。本渠道的渠道管理员看自己渠道的；平台管理员可以指定渠道。"""
     target = _target_pool(pool_org)
-    # 跨渠道用 admin token 列精选，必须实时确认平台角色，bo 不可用时返回 503。
-    other = not pool_featured.is_own_pool(access, target)
-    if not await pool_featured.is_curator(access, target, fresh=other):
+    if pool_featured.is_own_pool(access, target):
+        allowed = await pool_featured.is_curator(access, target, fresh=False)
+    else:
+        allowed = await pool_featured.current_platform_curator(access, fresh=False, legacy_fresh=True)
+    if not allowed:
         raise HTTPException(status_code=403, detail="只有本渠道的渠道管理员可以管理精选")
     # 要用 admin token 列它：先确认是 bo 投影的，不能借此读到同名自建 org 的私有仓库
     projected = await pool_featured.projected_pool_org(access, target)
