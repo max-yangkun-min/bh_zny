@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -136,6 +136,25 @@ async def call_counts(session: AsyncSession, skill_ids: list[str]) -> dict[str, 
     )
     rows = (await session.execute(q)).all()
     return {sid: int(c or 0) for sid, c in rows}
+
+
+async def list_call_counts(
+    session: AsyncSession, skill_ids: list[str]
+) -> dict[str, tuple[int, int]]:
+    """一次分组查询同时返回累计量和近七个 UTC 自然日（含今天）的调用量。"""
+    if not skill_ids:
+        return {}
+    base = _now()
+    recent = case(
+        ((SkillCallDaily.day >= _day_n_ago(6, base))
+         & (SkillCallDaily.day <= _today(base)), SkillCallDaily.count),
+        else_=0,
+    )
+    query = select(
+        SkillCallDaily.skill_id, func.sum(SkillCallDaily.count), func.sum(recent)
+    ).where(SkillCallDaily.skill_id.in_(skill_ids)).group_by(SkillCallDaily.skill_id)
+    return {sid: (int(total or 0), int(recent or 0))
+            for sid, total, recent in (await session.execute(query)).all()}
 
 
 async def total_calls(

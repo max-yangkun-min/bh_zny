@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { fetchOrgs, fetchSkills, searchSkills } from "../api/client";
-import type { OrgOption, SearchResponse, SearchResult, ShareSource, SkillListResponse, SkillSummary } from "../api/types";
+import type { OrgOption, SearchResponse, SearchResult, ShareSource, SkillListResponse, SkillSort, SkillSummary } from "../api/types";
 import { useAuth } from "../AuthContext";
 import { useRuntime } from "../RuntimeContext";
 import { useInstallState } from "../InstallContext";
@@ -199,6 +199,7 @@ function SearchResultCard({
 }
 
 export default function SkillListPage() {
+  const [sort, setSort] = useState<SkillSort>("mix");
   const [allOrgs, setAllOrgs] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -372,7 +373,7 @@ export default function SkillListPage() {
   const category = categorySelection.scope === scope ? categorySelection.value : "all";
   const setCategoryFilter = (value: string) => setCategorySelection({ scope, value });
   const search = query.trim();
-  const pageKey = JSON.stringify([scope, search, category, installFilter]);
+  const pageKey = JSON.stringify([scope, search, category, installFilter, sort]);
   const page = pageSelection.key === pageKey ? pageSelection.page : 0;
   const requestKey = JSON.stringify([pageKey, page, reloadTick]);
   // The server-side filter reflects the write only after the request settles.
@@ -396,7 +397,7 @@ export default function SkillListPage() {
         } as const;
         const data = search
           ? await searchSkills(search, PAGE_SIZE, filters)
-          : await fetchSkills({ ...filters, limit: PAGE_SIZE });
+          : await fetchSkills({ ...filters, limit: PAGE_SIZE, sort });
         if (!current) return;
         if (data.total > 0 && page * PAGE_SIZE >= data.total) {
           setPageSelection({ key: pageKey, page: Math.floor((data.total - 1) / PAGE_SIZE) });
@@ -410,7 +411,7 @@ export default function SkillListPage() {
     }, search ? 200 : 0);
     return () => { current = false; window.clearTimeout(timer); };
   }, [listReady, search, selectedTab, selectedOrg, activeSource, category, installFilter,
-    hiddenOrgs, page, pageKey, requestKey, scope, installRevision]);
+    hiddenOrgs, page, pageKey, requestKey, scope, installRevision, sort]);
 
   const current = response?.key === requestKey && listReady ? response : null;
   const data = current?.data;
@@ -556,6 +557,19 @@ export default function SkillListPage() {
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0 ml-3">
+            {!isLocal && !search && (
+              <select
+                aria-label="技能排序"
+                value={sort}
+                onChange={(event) => setSort(event.target.value as SkillSort)}
+                className="rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-300"
+              >
+                <option value="mix">综合排序</option>
+                <option value="installs">安装量</option>
+                <option value="calls">使用量</option>
+                <option value="newest">最新</option>
+              </select>
+            )}
             {/* 我删掉的 skill：只在「个人」页签露一个小入口（管理员管的公司 / 渠道的在「Skill 管理」里） */}
             {user && !isLocal && archiveDays > 0 && (!tenantMode || effectiveTab === "mine") && (
               <Link

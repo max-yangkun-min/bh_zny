@@ -15,13 +15,16 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import logging
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
+from typing import Annotated, Literal
 
 import httpx
-from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
@@ -52,7 +55,8 @@ from ..search import bm25 as bm25_search
 from .. import skill_catalog, skill_stats
 from .. import pool_featured, skill_aliases, skill_archive, skill_audit, skill_authz, skill_flows, skill_owners, skill_scopes
 from ..skill_catalog_filters import InstallStatus, installation_for, make_facets, matches_category
-from ..skill_catalog_queries import as_repo, catalog_access, catalog_starred_skills, hydrate_live_repos
+from ..skill_catalog_queries import SortMode, as_repo, catalog_access, catalog_starred_skills, hydrate_live_repos
+from ..showcase import SkillShowcase, validate_showcase_path
 from ..skill_share_models import SkillShare
 from ..skill_acl_models import PoolFeaturedItem, SkillScope
 from ..models import (
@@ -755,6 +759,50 @@ async def _share_sources(access: SkillsAccess, session: AsyncSession, repos: lis
             for rid, values in found.items()}
 
 
+def _summary_date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+    except ValueError:
+        return None
+
+
+def _sort_summaries(summaries: list, sort: str) -> None:
+    now = datetime.now(timezone.utc)
+    max_recent = max((s.recent_call_count for s in summaries), default=0)
+    max_installs = max((s.install_count for s in summaries), default=0)
+
+    def score(s):
+        if sort == "installs":
+            return s.install_count
+        if sort == "calls":
+            return s.call_count
+        updated = _summary_date(s.updated_at)
+        if sort == "newest":
+            return (updated or _summary_date(s.created_at) or
+                    datetime.min.replace(tzinfo=timezone.utc)).timestamp()
+        age = max(0, (now - updated).total_seconds() / 86400) if updated else 90
+        return (0.5 * s.recent_call_count / max_recent if max_recent else 0) + (
+            0.3 * s.install_count / max_installs if max_installs else 0
+        ) + 0.2 * max(0, 1 - age / 90)
+
+    summaries.sort(key=lambda summary: summary.id)
+    summaries.sort(key=score, reverse=True)
+
+
+async def _list_counts(session: AsyncSession | None, summaries: list) -> dict[str, tuple[int, int]]:
+    if session is None:
+        return {}
+    try:
+        return await skill_stats.list_call_counts(session, [row.id for row in summaries])
+    except Exception:
+        await session.rollback()
+        logger.warning("批量回填调用量失败", exc_info=True)
+        return {}
+
+
 @router.get("", response_model=SkillListResponse, dependencies=[Depends(skill_catalog.catalog_read_context)])
 async def list_skills(
     response: Response,
@@ -771,7 +819,7 @@ async def list_skills(
     exclude_org: Annotated[list[str] | None, Query()] = None,
     install_status: InstallStatus | None = None,
     include_facets: bool = False,
-    sort: Literal["calls"] | None = None,
+    sort: SortMode = "mix",
 ):
     if access.is_authenticated:
         response.headers["Cache-Control"] = "private, no-store"
@@ -785,14 +833,17 @@ async def list_skills(
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
     indexed = await skill_catalog.ready(session)
-    if indexed and (org is None or not access.is_authenticated or gitea_service.is_user_namespace(org, access.gitea_username)):
+    indexed_listing = indexed and (
+        org is None or not access.is_authenticated or gitea_service.is_user_namespace(org, access.gitea_username)
+    )
+    if indexed_listing:
         shared_by_id = dict(
             (repo.id, sharer) for repo, sharer in await _shared_to_me_repos(access, session)
         ) if org is None else {}
         scope = await catalog_access(session, access, _skill_presets(), direct_ids=shared_by_id.keys())
         presets = scope.presets
         starred_ids = scope.starred_ids
-        query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or ())
+        query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or (), ranked=False)
         facets = await query.facets(session) if include_facets else None
         installation = await installation_for(access, session, starred_ids) if install_status else None
         query = query.filtered(category=category, install_status=install_status, installation=installation)
@@ -815,28 +866,6 @@ async def list_skills(
                 if repo.id not in existing_ids:
                     all_repos.append(repo)
                     existing_ids.add(repo.id)
-
-        # 组织管理员看本公司没分享给他的 skill 走「Skill 管理 → 全部 Skill」（/skills/company-overview），
-        # 商店列表只放他作为普通用户看得到的
-        # 预置 skill 按 presets.yaml 声明顺序展示；未声明的排在已声明的之后，且**原样**
-        # 保留 _fetch_repos_for_listing 的既有顺序（各 preset org 内按创建序，再接当前
-        # 用户自己的 repo）——稳定排序保证这点，不是严格的全局创建时间序。
-        rank = gitea_service.preset_skill_rank()
-        if rank:
-            unranked = len(rank)
-            # 渠道精选里的是平台精选的副本，org 不同、仓库名相同：按名字沿用声明顺序
-            by_name: dict[str, int] = {}
-            for (_, name), r in rank.items():
-                by_name.setdefault(name, r)
-            pool = {p.casefold() for p in presets}
-
-            def _rank(r) -> int:
-                hit = rank.get((r.owner_login, r.name))
-                if hit is None and r.owner_login.casefold() in pool:
-                    hit = by_name.get(r.name)
-                return unranked if hit is None else hit
-
-            all_repos.sort(key=_rank)
 
         starred_ids = await _maybe_starred_ids(access)
         sources = None
@@ -865,13 +894,19 @@ async def list_skills(
                     r, await gitea_service.topics_for_listing(access.client, r, token=access.token), install_status
                 )
             ]
-        if sort == "calls":
-            counts = await skill_stats.call_counts(session, [
-                f"{r.owner_login}/{gitea_service.public_skill_name(r.name)}" for r in all_repos
-            ])
-            all_repos.sort(key=lambda r: -counts.get(f"{r.owner_login}/{gitea_service.public_skill_name(r.name)}", 0))
-        total = len(all_repos)
-        page_repos = all_repos[offset : offset + limit]
+        candidates = [gitea_service.repo_to_summary(
+            repo, topics=repo.topics or [], gitea_username=access.gitea_username,
+            starred_repo_ids=starred_ids,
+        ) for repo in all_repos]
+        counts = await _list_counts(session, candidates)
+        for candidate in candidates:
+            candidate.call_count, candidate.recent_call_count = counts.get(candidate.id, (0, 0))
+        _sort_summaries(candidates, sort)
+        repos_by_id = {
+            f"{repo.owner_login}/{gitea_service.public_skill_name(repo.name)}": repo for repo in all_repos
+        }
+        total = len(candidates)
+        page_repos = [repos_by_id[row.id] for row in candidates[offset : offset + limit]]
         if tab is None:
             owners = await _owners_for(access, session, page_repos)
 
@@ -895,14 +930,10 @@ async def list_skills(
             summary.shared_by = shared_by_id[repo.id]
         summaries.append(summary)
 
-    # 批量回填调用量（一条 group-by 查询），卡片「调用量」用。统计失败不能拖垮列表。
-    try:
-        counts = await skill_stats.call_counts(session, [s.id for s in summaries])
-        for s in summaries:
-            s.call_count = counts.get(s.id, 0)
-    except Exception:  # noqa: BLE001
-        await session.rollback()
-        logger.warning("批量回填调用量失败", exc_info=True)
+    if indexed_listing:
+        counts = await _list_counts(session, summaries)
+    for summary in summaries:
+        summary.call_count, summary.recent_call_count = counts.get(summary.id, (0, 0))
 
     await company_presets.apply_company_locks(session, summaries, page_repos,
         org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
@@ -1320,19 +1351,19 @@ def _same_path(repo: GiteaRepo, org: str, repo_name: str) -> bool:
     return repo.owner_login.casefold() == org.casefold() and repo.name.casefold() == repo_name.casefold()
 
 
-async def _fetch_view(access: SkillsAccess, org: str, skill_name: str, *, version: str | None = None) -> tuple:
+async def _fetch_view(access: SkillsAccess, org: str, skill_name: str, *, version: str | None = None) -> tuple[gitea_service.SkillView | None, str | None]:
     """详情视图，同 _resolve_readable 的回退规则；返回 (view | None, 是否换了 admin token 才读到)。
     换 admin token 读到的按只读呈现：admin token 对谁都是 admin，不压掉 permissions 组织管理员
     会被当成 owner 亮出编辑 / 分享。"""
     repo_name = gitea_service.to_gitea_repo(skill_name)
     view = await gitea_service.fetch_skill_view(access.client, token=access.token, owner=org, name=repo_name, version=version)
     if view is not None:
-        return view, False
+        return view, None
     if admin_token := await _admin_read_token(access, org):
         view = await gitea_service.fetch_skill_view(access.client, token=admin_token, owner=org, name=repo_name, version=version)
         if view is not None and _same_path(view.repo, org, repo_name):
-            return replace(view, repo=view.repo.model_copy(update={"permissions": GiteaPermissions(pull=True)})), True
-    return None, False
+            return replace(view, repo=view.repo.model_copy(update={"permissions": GiteaPermissions(pull=True)})), admin_token
+    return None, None
 
 
 @router.get("/{org}/{skill_name}", response_model=SkillDetail)
@@ -1345,6 +1376,7 @@ async def get_skill(
     ),
     access: SkillsAccess = Depends(get_skills_access),
     session: AsyncSession = Depends(get_session),
+    meta_only: bool = False,
 ):
     _validate_path_component(org, "org")
     _validate_path_component(skill_name, "skill_name")
@@ -1380,7 +1412,7 @@ async def get_skill(
     # 写库失败绝不影响取 skill：吞掉记日志（失败后 record_call 内部已 rollback，session 可复用）。
     # 调用量统计整段失败都不能影响取 skill（Gitea 已成功返回）——record + 读取都吞掉。
     try:
-        if not serving_placeholder:
+        if not meta_only and not serving_placeholder:
             await skill_stats.record_call(session, detail.id, detail.category or "", repo_id=view.repo.id)
             # 登录用户取真内容 → 记一次「最近使用」（首页个人化用）
             if access.user is not None:
@@ -1396,9 +1428,77 @@ async def get_skill(
     except Exception:  # noqa: BLE001
         await session.rollback()
         logger.warning("调用量统计失败 %s", detail.id, exc_info=True)
+    if meta_only or not serving_placeholder:
+        detail.showcase = await _read_showcase(access, org, view.repo.name, view.skill_md_ref, token=admin_view)
+    if meta_only:
+        return detail.model_copy(update={"content": ""})
     if serving_placeholder:
         return detail.model_copy(update={"content": _not_installed_notice(detail.id)})
     return detail
+
+
+async def _read_showcase(
+    access: SkillsAccess, org: str, repo_name: str, ref: str, *, token: str | None = None
+) -> SkillShowcase | None:
+    try:
+        file = await access.client.get_file(
+            org, repo_name, "showcase/showcase.json", ref=ref, token=token or access.token
+        )
+        if file is None:
+            return None
+        if file.type != "file" or file.size > 65536:
+            raise ValueError("missing, non-file or larger than 64KB")
+        text = gitea_service.decode_file_text(file)
+        if text is None or len(text.encode("utf-8")) > 65536:
+            raise ValueError("invalid encoding or larger than 64KB")
+        return SkillShowcase.model_validate_json(text)
+    except (GiteaError, ValueError, TypeError):
+        logger.warning("无法读取 showcase %s/%s", org, repo_name, exc_info=True)
+        return None
+
+
+@router.get("/{org}/{skill_name}/showcase/{path:path}")
+async def get_showcase_image(
+    org: str, skill_name: str, path: str,
+    access: SkillsAccess = Depends(get_skills_access),
+):
+    _validate_path_component(org, "org")
+    _validate_path_component(skill_name, "skill_name")
+    _enforce_anonymous_org_allowlist(org, access)
+    # URL path 相对 showcase/，与 showcase.json 中的 image 去掉此前缀后对应。
+    try:
+        file_path = validate_showcase_path(f"showcase/{path}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid showcase path") from exc
+    media_types = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                   "webp": "image/webp", "gif": "image/gif"}
+    media_type = media_types.get(path.rsplit(".", 1)[-1].lower())
+    if media_type is None:
+        raise HTTPException(status_code=400, detail="Unsupported image format")
+    repo_name = gitea_service.to_gitea_repo(skill_name)
+    repo, token = await _resolve_readable(access, org, skill_name)
+    file = await access.client.get_file(
+        org, repo_name, file_path, ref=repo.default_branch, token=token
+    )
+    if file is None or file.type != "file":
+        raise HTTPException(status_code=404, detail="Image not found")
+    max_size = 5 * 1024 * 1024
+    if file.size > max_size:
+        raise HTTPException(status_code=413, detail="Image too large")
+    try:
+        if file.encoding != "base64" or file.content is None:
+            raise ValueError("Missing image data")
+        data = base64.b64decode(file.content, validate=False)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(status_code=400, detail="Invalid image data") from exc
+    if len(data) > max_size:
+        raise HTTPException(status_code=413, detail="Image too large")
+    # 私有图每次重新鉴权；公开预置图可短期缓存。禁止内容嗅探。
+    return Response(data, media_type=media_type, headers={
+        "Cache-Control": "private, no-store" if access.is_authenticated else "public, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Vary": "Authorization, Cookie",
+    })
 
 
 @router.get("/{org}/{skill_name}/versions", response_model=VersionListResponse)

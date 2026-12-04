@@ -1,6 +1,14 @@
 export type ShareSource = "company" | "team" | "direct";
+export type SkillSort = "mix" | "installs" | "calls" | "newest";
+export interface SkillSource { id: string; display_name: string }
+export interface SkillShowcase {
+  tries: string[];
+  cases: { title: string; prompt: string; description?: string | null; image?: string | null }[];
+}
 
 export interface SkillSummary {
+  recent_call_count?: number;
+  forked_from?: SkillSource | null;
   id: string;
   name: string;
   display_name?: string;
@@ -189,6 +197,8 @@ export interface FlowOutlineStep {
 }
 
 export interface SkillDetail {
+  showcase?: SkillShowcase | null;
+  forked_from?: SkillSource | null;
   id: string;
   name: string; // 拼音 slug（标识用，不作主展示）
   display_name?: string; // 中文展示名——详情页标题优先用它，回退 name

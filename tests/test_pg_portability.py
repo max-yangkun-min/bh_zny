@@ -63,7 +63,10 @@ def test_pg_portability(monkeypatch) -> None:
             assert await skill_catalog.ready(s)
             view = await catalog_access(s, SkillsAccess(client, "admin", None, None), ["preset"])
             assert await view.query(tab="featured").count(s) == 1
-            assert [r.skill_id for r in await view.query().entries(s, limit=1)] == ["preset/pg"]
+            # Every sort mode pages through ranked(), whose epoch arithmetic has a PG-only branch.
+            for sort in ("mix", "installs", "calls", "newest"):
+                repos, total, _owners, _sources = await view.page(s, view.query(), offset=0, limit=1, sort=sort)
+                assert [r.full_name for r in repos] == ["preset/skill--pg"] and total == 1
 
     asyncio.run(_resources())
 

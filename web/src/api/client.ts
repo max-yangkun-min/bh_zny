@@ -12,6 +12,7 @@ import type {
   ShareTarget,
   SkillDetail,
   SkillListResponse,
+  SkillSort,
   SkillScope,
   SkillShareListResponse,
   StatsSummary,
@@ -69,7 +70,7 @@ export interface SkillQuery {
   category?: string;
   installStatus?: "installed" | "uninstalled";
   includeFacets?: boolean;
-  sort?: "calls";
+  sort?: SkillSort;
 }
 
 function skillParams(options: SkillQuery): URLSearchParams {

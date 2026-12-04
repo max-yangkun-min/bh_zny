@@ -214,7 +214,7 @@ async def test_org_admin_opens_a_company_skill_nobody_shared_with_him(session, m
     monkeypatch.setattr(skills, "_limit_scope_panel", _passthrough)
 
     def _who(org_id="o28", org_admin=True):
-        return SimpleNamespace(client=None, token="PAT", gitea_username="carol", user=SimpleNamespace(id="u3"),
+        return SimpleNamespace(client=SimpleNamespace(get_file=AsyncMock(return_value=None)), token="PAT", gitea_username="carol", user=SimpleNamespace(id="u3"),
                                tenant=Tenant(pool_id="p1", org_id=org_id, is_org_admin=org_admin))
 
     got = await skills.get_skill("org-o28", "demo", False, _who(), session)

@@ -10,8 +10,17 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .showcase import SkillShowcase
+
+
+class SkillSource(BaseModel):
+    id: str
+    display_name: str
+
 
 class SkillDetail(BaseModel):
+    showcase: SkillShowcase | None = None
+    forked_from: SkillSource | None = None
     id: str
     name: str  # 对外 slug（拼音）——仅路由/标识用，不作主展示
     display_name: str = ""  # 中文展示名（= repo.description 首行）；详情页标题用它
@@ -87,6 +96,8 @@ class SearchResponse(BaseModel):
 
 
 class SkillSummary(BaseModel):
+    recent_call_count: int = 0
+    forked_from: SkillSource | None = None
     id: str
     name: str  # 对外 slug（拼音）——仅路由/标识用，不作主展示
     display_name: str = ""  # 中文展示名（= repo.description 约定），列表标题用它

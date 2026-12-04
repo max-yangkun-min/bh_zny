@@ -86,9 +86,9 @@ async def _list(monkeypatch, *, username="alice", shared=(), client=None, **kw):
 
 
 async def test_tab_is_filtered_before_paging(monkeypatch):
-    # 每页只给 2 条：不按页签筛的话，第一页全是精选
+    # 每页只给 2 条，检查页签在排序及切页以前生效。
     resp, _ = await _list(monkeypatch, limit=2)
-    assert [s.id for s in resp.skills] == ["pool-p1/f1", "pool-p1/f2"] and resp.total == 8
+    assert [s.id for s in resp.skills] == ["alice/mine-personal", "org-o28/colleagues"] and resp.total == 8
 
     resp, seen = await _list(monkeypatch, tab="mine", limit=2)
     assert [s.id for s in resp.skills] == ["alice/mine-personal", "org-o28/mine-company"] and resp.total == 2
@@ -98,7 +98,7 @@ async def test_tab_is_filtered_before_paging(monkeypatch):
     assert [s.id for s in resp.skills] == ["org-o28/recorded-not-mine"] and resp.total == 2
 
     resp, _ = await _list(monkeypatch, tab="featured")
-    assert [s.id for s in resp.skills] == ["pool-p1/f1", "pool-p1/f2", "pool-p1/f3", "pool-p1/curated-by-me"]
+    assert [s.id for s in resp.skills] == ["pool-p1/curated-by-me", "pool-p1/f1", "pool-p1/f2", "pool-p1/f3"]
     assert all(s.is_preset and not s.is_owner for s in resp.skills)
 
 
@@ -118,7 +118,7 @@ async def test_tab_with_org_anonymous_and_shared_injection(monkeypatch):
     # 点对点分享给我的落在「组织」，带分享人
     p2p = _repo(20, "bob", "from-bob")
     resp, _ = await _list(monkeypatch, tab="shared", shared=[(p2p, "bob")])
-    assert [(s.id, s.shared_by) for s in resp.skills][-1] == ("bob/from-bob", "bob") and resp.total == 3
+    assert ("bob/from-bob", "bob") in [(s.id, s.shared_by) for s in resp.skills] and resp.total == 3
     resp, _ = await _list(monkeypatch, tab="featured", shared=[(p2p, "bob")])
     assert "bob/from-bob" not in [s.id for s in resp.skills]
 

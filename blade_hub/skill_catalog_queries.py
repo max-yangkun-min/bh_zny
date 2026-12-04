@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Literal
 
 import sqlalchemy as sa
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from . import skill_stats
 from .gitea import service
 from .gitea.access import SkillsAccess
 from .gitea.client import GiteaClient
@@ -26,6 +29,9 @@ from .skill_catalog_models import (
 )
 from .skill_share_models import SkillShare
 from .skill_stats_models import SkillCallDaily
+
+
+SortMode = Literal["mix", "installs", "calls", "newest"]
 
 
 @dataclass(frozen=True)
@@ -72,23 +78,51 @@ class CatalogQuery:
     async def count(self, session: AsyncSession) -> int:
         return (await session.exec(select(sa.func.count()).select_from(Entry).where(*self.conditions))).one()
 
-    def ordering(self, sort: str | None):
-        order = list(self.order)
-        if sort == "calls":
-            calls = select(sa.func.coalesce(sa.func.sum(SkillCallDaily.count), 0)).where(
-                SkillCallDaily.skill_id == Entry.skill_id,
-            ).correlate(Entry).scalar_subquery()
-            order.insert(0, calls.desc())
-        return order
-
-    async def entries(
-        self, session: AsyncSession, *,
-        limit: int | None = None, offset: int = 0, sort: str | None = None,
-    ) -> Sequence[Entry]:
-        stmt = select(Entry).where(*self.conditions).order_by(*self.ordering(sort))
-        if limit is not None:
-            stmt = stmt.offset(offset).limit(limit)
+    async def entries(self, session: AsyncSession) -> Sequence[Entry]:
+        stmt = select(Entry).where(*self.conditions).order_by(*self.order)
         return (await session.exec(stmt)).all()
+
+    def ranked(self, session: AsyncSession, sort: SortMode):
+        now = datetime.now(timezone.utc)
+
+        def epoch(column):
+            if session.bind.dialect.name == "postgresql":
+                return sa.extract("epoch", sa.cast(column, sa.DateTime(timezone=True)))
+            return (sa.func.julianday(column) - 2440587.5) * 86400
+
+        score = Entry.stars_count
+        if sort == "newest":
+            score = sa.func.coalesce(epoch(Entry.updated_at), epoch(Entry.created_at))
+        if sort in {"mix", "calls"}:
+            count = SkillCallDaily.count
+            if sort == "mix":
+                window = skill_stats.summary_windows(7, base=now)
+                count = sa.case((
+                    sa.and_(SkillCallDaily.day >= window["cur_start"], SkillCallDaily.day < window["tomorrow"]),
+                    count,
+                ), else_=0)
+            score = sa.func.coalesce(select(sa.func.sum(count)).where(
+                SkillCallDaily.skill_id == Entry.skill_id,
+            ).correlate(Entry).scalar_subquery(), 0)
+
+        candidates = select(
+            Entry.repo_id, Entry.skill_id, Entry.stars_count, epoch(Entry.updated_at).label("updated"),
+            score.label("score"),
+        ).where(*self.conditions).subquery()
+        score = candidates.c.score
+        if sort == "mix":
+            days = (now.timestamp() - candidates.c.updated) / 86400
+            freshness = sa.case((days <= 0, 1), (days < 90, 1 - days / 90), else_=0)
+            recent_share = score * 1.0 / sa.func.nullif(sa.func.max(score).over(), 0)
+            installs = candidates.c.stars_count
+            install_share = installs * 1.0 / sa.func.nullif(sa.func.max(installs).over(), 0)
+            score = 0.5 * sa.func.coalesce(recent_share, 0) + 0.3 * sa.func.coalesce(install_share, 0) + 0.2 * freshness
+        scored = select(candidates.c.repo_id, candidates.c.skill_id, score.label("score")).subquery()
+        return select(
+            scored.c.repo_id,
+            sa.func.count().over().label("total"),
+            sa.func.row_number().over(order_by=(scored.c.score.desc().nulls_last(), scored.c.skill_id)).label("rank"),
+        )
 
 
 def preset_order(presets: Sequence[str], *, org: str | None, ranked: bool) -> list:
@@ -131,6 +165,8 @@ def as_repo(entry: Entry, *, live: GiteaRepo | None = None) -> GiteaRepo:
         "created_at": entry.created_at,
         "updated_at": entry.updated_at,
         "permissions": live.permissions if live else None,
+        "fork": live.fork if live else False,
+        "parent": live.parent if live else None,
     })
 
 
@@ -211,14 +247,12 @@ class CatalogAccess:
         return CatalogQuery(conditions, preset_order(self.presets, org=org, ranked=ranked))
 
     async def page(self, session: AsyncSession, query: CatalogQuery, *,
-                   offset: int, limit: int, sort: str | None):
-        order = query.ordering(sort)
-        ids = select(Entry.repo_id, sa.func.count().over().label("total")).where(
-            *query.conditions,
-        ).order_by(*order).offset(offset).limit(limit).subquery()
+                   offset: int, limit: int, sort: SortMode):
+        ranked = query.ranked(session, sort).subquery()
+        ids = select(ranked).order_by(ranked.c.rank).offset(offset).limit(limit).subquery()
         stmt = select(
             Entry, ids.c.total, self.mine, self.company_source, self.team_source, self.direct_source,
-        ).join(ids, ids.c.repo_id == Entry.repo_id).order_by(*order)
+        ).join(ids, ids.c.repo_id == Entry.repo_id).order_by(ids.c.rank)
         rows = (await session.exec(stmt)).all()
         total = rows[0][1] if rows else await query.count(session) if offset else 0
         repos = []

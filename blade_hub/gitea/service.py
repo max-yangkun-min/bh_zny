@@ -29,9 +29,9 @@ from ..skill_flows import flow_outline
 from ..models import (
     DirEntry,
     FileEntry,
-    FileListResponse,
     SkillDetail,
     SkillSummary,
+    SkillSource,
     VersionInfo,
     VersionListResponse,
 )
@@ -638,6 +638,16 @@ def repo_tab(
     return "featured" if _is_preset_repo(repo.owner_login, gitea_username, pool_orgs) else "shared"
 
 
+def repo_fork_source(repo: GiteaRepo) -> SkillSource | None:
+    # Gitea 原生 fork 带 parent；列表未带 parent 时不逐仓库补请求。
+    parent = repo.parent
+    if not repo.fork or parent is None or not is_skill_repo(parent.name):
+        return None
+    name = public_skill_name(parent.name)
+    display, _ = split_repo_description(parent.description, fallback=name)
+    return SkillSource(id=f"{parent.owner_login}/{name}", display_name=display)
+
+
 def repo_to_summary(
     repo: GiteaRepo,
     *,
@@ -686,6 +696,7 @@ def repo_to_summary(
         category=repo_category(repo),
         updated_at=repo.updated_at.isoformat() if repo.updated_at else None,
         install_count=repo.stars_count,
+        forked_from=repo_fork_source(repo),
     )
 
 
@@ -777,9 +788,7 @@ def view_to_detail(
     skill_id = f"{owner_login}/{skill_name}"
     parsed = parse_skill_md_text(view.skill_md_text, fallback_id=skill_id)
 
-    preinstalled, uninstall_disabled, has_tools_topic, _has_flow_topic = _flags_from_topics(view.topics)
-    # 优先信文件实际存在性——topic 是约定，但 SKILL.md/tools.py/flows/main.yaml 是事实
-    has_tools = has_tools_topic or view.has_tools_file
+    preinstalled, uninstall_disabled, _has_tools_topic, _has_flow_topic = _flags_from_topics(view.topics)
     # 详情页刚读过这个 ref 下的文件：只信文件。topic 只给列表/搜索用——它是尽力同步的，
     # 删流程后 topic 没撤掉也不该让详情页继续挂 ⚡；看历史版本时同理
     has_flow = view.has_flow_file
@@ -842,6 +851,7 @@ def view_to_detail(
         owner_recorded=bool(owners) and view.repo.id in owners,
         updated_at=view.repo.updated_at.isoformat() if view.repo.updated_at else None,
         install_count=view.repo.stars_count,
+        forked_from=repo_fork_source(view.repo),
     )
 
 
