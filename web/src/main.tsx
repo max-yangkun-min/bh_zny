@@ -1,3 +1,4 @@
+import { installEmbedParentToken } from "./lib/embed-parent-token";
 import { AuthProvider } from "./AuthContext";
 import { InstallProvider } from "./InstallContext";
 import { RuntimeProvider } from "./RuntimeContext";
@@ -9,6 +10,8 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import App from "./App";
 import { ConfigProvider } from "./config/ConfigContext";
 import "./index.css";
+
+installEmbedParentToken();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

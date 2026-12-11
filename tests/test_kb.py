@@ -801,11 +801,10 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).status_code == 404
     assert (await c.get("/api/kb/admin/pending", headers=api["bob"])).status_code == 403
     assert [k["id"] for k in (await c.get("/api/kb/admin/pending", headers=api["admin"])).json()] == [kb_id]
-    # 管理员审核前能点开待审库看文档（bob 不行）
+    # 管理员能看待审库的名称，但文档目录和正文只给创建者，超管不绕过
     assert (await c.get(f"/api/kb/{kb_id}", headers=api["admin"])).json()["visibility"] == "pending"
-    adocs = (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).json()
-    assert len(adocs) == 2
-    assert (await c.get(f"/api/kb/{kb_id}/documents/{adocs[0]['id']}/chunks", headers=api["admin"])).status_code == 200
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).status_code == 404
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/chunks", headers=api["admin"])).status_code == 404
     assert (await c.post(f"/api/kb/{kb_id}/search", json={"q": "毛利率"}, headers=api["admin"])).json()["hits"]
     assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["bob"])).status_code == 404
     # 但管理员不是主人：写路径没放宽，和普通人一样 404
@@ -813,6 +812,13 @@ async def test_upload_index_search_and_permissions(api):
     assert (await c.post(f"/api/kb/admin/{kb_id}/approve", headers=api["admin"])).status_code == 204
     detail = (await c.get(f"/api/kb/{kb_id}", headers=api["bob"])).json()
     assert detail["visibility"] == "public" and detail["installed"] is False and detail["owner_name"] == "alice"
+    # 库已经公开，卡片还在；文档目录、源文件和切片正文仍只有 alice
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["bob"])).status_code == 403
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{docs[0]['id']}", headers=api["bob"])).status_code == 403
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/file", headers=api["bob"])).status_code == 403
+    assert (await c.get(f"/api/kb/{kb_id}/documents/{docs[0]['id']}/chunks", headers=api["bob"])).status_code == 403
+    assert (await c.get(f"/api/kb/{kb_id}/documents", headers=api["admin"])).status_code == 403
+    assert len((await c.get(f"/api/kb/{kb_id}/documents", headers=api["alice"])).json()) == 2
     # 显式 kb_ids 能搜；不指定时没安装就不在默认范围
     assert (await c.post("/api/kb/search", json={"q": "毛利率", "kb_ids": [kb_id]}, headers=api["bob"])).json()["hits"]
     assert (await c.post("/api/kb/search", json={"q": "毛利率"}, headers=api["bob"])).json()["hits"] == []

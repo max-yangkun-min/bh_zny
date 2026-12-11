@@ -117,9 +117,19 @@ async def _get_kb_or_404(kb_id: int, user_id: str | None, *, admin: bool = False
     return kb
 
 
-def _require_edit(kb: dict, user_id: str | None) -> None:
-    if not get_store().can_edit(kb, user_id):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有创建者可以修改该知识库")
+def _require_edit(kb: dict, user_id: str | None, *, reading_documents: bool = False) -> None:
+    """主人、无主库，或未开鉴权（user_id 为 None）才通过。沿用 store.can_edit，不把平台管理员算进去。"""
+    if get_store().can_edit(kb, user_id):
+        return
+    detail = "只有创建者可以查看该知识库的文档" if reading_documents else "只有创建者可以修改该知识库"
+    raise HTTPException(status.HTTP_403_FORBIDDEN, detail)
+
+
+async def _documents_kb(kb_id: int, user_id: str | None) -> dict:
+    """文档目录和正文只给创建者。库若对当前用户不可见，仍是原来的 404，不改成把整库藏掉或放开。"""
+    kb = await _get_kb_or_404(kb_id, user_id, admin=False)
+    _require_edit(kb, user_id, reading_documents=True)
+    return kb
 
 
 def _owner_name(user_id: str | None) -> str | None:
@@ -661,14 +671,14 @@ async def list_documents(
     offset: int = Query(default=0, ge=0),
     response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
-    admin: bool = Depends(kb_admin),
 ):
     """分页返回；总数放在 ``X-Total-Count`` 响应头里（响应体保持数组，前端不用改结构）。
 
     没有分页参数时超出 200 份的文档在 UI 和 API 上都枚举不到——它们的失败状态、重建
     索引、删除入口全都够不着，前端轮询也会因为看不到仍在 pending 的旧文档而提前停。
+    目录只给创建者，平台管理员也不例外。
     """
-    await _get_kb_or_404(kb_id, user_id, admin=admin)
+    await _documents_kb(kb_id, user_id)
     store = get_store()
     rows = await asyncio.to_thread(store.list_documents, kb_id, status=status_, limit=limit, offset=offset)
     total = await asyncio.to_thread(store.count_documents, kb_id, status=status_)
@@ -845,8 +855,8 @@ async def _upload_locked(kb_id, files, src, store, updir, staged, total, user_id
     return [DocumentOut(**d, reindexable=True) for d in out]
 
 
-async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin: bool = False) -> dict:
-    await _get_kb_or_404(kb_id, user_id, admin=admin)
+async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None) -> dict:
+    await _documents_kb(kb_id, user_id)
     doc = await asyncio.to_thread(get_store().get_document, doc_id)
     if not doc or doc["kb_id"] != kb_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文档不存在")
@@ -854,8 +864,8 @@ async def _get_doc_or_404(kb_id: int, doc_id: int, user_id: str | None, *, admin
 
 
 @router.get("/{kb_id}/documents/{doc_id}", response_model=DocumentOut)
-async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)):
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
+async def get_document(kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)):
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
     return DocumentOut(**doc, reindexable=_reindexable(doc))
 
 
@@ -864,10 +874,10 @@ _INLINE_MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/h
 
 @router.get("/{kb_id}/documents/{doc_id}/file")
 async def get_document_file(
-    kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader), admin: bool = Depends(kb_admin)
+    kb_id: int, doc_id: int, user_id: str | None = Depends(kb_reader)
 ):
-    """源文件字节（预览页用）。鉴权 = 库可见；能搜到就能点开。"""
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
+    """源文件字节（预览页用）。只给创建者，不因库可见或平台管理员放行。"""
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
     local = Path(doc["local_path"]) if doc["local_path"] else None
     if local is None or not local.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "源文件不存在")
@@ -889,7 +899,6 @@ async def list_document_chunks(
     offset: int = Query(default=0, ge=0),
     response: Response = None,  # type: ignore[assignment]
     user_id: str | None = Depends(kb_reader),
-    admin: bool = Depends(kb_admin),
 ):
     """转换后的文本，按切片分页给（预览页对非 pdf 文档展示 + 高亮用）；总数在 ``X-Total-Count``。
 
@@ -897,7 +906,7 @@ async def list_document_chunks(
     /file 已经是新字节、切片却还是旧版本，两边对不上；解析失败的话这个错位会一直留着。
     非 ready 一律给空列表，调用方看文档 status 决定提示什么。
     """
-    doc = await _get_doc_or_404(kb_id, doc_id, user_id, admin=admin)
+    doc = await _get_doc_or_404(kb_id, doc_id, user_id)
     if doc["status"] != "ready":
         if response is not None:
             response.headers["X-Total-Count"] = "0"

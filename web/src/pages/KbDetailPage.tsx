@@ -103,15 +103,23 @@ export default function KbDetailPage() {
 
   const load = useCallback(async () => {
     try {
-      const [d, ds] = await Promise.all([getKb(kbId), listAllKbDocuments(kbId)]);
+      const d = await getKb(kbId);
       setKb(d);
+      setError(null);
+      // 和 can_edit 同一条：主人、无主库，或没开登录。别人只留名称和简介，不拉文档目录。
+      const own = !authEnabled || d.owner_user_id === null || d.owner_user_id === user?.id;
+      if (!own) {
+        setDocs([]);
+        statusSigRef.current = JSON.stringify([d.status, []]);
+        return;
+      }
+      const ds = await listAllKbDocuments(kbId);
       setDocs(ds);
       statusSigRef.current = JSON.stringify([d.status, ds.filter((doc) => doc.status === "indexing").map((doc) => doc.id)]);
-      setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
     }
-  }, [kbId]);
+  }, [authEnabled, kbId, user?.id]);
 
   useEffect(() => {
     void load();
@@ -136,9 +144,10 @@ export default function KbDetailPage() {
   const busy = kb
     ? (kb.status.pending ?? 0) + (kb.status.indexing ?? 0) > 0
     : docs.some((d) => d.status === "pending" || d.status === "indexing");
-  // 每轮只查详情和正在索引的行；页数推进不重拉数千行文档列表。
+  const documentsOwn = !authEnabled || !kb || kb.owner_user_id === null || kb.owner_user_id === user?.id;
+  // 每轮只查详情和正在索引的行；页数推进不重拉数千行文档列表。非创建者不拉文档。
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || !documentsOwn) return;
     let alive = true;
     const tick = async () => {
       if (pollInFlightRef.current) return;
@@ -171,7 +180,7 @@ export default function KbDetailPage() {
     };
     const t = setInterval(() => void tick(), 2000);
     return () => { alive = false; clearInterval(t); };
-  }, [busy, kbId]);
+  }, [busy, documentsOwn, kbId]);
 
   const canEdit = !!kb && (!authEnabled || kb.owner_user_id === null || kb.owner_user_id === user?.id);
   const canRerank = kb?.engine === "local" && kb.retrieval_mode === "smart" && kb.keyword_weight_percent !== 100;
@@ -512,7 +521,7 @@ export default function KbDetailPage() {
                               还没有文档。点右上角<button type="button" onClick={() => fileRef.current?.click()} className="mx-1 text-sky-400 hover:underline">上传文件</button>或<button type="button" onClick={() => setPicking(true)} className="mx-1 text-sky-400 hover:underline">从网盘选择</button>，索引完就能在智能助手里 @ 它提问。
                             </span>
                           ) : (
-                            "暂无文档"
+                            "只有创建者可以查看该知识库的文档"
                           )}
                         </td>
                       </tr>

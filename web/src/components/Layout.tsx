@@ -35,12 +35,22 @@ const BetaBadge = () => (
   </span>
 );
 
+/** 主导航是否让路。embed=1 是原有入口，hide_nav / iframe 是嵌入页带上的。 */
+function hubMainNavHidden(searchParams: URLSearchParams) {
+  return (
+    searchParams.get("hide_nav") === "1" ||
+    searchParams.get("iframe") === "1" ||
+    searchParams.get("embed") === "1"
+  );
+}
+
 export default function Layout({ children }: { children: ReactNode }) {
   const [searchParams] = useSearchParams();
-  const embedRequested = searchParams.get("embed") === "1";
-  // Keep the iframe layout when a client-side link omits the entry parameter.
-  const [embeddedEntry] = useState(() => embedRequested && window.self !== window.top);
-  if (embeddedEntry || embedRequested) {
+  const hideByQuery = hubMainNavHidden(searchParams);
+  const inFrame = window.self !== window.top;
+  // 进页时记下。站内链接丢掉查询参数后，仍不渲染 StandardLayout 里的主导航。
+  const [hideNavEntry] = useState(() => inFrame || hideByQuery);
+  if (inFrame || hideByQuery || hideNavEntry) {
     return (
       <main className="min-h-screen w-full bg-gray-950 px-4 sm:px-6 lg:px-8 py-8">
         {children}
