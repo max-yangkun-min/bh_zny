@@ -16,10 +16,12 @@ export interface RegistryItem {
   installed: boolean;
   updated_at: string;
   digest: string;
+  owner_name?: string;
 }
 
 export interface RegistryDetail extends RegistryItem {
   editable: boolean;
+  can_manage_builtin?: boolean;
 }
 
 export interface RegistryFile {
@@ -46,7 +48,7 @@ export function registryClient(slug: RegistrySlug) {
   const enc = encodeURIComponent;
   return {
     slug,
-    list: () => request<{ builtin: RegistryItem[]; mine: RegistryItem[] }>(base),
+    list: () => request<{ builtin: RegistryItem[]; mine: RegistryItem[]; others?: RegistryItem[]; can_manage_builtin?: boolean }>(base),
     detail: (name: string) => request<RegistryDetail>(`${base}/${enc(name)}`),
     files: (name: string) => request<{ files: RegistryFile[] }>(`${base}/${enc(name)}/files`),
     readFile: (name: string, path: string) =>
@@ -59,6 +61,10 @@ export function registryClient(slug: RegistrySlug) {
       }),
     setInstalled: (name: string, on: boolean) =>
       request<void>(`${base}/${enc(name)}/install`, { method: on ? "POST" : "DELETE" }),
+    makeBuiltin: (name: string) =>
+      request<RegistryItem>(`${base}/${enc(name)}/builtin`, { method: "POST" }),
+    clearBuiltin: (name: string) =>
+      request<RegistryItem>(`${base}/${enc(name)}/builtin`, { method: "DELETE" }),
     remove: (name: string) => request<void>(`${base}/${enc(name)}`, { method: "DELETE" }),
     downloadUrl: (name: string) => buildApiUrl(`${base}/${enc(name)}/download`),
     create: (name: string, files: Record<string, string>, overwrite = false) =>

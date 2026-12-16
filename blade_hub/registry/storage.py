@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -32,7 +34,7 @@ from ..config import settings
 from .kinds import RegistryKind
 from .limits import LIMITS
 from .models import BUILTIN_OWNER, RegistryInstall, RegistryResource, utcnow_iso
-from .validate import ArtifactError, Manifest, validate_artifact
+from .validate import PLUGIN, ArtifactError, Manifest, validate_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +362,10 @@ async def remove_builtins_absent_from(
     for row in rows:
         if (row.kind, row.name) in seeded or row.kind not in kinds:
             continue
+        # 插件可以事后被设为内置，包在数据目录里，不在镜像种子里。
+        # 启动对账如果把这类插件清掉，超级管理员设过的内置会在下次重启消失。
+        if row.kind == PLUGIN.slug:
+            continue
         await session.execute(sa.delete(RegistryInstall).where(RegistryInstall.resource_id == row.id))
         await session.delete(row)
         doomed.append((kinds[row.kind], row.name))
@@ -520,6 +526,501 @@ async def set_installed(session: AsyncSession, user_id: str, kind: RegistryKind,
     return view
 
 
+def _anonymous_is_local() -> bool:
+    """与 ``require_write_access`` 同一判据:这种请求没有登录用户,注册表里的人是 ``local``。"""
+    from ..auth.setup import get_auth
+    from ..config import settings
+
+    return get_auth() is None or not settings.auth_enabled()
+
+
+def _auth_user_ids() -> list[str]:
+    """``users.id``。auth 库读不到时返回空,调用方再扫注册表里已经出现过的 user_id。"""
+    try:
+        from sqlalchemy import select as sa_select
+
+        from ..auth.db import get_user_db
+        from ..auth.models import AuthUser
+
+        with get_user_db()._session() as db_session:
+            rows = db_session.execute(sa_select(AuthUser.id)).scalars().all()
+    except Exception:
+        logger.warning("读取 users 表失败,改为只使用已出现过的 user_id", exc_info=True)
+        return []
+    return [row for row in rows if row]
+
+
+def _package_signature(base: Path) -> list[tuple[str, str]]:
+    """文件内容哈希 + 符号链接目标。用来确认复制没有丢文件。"""
+    out: list[tuple[str, str]] = []
+    for path in sorted(base.rglob("*")):
+        rel = path.relative_to(base).as_posix()
+        if path.is_symlink():
+            out.append((rel, "link:" + os.readlink(path)))
+        elif path.is_file():
+            digest_hash = hashlib.sha256()
+            with path.open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest_hash.update(chunk)
+            out.append((rel, digest_hash.hexdigest()))
+    return out
+
+
+def _relocate_package(src_owner: str, dst_owner: str, kind: RegistryKind, name: str) -> None:
+    """把包目录挪到另一个 owner 下。同一文件系统用 rename;跨设备则校验后才删源。"""
+    src = package_dir(src_owner, kind, name)
+    dst = package_dir(dst_owner, kind, name)
+    if not src.is_dir():
+        raise NotFound(name)
+    if dst.exists():
+        raise Conflict(f"{name} 与内置包同名,未移动文件")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    try:
+        shutil.copytree(src, dst, symlinks=True)
+        if _package_signature(src) != _package_signature(dst):
+            raise Conflict(f"{name} 复制到内置目录后校验不一致,已保留原目录")
+    except BaseException:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
+    try:
+        shutil.rmtree(src)
+    except OSError:
+        logger.exception("内置目录已复制并校验,原目录未能删除,文件仍保留在 %s", src)
+
+
+# 设为内置时记下原所有者。文件放在包目录旁边，不进插件包，也不进 digest。
+# 内容是资源 id + 原 owner。取消内置时 id 对不上就不当成这份插件的原所有者。
+_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def _previous_owner_path(kind: RegistryKind, name: str) -> Path:
+    return package_dir(BUILTIN_OWNER, kind, name).parent / f".{name}.previous-owner"
+
+
+def _owner_id_ok(owner: str) -> bool:
+    return bool(owner) and owner != BUILTIN_OWNER and _OWNER_ID_RE.fullmatch(owner) is not None
+
+
+def _user_still_exists(user_id: str) -> bool:
+    """原所有者还在 auth 用户表里才算能找回。查不到就不当他仍是主人。"""
+    if not _owner_id_ok(user_id):
+        return False
+    try:
+        from ..auth.db import get_user_db
+
+        return get_user_db().get_by_id(user_id) is not None
+    except Exception:
+        logger.warning("查找原所有者失败", exc_info=True)
+        return False
+
+
+def _write_previous_owner(kind: RegistryKind, name: str, resource_id: int, owner: str) -> None:
+    if resource_id is None or not _owner_id_ok(owner):
+        return
+    path = _previous_owner_path(kind, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{name}.previous-owner.{uuid.uuid4().hex}.tmp"
+    tmp.write_text(f"{resource_id}\n{owner}\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _delete_previous_owner(kind: RegistryKind, name: str) -> None:
+    path = _previous_owner_path(kind, name)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("取消内置后未能删除原所有者记录 %s", path)
+
+
+def _saved_previous_owner(kind: RegistryKind, name: str, resource_id: int, extras_json: str) -> str:
+    """能对上这份插件、并且用户还在，才返回原所有者。否则返回空。"""
+    path = _previous_owner_path(kind, name)
+    try:
+        if path.is_file():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= 2 and lines[0].strip() == str(resource_id):
+                candidate = lines[1].strip()
+                if _user_still_exists(candidate):
+                    return candidate
+    except OSError:
+        logger.warning("读取原所有者记录失败", exc_info=True)
+    try:
+        extras = json.loads(extras_json or "{}")
+    except json.JSONDecodeError:
+        extras = {}
+    if isinstance(extras, dict):
+        for key in ("previous_owner", "original_owner", "promoted_from"):
+            value = extras.get(key)
+            if isinstance(value, str) and _user_still_exists(value.strip()):
+                return value.strip()
+    return ""
+
+
+def _demote_target(saved: str, actor: str, personal: list[RegistryResource], name: str) -> str:
+    """原所有者还能用就还给他；否则归执行取消的超级管理员。两边都已有同名行则拒绝。"""
+    options: list[str] = []
+    if saved:
+        options.append(saved)
+    if actor and actor not in options:
+        options.append(actor)
+    for candidate in options:
+        if any(row.owner == candidate for row in personal):
+            continue
+        return candidate
+    raise Conflict(f"{name} 与目标用户已有插件同名，无法取消内置")
+
+
+async def _builtin_plugin_ids(session: AsyncSession) -> list[int]:
+    rows = await session.exec(
+        select(RegistryResource.id).where(
+            RegistryResource.owner == BUILTIN_OWNER,
+            RegistryResource.kind == PLUGIN.slug,
+        )
+    )
+    return [row for row in rows.all() if row is not None]
+
+
+async def _known_user_ids(session: AsyncSession) -> list[str]:
+    """已知用户:auth ``users`` 表,加上注册表里已经出现过的 user_id / owner。
+
+    auth 关闭、请求恒为 ``local`` 时,把 ``local`` 算进去一次。auth 开着时不制造 ``local``。
+    """
+    ids: set[str] = set(await asyncio.to_thread(_auth_user_ids))
+    appeared = await session.exec(select(RegistryInstall.user_id))
+    ids.update(row for row in appeared.all() if row)
+    owners = await session.exec(
+        select(RegistryResource.owner).where(RegistryResource.owner != BUILTIN_OWNER)
+    )
+    ids.update(row for row in owners.all() if row)
+    ids.discard(BUILTIN_OWNER)
+    ids.discard("")
+    if _anonymous_is_local():
+        ids.add("local")
+    else:
+        ids.discard("local")
+    return sorted(ids)
+
+
+async def _add_missing_installs(session: AsyncSession, user_id: str, resource_ids: list[int]) -> int:
+    """给一个用户补上还没有的安装行。已有 ``(user_id, resource_id)`` 跳过。"""
+    if not user_id or not resource_ids:
+        return 0
+    existing = await _installed_ids(session, user_id)
+    missing = [resource_id for resource_id in resource_ids if resource_id not in existing]
+    if not missing:
+        return 0
+    now = utcnow_iso()
+    for resource_id in missing:
+        session.add(RegistryInstall(user_id=user_id, resource_id=resource_id, created_at=now))
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        added = 0
+        for resource_id in missing:
+            if resource_id in await _installed_ids(session, user_id):
+                continue
+            session.add(RegistryInstall(user_id=user_id, resource_id=resource_id, created_at=utcnow_iso()))
+            try:
+                await session.commit()
+                added += 1
+            except IntegrityError:
+                await session.rollback()
+        return added
+    return len(missing)
+
+
+async def ensure_builtin_plugin_installs(
+    session: AsyncSession,
+    user_id: str | None = None,
+    *,
+    extra_user_ids: tuple[str, ...] = (),
+) -> int:
+    """把所有 owner=builtin 的插件写入安装记录。
+
+    ``user_id`` 有值时只补这个用户;为空时补全部已知用户。已有行跳过,不插重复行。
+    返回新写入的行数。
+    """
+    anonymous_local = _anonymous_is_local()
+    resource_ids = await _builtin_plugin_ids(session)
+    if user_id is not None:
+        if not user_id or user_id == BUILTIN_OWNER or (user_id == "local" and not anonymous_local):
+            return 0
+        targets = [user_id]
+    else:
+        targets = await _known_user_ids(session)
+        for extra in extra_user_ids:
+            if extra and extra not in targets and extra != BUILTIN_OWNER:
+                targets.append(extra)
+        if not anonymous_local:
+            targets = [item for item in targets if item != "local"]
+    added = 0
+    for target in targets:
+        if not target or target == BUILTIN_OWNER:
+            continue
+        added += await _add_missing_installs(session, target, resource_ids)
+    return added
+
+
+async def ensure_builtin_plugins_for_user(user_id: str) -> None:
+    """请求里识别到用户后补齐他的内置插件。失败只记日志,不打断这次请求。"""
+    if not user_id or user_id == BUILTIN_OWNER:
+        return
+    if user_id == "local" and not _anonymous_is_local():
+        return
+    from .. import database as _db
+
+    try:
+        async with _db.async_session_factory() as session:
+            await ensure_builtin_plugin_installs(session, user_id)
+    except Exception:
+        logger.exception("补齐用户 %s 的内置插件安装记录失败", user_id)
+
+
+async def _plugins_named(session: AsyncSession, name: str) -> list[RegistryResource]:
+    return (
+        await session.exec(
+            select(RegistryResource).where(
+                RegistryResource.kind == PLUGIN.slug,
+                RegistryResource.name == name,
+            )
+        )
+    ).all()
+
+
+def _split_named_plugins(
+    rows: list[RegistryResource],
+) -> tuple[list[RegistryResource], RegistryResource | None]:
+    personal = [row for row in rows if row.owner != BUILTIN_OWNER]
+    builtin = next((row for row in rows if row.owner == BUILTIN_OWNER), None)
+    return personal, builtin
+
+
+async def list_other_plugins(session: AsyncSession, user_id: str) -> list[ResourceView]:
+    """别人的、还不是内置的插件。只给 superadmin 的「其他」列表。"""
+    rows = (
+        await session.exec(
+            select(RegistryResource).where(
+                RegistryResource.kind == PLUGIN.slug,
+                RegistryResource.owner.notin_([BUILTIN_OWNER, user_id]),
+            )
+        )
+    ).all()
+    installed = await _installed_ids(session, user_id)
+    views = [ResourceView(row, row.id in installed) for row in rows]
+    return sorted(views, key=lambda view: (view.row.owner, view.row.name))
+
+
+async def get_plugin_any(session: AsyncSession, user_id: str, name: str) -> ResourceView:
+    """按名字取插件，不限所有者。同名有多份个人插件时拒绝，避免点错。"""
+    personal, builtin = _split_named_plugins(await _plugins_named(session, name))
+    if len(personal) > 1:
+        raise Conflict(f"{name} 有多个所有者，无法确定是哪一个")
+    row = personal[0] if personal else builtin
+    if row is None:
+        raise NotFound(name)
+    return ResourceView(row, row.id in await _installed_ids(session, user_id))
+
+
+async def promote_to_builtin(
+    session: AsyncSession,
+    user_id: str,
+    kind: RegistryKind,
+    name: str,
+    *,
+    as_superadmin: bool,
+) -> ResourceView:
+    """superadmin 把一份普通插件设为内置。
+
+    不要求调用者是当前所有者。目录仍挪到 builtin，owner 改为 builtin，再按原来的
+    ``ensure_builtin_plugin_installs`` 给已知用户补安装记录。已经是内置、且没有
+    另一份同名个人插件时直接拒绝，不搬目录，也不再写一遍安装记录。
+    """
+    if kind.slug != PLUGIN.slug:
+        raise Forbidden("只有插件可以设为内置")
+    if not as_superadmin or not user_id or user_id == BUILTIN_OWNER:
+        raise Forbidden("只有超级管理员可以把插件设为内置")
+
+    personal, builtin_row = _split_named_plugins(await _plugins_named(session, name))
+    if builtin_row is not None and not personal:
+        raise Forbidden("该插件已经是内置")
+    if not personal:
+        raise NotFound(name)
+    if len(personal) > 1:
+        raise Conflict(f"{name} 有多个所有者，无法确定要设为内置的是哪一个")
+    if builtin_row is not None:
+        raise Conflict(f"{name} 与内置插件同名")
+    owner = personal[0].owner
+
+    async with _lock(owner, kind, name):
+        async with _lock(BUILTIN_OWNER, kind, name):
+            personal, builtin_row = _split_named_plugins(await _plugins_named(session, name))
+            if builtin_row is not None and not personal:
+                raise Forbidden("该插件已经是内置")
+            if not personal:
+                raise NotFound(name)
+            if len(personal) > 1:
+                raise Conflict(f"{name} 有多个所有者，无法确定要设为内置的是哪一个")
+            if builtin_row is not None:
+                raise Conflict(f"{name} 与内置插件同名")
+            owned = personal[0]
+            owner = owned.owner
+            src_dir = package_dir(owner, kind, name)
+            dst_dir = package_dir(BUILTIN_OWNER, kind, name)
+            moved = False
+            try:
+                # 上次已把目录挪到 builtin、提交却没落上:不要再因为目标目录存在而拒绝。
+                if dst_dir.exists() and not src_dir.is_dir():
+                    moved = True
+                else:
+                    await asyncio.to_thread(_relocate_package, owner, BUILTIN_OWNER, kind, name)
+                    moved = True
+                owned.owner = BUILTIN_OWNER
+                session.add(owned)
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                if moved:
+                    try:
+                        await asyncio.to_thread(_relocate_package, BUILTIN_OWNER, owner, kind, name)
+                    except Exception:
+                        logger.exception(
+                            "设为内置提交失败,且包目录未能从 builtin 移回 %s/plugins/%s",
+                            owner,
+                            name,
+                        )
+                raise Conflict(f"{name} 与内置插件同名") from exc
+            except BaseException:
+                await session.rollback()
+                if moved:
+                    try:
+                        await asyncio.to_thread(_relocate_package, BUILTIN_OWNER, owner, kind, name)
+                    except Exception:
+                        logger.exception(
+                            "设为内置提交失败,且包目录未能从 builtin 移回 %s/plugins/%s",
+                            owner,
+                            name,
+                        )
+                raise
+    await session.refresh(owned)
+    try:
+        await asyncio.to_thread(_write_previous_owner, kind, name, owned.id, owner)
+    except Exception:
+        logger.exception("记下插件 %s 的原所有者失败，取消内置时将归给执行取消的超级管理员", name)
+    await ensure_builtin_plugin_installs(session, extra_user_ids=(owner, user_id))
+    await session.refresh(owned)
+    installed = owned.id in await _installed_ids(session, user_id)
+    logger.info("插件 %s 已设为内置", name)
+    return ResourceView(owned, installed)
+
+
+async def demote_from_builtin(
+    session: AsyncSession,
+    user_id: str,
+    kind: RegistryKind,
+    name: str,
+    *,
+    as_superadmin: bool,
+) -> ResourceView:
+    """superadmin 取消内置。插件不删除。
+
+    设为内置时如果记下了原所有者、而且这个用户还在，就还给他。没有这份记录，
+    或者人已经不在，就归执行取消的这个超级管理员。已知用户那批默认安装记录
+    与用户自己点的安装记录在表里长一样，这里把这个插件的安装记录全部去掉。
+    已经不是内置时直接拒绝，不改目录、不改 owner、不改安装记录。
+    """
+    if kind.slug != PLUGIN.slug:
+        raise Forbidden("只有插件可以取消内置")
+    if not as_superadmin or not user_id or user_id == BUILTIN_OWNER:
+        raise Forbidden("只有超级管理员可以取消内置")
+
+    personal, builtin_row = _split_named_plugins(await _plugins_named(session, name))
+    if builtin_row is None:
+        if personal:
+            raise Forbidden("该插件不是内置")
+        raise NotFound(name)
+    saved = await asyncio.to_thread(
+        _saved_previous_owner, kind, name, builtin_row.id, builtin_row.extras_json
+    )
+    target = _demote_target(saved, user_id, personal, name)
+
+    async with _lock(target, kind, name):
+        async with _lock(BUILTIN_OWNER, kind, name):
+            personal, builtin_row = _split_named_plugins(await _plugins_named(session, name))
+            if builtin_row is None:
+                if personal:
+                    raise Forbidden("该插件不是内置")
+                raise NotFound(name)
+            saved = await asyncio.to_thread(
+                _saved_previous_owner, kind, name, builtin_row.id, builtin_row.extras_json
+            )
+            target_now = _demote_target(saved, user_id, personal, name)
+            if target_now != target:
+                raise Conflict(f"{name} 的原所有者刚发生变化，请重试")
+            src_dir = package_dir(BUILTIN_OWNER, kind, name)
+            dst_dir = package_dir(target, kind, name)
+            if dst_dir.exists() and src_dir.is_dir():
+                raise Conflict(f"{name} 与目标用户已有插件同名，无法取消内置")
+            if not src_dir.is_dir() and not dst_dir.exists():
+                raise NotFound(name)
+            moved = False
+            try:
+                # 上次目录已经挪走、提交没落上：目标目录在、builtin 目录不在，就只补元数据。
+                if not src_dir.is_dir():
+                    moved = True
+                else:
+                    try:
+                        await asyncio.to_thread(_relocate_package, BUILTIN_OWNER, target, kind, name)
+                    except Conflict as exc:
+                        raise Conflict(f"{name} 与目标用户已有插件同名，无法取消内置") from exc
+                    moved = True
+                await session.execute(
+                    sa.delete(RegistryInstall).where(RegistryInstall.resource_id == builtin_row.id)
+                )
+                builtin_row.owner = target
+                session.add(builtin_row)
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                if moved and not package_dir(BUILTIN_OWNER, kind, name).is_dir():
+                    try:
+                        await asyncio.to_thread(_relocate_package, target, BUILTIN_OWNER, kind, name)
+                    except Exception:
+                        logger.exception(
+                            "取消内置提交失败,且包目录未能从 %s 移回 builtin/plugins/%s",
+                            target,
+                            name,
+                        )
+                raise Conflict(f"{name} 与目标用户已有插件同名，无法取消内置") from exc
+            except BaseException:
+                await session.rollback()
+                if moved and not package_dir(BUILTIN_OWNER, kind, name).is_dir():
+                    try:
+                        await asyncio.to_thread(_relocate_package, target, BUILTIN_OWNER, kind, name)
+                    except Exception:
+                        logger.exception(
+                            "取消内置提交失败,且包目录未能从 %s 移回 builtin/plugins/%s",
+                            target,
+                            name,
+                        )
+                raise
+            try:
+                await asyncio.to_thread(_delete_previous_owner, kind, name)
+            except Exception:
+                logger.exception("插件 %s 已取消内置，原所有者记录未能删掉", name)
+    await session.refresh(builtin_row)
+    installed = builtin_row.id in await _installed_ids(session, user_id)
+    logger.info("插件 %s 已取消内置", name)
+    return ResourceView(builtin_row, installed)
+
+
+
 async def list_installed(session: AsyncSession, user_id: str) -> list[RegistryResource]:
     """已安装且仍是该用户视图里解析到的那一个(同名时个人优先,builtin 的安装被遮蔽)。"""
     rows = (
@@ -555,7 +1056,9 @@ def pack_spooled(kind: RegistryKind, row: RegistryResource):
 
 __all__ = [
     "ArtifactError", "Conflict", "Forbidden", "NotFound", "ResourceView",
-    "cleanup_stray_dirs", "delete", "digest", "get_owned", "get_visible", "list_installed",
-    "list_package", "list_visible", "publish", "purge_retired_kind", "read_file",
-    "read_package", "set_installed",
+    "cleanup_stray_dirs", "delete", "demote_from_builtin", "digest",
+    "ensure_builtin_plugin_installs", "ensure_builtin_plugins_for_user",
+    "get_owned", "get_plugin_any", "get_visible", "list_installed", "list_other_plugins",
+    "list_package", "list_visible", "promote_to_builtin", "publish", "purge_retired_kind",
+    "read_file", "read_package", "set_installed",
 ]

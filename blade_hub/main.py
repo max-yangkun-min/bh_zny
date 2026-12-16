@@ -28,6 +28,7 @@ from .endpoints import load_public_endpoints, optional_service_url
 from .kb.parse import SUPPORTED_EXT
 from .registry.router import build_all as build_registry_routers
 from .registry.seed import seed_builtin
+from .registry.storage import ensure_builtin_plugin_installs
 from .gitea.crypto import assert_encryption_ready
 from .gitea.runtime import close_gitea_client, get_gitea_client
 from .kb.pipeline import get_indexer
@@ -138,6 +139,13 @@ async def lifespan(app: FastAPI):
         logger.info("注册表内置资源 seed 完成: %d 个", seeded)
     except Exception:
         logger.exception("注册表内置资源 seed 失败——继续启动")
+    # seed 之后把 owner=builtin 的插件安装记录补到已知用户。已有行跳过。
+    try:
+        async with _db.async_session_factory() as session:
+            filled = await ensure_builtin_plugin_installs(session)
+        logger.info("内置插件默认安装记录补齐: %d 条", filled)
+    except Exception:
+        logger.exception("内置插件默认安装记录补齐失败——继续启动")
     if mode == "gitea" and not settings.auth_enabled():
         logger.warning("gitea 模式但 auth 未启用:注册表(插件/工作流/Hook)所有请求共用 owner=local")
     # 知识库索引后台协程（docs/knowledge-base-design.md §4）
