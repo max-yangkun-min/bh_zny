@@ -25,14 +25,9 @@ from .skill_catalog_models import (
 
 
 async def stars(client: GiteaClient, repo: GiteaRepo, token: str) -> list[RepoUser]:
-    if not repo.stars_count:
-        return []
-    users = set()
-    page = 1
-    while batch := await client.list_stargazers(repo.owner_login, repo.name, token=token, page=page):
-        users.update(user.login.lower() for user in batch)
-        page += 1
-    return [RepoUser(repo_id=repo.id, kind="star", username=login) for login in sorted(users)]
+    # Hotfix v2612.0.1: 不再在后台对账/写穿中逐页拉取全量 stargazers，
+    # 当前用户的星标状态改由 skill_catalog_queries.catalog_access 按需直查。
+    return []
 
 
 async def collaborators(client: GiteaClient, repo: GiteaRepo, token: str, *, infer_owner: bool) -> list[RepoUser]:

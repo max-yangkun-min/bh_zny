@@ -3,7 +3,7 @@
 设计原则:
     - 单例 httpx.AsyncClient，复用连接池；token / BasicAuth 按调用注入
     - 只封装本应用实际用到的端点，不追求全 API 覆盖
-    - 不缓存任何状态：每次调用都是直通 Gitea
+    - 目录列表合并并发读取，写成功后立即失效
     - 写入路径克制：应用只在 provisioning / bootstrap 期间用 admin token，
       用户路径之后全部用各自 PAT；star/unstar/fork/delete 走 user PAT。
 """
@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .catalog_reads import CatalogReads
 from .errors import GiteaError, GiteaNotFound
 from .models import GiteaContent, GiteaOrg, GiteaRelease, GiteaRepo, GiteaUser
 
@@ -59,6 +60,7 @@ class GiteaClient:
             raise ValueError("Gitea base_url 不能为空")
         normalized = base_url.rstrip("/")
         self.base_url = normalized
+        self.catalog_reads = CatalogReads()
         self._on_repo_change = on_repo_change
         self._on_acl_change = on_acl_change
         self._on_team_members_change = on_team_members_change
@@ -129,6 +131,8 @@ class GiteaClient:
             raise GiteaNotFound(resp.status_code, "moved", path=path)
         if resp.status_code >= 400:
             raise GiteaError(resp.status_code, resp.text, path=path)
+        if method not in ("GET", "HEAD"):
+            self.catalog_reads.invalidate()
         if response_headers is not None:
             response_headers.update(resp.headers)
         if not expect_json or not resp.content:
@@ -348,6 +352,17 @@ class GiteaClient:
 
     # ---- Repo --------------------------------------------------------------
 
+    async def _repo_page(self, path: str, token: str, page: int, limit: int):
+        async def fetch():
+            headers = {}
+            data = await self._request(
+                "GET", path, token=token, params={"page": page, "limit": limit},
+                response_headers=headers,
+            )
+            return data, headers
+
+        return await self.catalog_reads.page(path, token, page, limit, fetch)
+
     async def list_repos_in_org(
         self,
         org: str,
@@ -356,12 +371,7 @@ class GiteaClient:
         page: int = 1,
         limit: int = 50,
     ) -> list[GiteaRepo]:
-        data = await self._request(
-            "GET",
-            f"/orgs/{_q(org)}/repos",
-            token=token,
-            params={"page": page, "limit": limit},
-        )
+        data, _ = await self._repo_page(f"/orgs/{_q(org)}/repos", token, page, limit)
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
     async def list_user_repos(
@@ -373,12 +383,7 @@ class GiteaClient:
         limit: int = 50,
     ) -> list[GiteaRepo]:
         """指定用户 namespace 下的 repo——视权限可能不全。"""
-        data = await self._request(
-            "GET",
-            f"/users/{_q(username)}/repos",
-            token=token,
-            params={"page": page, "limit": limit},
-        )
+        data, _ = await self._repo_page(f"/users/{_q(username)}/repos", token, page, limit)
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
     async def list_my_repos(
@@ -389,12 +394,7 @@ class GiteaClient:
         limit: int = 50,
     ) -> list[GiteaRepo]:
         """当前 token 用户能访问的所有 repo：自有 + 协作 + 通过 org/team 拿到的。"""
-        data = await self._request(
-            "GET",
-            "/user/repos",
-            token=token,
-            params={"page": page, "limit": limit},
-        )
+        data, _ = await self._repo_page("/user/repos", token, page, limit)
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
     async def list_my_orgs(self, *, token: str) -> list[GiteaOrg]:
@@ -1006,21 +1006,12 @@ class GiteaClient:
         page: int = 1,
         limit: int = 50,
     ) -> list[GiteaRepo]:
-        data = await self._request(
-            "GET",
-            "/user/starred",
-            token=token,
-            params={"page": page, "limit": limit},
-        )
+        data, _ = await self._repo_page("/user/starred", token, page, limit)
         return [GiteaRepo.model_validate(item) for item in (data or [])]
 
     async def list_catalog_starred(self, *, token: str, page: int) -> tuple[list[GiteaRepo], bool]:
         """Gitea may filter unreadable stars after SQL pagination, leaving short pages."""
-        headers: dict[str, str] = {}
-        data = await self._request(
-            "GET", "/user/starred", token=token, params={"page": page, "limit": 50},
-            response_headers=headers,
-        )
+        data, headers = await self._repo_page("/user/starred", token, page, 50)
         total = headers.get("x-total-count", "")
         more = page * 50 < int(total) if total.isdecimal() else len(data) >= 50
         return [GiteaRepo.model_validate(item) for item in data], more

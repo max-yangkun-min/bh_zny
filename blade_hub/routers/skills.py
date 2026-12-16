@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import contextlib
@@ -40,6 +41,7 @@ from ..config import settings
 from ..database import get_session
 from ..gitea import service as gitea_service
 from ..gitea.access import (
+    display_starred_ids,
     SkillsAccess,
     fetch_repos_for_listing,
     get_skills_access,
@@ -297,12 +299,14 @@ def _enforce_anonymous_org_allowlist(org: str, access: SkillsAccess) -> None:
 _STARS_ERROR: frozenset[int] = frozenset()
 
 
-async def _maybe_starred_ids(access: SkillsAccess) -> set[int] | frozenset[int] | None:
+async def _maybe_starred_ids(access: SkillsAccess, *, display_only: bool = False) -> set[int] | frozenset[int] | None:
     """登录用户拉一次 star 集合用于 is_installed 标注；匿名返回 None；
     Gitea 出错返回 _STARS_ERROR 哨兵（展示按空集，gate 按放行）。"""
     if not access.is_authenticated:
         return None
     try:
+        if display_only:
+            return await display_starred_ids(access)
         return await gitea_service.starred_repo_ids(access.client, token=access.token)
     except GiteaError:
         logger.exception(
@@ -661,7 +665,7 @@ async def list_orgs(
         ).first() is not None
     if include_catalog_orgs and await skill_catalog.ready(session):
         live_direct = {repo.id for repo, _ in await _shared_to_me_repos(access, session)}
-        scope = await catalog_access(session, access, _skill_presets(), direct_ids=live_direct)
+        scope = await catalog_access(session, access, _skill_presets(), direct_ids=live_direct, include_stars=False)
         if access.tenant.pool_id and not has_shared:
             has_shared = await scope.query(tab="shared").count(session) > 0
         elif not access.tenant.pool_id:
@@ -689,7 +693,7 @@ async def list_categories(
 ):
     """当前可见 skill 已用到的分类，供编辑分类时复用。"""
     if await skill_catalog.ready(session):
-        scope = await catalog_access(session, access, _skill_presets())
+        scope = await catalog_access(session, access, _skill_presets(), include_stars=False)
         facets = await scope.query().facets(session)
         return {"categories": facets.categories}
     repos = await fetch_repos_for_listing(access, org=None, preset_orgs=await _skill_presets_for(access))
@@ -840,7 +844,9 @@ async def list_skills(
         shared_by_id = dict(
             (repo.id, sharer) for repo, sharer in await _shared_to_me_repos(access, session)
         ) if org is None else {}
-        scope = await catalog_access(session, access, _skill_presets(), direct_ids=shared_by_id.keys())
+        scope = await catalog_access(
+            session, access, _skill_presets(), direct_ids=shared_by_id.keys(), live_stars=bool(install_status),
+        )
         presets = scope.presets
         starred_ids = scope.starred_ids
         query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or (), ranked=False)
@@ -850,7 +856,11 @@ async def list_skills(
         page_repos, total, owners, sources = await scope.page(session, query, limit=limit, offset=offset, sort=sort)
     else:
         presets = await _skill_presets_for(access)
-        all_repos = await fetch_repos_for_listing(access, org=org, preset_orgs=presets)
+        # 两个独立的 Gitea 读取并行，数据库会话只在当前任务中使用。
+        all_repos, starred_ids = await asyncio.gather(
+            fetch_repos_for_listing(access, org=org, preset_orgs=presets),
+            _maybe_starred_ids(access, display_only=not install_status),
+        )
         # Explicit legacy namespaces retain Gitea's live visibility.
         all_repos = [r for r in all_repos if gitea_service.is_skill_repo(r.name)]
         if indexed:
@@ -867,7 +877,6 @@ async def list_skills(
                     all_repos.append(repo)
                     existing_ids.add(repo.id)
 
-        starred_ids = await _maybe_starred_ids(access)
         sources = None
         excluded = set(exclude_org or ())
         all_repos = [repo for repo in all_repos if repo.owner_login not in excluded]
@@ -1169,7 +1178,9 @@ async def search_skills(
         direct_ids = {
             repo.id for repo, _ in await _shared_to_me_repos(access, session)
         } if org is None else set()
-        scope = await catalog_access(session, access, _skill_presets(), direct_ids=direct_ids)
+        scope = await catalog_access(
+            session, access, _skill_presets(), direct_ids=direct_ids, live_stars=bool(install_status),
+        )
         presets = scope.presets
         starred_ids = scope.starred_ids
         query = scope.query(org=org, tab=tab, share_source=share_source, exclude_org=exclude_org or (), ranked=False)

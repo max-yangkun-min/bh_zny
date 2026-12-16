@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from . import database, skill_catalog_acl as acl
 from .config import settings
 from .gitea import service
+from .gitea.catalog_reads import reuse_org_pages
 from .gitea.client import GiteaClient
 from .gitea.models import GiteaRepo
 from .skill_acl_models import SkillOwner
@@ -59,7 +60,8 @@ async def catalog_read_context(session: AsyncSession = Depends(database.get_sess
         with defer_preset_sync():
             yield
     else:
-        yield
+        with reuse_org_pages():
+            yield
 
 
 async def _advance_revision(session: AsyncSession, expected: int | None = None) -> int | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 from typing import Literal
 
 import sqlalchemy as sa
@@ -13,8 +14,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from . import skill_stats
 from .gitea import service
-from .gitea.access import SkillsAccess
+from .gitea.access import SkillsAccess, display_starred_ids
 from .gitea.client import GiteaClient
+from .gitea.errors import GiteaError
 from .gitea.models import GiteaRepo, GiteaUser
 from .skill_catalog_filters import Installation, InstallStatus, make_facets
 from .skill_archive import ARCHIVE_ORG
@@ -30,6 +32,8 @@ from .skill_catalog_models import (
 from .skill_share_models import SkillShare
 from .skill_stats_models import SkillCallDaily
 
+
+logger = logging.getLogger(__name__)
 
 SortMode = Literal["mix", "installs", "calls", "newest"]
 
@@ -295,6 +299,7 @@ def _team_rows(username: str):
 async def catalog_access(
     session: AsyncSession, access: SkillsAccess, default_presets: Sequence[str], *,
     direct_ids: Collection[int] | None = None,
+    include_stars: bool = True, live_stars: bool = False,
 ) -> CatalogAccess:
     """Evaluate the caller's visibility using current BH ledgers and the Gitea ACL projection.
 
@@ -379,7 +384,13 @@ async def catalog_access(
         SkillScope.repo_id == Entry.repo_id, SkillScope.scope_type == "team",
         sa.exists(team_rows.where(Team.name.in_((team_name, team_name + "-rw"))).correlate(Entry, SkillScope)),
     ).correlate(Entry))
-    starred_ids = set((await session.exec(select(RepoUser.repo_id).where(
-        RepoUser.kind == "star", RepoUser.username == username,
-    ))).all())
+    # 组织和分类不消费星标；安装筛选需要实时结果。
+    starred_ids = None
+    if include_stars:
+        try:
+            starred_ids = (await service.starred_repo_ids(access.client, token=access.token)
+                           if live_stars else await display_starred_ids(access))
+        except GiteaError:
+            logger.warning("拉取当前用户 starred 列表失败，按空集降级 user=%s", username)
+            starred_ids = set()
     return CatalogAccess(presets, visible, mine, featured, company_source, team_source, direct, starred_ids)
