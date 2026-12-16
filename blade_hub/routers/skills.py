@@ -19,6 +19,7 @@ import base64
 import binascii
 import contextlib
 import logging
+import time
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -832,6 +833,7 @@ async def list_skills(
         tab = "mine" if access.tenant.pool_id else None
     if share_source and tab != "shared":
         raise HTTPException(400, "分享来源筛选只适用于组织页签")
+    started = time.monotonic()
     indexed = await skill_catalog.ready(session)
     indexed_listing = indexed and (
         org is None or not access.is_authenticated or gitea_service.is_user_namespace(org, access.gitea_username)
@@ -912,6 +914,7 @@ async def list_skills(
 
         if sources is None:
             sources = await _share_sources(access, session, page_repos, shared_by_id)
+    page_ready = time.monotonic()
     summaries = []
     for repo in page_repos:
         topics = await gitea_service.topics_for_listing(
@@ -930,6 +933,7 @@ async def list_skills(
             summary.shared_by = shared_by_id[repo.id]
         summaries.append(summary)
 
+    metadata_ready = time.monotonic()
     if indexed_listing:
         counts = await _list_counts(session, summaries)
     for summary in summaries:
@@ -937,6 +941,9 @@ async def list_skills(
 
     await company_presets.apply_company_locks(session, summaries, page_repos,
         org_id=access.tenant.org_id, pool_id=access.tenant.pool_id)
+    logger.info("hub_skills indexed=%s rows=%d page_ms=%.1f metadata_ms=%.1f counts_locks_ms=%.1f",
+                indexed_listing, len(summaries), (page_ready - started) * 1000,
+                (metadata_ready - page_ready) * 1000, (time.monotonic() - metadata_ready) * 1000)
     return SkillListResponse(skills=summaries, total=total, offset=offset, limit=limit, facets=facets)
 
 

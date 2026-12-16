@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -214,10 +215,20 @@ async def internal_server_error(_request: Request, _exc: Exception) -> Response:
 
 @app.middleware("http")
 async def add_security_headers(request, call_next):
-    response = await call_next(request)
-    set_security_headers(response)
-    apply_auth_cookie_security(request, response)
-    return response
+    path = request.url.path.rstrip("/")
+    measured = request.method == "GET" and path in ("/api/skills", "/api/me/skills", "/api/kb")
+    started = time.monotonic()
+    status = 500
+    try:
+        response = await call_next(request)
+        set_security_headers(response)
+        apply_auth_cookie_security(request, response)
+        status = response.status_code
+        return response
+    finally:
+        if measured:
+            logger.info("hub_catalog path=%s status=%d duration_ms=%.1f",
+                        path, status, (time.monotonic() - started) * 1000)
 
 
 app.include_router(build_auth_router())

@@ -251,7 +251,9 @@ async def list_collections(
     user_id: str | None = Depends(kb_reader),
 ):
     """default = 自己的 + 已安装的（ba @ 联想和默认检索范围用同一口径）。"""
+    started = time.monotonic()
     rows = await asyncio.to_thread(get_store().list_collections, user_id, scope=scope)
+    logger.info("hub_kb scope=%s rows=%d list_ms=%.1f", scope, len(rows), (time.monotonic() - started) * 1000)
     return [_out(r) for r in rows]
 
 
