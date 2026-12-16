@@ -103,6 +103,25 @@ class SkillsAccess:
         return self.user is not None and self.gitea_username is not None
 
 
+async def display_starred_ids(access: SkillsAccess) -> set[int]:
+    """仅供目录展示，权限、安装筛选、下载等均不能依赖这个短缓存。"""
+    reads = getattr(access.client, "catalog_reads", None)
+    if reads is None:
+        return await gitea_service.starred_repo_ids(access.client, token=access.token)
+
+    async def fetch():
+        ids = set()
+        page = 1
+        while True:
+            repos, more = await access.client.list_catalog_starred(token=access.token, page=page)
+            ids.update(repo.id for repo in repos)
+            if not more:
+                return ids
+            page += 1
+
+    return await reads.display_ids(access, fetch)
+
+
 async def get_skills_access(request: Request) -> SkillsAccess:
     client = get_gitea_client()
     if client is None:
