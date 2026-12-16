@@ -640,3 +640,51 @@ def test_write_file_bounds_body_like_create(client):
 def test_requires_login_when_auth_enabled(client):
     c, *_ = client
     assert c.get("/api/hooks").status_code == 401
+
+
+def test_builtin_management_matches_role_on_list_and_detail(client, monkeypatch):
+    from types import SimpleNamespace
+    from blade_hub.auth.deps import caller_is_superadmin
+    from blade_hub.registry import router
+
+    c, alice, bob = client
+    upload = c.post("/api/plugins/upload?name=p1", headers=alice,
+                    files={"file": ("p.zip", _zip(OK_PLUGIN), "application/zip")})
+    assert upload.status_code == 200
+    url = "/api/plugins/p1"
+    for headers in [alice, bob]:
+        data = c.get("/api/plugins", headers=headers).json()
+        assert data["can_manage_builtin"] is False and "others" not in data
+        assert c.post(url + "/builtin", headers=headers).status_code == 403
+    assert c.get(url, headers=alice).json()["can_manage_builtin"] is False
+    assert c.get(url, headers=bob).status_code == 404
+    assert "can_manage_builtin" not in c.get("/api/hooks", headers=bob).json()
+
+    def has_role(roles):
+        claims = SimpleNamespace(roles=roles, is_admin=True, preferred_username="superadmin")
+        return caller_is_superadmin(SimpleNamespace(state=SimpleNamespace(blade_auth_claims=claims)))
+
+    assert not has_role(["admin"])
+    assert not has_role([])
+    assert has_role([" SuperAdmin "])
+    with monkeypatch.context() as m:
+        m.setattr(router, "caller_is_superadmin", lambda request: has_role(["superadmin"]))
+        admin = c.get("/api/plugins", headers=bob).json()
+        assert admin["can_manage_builtin"] is True
+        assert "p1" in [p["name"] for p in admin["others"]]
+        assert c.get(url, headers=bob).json()["can_manage_builtin"] is True
+        promoted = c.post(url + "/builtin", headers=bob)
+        assert promoted.status_code == 200 and promoted.json()["builtin"] is True
+
+    for headers in [alice, bob]:
+        row = c.get(url, headers=headers).json()
+        assert row["builtin"] and row["installed"] and not row["can_manage_builtin"]
+        assert c.delete(url + "/builtin", headers=headers).status_code == 403
+
+    with monkeypatch.context() as m:
+        m.setattr(router, "caller_is_superadmin", lambda request: has_role(["superadmin"]))
+        cleared = c.delete(url + "/builtin", headers=bob)
+        assert cleared.status_code == 200 and cleared.json()["builtin"] is False
+    assert c.get(url, headers=alice).json()["editable"] is True
+    assert c.get(url, headers=bob).status_code == 404
+    assert all(p["name"] != "p1" for p in c.get("/api/registry/installed", headers=bob).json()["plugins"])

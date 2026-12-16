@@ -7,9 +7,10 @@ import { useScopedQuery } from "../hooks/useScopedQuery";
 import type { RegistryItem } from "../api/registryClient";
 import type { RegistryKindUI } from "../registryKinds";
 
-// 三类资源共用的市场页:「内置」+「我的」两组卡片,每卡一个安装开关。纯私人,无跨用户。
+// 插件管理范围由当前用户的注册表响应决定，Hook 不显示内置管理操作。
 export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI }) {
   const { data, loading, error, reload } = useScopedQuery(`registry:${kind.api.slug}`, kind.api.list);
+  const canPromote = kind.api.slug === "plugins" && data?.can_manage_builtin === true;
   const [query, setQuery] = useState("");
   const [showUpload, setShowUpload] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
@@ -32,6 +33,32 @@ export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI 
     }
   }
 
+  async function promote(item: RegistryItem) {
+    if (!window.confirm(`将 ${item.name} 设为内置？设为内置后已知用户默认已安装，对话里仍需手动开启。`)) return;
+    setToggling(item.name);
+    try {
+      await kind.api.makeBuiltin(item.name);
+      reload();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      setToggling(null);
+    }
+  }
+
+  async function demote(item: RegistryItem) {
+    if (!window.confirm(`取消内置 ${item.name}？取消后不再作为内置插件，并去掉这份插件的默认安装记录。`)) return;
+    setToggling(item.name);
+    try {
+      await kind.api.clearBuiltin(item.name);
+      reload();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      setToggling(null);
+    }
+  }
+
   const Icon = kind.icon;
   const Card = ({ p }: { p: RegistryItem }) => (
     <div className={`group relative flex flex-col overflow-hidden rounded-xl border border-gray-700 bg-gray-800 p-5 transition-all hover:-translate-y-0.5 hover:shadow-lg hover:shadow-black/30 ${kind.accent.hover}`}>
@@ -42,6 +69,7 @@ export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI 
           <h3 className="truncate font-semibold text-gray-50">{p.display_name || p.name}</h3>
           <p className="flex items-center gap-1.5 truncate text-xs text-gray-500">
             {p.builtin && <span className="shrink-0 rounded-full bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-400">内置</span>}
+            {!p.builtin && p.owner_name && <span className="shrink-0 text-[10px] text-amber-300">{p.owner_name}</span>}
             {p.name}{p.version ? ` · v${p.version}` : ""}
           </p>
         </div>
@@ -49,6 +77,18 @@ export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI 
       <p className="line-clamp-3 flex-1 text-sm text-gray-400">{p.description || "(无描述)"}</p>
       <div className="mt-3 flex items-center gap-1.5">
         {p.keywords.slice(0, 3).map((k) => <span key={k} className="rounded-full bg-gray-700 px-2 py-0.5 text-xs text-gray-300">{k}</span>)}
+        {canPromote && !p.builtin && (
+          <button type="button" onClick={() => promote(p)} disabled={toggling === p.name}
+            className="ml-auto rounded-lg border border-emerald-700 px-2 py-1 text-xs text-emerald-300 hover:border-emerald-400 disabled:opacity-50">
+            {toggling === p.name ? "…" : "设为内置"}
+          </button>
+        )}
+        {canPromote && p.builtin && (
+          <button type="button" onClick={() => demote(p)} disabled={toggling === p.name}
+            className="ml-auto rounded-lg border border-amber-700 px-2 py-1 text-xs text-amber-300 hover:border-amber-400 disabled:opacity-50">
+            {toggling === p.name ? "…" : "取消内置"}
+          </button>
+        )}
         <button onClick={() => toggle(p)} disabled={toggling === p.name}
           className={`ml-auto rounded-lg px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
             p.installed ? "border border-gray-600 text-gray-300 hover:border-red-500 hover:text-red-400" : `text-white ${kind.accent.button}`}`}>
@@ -62,7 +102,7 @@ export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI 
     items.length === 0 ? null : (
       <section className="mb-8">
         <h2 className={`mb-3 text-sm font-semibold ${kind.accent.text}`}>{title} <span className="text-gray-600">{items.length}</span></h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">{items.map((p) => <Card key={`${p.builtin}-${p.name}`} p={p} />)}</div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">{items.map((p) => <Card key={`${p.owner_name || ""}-${p.builtin}-${p.name}`} p={p} />)}</div>
       </section>
     );
 
@@ -95,11 +135,15 @@ export default function RegistryMarketListPage({ kind }: { kind: RegistryKindUI 
         <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`搜索${kind.label}…`}
           className="w-full rounded-lg border border-gray-700 bg-gray-800 py-2 pl-10 pr-3 text-sm text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none" />
       </div>
+      {canPromote && (
+        <p className="mb-4 text-sm text-gray-400">设为内置后，插件会为所有用户默认安装。使用时仍需在对话中开启。</p>
+      )}
       {loading && !data && <p className="text-gray-400">加载中…</p>}
       {error && <p className="text-red-400">加载失败:{error}</p>}
       {data && (
         <>
           <Group title="我的" items={data.mine.filter(match)} />
+          {canPromote && <Group title="其他" items={(data.others ?? []).filter(match)} />}
           <Group title="内置" items={data.builtin.filter(match)} />
           {data.mine.length === 0 && (
             <p className="text-sm text-gray-500">

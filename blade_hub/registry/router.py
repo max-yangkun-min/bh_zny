@@ -17,7 +17,7 @@ from starlette.formparsers import MultiPartParser
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_write_access
+from ..auth.deps import caller_is_superadmin, require_write_access
 from ..database import get_session
 from . import archive, storage
 from .kinds import NAME_RE, RegistryKind
@@ -32,7 +32,25 @@ _FILE_BODY_MAX = LIMITS.file_bytes * 2 + 64 * 1024  # 单文件更新:一个文�
 
 
 async def current_user(request: Request) -> str:
-    return await require_write_access(request) or LOCAL_USER
+    user = await require_write_access(request) or LOCAL_USER
+    # auth 关闭时上面返回 None，此人恒为 local。只给 local 补安装记录，不给每次请求新造用户。
+    # auth 开启时 user id 已在鉴权解析里补过，未登录请求到不了这里。
+    if user == LOCAL_USER:
+        await storage.ensure_builtin_plugins_for_user(LOCAL_USER)
+    return user
+
+
+def _owner_name(user_id: str) -> str:
+    """注册表 owner 是 hub 用户 id。列表上给 superadmin 看用户名，查不到就留空。"""
+    try:
+        from ..auth.db import get_user_db
+
+        user = get_user_db().get_by_id(user_id)
+    except Exception:
+        return ""
+    if user is None:
+        return ""
+    return getattr(user, "username", "") or ""
 
 
 def _name(name: str) -> str:
@@ -95,12 +113,30 @@ def build_router(kind: RegistryKind) -> APIRouter:
             raise _guard(exc)
 
     @router.get("")
-    async def list_items(user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    async def list_items(
+        request: Request,
+        user: str = Depends(current_user),
+        session: AsyncSession = Depends(get_session),
+    ):
         views = await storage.list_visible(session, user, kind)
-        return {
+        payload: dict[str, object] = {
             "builtin": [v.summary() for v in views if v.builtin],
             "mine": [v.summary() for v in views if not v.builtin],
         }
+        # 普通用户的列表仍只有「我的」和「内置」。superadmin 另外看到别人的普通插件，才能点「设为内置」。
+        can_manage = kind.slug == PLUGIN.slug and caller_is_superadmin(request)
+        if kind.slug == PLUGIN.slug:
+            payload["can_manage_builtin"] = can_manage
+        if can_manage:
+            others = []
+            for view in await storage.list_other_plugins(session, user):
+                item = view.summary()
+                owner_name = _owner_name(view.row.owner)
+                if owner_name:
+                    item["owner_name"] = owner_name
+                others.append(item)
+            payload["others"] = others
+        return payload
 
     @router.post("/upload")
     async def upload(
@@ -155,9 +191,26 @@ def build_router(kind: RegistryKind) -> APIRouter:
         return await _publish(session, user, name, files, body.overwrite)
 
     @router.get("/{name}")
-    async def detail(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
-        view = await _visible(session, user, name)
-        return {**view.summary(full=True), "editable": not view.builtin}
+    async def detail(
+        name: str,
+        request: Request,
+        user: str = Depends(current_user),
+        session: AsyncSession = Depends(get_session),
+    ):
+        can_manage = kind.slug == PLUGIN.slug and caller_is_superadmin(request)
+        if can_manage:
+            try:
+                view = await storage.get_plugin_any(session, user, _name(name))
+            except (storage.NotFound, storage.Conflict) as exc:
+                raise _guard(exc)
+            editable = view.row.owner == user and not view.builtin
+        else:
+            view = await _visible(session, user, name)
+            editable = not view.builtin
+        payload = {**view.summary(full=True), "editable": editable}
+        if kind.slug == PLUGIN.slug:
+            payload["can_manage_builtin"] = can_manage
+        return payload
 
     @router.get("/{name}/files")
     async def list_files(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):
@@ -231,6 +284,44 @@ def build_router(kind: RegistryKind) -> APIRouter:
         except storage.NotFound as exc:
             raise _guard(exc)
         return Response(status_code=204)
+
+    if kind.slug == PLUGIN.slug:
+
+        @router.post("/{name}/builtin")
+        async def make_builtin(
+            name: str,
+            request: Request,
+            user: str = Depends(current_user),
+            session: AsyncSession = Depends(get_session),
+        ):
+            """只有 superadmin 可以把插件设为内置，包括别人的普通插件。"""
+            if not caller_is_superadmin(request):
+                raise HTTPException(status_code=403, detail="只有超级管理员可以把插件设为内置")
+            try:
+                view = await storage.promote_to_builtin(
+                    session, user, kind, _name(name), as_superadmin=True
+                )
+            except (storage.NotFound, storage.Forbidden, storage.Conflict) as exc:
+                raise _guard(exc)
+            return view.summary()
+
+        @router.delete("/{name}/builtin")
+        async def clear_builtin(
+            name: str,
+            request: Request,
+            user: str = Depends(current_user),
+            session: AsyncSession = Depends(get_session),
+        ):
+            """只有 superadmin 可以取消内置。插件留在库里，不再算 builtin。"""
+            if not caller_is_superadmin(request):
+                raise HTTPException(status_code=403, detail="只有超级管理员可以取消内置")
+            try:
+                view = await storage.demote_from_builtin(
+                    session, user, kind, _name(name), as_superadmin=True
+                )
+            except (storage.NotFound, storage.Forbidden, storage.Conflict) as exc:
+                raise _guard(exc)
+            return view.summary()
 
     @router.get("/{name}/download")
     async def download(name: str, user: str = Depends(current_user), session: AsyncSession = Depends(get_session)):

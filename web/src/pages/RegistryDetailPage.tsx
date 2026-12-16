@@ -12,6 +12,7 @@ export default function RegistryDetailPage({ kind }: { kind: RegistryKindUI }) {
   const { name = "" } = useParams();
   const navigate = useNavigate();
   const { data: detail, error, reload } = useScopedQuery(`registry:${kind.api.slug}:${name}`, () => kind.api.detail(name), [name]);
+  const canPromote = kind.api.slug === "plugins" && detail?.can_manage_builtin === true;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -40,6 +41,32 @@ export default function RegistryDetailPage({ kind }: { kind: RegistryKindUI }) {
       navigate(`/${kind.api.slug}`);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+  async function promote() {
+    if (!window.confirm(`将 ${name} 设为内置？设为内置后已知用户默认已安装，对话里仍需手动开启。`)) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await kind.api.makeBuiltin(name);
+      reload();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function demote() {
+    if (!window.confirm(`取消内置 ${name}？取消后不再作为内置插件，并去掉这份插件的默认安装记录。`)) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await kind.api.clearBuiltin(name);
+      reload();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : String(err));
+    } finally {
       setBusy(false);
     }
   }
@@ -74,6 +101,18 @@ export default function RegistryDetailPage({ kind }: { kind: RegistryKindUI }) {
           <a href={kind.api.downloadUrl(name)} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 px-3 py-1.5 text-sm text-gray-200 hover:border-gray-400">
             <Download className="h-4 w-4" />下载 zip
           </a>
+          {canPromote && !detail.builtin && (
+            <button type="button" onClick={promote} disabled={busy}
+              className="rounded-lg border border-emerald-700 px-3 py-1.5 text-sm text-emerald-300 hover:border-emerald-400 disabled:opacity-50">
+              设为内置
+            </button>
+          )}
+          {canPromote && detail.builtin && (
+            <button type="button" onClick={demote} disabled={busy}
+              className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-300 hover:border-amber-400 disabled:opacity-50">
+              取消内置
+            </button>
+          )}
           <button onClick={toggleInstall} disabled={busy}
             className={`rounded-lg px-4 py-1.5 text-sm font-medium disabled:opacity-50 ${
               detail.installed ? "border border-gray-600 text-gray-200 hover:border-red-500 hover:text-red-400" : `text-white ${kind.accent.button}`}`}>

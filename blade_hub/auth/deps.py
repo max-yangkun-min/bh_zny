@@ -101,6 +101,12 @@ async def _resolve_current_user(request: Request) -> User | None:
         ) from exc
 
     _set_request_state(request, token=token, claims=claims, user=user)
+    # 已登录请求在这里识别到 user_id。require_write_access / get_current_user 都走这里。
+    # 不处理未登录：auth 关闭时本函数直接返回 None，local 由注册表 current_user 补一次。
+    if user.id:
+        from ..registry.storage import ensure_builtin_plugins_for_user
+
+        await ensure_builtin_plugins_for_user(user.id)
     return user
 
 
@@ -128,6 +134,24 @@ async def require_admin(request: Request) -> None:
     await get_current_user(request)
     if not await bo_authz.is_platform_admin(request, fresh=request.method not in {"GET", "HEAD", "OPTIONS"}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要平台管理员权限")
+
+
+def caller_is_superadmin(request: Request) -> bool:
+    """当前登录是不是 blade-oauth 的 superadmin。
+
+    oauth 的用户表角色写在令牌的单数 ``role`` 上。blade-auth 验票时把它并进
+    ``claims.roles``（``/api/auth/me`` 的 ``roles`` 就是这一份）。这里只认这个角色名。
+    ``is_admin`` 是平台管理员标记，admin 也会带上，不能拿来当 superadmin。
+    也不看用户名是不是 ``superadmin``。
+    """
+    claims = getattr(request.state, "blade_auth_claims", None)
+    roles = getattr(claims, "roles", None) or []
+    if isinstance(roles, str):
+        roles = [roles]
+    for item in roles:
+        if isinstance(item, str) and item.strip().lower() == "superadmin":
+            return True
+    return False
 
 
 async def require_write_access(request: Request) -> str | None:
